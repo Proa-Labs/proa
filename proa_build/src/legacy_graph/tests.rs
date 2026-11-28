@@ -1850,8 +1850,8 @@ fn misplaced_payload_and_interval_shapes_name_their_owner() {
     handler["handlers"][0]["source_name"] = json!("on_pick");
     assert_eq!(
         only_shape(&handler).construct,
-        "event handler `on_pick` reads a `for` loop value that only a template binding can \
-         receive"
+        "event handler `on_pick` reads a `for` loop value outside a binding or event handler \
+         on an element inside the loop"
     );
 
     let mut expression = base_descriptor();

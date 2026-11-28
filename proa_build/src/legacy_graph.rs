@@ -3252,10 +3252,12 @@ fn validate_external_dependencies(
         );
     }
     // Each payload is supplied by one kind of caller, so a read anywhere else
-    // has no value to lower.
-    const MISPLACED_PAYLOAD_HELP: &str = "move the read into the closure that receives the \
-         value: event data and loop values in an event handler bound inside the loop, a \
-         callback argument in that callback's closure";
+    // has no value to lower. The analyzer delivers a `for` loop value to a
+    // binding on an element inside the loop as a node payload, and to an
+    // event handler bound there as part of its event payload.
+    const MISPLACED_PAYLOAD_HELP: &str = "move the read to where the value is delivered: \
+         event data to an event handler, a `for` loop value to a binding or event handler \
+         on an element inside the loop, a callback argument to that callback's closure";
     let misplaced_payloads = [
         (
             dependencies.uses_callback_payload,
@@ -3263,7 +3265,8 @@ fn validate_external_dependencies(
         ),
         (
             dependencies.uses_node_payload && !matches!(context, DependencyContext::Expression),
-            "reads a `for` loop value that only a template binding can receive",
+            "reads a `for` loop value outside a binding or event handler on an element inside \
+             the loop",
         ),
         (
             dependencies.uses_event_payload && !matches!(context, DependencyContext::EventHandler),
