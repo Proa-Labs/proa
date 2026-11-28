@@ -46,6 +46,6 @@ Reuse the HTTP client through application state. The handler returns `Redirect::
 
 ## Granting and revoking access
 
-Use a separate POST endpoint for Stripe webhooks. Verify the signature and timestamp against the raw bytes and endpoint secret before decoding events. Store each accepted event ID under a unique constraint and queue its processing in the same transaction. Return a success response after the transaction commits.
+Use a separate POST endpoint for Stripe webhooks. Verify the signature and timestamp against the raw bytes and endpoint secret before decoding events: compute the HMAC-SHA256 of `{timestamp}.{raw body}`, compare it with the header's `v1` signature in constant time (for example `hmac::Mac::verify_slice`, never `==`), and reject a timestamp more than five minutes old, the tolerance Stripe's own libraries use. Store each accepted event ID under a unique constraint and queue its processing in the same transaction. Return a success response after the transaction commits.
 
 Use the customer and subscription IDs to reconcile the current subscription and product entitlements. Handle initial Checkout completion, paid invoices, failed payments, and subscription updates or cancellations according to your access policy. Events can repeat or arrive out of order. Treat the browser success page as a receipt view and read access from your reconciled account record. [Raw-body route handlers](/docs/framework/route-handlers#handling-raw-bodies-and-webhooks) · [Subscription webhooks](https://docs.stripe.com/billing/subscriptions/webhooks)
