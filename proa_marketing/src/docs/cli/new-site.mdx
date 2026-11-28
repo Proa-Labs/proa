@@ -173,6 +173,11 @@ Cargo dependencies on Proa crates resolve from crates.io. A generated standalone
 project needs no GitHub credentials or private registry token. Commit the
 `Cargo.lock` produced by the first dependency-resolving command.
 
+The `origin` template also ships its vendored fonts and `proa-fonts.lock`, and
+its build script runs with the `fetch` feature of `proa_fonts_build` turned
+off, so a new site builds offline. After adding or changing a `google_font!`,
+run `proa font sync` (see [Fonts](/docs/framework/fonts)).
+
 ## Live reload
 
 `proa dev` reloads open browser tabs after a rebuild, so editing a page and
