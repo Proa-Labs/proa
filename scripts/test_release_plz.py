@@ -268,6 +268,7 @@ class ReleaseFlowTests(unittest.TestCase):
                 self.assertEqual(call["args"][0], "release")
                 self.assertFalse(call["credentials"]["CARGO_REGISTRY_TOKEN"])
                 self.assertEqual(self.calls("gh"), [])
+                self.assertEqual(self.calls("release.py"), [])
 
     def test_missing_live_credentials_cannot_start_a_release(self):
         for missing in ("GIT_TOKEN", "CARGO_REGISTRY_TOKEN"):

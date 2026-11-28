@@ -11,6 +11,9 @@ For release highlights and upgrade steps, see the [Proa 0.4.0 overview](docs/rel
 - RSJS linker diagnostics name unsupported expressions and include a source location when available. Failed queries and mutations remain observable through their state and returned promises.
 - Content coverage recognizes Suspense fallbacks and nested Markdown loops. Managed-head, route-path, and request diagnostics identify common application mistakes.
 - The Unix installer accepts an explicit destination with no home directory. Raw health probes and server errors receive a default `no-store` policy.
+- `proa dev` runs Cargo for every change after a failed build, so an edit saved in two steps no longer leaves the server running old code.
+- `<textarea>{value}` no longer warns: the value is escaped like other text, and a leading newline survives the browser's parsing.
+- New `origin` sites include their vendored fonts and `proa-fonts.lock`, and build them offline without the `fetch` feature of `proa_fonts_build`.
 
 ## 0.4.0
 

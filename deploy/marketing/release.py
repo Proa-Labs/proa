@@ -228,11 +228,11 @@ def stage_and_deploy(image, variables):
                 }})
 
 
-def verify_revision(url, revision):
+def verify_revision(url, revision, attempts=12):
     if not url.startswith("https://"):
         raise ValueError("Railway readiness verification requires an HTTPS URL")
     last = None
-    for _ in range(12):
+    for _ in range(attempts):
         try:
             # Cloudflare blocks urllib's default user agent on the public site.
             request = urllib.request.Request(url, headers={
@@ -331,7 +331,9 @@ def main():
     if args.command == "verify-docs":
         if not re.fullmatch(r"[0-9a-f]{40}", args.revision or ""):
             parser.error("verify-docs requires --revision with a full commit ID")
-        verify_revision("https://proa.so/readyz", args.revision)
+        # A release dispatched right after merge can overtake the deploy; give
+        # main CI ten minutes to finish it before failing closed.
+        verify_revision("https://proa.so/readyz", args.revision, attempts=120)
     elif args.command == "build":
         build_image()
     else:

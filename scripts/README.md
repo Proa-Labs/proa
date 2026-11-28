@@ -167,8 +167,9 @@ verify public installation after publication without changing the docs.
 ## crates.io releases
 
 Before publishing, the release wrapper verifies that `https://proa.so/readyz`
-serves the candidate commit in `X-Proa-Revision`. Main CI builds, smoke-tests,
-and deploys the marketing site. If the public revision lags, inspect the
+serves the candidate commit in `X-Proa-Revision`, waiting up to ten minutes.
+Main CI builds, smoke-tests, and deploys the marketing site. If the public
+revision still lags, inspect the
 **Deploy verified image to Railway** job and rerun publication once the candidate
 is live.
 
