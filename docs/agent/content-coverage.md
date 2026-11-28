@@ -55,8 +55,9 @@ md_sync! { r###"
 ```
 
 A render call written as a statement there, such as
-`md_sync! { ... }.render_md(cx)?;`, renders nothing through the template. The
-diagnostic points at the call to remove.
+`md_sync! { ... }.render_md(cx)?;`, does not compile. The slot runs inside the
+enclosing template's render closure, which already holds `cx`, so the statement
+cannot borrow it again. The diagnostic points at the call to remove.
 
 A `proa::stream::Suspense::new(child, fallback)` boundary contributes only its
 child. The fallback is a loading placeholder: HTML replaces it with the child,
