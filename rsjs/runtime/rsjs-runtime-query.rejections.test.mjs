@@ -546,6 +546,38 @@ try {
             'a query registered during the mutation must retain only its real fetch count');
     }
 
+    // A query that subscribes while an optimistic write is pending finds fresh
+    // data and skips its fetch. When that write rolls back to an empty entry,
+    // the observed query must fetch instead of staying empty.
+    {
+        const key = ['rejections', 'cart'];
+        const cart_url = '/api/rejections/cart';
+        const cart_requests = () => requests.filter(({ url }) => url === cart_url).length;
+        let finish;
+        routes.set('/api/rejections/cart-add', () => new Promise((resolve) => { finish = resolve; }));
+        routes.set(cart_url, () => json_response(200, { items: ['saved'] }));
+        const add = register_mutation({
+            island: 'rejections', mutation_id: 40, key: ['rejections', 'cart-add'],
+            runner: { url: '/api/rejections/cart-add', method: 'POST' }, invalidates: [key],
+            options: { retry_count: 0, optimistic_update: () => ({ items: ['pending'] }) },
+        });
+        const run = add.run().catch(() => {});
+        const cart = register_query({
+            island: 'rejections', query_id: 40, key, fetcher: cart_url,
+            options: { stale_time_ms: 60_000 },
+        });
+        const unsubscribe = cart.subscribe(() => {});
+        assert(cart.data()?.items[0] === 'pending' && cart_requests() === 0,
+            'a fresh optimistic value should satisfy a new subscriber');
+        await settle(() => finish !== undefined);
+        finish(json_response(422));
+        await run;
+        await settle(() => cart.status() === 'success');
+        assert(cart_requests() === 1 && cart.data()?.items[0] === 'saved',
+            `a rollback that empties an observed query must refetch it; status is ${cart.status()}`);
+        unsubscribe();
+    }
+
     // Page teardown aborts requests that are still in flight. The abort is the
     // runtime's own decision, so it must not surface either.
     {

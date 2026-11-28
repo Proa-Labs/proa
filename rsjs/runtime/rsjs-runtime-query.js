@@ -2059,6 +2059,11 @@ function finish_optimistic_writes(changes, failed) {
             entry.status = restore.before.status;
         }
         notify(entry);
+        // An observer that subscribed while the optimistic value was visible
+        // saw fresh data and skipped its fetch. Judge the restored data again.
+        for (const observer of entry.active_observers) {
+            refetch_stale_if_observed(entry, observer);
+        }
     }
 }
 
