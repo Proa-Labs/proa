@@ -6,10 +6,10 @@ authoring real islands and components.
 
 Start with the original diagnostic and its source location. Some constraints
 depend on cross-component linking and are reported after Rust compilation;
-those diagnostics may expose compiler coordinates instead of an authored
-location. If the fix is unclear, keep the full error and reduce the failing
-component to a small reproduction. Do not repeatedly restructure working
-server code to guess at a linker constraint.
+those diagnostics name the unsupported construct and print its `file:line:col`
+when the build knows it. If the fix is unclear, keep the full error and reduce
+the failing component to a small reproduction. Do not repeatedly restructure
+working server code to guess at a linker constraint.
 
 ---
 
@@ -20,8 +20,11 @@ server code to guess at a linker constraint.
 This is a linked browser-code generation compatibility error. Rust type
 checking can succeed before the compiler has the complete cross-component
 graph. The message names the Rust-resolved component when identity is
-available; `unsupported_shapes` alone does not identify one particular syntax
-error.
+available, then lists each unsupported construct with a `help:` line saying
+what to write instead. An entry starts with `file:line:col` when the build
+knows the defining file, or with `line L, column C` in that file when it knows
+only the position. An entry without a position is found through the component
+path.
 
 Run `proa lint <component-source.rs>` while editing, then run a whole-project
 `proa check` to exercise linking. Source lint cannot prove every linked
