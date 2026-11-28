@@ -792,13 +792,23 @@ function build_fetch_init(cfg, fallback_json_body) {
     return init;
 }
 
+/**
+ * Fetch `url` and pass the response to `consume`, all under one deadline.
+ *
+ * The `timeout_ms` deadline starts with the request and covers the headers
+ * and the body read inside `consume`, so a response that stalls after its
+ * headers still times out. A chunked reader calls the `restart_deadline`
+ * argument when the headers arrive and after every chunk, which turns the
+ * deadline into an inactivity limit: a slow but steady stream may outlast
+ * `timeout_ms`, and a silent one may not.
+ */
 async function fetch_with_timeout(url, init, timeout_ms, external_signal, consume) {
-    async function request(signal) {
+    async function request(signal, restart_deadline) {
         const response = await fetch(url, signal ? { ...init, signal } : init);
-        return consume(response);
+        return consume(response, restart_deadline);
     }
     if (!timeout_ms || typeof AbortController === 'undefined') {
-        return request(external_signal);
+        return request(external_signal, null);
     }
 
     const controller = new AbortController();
@@ -812,13 +822,16 @@ async function fetch_with_timeout(url, init, timeout_ms, external_signal, consum
             once: true,
         });
     }
-    const timer = timeout_ms
-        ? setTimeout(() => controller.abort(), timeout_ms)
-        : null;
+    const expire = () => controller.abort();
+    let timer = setTimeout(expire, timeout_ms);
+    const restart_deadline = () => {
+        clearTimeout(timer);
+        timer = setTimeout(expire, timeout_ms);
+    };
     try {
-        return await request(controller.signal);
+        return await request(controller.signal, restart_deadline);
     } finally {
-        if (timer != null) clearTimeout(timer);
+        clearTimeout(timer);
         if (typeof external_signal?.removeEventListener === 'function') {
             external_signal.removeEventListener('abort', abort_from_external);
         }
@@ -835,8 +848,8 @@ async function fetch_with_timeout(url, init, timeout_ms, external_signal, consum
  * DevTools and in `requestfailed` listeners. Reading the body lets the load
  * finish.
  */
-function discard_response_body(res, on_progress) {
-    return read_response_bytes_with_progress(res, on_progress, false);
+function discard_response_body(res, on_progress, on_activity) {
+    return read_response_bytes_with_progress(res, on_progress, on_activity, false);
 }
 
 async function decode_response(res, kind) {
@@ -866,9 +879,10 @@ function parse_content_length(res) {
     return Number.isFinite(total) && total >= 0 ? total : null;
 }
 
-async function read_response_bytes_with_progress(res, on_progress, keep_bytes = true) {
+async function read_response_bytes_with_progress(res, on_progress, on_activity, keep_bytes = true) {
     const total = parse_content_length(res);
     let loaded = 0;
+    if (on_activity) on_activity();
     if (on_progress) on_progress(loaded, total);
 
     const reader =
@@ -889,6 +903,7 @@ async function read_response_bytes_with_progress(res, on_progress, keep_bytes = 
             const chunk = value instanceof Uint8Array ? value : new Uint8Array(value || []);
             loaded += chunk.byteLength;
             chunks?.push(chunk);
+            if (on_activity) on_activity();
             if (on_progress) on_progress(loaded, total);
         }
     } finally {
@@ -924,11 +939,12 @@ function decode_response_bytes(bytes, kind) {
     }
 }
 
-async function read_response_text_stream(res, on_text, on_progress) {
+async function read_response_text_stream(res, on_text, on_progress, on_activity) {
     const total = parse_content_length(res);
     let loaded = 0;
     let text = '';
     const decoder = new TextDecoder();
+    if (on_activity) on_activity();
     if (on_progress) on_progress(loaded, total);
     if (on_text) on_text(text);
 
@@ -949,6 +965,7 @@ async function read_response_text_stream(res, on_text, on_progress) {
             if (done) break;
             const chunk = value instanceof Uint8Array ? value : new Uint8Array(value || []);
             loaded += chunk.byteLength;
+            if (on_activity) on_activity();
             text += decoder.decode(chunk, { stream: true });
             if (on_text) on_text(text);
             if (on_progress) on_progress(loaded, total);
@@ -966,7 +983,10 @@ async function read_response_text_stream(res, on_text, on_progress) {
     return text;
 }
 
-async function read_query_response(res, cfg, options, hooks) {
+// `restart_deadline` is non-null only when the request has a deadline. The
+// chunked `stream_text` and `download_progress` reads restart it on every
+// chunk, and a buffered read keeps the total deadline.
+async function read_query_response(res, cfg, options, hooks, restart_deadline) {
     if (!res.ok) {
         throw new Error(`rsjs query fetch failed: ${res.status}`);
     }
@@ -980,13 +1000,18 @@ async function read_query_response(res, cfg, options, hooks) {
             res,
             hooks.on_stream_text,
             hooks.on_progress,
+            restart_deadline,
         );
     }
     if (options.download_progress) {
         if (String(cfg.response || 'json').toLowerCase() === 'empty') {
-            return discard_response_body(res, hooks.on_progress);
+            return discard_response_body(res, hooks.on_progress, restart_deadline);
         }
-        const bytes = await read_response_bytes_with_progress(res, hooks.on_progress);
+        const bytes = await read_response_bytes_with_progress(
+            res,
+            hooks.on_progress,
+            restart_deadline,
+        );
         return decode_response_bytes(bytes, cfg.response);
     }
     return await decode_response(res, cfg.response);
@@ -1009,7 +1034,8 @@ async function execute_fetch(fetcher, options, hooks) {
         try {
             const init = build_fetch_init(cfg, NO_REQUEST_BODY);
             return await fetch_with_timeout(cfg.url, init, cfg.timeout_ms, hooks.signal,
-                (res) => read_query_response(res, cfg, options, hooks));
+                (res, restart_deadline) =>
+                    read_query_response(res, cfg, options, hooks, restart_deadline));
         } catch (e) {
             if (hooks.signal?.aborted) throw e;
             if (attempts >= max) throw e;

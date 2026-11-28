@@ -35,6 +35,59 @@ test('the request deadline covers a response stalled after its headers', { timeo
     assert.equal(mutation.status(), 'error');
 });
 
+async function serve(t, handler) {
+    const server = createServer(handler);
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    t.after(() => {
+        server.closeAllConnections();
+        return new Promise((resolve) => server.close(resolve));
+    });
+    return `http://127.0.0.1:${server.address().port}`;
+}
+
+const CHUNKED_READS = [
+    { name: 'stream_text', options: { stream_text: true } },
+    { name: 'download_progress', options: { download_progress: true } },
+];
+
+test('chunked reads restart the deadline on every chunk', { timeout: 8_000 }, async (t) => {
+    const origin = await serve(t, (_req, res) => {
+        res.writeHead(200);
+        let sent = 0;
+        const timer = setInterval(() => {
+            res.write(`chunk${sent};`);
+            sent += 1;
+            if (sent === 8) {
+                clearInterval(timer);
+                res.end();
+            }
+        }, 150);
+        res.on('close', () => clearInterval(timer));
+    });
+    const expected = Array.from({ length: 8 }, (_, i) => `chunk${i};`).join('');
+    const queries = CHUNKED_READS.map(({ name, options }, i) => register_query({
+        island: 'read-body', query_id: 10 + i, key: ['steady', name],
+        fetcher: { url: `${origin}/steady`, response: 'text', timeout_ms: 500 }, options,
+    }));
+    const results = await Promise.all(queries.map((query) => query.refetch()));
+    assert.deepEqual(results, [expected, expected]);
+    for (const query of queries) assert.equal(query.status(), 'success');
+});
+
+test('a chunked read that stalls after its headers times out', { timeout: 8_000 }, async (t) => {
+    const origin = await serve(t, (_req, res) => {
+        res.writeHead(200);
+        res.write('partial');
+    });
+    const queries = CHUNKED_READS.map(({ name, options }, i) => register_query({
+        island: 'read-body', query_id: 20 + i, key: ['chunked-stall', name],
+        fetcher: { url: `${origin}/stall`, response: 'text', timeout_ms: 500 }, options,
+    }));
+    await Promise.all(queries.map((query) => assert.rejects(query.refetch(), { name: 'AbortError' })));
+    for (const query of queries) assert.equal(query.status(), 'error');
+});
+
 test('empty responses drain chunks and report progress without retaining the payload', async (t) => {
     const response = new Response(new ReadableStream({
         start(controller) {

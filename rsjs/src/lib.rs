@@ -2372,6 +2372,15 @@ pub struct FetchRequest {
     pub response: Option<ResponseKind>,
     pub headers: &'static [(&'static str, &'static str)],
     pub body: Option<RequestBody>,
+    /// Abort a request attempt that takes longer than this many milliseconds.
+    ///
+    /// The deadline starts when the request is sent and covers reading the
+    /// response body, so a response that stalls after its headers still times
+    /// out. Queries with `stream_text` or `download_progress` read the body in
+    /// chunks and restart the deadline when the headers arrive and after every
+    /// chunk: a slow but steady stream may run longer, and a stream that stays
+    /// silent for `timeout_ms` is aborted. Each retry gets a fresh deadline.
+    /// `None` sets no deadline.
     pub timeout_ms: Option<u32>,
 }
 
