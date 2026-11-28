@@ -28,11 +28,45 @@ for (const [part, value, expected] of [
 for (const [value, expected] of [[Infinity, 'inf'], [-Infinity, '-inf'], [NaN, 'NaN'], [1.25, '1.25']]) {
     assert.equal(render({ arg: 0, float: true }, value), expected);
 }
-// Bare `{}` floats keep proa's server spelling (JS shortest text), unchanged
-// by formatted-float support.
-for (const [value, expected] of [[5, '5'], [-0, '0'], [1e-7, '1e-7'], [1e21, '1e+21']]) {
-    assert.equal(render({ arg: 0, float: true }, value), expected);
+// Bare `{}` floats and float text bindings match proa's server float writer
+// (zmij): expected strings come from zmij::Buffer::format without `e+`.
+// Positional notation covers decimal exponents -5..=15 (f64) and -6..=12
+// (f32), integral values keep `.0`, zero keeps its sign, and an exact f32
+// shortest-digit tie takes the even digit (core::fmt would print .13).
+const f32Bits = (bits) => new Float32Array(new Uint32Array([bits]).buffer)[0];
+for (const [value, f32, expected] of [
+    [5, false, '5.0'],
+    [0, false, '0.0'],
+    [-0, false, '-0.0'],
+    [0.00001, false, '0.00001'],
+    [1e-6, false, '1e-6'],
+    [1e-7, false, '1e-7'],
+    [1e15, false, '1000000000000000.0'],
+    [1e16, false, '1e16'],
+    [1e21, false, '1e21'],
+    [-1.5e300, false, '-1.5e300'],
+    [0.1 + 0.2, false, '0.30000000000000004'],
+    [5e-324, false, '5e-324'],
+    [Math.fround(0.1), true, '0.1'],
+    [0.1 + 0.2, true, '0.3'],
+    [Math.fround(1e-6), true, '0.000001'],
+    [Math.fround(1e-7), true, '1e-7'],
+    [Math.fround(1e12), true, '1000000000000.0'],
+    [Math.fround(1e13), true, '1e13'],
+    [16777216, true, '16777216.0'],
+    [-325377.125, true, '-325377.12'],
+    [2 ** 87, true, '1.5474251e26'],
+    [f32Bits(1), true, '1e-45'],
+    [-0, true, '-0.0'],
+]) {
+    const part = { arg: 0, float: true, ...(f32 ? { f32: true } : {}) };
+    assert.equal(render(part, value), expected, `${value}`);
+    const node = { textContent: '' };
+    bind_text(node, () => value, [], [], f32 ? 'rust-f32' : 'rust-float');
+    assert.equal(node.textContent, expected, `bind_text ${value}`);
 }
+// Integer parts keep JS integer text.
+assert.equal(render({ arg: 0 }, 5), '5');
 
 // Formatted floats (`{:.1}`, `{:+}`, `{:08.2}`, `{:^9.1}`): expected strings
 // were produced by rustc's core::fmt. Precision rounds the exact binary value

@@ -85,8 +85,9 @@ export function app_url(path) {
 //                                  the rsjs JS emitter computes it via the
 //                                  dep_collector pass on the IR. A compiler-
 //                                  proven float passes `text_kind =
-//                                  "rust-float"` so infinities keep Rust's
-//                                  `inf` / `-inf` Display spelling.
+//                                  "rust-float"` (or `"rust-f32"`) so the
+//                                  text matches the server float writer
+//                                  (`5.0`, `1e-7`, `inf`, `-inf`).
 //   - bind_event(node, name, handler)
 //                                → addEventListener wrapper. Trivial; defined
 //                                  for symmetry with bind_text and so the
@@ -359,17 +360,36 @@ export function batch(run) {
     }
 }
 
-// Bare `{}` floats render like proa's server-side float writer (shortest
-// digits, JS spelling), so this path intentionally stays `String(value)`;
-// formatted float placeholders use rust_float_abs_text below instead.
-function rust_float_text(value, f32 = false) {
+// Non-float Numbers keep JS text apart from Rust's infinity spelling.
+function rust_number_text(value) {
     if (value === Infinity) return 'inf';
     if (value === -Infinity) return '-inf';
-    if (f32 && Number.isFinite(value) && value !== 0) {
-        const [digits, scale] = float_shortest_parts(Math.abs(narrow_f32(value)), true);
-        return String(Number(`${value < 0 ? '-' : ''}${digits}e${scale}`));
-    }
     return value == null ? '' : String(value);
+}
+
+// Bare `{}` floats and float text bindings render on the server through
+// proa's float writer (zmij 1.0, see proa_core::shared::numeric): the
+// shortest round-trip digits (as f32 when `f32` is set), nearest the exact
+// value with ties to an even last digit, then
+// - positional notation for decimal exponents -5..=15 (f64) or -6..=12
+//   (f32), with `.0` after integral values ("5.0", "-0.0", "0.00001");
+// - otherwise `d.ddde<exp>` without a `+` or padding ("1e-6", "1.5e16").
+// Formatted placeholders use core::fmt instead; see rust_float_abs_text.
+function rust_float_text(value, f32 = false) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return rust_number_text(value);
+    const number = f32 ? narrow_f32(value) : value;
+    const sign = number < 0 || Object.is(number, -0) ? '-' : '';
+    if (number === 0) return `${sign}0.0`;
+    const [digits, scale] = float_shortest_parts(Math.abs(number), f32, true);
+    const raw = digits.toString();
+    const text = raw.replace(/0+$/, '');
+    const exp = raw.length - 1 + scale;
+    if (exp < (f32 ? -6 : -5) || exp > (f32 ? 12 : 15)) {
+        return `${sign}${text[0]}${text.length > 1 ? '.' : ''}${text.slice(1)}e${exp}`;
+    }
+    if (exp >= text.length - 1) return `${sign}${text}${'0'.repeat(exp - text.length + 1)}.0`;
+    if (exp >= 0) return `${sign}${text.slice(0, exp + 1)}.${text.slice(exp + 1)}`;
+    return `${sign}0.${'0'.repeat(-exp - 1)}${text}`;
 }
 
 // Formatted float placeholders (`{:.1}`, `{:>8}`, `{:+}`) render on the
@@ -405,10 +425,11 @@ function float_exact_parts(abs) {
 // Shortest digits of a finite positive value as `digits * 10^scale`. Among
 // the candidates that round-trip at the minimal digit count, pick the one
 // nearest the exact value; on an exact tie pick the larger, as core::fmt
-// does (Number#toExponential breaks ties to even). For f32 the minimal
-// count is searched explicitly, trying the nearest candidate and both
-// neighbours, because the round-trip interval is asymmetric at powers of two.
-function float_shortest_parts(abs, f32) {
+// does, or with `ties_even` the even one, as zmij and Number#toExponential
+// do. For f32 the minimal count is searched explicitly, trying the nearest
+// candidate and both neighbours, because the round-trip interval is
+// asymmetric at powers of two.
+function float_shortest_parts(abs, f32, ties_even = false) {
     const [mantissa, exponent] = float_exact_parts(abs);
     // f64: Number() parses decimals correctly rounded. f32: Math.fround of
     // that f64 can double-round, so test the exact f32 rounding interval.
@@ -436,7 +457,8 @@ function float_shortest_parts(abs, f32) {
                 continue;
             }
             const [d_new, d_best] = [distance(digits, scale), distance(best, scale)];
-            if (d_new < d_best || (d_new === d_best && digits > best)) best = digits;
+            const tie_wins = ties_even ? (digits & 1n) === 0n : digits > best;
+            if (d_new < d_best || (d_new === d_best && tie_wins)) best = digits;
         }
         return best === null ? null : [best, scale];
     };
@@ -547,7 +569,8 @@ function render_text_plan(plan, values, attribute) {
         const value = values[part.arg];
         if (!Object.hasOwn(part, 'width')) {
             if (attribute && part.attr_bool && typeof value === 'boolean') return '';
-            return part.float || typeof value === 'number' ? rust_float_text(value, part.f32 === true) : String(value ?? '');
+            if (part.float) return rust_float_text(value, part.f32 === true);
+            return typeof value === 'number' ? rust_number_text(value) : String(value ?? '');
         }
         let text;
         let sign = '';
@@ -2319,9 +2342,9 @@ function collect_reactive_disposers(effect, deps, extra_handles, apply) {
  *     callback (returns the unsubscribe). The emitter passes
  *     `__rsjs_query_<id>` / `__rsjs_mutation_<id>` references here.
  *   - `text_kind` (optional): `"rust-float"` when the compiler proves
- *     the getter is an f32/f64. This preserves Rust's `Display`
- *     spelling for positive and negative infinity (`inf` / `-inf`)
- *     instead of JavaScript's `Infinity` / `-Infinity`.
+ *     the getter is an f32/f64 (`"rust-f32"` for f32). The text then
+ *     matches proa's server float writer (`5.0`, `-0.0`, `1e-7`, `inf`,
+ *     `-inf`) instead of JavaScript's `String(value)`.
  *
  * If both `deps` and `extra_handles` are omitted (or not arrays),
  * the runtime falls back to a tracked first execution that discovers

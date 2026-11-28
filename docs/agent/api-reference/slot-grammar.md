@@ -68,7 +68,8 @@ Unicode scalars; integer display precision follows Rust and is ignored.
 Typed integer literals retain their Rust width, including signed radix output
 such as `text!("{} {:x}", quantity.get(), -1_i32)`. Conditional string arguments
 borrow signal text and can also select owned string transforms. Bare float
-placeholders retain Rust's `inf` / `-inf` spelling, including opaque float seeds.
+placeholders match the server's float writer (`5.0`, `-0.0`, `1e-7`, `inf`),
+including opaque float seeds.
 Reactive `f32`/`f64` placeholders also support Display with literal precision,
 width, fill, alignment, sign and zero padding, for example
 `text!("{:.1} MB", mb.get())`. These render through core::fmt on the server, so
