@@ -292,6 +292,12 @@ deterministic descriptor/link/final-compilation pipeline:
 | `cargo proa test` | Build one exact linked test target, then run that harness. |
 | `cargo proa dev` | Run the linked development workflow with reusable descriptor/link/final caches. |
 
+An application in which no crate expands an RSJS macro has nothing for the
+descriptor pass to collect, so each of these commands runs the final Cargo pass
+alone against an empty plan and reports `single pass` in its cache line. When a
+crate in the graph does expand one, the attempt fails closed and the command
+runs the full pipeline, remembering that for the next run.
+
 Plain local checking is useful, but its provisional output is not a deployable
 RSJS artifact. A code-generating build that contains analyzed RSJS components
 must have the exact final link plan. Building without it fails closed with an
