@@ -942,9 +942,9 @@ Current constraints:
 - Required handler props must be local `rsjs::handler(...)` values or
   `rsjs::noop_handler()`.
 - Optional handler props use `Option<rsjs::Handler<T>>`; child components call
-  `self.on_change.call_if_some(value)` after importing
-  `rsjs::OptionalHandlerExt`, and parent literals pass `Some(on_change)` or
-  `None`.
+  `self.on_change.call_if_some(value)` (no import is needed inside an
+  `#[rsjs]` component; elsewhere import `rsjs::OptionalHandlerExt`), and
+  parent literals pass `Some(on_change)` or `None`.
 - `signal(self.value)` is `SeedOnce`: it creates child-owned state from the
   value present when that occurrence mounts. Later parent writes do not reset
   it.
@@ -1117,16 +1117,22 @@ pub struct WorkbenchState {
 }
 
 html_sync! {
-    {rsjs::SharedStateProvider {
-        state: WorkbenchState {
-            mode: "select".into(),
-            button_bg: "#2f6b4f".into(),
-            selected_node: None,
-        },
-        children: WorkbenchChildren {},
-    }}
+    <main data-workbench>
+        {rsjs::SharedStateProvider {
+            state: WorkbenchState {
+                mode: "select".into(),
+                button_bg: "#2f6b4f".into(),
+                selected_node: None,
+            },
+            children: WorkbenchChildren {},
+        }}
+    </main>
 }
 ```
+
+The provider sits inside the component's root element. In an analyzed impl a
+bare provider expression as the template root is rejected with
+`#[rsjs] body must contain a top-level element`.
 
 `WorkbenchChildren` is one direct analyzed component whose render tree may
 contain `ThemePanel`, `CanvasPreview`, and `Inspector`. The v1 provider grammar
