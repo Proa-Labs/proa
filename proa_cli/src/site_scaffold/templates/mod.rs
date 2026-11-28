@@ -64,10 +64,7 @@ pub fn populate(
     )?;
 
     plan.write("src/lib.rs", app::lib_rs(has_database))?;
-    plan.write(
-        "src/main.rs",
-        app::main_rs(&app::library_path(&crate_ident), has_database),
-    )?;
+    plan.write("src/main.rs", app::main_rs(&crate_ident, has_database))?;
     plan.write("src/app.rs", app::app_state(has_database))?;
     plan.write("src/config.rs", app::config_rs(package, has_database))?;
     plan.write("src/error.rs", app::error_rs())?;

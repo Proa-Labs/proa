@@ -870,7 +870,10 @@ pub fn library_path(crate_ident: &str) -> String {
     }
 }
 
-pub fn main_rs(library: &str, has_database: bool) -> String {
+/// `src/main.rs`. The startup line logs under the library's name, which the
+/// default `RUST_LOG` filter selects: a package whose name forces a `[lib]
+/// name` builds its binary under a different crate name.
+pub fn main_rs(crate_ident: &str, has_database: bool) -> String {
     let modules = if has_database {
         "app, config, db, loader, routes"
     } else {
@@ -897,7 +900,7 @@ async fn main() -> anyhow::Result<()> {
     let config = config::Config::from_env()?;
 __STATE__    let app = routes::router(state, config.base_path)?;
     let listener = TcpListener::bind(config.address).await?;
-    tracing::info!(address = %listener.local_addr()?, "Proa site listening");
+    tracing::info!(target: "__CRATE__", address = %listener.local_addr()?, "Proa site listening");
     let _ = proa::axum::serve(listener, app, Duration::from_secs(30)).await?;
     Ok(())
 }
@@ -910,7 +913,8 @@ __STATE__    let app = routes::router(state, config.base_path)?;
             "use std::time::Duration;"
         },
     )
-    .replace("__LIBRARY__", library)
+    .replace("__LIBRARY__", &library_path(crate_ident))
+    .replace("__CRATE__", crate_ident)
     .replace("__MODULES__", modules)
     .replace("__STATE__", state)
 }

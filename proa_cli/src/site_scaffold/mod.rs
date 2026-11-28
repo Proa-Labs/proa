@@ -740,6 +740,12 @@ mod tests {
                         .any(|line| line.starts_with("RUST_LOG=proa_site_app=")),
                     "{env}"
                 );
+                // The binary's own crate name is not in that filter.
+                let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
+                assert!(
+                    main.contains("tracing::info!(target: \"proa_site_app\","),
+                    "{main}"
+                );
                 if template == "app" {
                     assert!(
                         env.lines()
