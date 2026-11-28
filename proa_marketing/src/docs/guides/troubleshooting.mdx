@@ -87,8 +87,10 @@ not validate the complete linked browser graph. Plain `cargo build` and
 
 The release workflow currently publishes a Linux x86_64 CLI archive. Windows
 installation falls back to building from source, so installation includes a
-Rust dependency build. The first application build also compiles dependencies
-for the descriptor and final passes. Later runs reuse those Cargo artifacts.
+Rust dependency build. The first build of an application with RSJS islands
+also compiles dependencies for the descriptor and final passes; an application
+with no islands compiles them once, in a single pass. Later runs reuse those
+Cargo artifacts.
 Keep the same toolchain, target, profile, and features when comparing cold and
 warm build times. In PowerShell, enable stage timing before reproducing a slow
 build:
