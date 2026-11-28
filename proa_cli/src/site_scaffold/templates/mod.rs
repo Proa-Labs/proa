@@ -40,7 +40,9 @@ pub fn populate(
     let blank = selection.starter == StarterChoice::Blank;
     let mut manifest = cargo_toml(package, has_database);
     let crate_ident = library_ident(package, &mut manifest)?;
-    let library = app::library_path(&crate_ident);
+    // Test targets import names such as `axum::http::header` that a package
+    // name can match, so they name the library from the crate root.
+    let library = format!("::{crate_ident}");
 
     plan.write("Cargo.toml", manifest)?;
     plan.write(
@@ -62,7 +64,10 @@ pub fn populate(
     )?;
 
     plan.write("src/lib.rs", app::lib_rs(has_database))?;
-    plan.write("src/main.rs", app::main_rs(&library, has_database))?;
+    plan.write(
+        "src/main.rs",
+        app::main_rs(&app::library_path(&crate_ident), has_database),
+    )?;
     plan.write("src/app.rs", app::app_state(has_database))?;
     plan.write("src/config.rs", app::config_rs(package, has_database))?;
     plan.write("src/error.rs", app::error_rs())?;

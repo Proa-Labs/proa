@@ -651,7 +651,7 @@ mod tests {
                     path.display()
                 );
                 assert!(
-                    source.contains(&format!("use site_{index}::")),
+                    source.contains(&format!("use ::site_{index}::")),
                     "{label}: {}",
                     path.display()
                 );
@@ -696,6 +696,28 @@ mod tests {
                     std::fs::read_to_string(root.join(format!("tests/{test}.rs"))).unwrap();
                 assert!(source.contains(&format!("use ::{name}::")), "{source}");
             }
+        }
+    }
+
+    #[test]
+    fn tests_import_the_library_over_their_own_imports() {
+        let temp = tempfile::tempdir().unwrap();
+        for (template, path, import) in [
+            (
+                "app",
+                "tests/representations.rs",
+                "use ::header::{app, db, loader, routes};",
+            ),
+            ("origin", "tests/atlas/origin.rs", "use ::header as atlas;"),
+        ] {
+            let root = temp.path().join(template).join("header");
+            let mut value = options(root.clone());
+            value.template = template.to_string();
+            new_site(value).unwrap();
+            // The test's own `axum::http::header` import would shadow the crate.
+            let source = std::fs::read_to_string(root.join(path)).unwrap();
+            assert!(source.contains("http::{header,"), "{source}");
+            assert!(source.contains(import), "{source}");
         }
     }
 

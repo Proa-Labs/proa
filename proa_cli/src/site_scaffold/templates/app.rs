@@ -843,11 +843,12 @@ pub mod static_assets;
     )
 }
 
-/// How `src/main.rs` and `tests/` name the site's library crate.
+/// How `src/main.rs` names the site's library crate.
 ///
 /// A site called `app` or `routes` imports its own module of that name, and
 /// the import would then shadow the crate. Such a site names the crate from
-/// the root of the crate namespace instead.
+/// the root of the crate namespace instead. Targets under `tests/` import
+/// more names, so they always name the crate from the root.
 pub fn library_path(crate_ident: &str) -> String {
     const MODULES: [&str; 11] = [
         "app",

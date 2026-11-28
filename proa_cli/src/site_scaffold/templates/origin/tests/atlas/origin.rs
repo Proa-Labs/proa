@@ -7,7 +7,7 @@ use axum::{
 };
 use tower::ServiceExt;
 
-use __CRATE_IDENT__ as atlas;
+use ::__CRATE_IDENT__ as atlas;
 
 #[tokio::test]
 async fn mounted_documents_and_assets_keep_their_public_prefix() {
@@ -107,7 +107,7 @@ async fn mounted_documents_and_assets_keep_their_public_prefix() {
 
 #[tokio::test]
 async fn site_markdown_route_serves_the_dossier() {
-    let response = __CRATE_IDENT__::app()
+    let response = atlas::app()
         .oneshot(
             Request::builder()
                 .uri("/site/cloudflare.com.md")
