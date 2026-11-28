@@ -725,10 +725,9 @@ fn emit_stmt_inner(
             out.push_str(");\n");
         }
         // `run(...)` and `refetch()` return a promise that these statements
-        // discard. That is safe only because the query runtime records the
-        // failure in handle state and marks the promise handled
-        // (`mark_failure_recorded` in `rsjs-runtime-query.js`). A bare call to
-        // any other promise-returning API would raise an unhandled rejection.
+        // discard. The query runtime records a failure in the handle's error
+        // state, which templates read, but the promise it returns still
+        // rejects, so a failure is also reported as an unhandled rejection.
         ClientStmt::RunMutation { mutation, args } => {
             out.push_str(&ctx.mutation_name(*mutation));
             out.push_str(".run(");

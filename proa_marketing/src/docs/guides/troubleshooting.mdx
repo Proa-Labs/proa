@@ -160,7 +160,7 @@ These constructs pass plain `cargo check` and are rejected when `proa check`,
 | Construct in the named component | Feature reported | Write instead |
 | --- | --- | --- |
 | `rsjs::debounce(\|event\| ..., 300)` in an event attribute | `unsupported_shapes` | Attach the closure, or a named `rsjs::event_handler(...)`, without `rsjs::debounce`. |
-| `rsjs::interval(ms, \|\| ...)` | `intervals` | To poll server data, set [`interval_ms`](/docs/rsjs/queries-mutations#polling-on-an-interval) on a query. |
+| `rsjs::interval(ms, \|\| ...)` | `intervals` | To poll server data, set [`interval_ms`](/docs/rsjs/queries-mutations#describing-fetch-requests) on a query. |
 
 Several other rejected constructs fail earlier, at compile time, with a
 message that names the construct. Plain `cargo check` reports them, so clear

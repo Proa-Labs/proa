@@ -1390,10 +1390,15 @@ fn parse_queries(
                         "{} has no client data type",
                         authored("query", source_name.as_deref())
                     ),
+                    // The list mirrors `rust_query_path_type` in rsjs_macros.
                     // proa-perf-ok: compiler help prints a Rust type annotation
                     format!(
-                        "annotate the binding with the data type, for example \
-                         `let {}: rsjs::Query<YourData> = rsjs::query_with_initial(...);`",
+                        "annotate the binding with a data type RSJS can describe, for example \
+                         `let {}: rsjs::Query<YourData> = rsjs::query_with_initial(...);`. \
+                         RSJS describes `bool`, `i8` through `i32`, `u8` through `u32`, `f32`, \
+                         `f64`, `String`, a non-generic struct, and an `Option` or `Vec` of \
+                         those. Wide integers (`i64`, `u64`, `isize`, `usize`, `i128`, `u128`) \
+                         are not supported, and neither are maps, tuples, or arrays",
                         source_name.as_deref().unwrap_or("query")
                     ),
                 )
