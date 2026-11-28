@@ -7497,3 +7497,39 @@ fn legacy_json_hash_ignores_object_insertion_order() {
         canonical_legacy_json_hash("fixture", &second)
     );
 }
+
+#[test]
+fn unsupported_helper_without_a_rust_path_names_its_kind_and_build_record() {
+    let definition = definition(0xab);
+    let report = UnsupportedDescriptor {
+        kind: DescriptorKind::Helper,
+        definition,
+        semantic_path: None,
+        gaps: vec![CompatibilityGap::UnsupportedClientShapes {
+            shapes: vec![UnsupportedClientShape {
+                construct: "helper `format_total` calls a browser API".to_owned(),
+                help: "call the browser API from an event handler".to_owned(),
+                source_file: None,
+                source_anchor: Some(rsjs_ir::SourceAnchor {
+                    start_line: 12,
+                    start_column: 5,
+                }),
+            }],
+        }],
+    };
+    assert_eq!(
+        report.to_string(),
+        format!(
+            "client helper descriptor abababab (record {}) cannot be compiled for the browser\n\
+             \n  line 12, column 5: helper `format_total` calls a browser API\n    \
+             help: call the browser API from an event handler\n\
+             \nLines and columns are positions in the source file that defines this client \
+             helper.\n\
+             This code is valid Rust, so `cargo check` and `proa lint` accept it. Browser code \
+             is generated after compilation, from the linked component graph, and that step \
+             cannot lower the constructs above.\n\
+             See https://proa.so/docs/guides/troubleshooting#rsjs-unsupported-shapes-at-link-time",
+            short_hex(&definition.record)
+        )
+    );
+}

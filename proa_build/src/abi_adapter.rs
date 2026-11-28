@@ -1176,14 +1176,12 @@ impl fmt::Display for UnsupportedDescriptor {
             .any(|shape| shape.source_anchor.is_some() && shape.source_file.is_none())
         {
             // A descriptor records positions but no file path.
-            let item = self
-                .semantic_path
-                .as_ref()
-                .map_or("this component", |path| path.item.as_str());
-            writeln!(
-                formatter,
-                "Lines and columns are positions in the source file that defines `{item}`."
-            )?;
+            formatter
+                .write_str("Lines and columns are positions in the source file that defines ")?;
+            match &self.semantic_path {
+                Some(path) => writeln!(formatter, "`{}`.", path.item)?,
+                None => writeln!(formatter, "this {kind}.")?,
+            }
         }
         write!(
             formatter,
