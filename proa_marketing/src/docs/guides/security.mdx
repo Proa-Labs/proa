@@ -51,7 +51,7 @@ Three layers run without configuration: the macro refuses to compile some markup
 | Dynamic `{expr}` inside `<script>` or `<style>` | Warning | HTML escaping is the wrong encoder for a JS or CSS context (OWASP Rules #3 and #4) |
 | Dynamic `on*` handler (`onclick={expr}`) | Warning | The value lands in a JavaScript execution context, where attribute escaping does nothing |
 | Dynamic `srcdoc={expr}` or `style={expr}` | Warning | Second-order contexts: `srcdoc` re-parses as HTML in the iframe, `style` parses as CSS |
-| Dynamic `{expr}` in a raw-text element | Warning | `<textarea>`, `<title>`, `<xmp>`, `<noscript>`, `<noframes>` have non-standard parser semantics |
+| Dynamic `{expr}` in a raw-text element | Warning | `<xmp>`, `<noscript>`, and `<noframes>` do not decode entities, so an escaped value shows literal `&lt;` and `&amp;`. `<title>` and `<textarea>` decode them and do not warn |
 | `UnsafeRaw` inside `<svg>`, `<math>`, or `<foreignObject>` | Warning | Foreign content re-parses in another namespace, the mutation-XSS path |
 
 The static URL error looks like this:
