@@ -320,8 +320,47 @@ fn is_raw_text_element(tag: &str) -> bool {
     // listed: character references are decoded there and only the element's
     // own end tag closes it. The normal text writer escapes `<` and `&`, so an
     // interpolated value is both safe and exact, and a text child is the only
-    // way to give a `<textarea>` its initial value.
+    // way to give a `<textarea>` its initial value. A leading newline stays
+    // exact through `emits_textarea_newline`.
     matches!(tag, "xmp" | "noscript" | "noframes")
+}
+
+/// Whether to emit one `\n` right after this element's start tag.
+///
+/// The HTML parser drops a line feed that directly follows a `<textarea>`
+/// start tag (HTML §13.2.6.4.7). A value that begins with a newline would
+/// lose it, and a form would strip a leading blank line on every save. One
+/// emitted `\n` gives the parser its newline to drop and keeps the value
+/// exact. A dynamic first child may render a newline, so it always gets one.
+fn emits_textarea_newline(tag: &str, el: &Element, dialect: MarkupDialect) -> bool {
+    dialect == MarkupDialect::Html
+        && tag == "textarea"
+        && !el.self_closing
+        && content_may_start_with_newline(&el.children).unwrap_or(false)
+}
+
+/// Whether the first rendered character of `nodes` may be a newline, or
+/// `None` when they render nothing.
+fn content_may_start_with_newline(nodes: &[Node]) -> Option<bool> {
+    for node in nodes {
+        match node {
+            Node::Text(lit) => {
+                let text = lit.value();
+                if !text.is_empty() {
+                    // Input preprocessing turns CR and CRLF into a line feed.
+                    return Some(text.starts_with(['\n', '\r']));
+                }
+            }
+            Node::Block(_) => return Some(true),
+            Node::Fragment(children) => {
+                if let Some(starts) = content_may_start_with_newline(children) {
+                    return Some(starts);
+                }
+            }
+            Node::Element(_) | Node::Doctype(_) | Node::XmlDeclaration(_) => return Some(false),
+        }
+    }
+    None
 }
 
 /// Foreign content containers. Content inside is parsed in the SVG or MathML
@@ -2782,6 +2821,9 @@ fn render_static_element(el: &Element, out: &mut String, dialect: MarkupDialect)
     }
 
     out.push('>');
+    if emits_textarea_newline(&tag, el, dialect) {
+        out.push('\n');
+    }
 
     if !el.self_closing {
         for child in &el.children {

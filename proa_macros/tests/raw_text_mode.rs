@@ -48,10 +48,33 @@ fn dynamic_textarea_escapes_text_and_cannot_close_the_element() {
         .render(cx)
         .unwrap();
     });
+    // The `\n` after the start tag is the one the parser drops.
     assert_eq!(
         html,
-        "<textarea name=\"body\">&lt;/textarea&gt;&lt;script&gt;bad()&lt;/script&gt;\
+        "<textarea name=\"body\">\n&lt;/textarea&gt;&lt;script&gt;bad()&lt;/script&gt;\
          &amp;amp; a &lt; b \"q\"</textarea>"
+    );
+}
+
+#[test]
+fn textarea_keeps_a_leading_newline() {
+    // The parser drops one line feed right after the `<textarea>` start tag,
+    // so content that may begin with a newline gets one extra `\n` to drop.
+    let value = "\nfirst";
+    let html = render(|cx| {
+        html_sync! {
+            <textarea>{value}</textarea>
+            <textarea>"\nfirst"</textarea>
+            <textarea>"first"</textarea>
+            <textarea></textarea>
+        }
+        .render(cx)
+        .unwrap();
+    });
+    assert_eq!(
+        html,
+        "<textarea>\n\nfirst</textarea><textarea>\n\nfirst</textarea>\
+         <textarea>first</textarea><textarea></textarea>"
     );
 }
 
