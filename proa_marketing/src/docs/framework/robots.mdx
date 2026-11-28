@@ -123,11 +123,10 @@ pub async fn generate_robots(db: &Database) -> anyhow::Result<RobotsTxt> {
 }
 ```
 
-Await the result when configuring the same builder as the [sitemap generator](/docs/framework/sitemaps#async-generation-from-application-data):
+Declare `pub mod robots;` and `pub mod sitemap;` in `src/lib.rs`, beside the `db` module they read, and import them by crate name (`my_app` here). Await the result when configuring the same builder as the [sitemap generator](/docs/framework/sitemaps#async-generation-from-application-data):
 
-```rust filename="src/main.rs" {12}
-mod robots;
-mod sitemap;
+```rust filename="src/main.rs" {11}
+use my_app::{robots, sitemap};
 
 use proa::axum::FrameworkBuilder;
 
