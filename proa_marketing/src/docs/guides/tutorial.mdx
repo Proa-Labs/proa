@@ -52,6 +52,7 @@ will add files beside them and register new routes between the
       <File name="product.rs" />
     </Folder>
     <File name="routes.rs" />
+    <File name="lib.rs" />
     <File name="main.rs" />
   </Folder>
 </Files>
@@ -118,11 +119,11 @@ pub mod products;
 
 </CodeFile>
 
-<CodeFile name="src/main.rs">
+<CodeFile name="src/lib.rs">
 
 ```rust
-// The generated main.rs declares each module explicitly. Add the new one:
-mod data;
+// The generated lib.rs declares each module explicitly. Add the new one:
+pub mod data;
 ```
 
 </CodeFile>
