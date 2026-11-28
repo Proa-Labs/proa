@@ -8175,6 +8175,55 @@ fn routes() {
 }
 
 #[test]
+fn every_route_response_constructor_checks_its_document_for_a_page() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let path = root.join("src/lib.rs");
+    std::fs::write(&path, r#"
+pub struct RootDocument<C> { pub content: C }
+impl<C: WebRender> WebRender for RootDocument<C> {
+    const ROLE: ComponentRole = ComponentRole::LAYOUT;
+    fn render(self, cx: &mut WebContext) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+        RenderOutcome::pending(async move {
+            html! { <head>{cx.head()}</head><body>{self.content}</body> }.render(cx).resolve().await
+        })
+    }
+}
+struct Leaf;
+impl WebRenderSync for Leaf {
+    fn render(self, cx: &mut WebContext) -> Result<(), WriteError> { html_sync! { <p>"body"</p> }.render(cx) }
+}
+fn routes(resolver: Arc<Resolver>, dynamic: Arc<dyn DynDataLoader>) {
+    RouteResponse::ssr_stream_with_loader(RootDocument { content: Leaf }, resolver.clone());
+    RouteResponse::ssr(RootDocument { content: Leaf });
+    RouteResponse::ssr_async(RootDocument { content: Leaf });
+    RouteResponse::ssr_stream(RootDocument { content: Leaf });
+    RouteResponse::ssr_async_send(RootDocument { content: Leaf });
+    RouteResponse::ssr_stream_send(RootDocument { content: Leaf });
+    RouteResponse::ssr_async_with_loader(RootDocument { content: Leaf }, resolver.clone());
+    RouteResponse::ssr_async_send_with_loader(RootDocument { content: Leaf }, resolver.clone());
+    RouteResponse::<Resolver>::ssr_stream_send_with_loader(RootDocument { content: Leaf }, resolver);
+    RouteResponse::ssr_async_with_loader_dyn(RootDocument { content: Leaf }, dynamic.clone());
+    RouteResponse::ssr_stream_with_loader_dyn(RootDocument { content: Leaf }, dynamic.clone());
+    RouteResponse::ssr_async_send_with_loader_dyn(RootDocument { content: Leaf }, dynamic.clone());
+    RouteResponse::ssr_stream_send_with_loader_dyn(RootDocument { content: Leaf }, dynamic);
+}
+"#).unwrap();
+    let diagnostics = lint_paths(&[path], LintOptions::default()).unwrap();
+    assert_eq!(
+        codes_at(&diagnostics, "render/head-page-missing"),
+        (16..=28).collect::<Vec<_>>(),
+        "{diagnostics:#?}"
+    );
+}
+
+#[test]
 fn rsjs_requests_explain_origin_paths_and_dynamic_cache_keys() {
     let source = r#"
 struct Counter { id: String }

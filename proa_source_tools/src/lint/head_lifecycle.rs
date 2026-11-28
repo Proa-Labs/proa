@@ -1115,6 +1115,24 @@ fn is_suspense_new(call: &ExprCall) -> bool {
     matches!(segments.as_slice(), [.., ty, method] if ty.ident == "Suspense" && method.ident == "new")
 }
 
+/// Every `RouteResponse` constructor whose first argument is the document it
+/// renders, in `proa_framework_core::response` and `proa_framework_axum`.
+const SSR_CONSTRUCTORS: [&str; 13] = [
+    "ssr",
+    "ssr_async",
+    "ssr_stream",
+    "ssr_async_send",
+    "ssr_stream_send",
+    "ssr_async_with_loader",
+    "ssr_stream_with_loader",
+    "ssr_async_send_with_loader",
+    "ssr_stream_send_with_loader",
+    "ssr_async_with_loader_dyn",
+    "ssr_stream_with_loader_dyn",
+    "ssr_async_send_with_loader_dyn",
+    "ssr_stream_send_with_loader_dyn",
+];
+
 fn is_render_child(call: &ExprCall) -> bool {
     let Expr::Path(func) = call.func.as_ref() else {
         return false;
@@ -1129,7 +1147,7 @@ impl<'ast> Visit<'ast> for UsageVisitor<'_> {
     fn visit_expr_call(&mut self, node: &'ast ExprCall) {
         if matches!(node.func.as_ref(), Expr::Path(p) if {
             let mut segments = p.path.segments.iter().rev();
-            segments.next().is_some_and(|s| matches!(s.ident.to_string().as_str(), "ssr" | "ssr_async" | "ssr_async_with_loader" | "ssr_stream"))
+            segments.next().is_some_and(|s| SSR_CONSTRUCTORS.iter().any(|name| s.ident == name))
                 && segments.next().is_some_and(|s| s.ident == "RouteResponse")
         }) {
             match node.args.first() {
