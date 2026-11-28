@@ -444,9 +444,10 @@ Router::new()
 `cargo proa lint` reports the literal as `route/express-path-syntax` and prints
 the corrected path. It checks string literals passed directly to those four
 `Router` methods in a file that names Axum, when that file goes through
-`proa::axum` or its package depends on `proa`. Paths held in constants or built
-at runtime are not followed, and a file that calls `without_v07_checks` is not
-checked.
+`proa::axum` or its package depends on `proa`. A package that requires an
+older Axum itself, such as `axum = "0.7"`, is not checked: its routers accept
+`:id`. Paths held in constants or built at runtime are not followed, and a file
+that calls `without_v07_checks` is not checked.
 `proa::axum::Route::endpoint` and the other `Route` constructors accept both
 spellings: the route spec rewrites them to braces before the path reaches Axum.
 

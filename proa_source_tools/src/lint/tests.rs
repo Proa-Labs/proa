@@ -7984,12 +7984,23 @@ fn express_route_syntax_uses_the_package_to_prove_axum_0_8() {
     };
     let proa_app = "[package]\nname = \"app\"\n\n[dependencies]\naxum = \"0.8.9\"\nproa = { version = \"0.4.2\", features = [\"axum\"] }\n";
     assert_eq!(lint_in(&[("Cargo.toml", proa_app)]), 1);
-    let legacy = "[package]\nname = \"legacy\"\n\n[dependencies]\naxum = \"0.7\"\n";
-    assert_eq!(lint_in(&[("Cargo.toml", legacy)]), 0);
     assert_eq!(
-        lint_in(&[("Cargo.toml", legacy), ("proa.config.rs", "")]),
+        lint_in(&[("Cargo.toml", "[dependencies]\nproa = \"0.4\"\n")]),
         1
     );
+    let workspace_axum = "[dependencies]\naxum.workspace = true\nproa = \"0.4\"\n";
+    assert_eq!(lint_in(&[("Cargo.toml", workspace_axum)]), 1);
+    let legacy = "[package]\nname = \"legacy\"\n\n[dependencies]\naxum = \"0.7\"\n";
+    assert_eq!(lint_in(&[("Cargo.toml", legacy)]), 0);
+    // A package that requires Axum 0.7 itself builds this router with 0.7,
+    // where `:id` is valid, even when it also renders with Proa.
+    assert_eq!(
+        lint_in(&[("Cargo.toml", legacy), ("proa.config.rs", "")]),
+        0
+    );
+    let templates_only =
+        "[dependencies]\nproa = \"0.4\"\naxum = { version = \"0.7.5\", features = [\"macros\"] }\n";
+    assert_eq!(lint_in(&[("Cargo.toml", templates_only)]), 0);
     assert_eq!(lint_in(&[]), 0);
 }
 
