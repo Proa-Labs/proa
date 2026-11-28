@@ -2547,6 +2547,14 @@ fn formatted_float_hydration_preserves_seed_values_and_f32_operation_boundaries(
             html.contains(&format!("{:.9}", upper * (0.1_f32 + 0.2_f32))),
             "{html}"
         );
+        // Literal-only comparison operands take the f32 width from `upper`:
+        // `1.0 + 0.0000001` rounds to `upper` in f32 but stays below it in f64.
+        let compared = if upper > (1.0 + 0.0000001) {
+            upper
+        } else {
+            lower
+        };
+        assert!(html.contains(&format!(">{compared:+}</p>")), "{html}");
         assert!(html.contains(&format!("{rendered}</p>")), "{html}");
         assert!(
             html.contains(&format!(r#""signals":[1.0000001,1,"{wire}",true]"#)),
@@ -2579,6 +2587,12 @@ fn formatted_float_hydration_preserves_seed_values_and_f32_operation_boundaries(
     );
     assert!(
         js.contains("Math.fround(Math.fround(Math.fround(__sig_0.get()) + "),
+        "{js}"
+    );
+    assert!(
+        js.contains(
+            "(Math.fround(__sig_0.get()) > Math.fround(1.0 + 0.00000010000000116860974)) ? Math.fround(__sig_0.get()) : Math.fround(__sig_1.get())"
+        ),
         "{js}"
     );
 }

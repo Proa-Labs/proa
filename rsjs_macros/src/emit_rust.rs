@@ -3416,32 +3416,51 @@ fn emit_server_expr(
 /// suffix so rustc infers its width from the other operand. That matters most
 /// for shared-state reads: the shared local's Rust type is whatever the state
 /// struct declared, and the macro cannot see it, so any suffix it picked would
-/// be wrong for some state type.
+/// be wrong for some state type. Literal-only arithmetic such as the
+/// `(0.1 + 0.2)` in `amount > (0.1 + 0.2)` stays unsuffixed throughout, so an
+/// `f32` peer types every nested literal as rustc does for the authored code.
 fn emit_numeric_operand_as_rust(
     expr: &ClientExpr,
     query_initializers: &[QueryInitializer],
     unsuffixed: bool,
 ) -> Option<TokenStream> {
     if unsuffixed {
-        if let ClientExpr::Literal(value) = expr {
-            match value {
-                Value::Int(int) => {
-                    let lit = proc_macro2::Literal::i64_unsuffixed(*int);
-                    return Some(quote! { #lit });
-                }
-                Value::BigInt(int) => {
-                    let lit = proc_macro2::Literal::i128_unsuffixed(*int);
-                    return Some(quote! { #lit });
-                }
-                Value::Float(float) => {
-                    let lit = proc_macro2::Literal::f64_unsuffixed(*float);
-                    return Some(quote! { #lit });
-                }
-                _ => {}
-            }
+        if let Some(tokens) = emit_unsuffixed_literal_arithmetic(expr) {
+            return Some(tokens);
         }
     }
     emit_expr_as_rust(expr, query_initializers)
+}
+
+fn emit_unsuffixed_literal_arithmetic(expr: &ClientExpr) -> Option<TokenStream> {
+    match expr {
+        ClientExpr::Literal(Value::Int(int)) => {
+            let lit = proc_macro2::Literal::i64_unsuffixed(*int);
+            Some(quote! { #lit })
+        }
+        ClientExpr::Literal(Value::BigInt(int)) => {
+            let lit = proc_macro2::Literal::i128_unsuffixed(*int);
+            Some(quote! { #lit })
+        }
+        ClientExpr::Literal(Value::Float(float)) => {
+            let lit = proc_macro2::Literal::f64_unsuffixed(*float);
+            Some(quote! { #lit })
+        }
+        ClientExpr::Binary { op, left, right } if op.is_float_arithmetic() => {
+            let left = emit_unsuffixed_literal_arithmetic(left)?;
+            let right = emit_unsuffixed_literal_arithmetic(right)?;
+            let op = bin_op_rust(*op);
+            Some(quote! { (#left #op #right) })
+        }
+        ClientExpr::Unary {
+            op: ClientUnaryOp::Neg,
+            expr,
+        } => {
+            let expr = emit_unsuffixed_literal_arithmetic(expr)?;
+            Some(quote! { (-#expr) })
+        }
+        _ => None,
+    }
 }
 
 fn emit_checked_integer_operand_as_rust(
@@ -5711,6 +5730,36 @@ mod tests {
         assert!(tokens.contains("9007199254740993"), "{tokens}");
         assert!(!tokens.contains("i64"), "{tokens}");
         assert!(!tokens.contains("i128"), "{tokens}");
+    }
+
+    #[test]
+    fn literal_only_comparison_operands_take_the_peer_type() {
+        // `amount > (0.1 + 0.2)` with `amount: f32` must not replay as
+        // `amount > (0.1f64 + 0.2f64)`, which is E0308.
+        let literal = |value| Box::new(ClientExpr::Literal(Value::Float(value)));
+        let compare = ClientExpr::Binary {
+            op: ClientBinaryOp::Gt,
+            left: Box::new(ClientExpr::signal_read(rsjs_ir::SignalId(0))),
+            right: Box::new(ClientExpr::Binary {
+                op: ClientBinaryOp::Add,
+                left: literal(0.1),
+                right: Box::new(ClientExpr::Unary {
+                    op: ClientUnaryOp::Neg,
+                    expr: literal(0.2),
+                }),
+            }),
+        };
+        let tokens = emit_expr_as_bool_rust(&compare, &[]).unwrap().to_string();
+        assert!(tokens.contains("(0.1 + (- 0.2))"), "{tokens}");
+        assert!(!tokens.contains("f64"), "{tokens}");
+        // Without a typed peer, literal arithmetic keeps its f64 suffixes.
+        let alone = ClientExpr::Binary {
+            op: ClientBinaryOp::Add,
+            left: literal(0.1),
+            right: literal(0.2),
+        };
+        let alone = emit_expr_as_rust(&alone, &[]).unwrap().to_string();
+        assert!(alone.contains("0.1f64"), "{alone}");
     }
 
     #[test]
