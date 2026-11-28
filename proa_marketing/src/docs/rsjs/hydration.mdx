@@ -10,7 +10,7 @@ RSJS hydrates every island immediately unless a component asks for a later trigg
 The server always sends real HTML first. A **final owner** is the linked unit RSJS activates in the browser. The strategy controls only when that owner attaches client state, event handlers, input bindings, and query/mutation runtime work.
 
 ```rust check="hydration_cart_button" filename="src/components/cart_button.rs"
-use proa::{html_sync, DataLoader, WebContext, WebRenderSync, WriteError};
+use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
 use rsjs::{rsjs, signal};
 
 pub struct CartButton;
@@ -19,7 +19,7 @@ pub struct CartButton;
 impl<L: DataLoader> WebRenderSync<L> for CartButton {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let count = signal(0_i64);
-        html_sync! {
+        proa::html_sync! {
             <button type="button" on_click={|_| count.update(|n| n + 1)}>
                 "Cart ("{count.get()}")"
             </button>
@@ -33,7 +33,7 @@ Add `strategy = "..."` to the complete component attribute when the final owner 
 wait without breaking the first user action.
 
 ```rust check="hydration_below_fold_filters" filename="src/components/below_fold_filters.rs"
-use proa::{html_sync, DataLoader, WebContext, WebRenderSync, WriteError};
+use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
 use rsjs::{rsjs, signal};
 
 pub struct BelowFoldFilters;
@@ -42,7 +42,7 @@ pub struct BelowFoldFilters;
 impl<L: DataLoader> WebRenderSync<L> for BelowFoldFilters {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let expanded = signal(false);
-        html_sync! {
+        proa::html_sync! {
             <aside>
                 <button on_click={|_| expanded.set(!expanded.get())}>
                     "Toggle filters"
@@ -99,7 +99,7 @@ Use `interaction` when HTML handles the first paint and a user action activates
 the owner.
 
 ```rust check="hydration_search_box" filename="src/components/search_box.rs"
-use proa::{html_sync, DataLoader, WebContext, WebRenderSync, WriteError};
+use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
 use rsjs::{rsjs, signal};
 
 pub struct SearchBox;
@@ -109,7 +109,7 @@ impl<L: DataLoader> WebRenderSync<L> for SearchBox {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let query = signal(String::new());
 
-        html_sync! {
+        proa::html_sync! {
             <label>
                 "Search"
                 <input type="search" bind_value={query} />
@@ -138,7 +138,7 @@ module import itself. The next section covers the layout-driven trigger of that 
 Use `media:<query>` when the owner only matters in a matching layout.
 
 ```rust check="hydration_desktop_inspector" filename="src/components/desktop_inspector.rs"
-use proa::{html_sync, DataLoader, WebContext, WebRenderSync, WriteError};
+use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
 use rsjs::{rsjs, signal};
 
 pub struct DesktopInspector;
@@ -147,7 +147,7 @@ pub struct DesktopInspector;
 impl<L: DataLoader> WebRenderSync<L> for DesktopInspector {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let open = signal(false);
-        html_sync! {
+        proa::html_sync! {
             <aside>
                 <button on_click={|_| open.set(!open.get())}>"Inspector"</button>
                 <div hidden={!open.get()}>"Desktop tools"</div>

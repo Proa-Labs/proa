@@ -80,9 +80,8 @@ not currently supported.
 
 > **Good to know**: the linked build does not generate browser code for a
 > debounced handler yet. A component that uses `rsjs::debounce` passes plain
-> `cargo check`, then `proa check` stops at link time with
-> `unsupported_shapes` and names the component; `proa dev` and `proa build`
-> run the same link step. Attach the closure without `rsjs::debounce` until
+> `cargo check`, then `proa check` stops at link time with an error that
+> names the component; `proa dev` and `proa build` run the same link step. Attach the closure without `rsjs::debounce` until
 > that support lands. See
 > [RSJS unsupported shapes at link time](/docs/guides/troubleshooting#rsjs-unsupported-shapes-at-link-time).
 
@@ -188,7 +187,7 @@ Normal Rust imports, renamed imports, and re-exports of `SearchInput` work. rust
 
 An explicit `rsjs::island(...)` forces an independent owner boundary. Live parent signals and `Handler` callback props cannot cross it. Use independent state, typed [SharedState](/docs/rsjs/shared-state), [queries](/docs/rsjs/queries-mutations), or another explicit synchronization boundary instead.
 
-Use `Option<rsjs::Handler<T>>` for optional callbacks and call it with `call_if_some(...)` after importing `rsjs::OptionalHandlerExt`. Use `rsjs::noop_handler()` when you construct a child without a real callback.
+Use `Option<rsjs::Handler<T>>` for optional callbacks and call it with `call_if_some(...)`. Inside an `#[rsjs]` component that call needs no import; elsewhere, import `rsjs::OptionalHandlerExt`. Use `rsjs::noop_handler()` when you construct a child without a real callback.
 
 The table below collects the rules behind these patterns.
 

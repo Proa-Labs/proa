@@ -82,8 +82,8 @@ analyzed form. `rsjs::interval(ms, || ...)` keeps its delay-first order.
 
 Both type-check under plain `cargo check`, but the linked build does not
 generate browser code for them yet: `cargo proa check` and `cargo proa build`
-reject a component that uses `rsjs::debounce` with `unsupported_shapes`, and
-one that uses `rsjs::interval` with `intervals`. To poll server data, set
+reject a component that uses `rsjs::debounce` or `rsjs::interval` at link
+time, with an error that names the component. To poll server data, set
 `interval_ms` in `QueryOptions`.
 
 ## Initial-value rules

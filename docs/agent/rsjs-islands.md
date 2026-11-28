@@ -942,9 +942,9 @@ Current constraints:
 - Required handler props must be local `rsjs::handler(...)` values or
   `rsjs::noop_handler()`.
 - Optional handler props use `Option<rsjs::Handler<T>>`; child components call
-  `self.on_change.call_if_some(value)` after importing
-  `rsjs::OptionalHandlerExt`, and parent literals pass `Some(on_change)` or
-  `None`.
+  `self.on_change.call_if_some(value)` (no import is needed inside an
+  `#[rsjs]` component; elsewhere import `rsjs::OptionalHandlerExt`), and
+  parent literals pass `Some(on_change)` or `None`.
 - `signal(self.value)` is `SeedOnce`: it creates child-owned state from the
   value present when that occurrence mounts. Later parent writes do not reset
   it.
