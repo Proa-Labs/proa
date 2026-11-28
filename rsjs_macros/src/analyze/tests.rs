@@ -12,6 +12,7 @@ fn test_analyzer() -> Analyzer {
         shared_fields: HashMap::new(),
         signals: HashMap::new(),
         unsupported_integer_signals: HashMap::new(),
+        unproven_float_signals: HashSet::new(),
         memo_cells: HashSet::new(),
         queries: HashMap::new(),
         mutations: HashMap::new(),
@@ -5397,6 +5398,53 @@ fn reactive_text_rejects_query_values_in_float_branches_and_operands() {
             "{err}"
         );
     }
+}
+
+#[test]
+fn reactive_text_rejects_floats_seeded_by_an_unsuffixed_literal() {
+    // rustc can infer `signal(0.615)` as f32 from a later use, where `{:.2}`
+    // prints `0.62`; the client's f64 prints `0.61`.
+    let (statements, lets) = prelude_from_block(syn::parse_quote! {{
+        let price = rsjs::signal(0.615);
+        let total = rsjs::memo(|| price.get() * 2.0);
+        let annotated: rsjs::Signal<f64> = rsjs::signal(0.615);
+        let turbofish = rsjs::signal::<f32>(0.615);
+        let wide = rsjs::signal(0.615_f64);
+        let narrow = rsjs::signal(-0.615_f32);
+    }});
+    let lower = |text: syn::Expr| {
+        let mut analyzer = test_analyzer();
+        analyzer
+            .collect_prelude_bindings(&statements, &lets)
+            .unwrap();
+        let parent = analyzer.builder.element("p", None);
+        analyzer.lower_text_binding_expr(&text, parent, false)
+    };
+    for arg in [
+        quote::quote! { price.get() },
+        quote::quote! { total.get() },
+        quote::quote! { wide.get() + price.get() },
+    ] {
+        let error = lower(syn::parse_quote! { proa_macros::text!("{:.2}", #arg) })
+            .expect_err("an unsuffixed float seed does not prove its width");
+        assert!(
+            error.to_string().contains(
+                "needs the Rust width of `price`, but its seed `signal(0.615)` is an unsuffixed float literal"
+            ) && error.to_string().contains("`signal(0.615_f64)`"),
+            "{arg}: {error}"
+        );
+    }
+    for arg in [
+        quote::quote! { annotated.get() },
+        quote::quote! { turbofish.get() },
+        quote::quote! { wide.get() * 2.0 },
+        quote::quote! { narrow.get() },
+    ] {
+        lower(syn::parse_quote! { proa_macros::text!("{:.2}", #arg) })
+            .unwrap_or_else(|err| panic!("{arg} should lower: {err}"));
+    }
+    // Bare `{}` is not width-formatted and keeps its existing behavior.
+    lower(syn::parse_quote! { proa_macros::text!("{}", price.get()) }).unwrap();
 }
 
 #[test]

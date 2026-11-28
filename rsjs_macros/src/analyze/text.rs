@@ -129,6 +129,17 @@ impl Analyzer {
                             return Err(syn::Error::new(parsed.span,
                                 "rsjs/text-format-unsupported: reactive text! float formatting supports Display with literal width, fill, alignment, sign, zero padding and precision; exponent and radix traits remain server-only"));
                         };
+                        // `signal(0.615)` is f64 on the client, but rustc may
+                        // infer f32 from a later use, such as an `f32` prop.
+                        if let Some(signal) = self.frontend_unproven_float_signal(&args[index]) {
+                            let decl = &self.builder.signal_decls()[signal.0 as usize];
+                            let name = decl.source_name.as_deref().unwrap_or("signal");
+                            let Value::Float(seed) = decl.init else {
+                                unreachable!("unproven float signals have float seeds");
+                            };
+                            return Err(syn::Error::new(parsed.args[index].span(), format!(
+                                "rsjs/text-format-unsupported: reactive text! float formatting needs the Rust width of `{name}`, but its seed `signal({seed:?})` is an unsuffixed float literal; the client holds it as f64 while rustc may infer f32 from a later use, and the two widths print different digits; name the width where `{name}` is declared, for example `signal({seed:?}_f64)` or `let {name}: Signal<f32> = signal({seed:?});`")));
+                        }
                         parts.push(json!({"arg": index, "string": false, "domain": null, "float": true,
                             "f32": ty == ClientType::F32,
                             "fill": plan.fill.to_string(), "align": plan.align, "plus": plan.sign_plus,

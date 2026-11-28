@@ -1515,6 +1515,50 @@ impl Analyzer {
         }
     }
 
+    /// The first signal, possibly behind a memo, that supplies a float value
+    /// to `expr` without a suffix or annotation naming its width.
+    pub(super) fn frontend_unproven_float_signal(&self, expr: &FrontendExpr) -> Option<SignalId> {
+        let client =
+            lower_handler_ir_expr_to_client_expr(expr, proc_macro2::Span::call_site()).ok()?;
+        self.unproven_float_signal(&client, &mut Vec::new())
+    }
+
+    fn unproven_float_signal(
+        &self,
+        expr: &ClientExpr,
+        visiting: &mut Vec<SignalId>,
+    ) -> Option<SignalId> {
+        match expr {
+            ClientExpr::Binary { op, left, right } if op.is_float_arithmetic() => self
+                .unproven_float_signal(left, visiting)
+                .or_else(|| self.unproven_float_signal(right, visiting)),
+            ClientExpr::Conditional {
+                then_expr,
+                else_expr,
+                ..
+            } => self
+                .unproven_float_signal(then_expr, visiting)
+                .or_else(|| self.unproven_float_signal(else_expr, visiting)),
+            ClientExpr::Unary {
+                op: ClientUnaryOp::Neg,
+                expr,
+            } => self.unproven_float_signal(expr, visiting),
+            ClientExpr::SignalRead(id) if self.unproven_float_signals.contains(id) => Some(*id),
+            ClientExpr::SignalRead(id) => {
+                let body = self.builder.signal_decls().get(id.0 as usize)?.derived?;
+                let exprs = self.builder.expr_arena();
+                if visiting.contains(id) || body.0 as usize >= exprs.len() {
+                    return None;
+                }
+                visiting.push(*id);
+                let found = self.unproven_float_signal(exprs.client_expr(body), visiting);
+                visiting.pop();
+                found
+            }
+            _ => None,
+        }
+    }
+
     /// Reject a condition when whole-island typing proves that it is not a
     /// Rust `bool`. Unknown and dynamically represented values remain
     /// accepted because the macro cannot soundly prove their Rust type.

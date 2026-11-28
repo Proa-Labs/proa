@@ -76,7 +76,9 @@ the client matches it: precision rounds the exact binary value half-to-even
 (`{:.0}` of `2.5` is `2`), output without a precision is the shortest
 round-trip value in plain positional notation. Island-local `f32` signals and
 arithmetic use the Rust width in the browser, and scalar float seeds preserve
-`NaN` and both infinities. The width must come from a typed island signal,
+`NaN` and both infinities. The width must come from a typed island signal
+(a suffixed seed such as `signal(0.5_f64)` or a `Signal<f64>` annotation; an
+unsuffixed `signal(0.5)` is rejected because Rust may infer `f32` for it),
 a typed prop seeded into a signal, or a memo, arithmetic expression, or conditional
 over one of those. Other float arguments produce `rsjs/text-format-unsupported`:
 shared-state seeds, which use the general JSON codec, and float literals

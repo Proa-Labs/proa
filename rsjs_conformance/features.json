@@ -1849,6 +1849,11 @@
           "case_id": "reactive.text.small_integer",
           "path": "rsjs_macros/tests/ui/conformance/fail/47_reactive_text_small_integer.rs",
           "expect": "fail"
+        },
+        {
+          "case_id": "reactive.text.unproven_float_width",
+          "path": "rsjs_macros/tests/ui/conformance/fail/48_reactive_text_float_width.rs",
+          "expect": "fail"
         }
       ]
     }

@@ -99,14 +99,13 @@ Filed for M11+.
 
 Island-local `f32` signals use their Rust width at hydration and writes. The
 island emitter rounds arithmetic at each operation when an `f32` signal or a
-typed write supplies the width. Give `f32` signals an explicit suffix or
-`Signal<f32>` annotation. The client treats an unannotated `signal(0.1)` as
-`f64`, even if Rust infers `f32` from a later use.
+typed write supplies the width.
 
 Reactive float formatting requires a typed island signal, a memo over one, or
 an expression whose width such a signal establishes. A standalone float literal,
-block or handler local, query value, or browser read cannot prove the Rust width
-for formatting. Page-shared seeds use the general JSON codec, which represents
+a signal seeded by an unsuffixed float literal (`signal(0.1)`), block or handler
+local, query value, or browser read cannot prove the Rust width for formatting.
+Page-shared seeds use the general JSON codec, which represents
 non-finite floats as null. Use a typed island signal or format the value on the
 server for these cases.
 
