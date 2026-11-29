@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.3](https://github.com/Proa-Labs/proa/compare/proa-v0.4.2...proa-v0.4.3) - 2026-11-29
+
+### Other
+
+- Land the 0.4.2 batch: #130, #133 to #144, and origin offline fonts ([#145](https://github.com/Proa-Labs/proa/pull/145))
+
 ## [0.4.0](https://github.com/Proa-Labs/proa/releases/tag/proa-v0.4.0) - 2026-11-24
 
 ### Added

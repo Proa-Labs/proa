@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.3](https://github.com/Proa-Labs/proa/compare/rsjs-v0.3.2...rsjs-v0.3.3) - 2026-11-29
+
+### Other
+
+- Land the 0.4.2 batch: #130, #133 to #144, and origin offline fonts ([#145](https://github.com/Proa-Labs/proa/pull/145))
+
 ## [0.3.1](https://github.com/Proa-Labs/proa/compare/rsjs-v0.3.0...rsjs-v0.3.1) - 2026-11-26
 
 ### Other
