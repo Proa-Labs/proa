@@ -8037,6 +8037,40 @@ fn express_route_syntax_reads_the_axum_version_a_workspace_member_inherits() {
 }
 
 #[test]
+fn express_route_syntax_checks_proa_routers_in_a_package_on_older_axum() {
+    // The package builds `legacy` with its own Axum 0.7, where `:id` is valid.
+    // `router_from_spec` returns Proa's Axum 0.8 router, which panics on the
+    // old spelling whatever the package requires for itself.
+    let source = r#"use axum::{routing::get, Router};
+use proa::axum::router_from_spec;
+
+pub fn legacy() -> Router {
+    Router::new().route("/legacy/:id", get(show))
+}
+
+pub fn app() {
+    let (app, _metadata) = router_from_spec(vec![]);
+    let app = app.route_service("/files/*path", files());
+    serve(app.nest_service("/assets/:kind", assets()));
+}
+"#;
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("Cargo.toml"),
+        "[package]\nname = \"app\"\n\n[dependencies]\naxum = \"0.7\"\nproa = { version = \"0.4\", features = [\"axum\"] }\n",
+    )
+    .unwrap();
+    std::fs::create_dir(tmp.path().join("src")).unwrap();
+    let path = tmp.path().join("src/routes.rs");
+    std::fs::write(&path, source).unwrap();
+    let reported: Vec<_> = route_path_diagnostics(&path, source)
+        .iter()
+        .map(|diagnostic| diagnostic.line)
+        .collect();
+    assert_eq!(reported, [10, 11]);
+}
+
+#[test]
 fn express_route_syntax_without_a_name_is_not_machine_fixable() {
     let source = "use proa::axum::FrameworkBuilder;\nfn mount(app: axum::Router) -> axum::Router {\n    app.route_service(r\"/files/*\", files())\n        .nest_service(\"/*path\", files())\n}\n";
     let diagnostics = route_path_diagnostics(Path::new("src/routes.rs"), source);

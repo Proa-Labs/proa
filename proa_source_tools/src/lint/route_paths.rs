@@ -12,8 +12,10 @@
 //! the Axum version used by Proa.
 //! The file goes through `proa::axum`, or its package depends on `proa`.
 //! A package whose `axum` requirement is below 0.8, its own or the one it
-//! inherits from its workspace, is never reported: its routers are built by
-//! that older Axum, which accepts `:name`.
+//! inherits from its workspace, builds its own routers with that older Axum,
+//! which accepts `:name`, so those are not reported. A router returned by
+//! `proa::axum::router_from_spec` is Proa's Axum 0.8 router whatever the
+//! package requires for itself, and stays checked.
 //! Paths held in constants or built at runtime are not followed, and a file
 //! that opts out of Axum's check with `without_v07_checks` is never reported.
 //!
@@ -26,6 +28,15 @@ use crate::diagnostic::{SourceLabel, SourceRange, Suggestion, SuggestionApplicab
 
 /// `axum::Router` methods whose first argument is a route path.
 const ROUTER_METHODS: [&str; 4] = ["route", "route_service", "nest", "nest_service"];
+
+/// Which Axum built a router.
+#[derive(Clone, Copy, PartialEq)]
+enum Origin {
+    /// The `axum` the package depends on.
+    Package,
+    /// Proa's own Axum 0.8: the router `proa::axum::router_from_spec` returns.
+    Proa,
+}
 
 /// `path` locates the file on disk; `display` is the path diagnostics print.
 pub(super) fn lint_route_paths(
@@ -54,19 +65,25 @@ pub(super) fn lint_route_paths(
         found: Vec::new(),
     };
     calls.visit_file(file);
-    calls.found.retain(|(literal, _)| {
+    calls.found.retain(|(literal, _, _)| {
         !line_in_ranges(literal.span().start().line, ignored_ranges)
             && !express_segments(&literal.value()).is_empty()
     });
-    if calls.found.is_empty() || !targets_axum_0_8(path, usage.proa_axum) {
+    if calls.found.is_empty() {
         return;
     }
+    // The package decides for the routers it builds itself. A Proa router is
+    // Axum 0.8 even in a package that also depends on an older Axum.
+    let package_targets_0_8 = targets_axum_0_8(path, usage.proa_axum);
+    calls
+        .found
+        .retain(|(_, _, origin)| package_targets_0_8 || *origin == Origin::Proa);
     // A method chain is visited outermost call first; report in source order.
-    calls.found.sort_by_key(|(literal, _)| {
+    calls.found.sort_by_key(|(literal, _, _)| {
         let start = literal.span().start();
         (start.line, start.column)
     });
-    for (literal, nested) in calls.found {
+    for (literal, nested, _) in calls.found {
         diagnostics.push(diagnostic(display, source, &literal, nested));
     }
 }
@@ -189,13 +206,14 @@ impl<'ast> Visit<'ast> for AxumUsage {
     }
 }
 
-/// Collects `(path literal, is a nest prefix)` for every `Router` call.
+/// Collects `(path literal, is a nest prefix, router origin)` for every
+/// `Router` call.
 struct RouteCalls {
     // `super` is relative to the enclosing module, including inside nested blocks.
     modules: Vec<AxumUsage>,
     usage: AxumUsage,
-    routers: std::collections::BTreeSet<String>,
-    found: Vec<(syn::LitStr, bool)>,
+    routers: std::collections::BTreeMap<String, Origin>,
+    found: Vec<(syn::LitStr, bool, Origin)>,
 }
 
 fn string_literal(expr: &Expr) -> Option<&syn::LitStr> {
@@ -220,40 +238,43 @@ impl RouteCalls {
         }
     }
 
-    fn is_router(&self, expr: &Expr) -> bool {
+    /// The Axum that built `expr`, when it can be traced to a router.
+    fn router(&self, expr: &Expr) -> Option<Origin> {
         match expr {
             Expr::Path(expr) => expr
                 .path
                 .get_ident()
-                .is_some_and(|name| self.routers.contains(&name.to_string())),
+                .and_then(|name| self.routers.get(&name.to_string()).copied()),
             Expr::Call(call) => {
                 let Expr::Path(function) = call.func.as_ref() else {
-                    return false;
+                    return None;
                 };
                 let path = path_segments(&function.path);
-                path.split_last().is_some_and(|(method, ty)| {
-                    matches!(method.as_str(), "new" | "default") && self.router_type(ty)
-                })
+                path.split_last()
+                    .is_some_and(|(method, ty)| {
+                        matches!(method.as_str(), "new" | "default") && self.router_type(ty)
+                    })
+                    .then_some(Origin::Package)
             }
-            Expr::MethodCall(call) => {
-                matches!(
-                    call.method.to_string().as_str(),
-                    "clone"
-                        | "route"
-                        | "route_service"
-                        | "nest"
-                        | "nest_service"
-                        | "merge"
-                        | "layer"
-                        | "route_layer"
-                        | "with_state"
-                        | "fallback"
-                        | "fallback_service"
-                ) && self.is_router(&call.receiver)
-            }
-            Expr::Paren(expr) => self.is_router(&expr.expr),
-            Expr::Group(expr) => self.is_router(&expr.expr),
-            _ => false,
+            Expr::MethodCall(call) => matches!(
+                call.method.to_string().as_str(),
+                "clone"
+                    | "route"
+                    | "route_service"
+                    | "nest"
+                    | "nest_service"
+                    | "merge"
+                    | "layer"
+                    | "route_layer"
+                    | "with_state"
+                    | "fallback"
+                    | "fallback_service"
+            )
+            .then(|| self.router(&call.receiver))
+            .flatten(),
+            Expr::Paren(expr) => self.router(&expr.expr),
+            Expr::Group(expr) => self.router(&expr.expr),
+            _ => None,
         }
     }
 
@@ -270,23 +291,23 @@ impl RouteCalls {
         }
     }
 
-    fn bind(&mut self, pattern: &syn::Pat, is_router: bool) {
+    fn bind(&mut self, pattern: &syn::Pat, router: Option<Origin>) {
         if let syn::Pat::Type(typed) = pattern {
-            self.bind(&typed.pat, self.is_router_type(&typed.ty));
+            self.bind(&typed.pat, self.typed_router(&typed.ty));
             return;
         }
         for name in pattern_bindings(pattern) {
             self.routers.remove(&name);
         }
-        if let syn::Pat::Ident(binding) = pattern {
-            if is_router {
-                self.routers.insert(binding.ident.to_string());
-            }
+        if let (syn::Pat::Ident(binding), Some(origin)) = (pattern, router) {
+            self.routers.insert(binding.ident.to_string(), origin);
         }
     }
 
-    fn is_router_type(&self, ty: &syn::Type) -> bool {
+    /// A binding annotated with the package's `Router` type.
+    fn typed_router(&self, ty: &syn::Type) -> Option<Origin> {
         matches!(ty, syn::Type::Path(ty) if self.router_type(&path_segments(&ty.path)))
+            .then_some(Origin::Package)
     }
 
     fn scoped(&mut self, visit: impl FnOnce(&mut Self)) {
@@ -299,7 +320,7 @@ impl RouteCalls {
         let previous = std::mem::take(&mut self.routers);
         for input in &signature.inputs {
             if let syn::FnArg::Typed(arg) = input {
-                self.bind(&arg.pat, self.is_router_type(&arg.ty));
+                self.bind(&arg.pat, self.typed_router(&arg.ty));
             }
         }
         self.visit_block(body);
@@ -355,7 +376,7 @@ impl<'ast> Visit<'ast> for RouteCalls {
     fn visit_expr_closure(&mut self, node: &'ast syn::ExprClosure) {
         self.scoped(|this| {
             for pattern in &node.inputs {
-                this.bind(pattern, false);
+                this.bind(pattern, None);
             }
             this.visit_expr(&node.body);
         });
@@ -363,7 +384,7 @@ impl<'ast> Visit<'ast> for RouteCalls {
 
     fn visit_arm(&mut self, arm: &'ast syn::Arm) {
         self.scoped(|this| {
-            this.bind(&arm.pat, false);
+            this.bind(&arm.pat, None);
             visit::visit_arm(this, arm);
         });
     }
@@ -371,14 +392,14 @@ impl<'ast> Visit<'ast> for RouteCalls {
     fn visit_expr_for_loop(&mut self, node: &'ast syn::ExprForLoop) {
         self.visit_expr(&node.expr);
         self.scoped(|this| {
-            this.bind(&node.pat, false);
+            this.bind(&node.pat, None);
             this.visit_block(&node.body);
         });
     }
 
     fn visit_expr_let(&mut self, node: &'ast syn::ExprLet) {
         self.visit_expr(&node.expr);
-        self.bind(&node.pat, self.is_router(&node.expr));
+        self.bind(&node.pat, self.router(&node.expr));
     }
 
     fn visit_expr_if(&mut self, node: &'ast syn::ExprIf) {
@@ -401,11 +422,11 @@ impl<'ast> Visit<'ast> for RouteCalls {
     fn visit_local(&mut self, local: &'ast syn::Local) {
         visit::visit_local(self, local);
         let init = local.init.as_ref().map(|init| init.expr.as_ref());
-        self.bind(&local.pat, init.is_some_and(|expr| self.is_router(expr)));
+        self.bind(&local.pat, init.and_then(|expr| self.router(expr)));
         if let syn::Pat::Tuple(tuple) = &local.pat {
             if init.is_some_and(|expr| self.spec_result(expr)) {
                 if let Some(router) = tuple.elems.first() {
-                    self.bind(router, true);
+                    self.bind(router, Some(Origin::Proa));
                 }
             }
         }
@@ -413,13 +434,12 @@ impl<'ast> Visit<'ast> for RouteCalls {
 
     fn visit_expr_method_call(&mut self, node: &'ast ExprMethodCall) {
         let method = node.method.to_string();
-        if ROUTER_METHODS.contains(&method.as_str())
-            && node.args.len() == 2
-            && self.is_router(&node.receiver)
-        {
-            if let Some(literal) = string_literal(&node.args[0]) {
+        if ROUTER_METHODS.contains(&method.as_str()) && node.args.len() == 2 {
+            if let (Some(origin), Some(literal)) =
+                (self.router(&node.receiver), string_literal(&node.args[0]))
+            {
                 self.found
-                    .push((literal.clone(), method.starts_with("nest")));
+                    .push((literal.clone(), method.starts_with("nest"), origin));
             }
         }
         visit::visit_expr_method_call(self, node);
