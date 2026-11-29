@@ -8005,6 +8005,38 @@ fn express_route_syntax_uses_the_package_to_prove_axum_0_8() {
 }
 
 #[test]
+fn express_route_syntax_reads_the_axum_version_a_workspace_member_inherits() {
+    let source = "use axum::{routing::get, Router};\npub fn api() -> Router { Router::new().route(\"/api/issues/:id\", get(show)) }\n";
+    let lint_in_workspace = |workspace_axum: &str| {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("Cargo.toml"),
+            format!(
+                "[workspace]\nmembers = [\"app\"]\n\n[workspace.dependencies]\naxum = {workspace_axum}\nproa = \"0.4\"\n"
+            ),
+        )
+        .unwrap();
+        let app = tmp.path().join("app");
+        std::fs::create_dir_all(app.join("src")).unwrap();
+        std::fs::write(
+            app.join("Cargo.toml"),
+            "[package]\nname = \"app\"\n\n[dependencies]\naxum.workspace = true\nproa.workspace = true\n",
+        )
+        .unwrap();
+        let path = app.join("src/api.rs");
+        std::fs::write(&path, source).unwrap();
+        route_path_diagnostics(&path, source).len()
+    };
+    // The member builds its router with the workspace's Axum 0.7.
+    assert_eq!(lint_in_workspace("\"0.7\""), 0);
+    assert_eq!(
+        lint_in_workspace("{ version = \"0.7.9\", features = [\"macros\"] }"),
+        0
+    );
+    assert_eq!(lint_in_workspace("\"0.8\""), 1);
+}
+
+#[test]
 fn express_route_syntax_without_a_name_is_not_machine_fixable() {
     let source = "use proa::axum::FrameworkBuilder;\nfn mount(app: axum::Router) -> axum::Router {\n    app.route_service(r\"/files/*\", files())\n        .nest_service(\"/*path\", files())\n}\n";
     let diagnostics = route_path_diagnostics(Path::new("src/routes.rs"), source);

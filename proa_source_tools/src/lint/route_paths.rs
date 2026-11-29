@@ -11,8 +11,9 @@
 //! file where the receiver can be traced to an Axum router. The check targets
 //! the Axum version used by Proa.
 //! The file goes through `proa::axum`, or its package depends on `proa`.
-//! A package whose own `axum` requirement is below 0.8 is never reported:
-//! its routers are built by that older Axum, which accepts `:name`.
+//! A package whose `axum` requirement is below 0.8, its own or the one it
+//! inherits from its workspace, is never reported: its routers are built by
+//! that older Axum, which accepts `:name`.
 //! Paths held in constants or built at runtime are not followed, and a file
 //! that opts out of Axum's check with `without_v07_checks` is never reported.
 //!
@@ -546,18 +547,17 @@ fn diagnostic(path: &Path, source: &str, literal: &syn::LitStr, nested: bool) ->
 
 /// Whether the file builds on Axum 0.8: it goes through Proa's Axum adapter
 /// (`proa_axum`) or its package builds on Proa, and the package does not
-/// require an older `axum` itself.
+/// require an older `axum`.
 fn targets_axum_0_8(path: &Path, proa_axum: bool) -> bool {
     let absolute = content::absolute(path);
     let root = absolute.parent().and_then(asset_urls::package_scope);
     let manifest = root
         .as_ref()
         .and_then(|root| std::fs::read_to_string(root.join("Cargo.toml")).ok());
-    if manifest
-        .as_deref()
-        .is_some_and(manifest_requires_axum_before_0_8)
-    {
-        return false;
+    if let (Some(root), Some(manifest)) = (root.as_deref(), manifest.as_deref()) {
+        if package_requires_axum_before_0_8(root, manifest) {
+            return false;
+        }
     }
     proa_axum
         || root.is_some_and(|root| root.join("proa.config.rs").is_file())
@@ -584,41 +584,99 @@ fn dependency_entry_table(table: &str, name: &str) -> bool {
         .is_some_and(dependency_table)
 }
 
-/// An `axum` dependency whose version requirement is clearly below 0.8:
-/// `axum = "0.7"`, `axum = { version = "0.7", .. }`, `axum.version = "0.7"`,
-/// or `version = "0.7"` under `[dependencies.axum]`. A `workspace = true`
-/// entry or a requirement this cannot read proves nothing.
-fn manifest_requires_axum_before_0_8(manifest: &str) -> bool {
+/// One `axum` entry in a dependency table.
+#[derive(Debug, PartialEq)]
+enum AxumEntry<'a> {
+    /// A version requirement.
+    Requirement(&'a str),
+    /// `workspace = true`: the workspace root declares the requirement.
+    Inherited,
+}
+
+impl AxumEntry<'_> {
+    fn before_0_8(&self) -> bool {
+        matches!(self, Self::Requirement(requirement) if requirement_before_0_8(requirement))
+    }
+}
+
+/// Whether the package requires an `axum` clearly below 0.8, either itself or
+/// through a `workspace = true` entry whose workspace pins one. A requirement
+/// this cannot read, or an inherited one with no workspace root to read it
+/// from, proves nothing.
+fn package_requires_axum_before_0_8(root: &Path, manifest: &str) -> bool {
+    let entries = axum_entries(manifest, dependency_table);
+    if entries.iter().any(AxumEntry::before_0_8) {
+        return true;
+    }
+    entries.contains(&AxumEntry::Inherited)
+        && workspace_manifest(root).is_some_and(|workspace| {
+            axum_entries(&workspace, |table| table == "workspace.dependencies")
+                .iter()
+                .any(AxumEntry::before_0_8)
+        })
+}
+
+/// The manifest of the nearest directory, from the package root up, that
+/// declares a workspace. A package can be its own workspace root.
+fn workspace_manifest(root: &Path) -> Option<String> {
+    root.ancestors().find_map(|dir| {
+        let manifest = std::fs::read_to_string(dir.join("Cargo.toml")).ok()?;
+        manifest
+            .lines()
+            .filter_map(|line| table_header(line.trim()))
+            .any(|table| table == "workspace" || table.starts_with("workspace."))
+            .then_some(manifest)
+    })
+}
+
+/// Every `axum` entry in the tables `is_table` accepts: `axum = "0.7"`,
+/// `axum = { version = "0.7", .. }`, `axum.version = "0.7"`, `version = "0.7"`
+/// under `[<table>.axum]`, and the `workspace = true` form of each.
+fn axum_entries(manifest: &str, is_table: impl Fn(&str) -> bool) -> Vec<AxumEntry<'_>> {
+    let mut entries = Vec::new();
     let mut in_dependencies = false;
     let mut in_axum = false;
     for line in manifest.lines().map(str::trim) {
         if let Some(table) = table_header(line) {
-            in_dependencies = dependency_table(table);
-            in_axum = dependency_entry_table(table, "axum");
+            in_dependencies = is_table(table);
+            in_axum = table
+                .strip_suffix("axum")
+                .and_then(|table| table.strip_suffix('.'))
+                .is_some_and(&is_table);
             continue;
         }
-        let requirement = if in_axum {
-            key_value(line, "version").and_then(quoted)
+        let entry = if in_axum {
+            entry_field(line)
         } else if in_dependencies {
             line.strip_prefix("axum").and_then(|rest| {
                 let rest = rest.trim_start();
                 if let Some(value) = rest.strip_prefix('=').map(str::trim_start) {
                     match value.strip_prefix('{') {
-                        Some(table) => inline_version(table),
-                        None => quoted(value),
+                        Some(table) => table
+                            .split([',', '}'])
+                            .find_map(|field| entry_field(field.trim())),
+                        None => quoted(value).map(AxumEntry::Requirement),
                     }
                 } else {
-                    key_value(rest.strip_prefix('.')?, "version").and_then(quoted)
+                    entry_field(rest.strip_prefix('.')?)
                 }
             })
         } else {
             None
         };
-        if requirement.is_some_and(requirement_before_0_8) {
-            return true;
-        }
+        entries.extend(entry);
     }
-    false
+    entries
+}
+
+/// The `version = "..."` or `workspace = true` field of an `axum` entry.
+fn entry_field(field: &str) -> Option<AxumEntry<'_>> {
+    if let Some(value) = key_value(field, "version") {
+        return quoted(value).map(AxumEntry::Requirement);
+    }
+    key_value(field, "workspace")?
+        .starts_with("true")
+        .then_some(AxumEntry::Inherited)
 }
 
 /// The value after `key =` on a `key = value` line.
@@ -627,14 +685,6 @@ fn key_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
         .trim_start()
         .strip_prefix('=')
         .map(str::trim_start)
-}
-
-/// The `version` value of an inline table, after its opening `{`.
-fn inline_version(table: &str) -> Option<&str> {
-    table
-        .split([',', '{', '}'])
-        .find_map(|entry| key_value(entry.trim(), "version"))
-        .and_then(quoted)
 }
 
 /// The contents of a TOML string that starts `value`.
@@ -769,21 +819,42 @@ mod tests {
             "[dependencies.axum]\nfeatures = [\"macros\"]\nversion = \"0.7\"",
             "[target.'cfg(unix)'.dev-dependencies]\naxum = \"0.7\"",
         ] {
-            assert!(manifest_requires_axum_before_0_8(manifest), "{manifest}");
+            assert!(requires_before_0_8(manifest), "{manifest}");
         }
         for manifest in [
             "[dependencies]\naxum = \"0.8.4\"",
             "[dependencies]\naxum = \"0.10\"",
             "[dependencies]\naxum = \"0\"",
             "[dependencies]\naxum = \">=0.7\"",
-            "[dependencies]\naxum.workspace = true",
-            "[dependencies]\naxum = { workspace = true }",
-            "[dependencies.axum]\nworkspace = true",
             "[dependencies]\naxum-extra = \"0.7\"",
             "[workspace.dependencies]\naxum = \"0.7\"",
             "[package]\nversion = \"0.7.0\"",
         ] {
-            assert!(!manifest_requires_axum_before_0_8(manifest), "{manifest}");
+            assert!(!requires_before_0_8(manifest), "{manifest}");
         }
+        for manifest in [
+            "[dependencies]\naxum.workspace = true",
+            "[dependencies]\naxum = { workspace = true, features = [\"ws\"] }",
+            "[dependencies.axum]\nworkspace = true",
+        ] {
+            assert_eq!(
+                axum_entries(manifest, dependency_table),
+                [AxumEntry::Inherited],
+                "{manifest}"
+            );
+        }
+        assert_eq!(
+            axum_entries(
+                "[workspace.dependencies.axum]\nversion = \"0.7\"",
+                |table| table == "workspace.dependencies"
+            ),
+            [AxumEntry::Requirement("0.7")]
+        );
+    }
+
+    fn requires_before_0_8(manifest: &str) -> bool {
+        axum_entries(manifest, dependency_table)
+            .iter()
+            .any(AxumEntry::before_0_8)
     }
 }
