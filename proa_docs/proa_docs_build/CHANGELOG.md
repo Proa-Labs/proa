@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2](https://github.com/Proa-Labs/proa/compare/proa_docs_build-v0.3.1...proa_docs_build-v0.3.2) - 2026-11-29
+
+### Other
+
+- updated the following local packages: proa_dsl
+
 ## [0.3.1](https://github.com/Proa-Labs/proa/compare/proa_docs_build-v0.3.0...proa_docs_build-v0.3.1) - 2026-11-27
 
 ### Other
