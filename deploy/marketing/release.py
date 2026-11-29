@@ -228,23 +228,32 @@ def stage_and_deploy(image, variables):
                 }})
 
 
-def verify_revision(url, revision, attempts=12):
+def verify_revision(url, revision, wait=60):
+    """Poll `url` until it serves `revision`, for about `wait` seconds in all."""
     if not url.startswith("https://"):
         raise ValueError("Railway readiness verification requires an HTTPS URL")
+    # Count time, not attempts: a site that hangs spends its whole request
+    # timeout on every try, which would stretch a fixed number of tries to
+    # three times the intended wait.
+    deadline = time.monotonic() + wait
     last = None
-    for _ in range(attempts):
+    while True:
         try:
             # Cloudflare blocks urllib's default user agent on the public site.
             request = urllib.request.Request(url, headers={
                 "Cache-Control": "no-cache", "User-Agent": "proa-release-ci/1",
             })
-            with urllib.request.urlopen(request, timeout=10) as response:
+            timeout = min(10, max(1, deadline - time.monotonic()))
+            with urllib.request.urlopen(request, timeout=timeout) as response:
                 if response.status == 200 and response.headers.get("x-proa-revision") == revision:
                     return
                 last = response.headers.get("x-proa-revision")
         except OSError as error:
             last = str(error)
-        time.sleep(5)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(5, remaining))
     raise RuntimeError(f"Railway /readyz did not serve commit {revision}; last response: {last}")
 
 
@@ -333,7 +342,7 @@ def main():
             parser.error("verify-docs requires --revision with a full commit ID")
         # A release dispatched right after merge can overtake the deploy; give
         # main CI ten minutes to finish it before failing closed.
-        verify_revision("https://proa.so/readyz", args.revision, attempts=120)
+        verify_revision("https://proa.so/readyz", args.revision, wait=600)
     elif args.command == "build":
         build_image()
     else:

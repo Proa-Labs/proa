@@ -321,13 +321,41 @@ class RailwayCutoverTests(unittest.TestCase):
         self.assertEqual(readiness_request.get_header("User-agent"), "proa-release-ci/1")
         self.assertEqual(readiness_request.get_header("Cache-control"), "no-cache")
 
+    def fake_clock(self):
+        """Replace the clock `verify_revision` reads, so a wait costs no real time."""
+        clock = [0.0]
+        patch.object(release.time, "monotonic", side_effect=lambda: clock[0]).start()
+        self.sleep.side_effect = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+        return clock
+
     def test_readiness_fails_if_commit_header_is_absent(self):
+        clock = self.fake_clock()
         response = MagicMock(status=200, headers={})
         response.__enter__.return_value = response
-        with patch.object(release.urllib.request, "urlopen", return_value=response):
-            with patch.object(release.time, "sleep"):
-                with self.assertRaisesRegex(RuntimeError, "did not serve commit"):
-                    release.verify_revision("https://example.com/readyz", "a" * 40)
+        with patch.object(release.urllib.request, "urlopen", return_value=response) as request:
+            with self.assertRaisesRegex(RuntimeError, "did not serve commit"):
+                release.verify_revision("https://example.com/readyz", "a" * 40)
+        # A site that answers at once is polled every five seconds for the minute.
+        self.assertEqual(clock[0], 60)
+        self.assertEqual(request.call_count, 13)
+
+    def test_readiness_wait_is_bounded_when_every_request_hangs(self):
+        clock = self.fake_clock()
+        timeouts = []
+
+        def hang(_request, timeout):
+            timeouts.append(timeout)
+            clock[0] += timeout
+            raise TimeoutError("timed out")
+
+        with patch.object(release.urllib.request, "urlopen", side_effect=hang):
+            with self.assertRaisesRegex(RuntimeError, "did not serve commit .*timed out"):
+                release.verify_revision("https://example.com/readyz", "a" * 40, wait=600)
+        # Forty ten-second tries with the pauses between them fill the
+        # documented ten minutes, where 120 fixed tries took thirty. One last
+        # short look at the deadline catches a deploy that just finished.
+        self.assertEqual(timeouts, [10] * 40 + [1])
+        self.assertEqual(clock[0], 601)
 
 
 if __name__ == "__main__":
