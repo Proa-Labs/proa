@@ -49,7 +49,7 @@ fn main() -> anyhow::Result<()> {
 /// The generated `main` body, with `install_tracing()` in place of its
 /// `tracing_subscriber` initialization.
 async fn run() -> anyhow::Result<()> {
-    let provider = telemetry::install_tracing()?;
+    let provider = telemetry::install_tracing().map_err(anyhow::Error::from_boxed)?;
     // Load the config, build the router, and serve, as generated.
     provider.shutdown()?;
     Ok(())
