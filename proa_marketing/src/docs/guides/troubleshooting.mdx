@@ -90,8 +90,9 @@ The release workflow currently publishes a Linux x86_64 CLI archive. Windows
 installation falls back to building from source, so installation includes a
 Rust dependency build. The first build of an application with RSJS islands
 also compiles dependencies for the descriptor and final passes; an application
-with no islands compiles them once, in a single pass. Later runs reuse those
-Cargo artifacts.
+with no islands usually compiles them once, in a single pass. Later runs reuse
+those Cargo artifacts. Two passes without islands are not a broken cache: see
+[when the single pass applies](/docs/rsjs/runtime#building-a-linked-binary).
 Keep the same toolchain, target, profile, and features when comparing cold and
 warm build times. In PowerShell, enable stage timing before reproducing a slow
 build:
