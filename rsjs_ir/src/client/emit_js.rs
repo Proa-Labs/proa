@@ -724,6 +724,10 @@ fn emit_stmt_inner(
             emit_expr_with_context(out, payload, ctx)?;
             out.push_str(");\n");
         }
+        // `run(...)` and `refetch()` return a promise that these statements
+        // discard. The query runtime records a failure in the handle's error
+        // state, which templates read, so discarding the promise loses no
+        // error information.
         ClientStmt::RunMutation { mutation, args } => {
             out.push_str(&ctx.mutation_name(*mutation));
             out.push_str(".run(");

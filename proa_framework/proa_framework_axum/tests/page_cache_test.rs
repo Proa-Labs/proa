@@ -896,10 +896,21 @@ async fn an_outer_page_cache_stores_framework_documents_on_a_multi_thread_runtim
     an_outer_page_cache_stores_framework_documents().await;
 }
 
+/// How long the cache waits in the tests whose stream outlasts it, and when
+/// that stream's boundary resolves. A stream's head is rendered on a worker
+/// thread, so on a loaded machine it can take tens of milliseconds to leave:
+/// a head that misses the deadline is a `BYPASS`, not the `MISS` these tests
+/// expect. The deadline leaves room for that, and the boundary still resolves
+/// well after it.
+const STREAM_DEADLINE: Duration = Duration::from_millis(500);
+const SLOW_BOUNDARY_MS: u64 = 1_000;
+
 async fn streams_outlast_the_page_cache_timeout() {
     // The boundary resolves long after the cache stops waiting for it.
-    let layer = PageCacheLayer::new("build").with_timeout(Duration::from_millis(50));
-    let (app, calls) = origin_cached(layer, || slow_streamed_page(300).into_response());
+    let layer = PageCacheLayer::new("build").with_timeout(STREAM_DEADLINE);
+    let (app, calls) = origin_cached(layer, || {
+        slow_streamed_page(SLOW_BOUNDARY_MS).into_response()
+    });
     for _ in 0..2 {
         let started = std::time::Instant::now();
         let response = app.clone().oneshot(request("/")).await.unwrap();
@@ -908,7 +919,11 @@ async fn streams_outlast_the_page_cache_timeout() {
         assert_eq!(cache_status(&response), "MISS");
         assert_eq!(cache_control(&response), Some("public, no-cache"));
         assert!(!response.headers().contains_key(header::ETAG));
-        assert!(head < Duration::from_millis(250), "head after {head:?}");
+        // The head leaves before the boundary resolves.
+        assert!(
+            head < Duration::from_millis(SLOW_BOUNDARY_MS),
+            "head after {head:?}"
+        );
         assert_eq!(body(response).await, STREAMED_PAGE);
     }
     // A page that outlasts the timeout is not stored.
@@ -931,14 +946,14 @@ async fn an_outer_page_cache_lets_a_stream_outlast_its_first_chunk_deadline() {
         "/",
         get(|| async {
             RouteResponse::ssr_stream(html! {
-                {Suspense::new(Sleeps(300), html_sync! { <p>"loading"</p> })}
+                {Suspense::new(Sleeps(SLOW_BOUNDARY_MS), html_sync! { <p>"loading"</p> })}
             })
         }),
     );
     let app = FrameworkBuilder::new()
         .with_dynamic_routes(routes)
         .build()
-        .layer(PageCacheLayer::new("build").with_timeout(Duration::from_millis(50)));
+        .layer(PageCacheLayer::new("build").with_timeout(STREAM_DEADLINE));
 
     let started = std::time::Instant::now();
     let response = app.oneshot(request("/")).await.unwrap();
@@ -947,7 +962,10 @@ async fn an_outer_page_cache_lets_a_stream_outlast_its_first_chunk_deadline() {
     assert_eq!(cache_status(&response), "MISS");
     assert_eq!(cache_control(&response), Some("public, no-cache"));
     // The head leaves when the render reaches the boundary.
-    assert!(head < Duration::from_millis(250), "head after {head:?}");
+    assert!(
+        head < Duration::from_millis(SLOW_BOUNDARY_MS),
+        "head after {head:?}"
+    );
     assert_eq!(body(response).await, "<p>resolved</p>");
 }
 

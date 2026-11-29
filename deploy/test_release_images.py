@@ -281,6 +281,30 @@ class RailwayCutoverTests(unittest.TestCase):
         self.assertEqual(api.call_args_list[9].args[1], {"id": "new-deployment"})
         verify.assert_called_once_with("https://example.com/readyz", revision)
 
+    def test_failed_deployment_reports_the_step_railway_failed_at(self):
+        image = "ghcr.io/proa-labs/proa-marketing@sha256:" + "a" * 64
+        current = self.current | {"source": {"image": image, "repo": None}}
+        triggers = {"deploymentTriggers": {"edges": []}}
+        events = {"deploymentEvents": {"edges": [
+            {"node": {"step": "SNAPSHOT_CODE", "payload": {"error": None}}},
+            {"node": {"step": "CREATE_CONTAINER", "payload": {"error": "unable to connect to the registry"}}},
+        ]}}
+        submitted = [
+            self.config({"username": "*****", "password": "*****"}), triggers,
+            {"serviceInstance": self.previous}, True, {"serviceInstance": current},
+            {"serviceInstanceDeployV2": "new-deployment"}, triggers,
+            {"deployment": {"status": "FAILED", "meta": {}}},
+        ]
+        with patch.object(release, "api", side_effect=submitted + [events]):
+            with self.assertRaisesRegex(
+                RuntimeError, "new-deployment: FAILED\n  CREATE_CONTAINER: unable to connect to the registry$",
+            ):
+                release.deploy(image, "service", "production", "b" * 40, "https://example.com/readyz")
+        # The status stays the reported failure when its explanation cannot be read.
+        with patch.object(release, "api", side_effect=submitted + [TimeoutError("events unavailable")]):
+            with self.assertRaisesRegex(RuntimeError, "new-deployment: FAILED$"):
+                release.deploy(image, "service", "production", "b" * 40, "https://example.com/readyz")
+
     def test_readiness_waits_for_the_expected_commit(self):
         revision = "b" * 40
         old, new = MagicMock(), MagicMock()
@@ -297,13 +321,41 @@ class RailwayCutoverTests(unittest.TestCase):
         self.assertEqual(readiness_request.get_header("User-agent"), "proa-release-ci/1")
         self.assertEqual(readiness_request.get_header("Cache-control"), "no-cache")
 
+    def fake_clock(self):
+        """Replace the clock `verify_revision` reads, so a wait costs no real time."""
+        clock = [0.0]
+        patch.object(release.time, "monotonic", side_effect=lambda: clock[0]).start()
+        self.sleep.side_effect = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+        return clock
+
     def test_readiness_fails_if_commit_header_is_absent(self):
+        clock = self.fake_clock()
         response = MagicMock(status=200, headers={})
         response.__enter__.return_value = response
-        with patch.object(release.urllib.request, "urlopen", return_value=response):
-            with patch.object(release.time, "sleep"):
-                with self.assertRaisesRegex(RuntimeError, "did not serve commit"):
-                    release.verify_revision("https://example.com/readyz", "a" * 40)
+        with patch.object(release.urllib.request, "urlopen", return_value=response) as request:
+            with self.assertRaisesRegex(RuntimeError, "did not serve commit"):
+                release.verify_revision("https://example.com/readyz", "a" * 40)
+        # A site that answers at once is polled every five seconds for the minute.
+        self.assertEqual(clock[0], 60)
+        self.assertEqual(request.call_count, 13)
+
+    def test_readiness_wait_is_bounded_when_every_request_hangs(self):
+        clock = self.fake_clock()
+        timeouts = []
+
+        def hang(_request, timeout):
+            timeouts.append(timeout)
+            clock[0] += timeout
+            raise TimeoutError("timed out")
+
+        with patch.object(release.urllib.request, "urlopen", side_effect=hang):
+            with self.assertRaisesRegex(RuntimeError, "did not serve commit .*timed out"):
+                release.verify_revision("https://example.com/readyz", "a" * 40, wait=600)
+        # Forty ten-second tries with the pauses between them fill the
+        # documented ten minutes, where 120 fixed tries took thirty. One last
+        # short look at the deadline catches a deploy that just finished.
+        self.assertEqual(timeouts, [10] * 40 + [1])
+        self.assertEqual(clock[0], 601)
 
 
 if __name__ == "__main__":
