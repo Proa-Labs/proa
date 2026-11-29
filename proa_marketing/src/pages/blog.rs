@@ -156,7 +156,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for BlogPage {
         let current = self.meta().path;
         html_sync! {
             <header class="docs-mobile-topbar blog-mobile-header" aria-label="Blog navigation">
-                <a class="docs-sidebar-brand" href={routes::BLOG}>
+                <a class="docs-sidebar-brand" href={routes::HOME} aria-label="Proa home">
                     <span class="docs-sidebar-mark" aria-hidden="true">
                         {ProaLogoMark { class: "docs-sidebar-logo-svg" }}
                     </span>
@@ -173,6 +173,13 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for BlogPage {
                     >
                         {PanelLeftIcon::new(19)}
                     </button>
+                    <a
+                        class="docs-mobile-icon-button blog-posts-fallback"
+                        href={routes::BLOG}
+                        aria-label={ALL_POSTS}
+                    >
+                        {PanelLeftIcon::new(19)}
+                    </a>
                     <div id="blog-posts-menu" popover="auto" class="blog-mobile-menu">
                         {PostNav { current }}
                         {ReadingSidebarFooter}

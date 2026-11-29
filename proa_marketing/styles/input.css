@@ -2708,13 +2708,20 @@ rsjs-island {
   outline-offset: 3px;
 }
 
-.blog-mobile-menu {
+.blog-mobile-menu,
+.blog-posts-fallback {
   display: none;
 }
 
+/* Without the Popover API the menu button opens nothing. Swap it for a link
+   to the archive, which lists every post. */
 @supports not selector(:popover-open) {
   .blog-mobile-header [popovertarget] {
     display: none;
+  }
+
+  .blog-mobile-header .blog-posts-fallback {
+    display: inline-flex;
   }
 }
 
