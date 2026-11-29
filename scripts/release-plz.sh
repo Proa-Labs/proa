@@ -148,14 +148,14 @@ run_release_plz() {
     echo "release preflight passed"
     return
   fi
-  if [[ "$command" == "release-pr" || ( "$command" == "release" && "$dry_run" == false ) ]]; then
-    verify_release_source "$release_git_token"
-  fi
-
   if [[ "$command" == "release" && "$dry_run" == false ]]; then
     # Main CI deploys the tested marketing image and exposes its commit at /readyz.
-    # Check it before publishing even the first library.
+    # Check it before publishing even the first library. It can wait several
+    # minutes, so it runs before the source check, which must stay last.
     python3 deploy/marketing/release.py verify-docs --revision "$(git rev-parse HEAD)"
+  fi
+  if [[ "$command" == "release-pr" || ( "$command" == "release" && "$dry_run" == false ) ]]; then
+    verify_release_source "$release_git_token"
   fi
 
   if [[ -n "$release_git_token" ]]; then
