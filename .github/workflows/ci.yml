@@ -35,7 +35,7 @@ jobs:
     # This workflow reference is the one permitted on the trusted runner
     # group. PR code never gets its Cloud Build identity or production cache.
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    runs-on: ${{ vars.CI_RUNNER }}
+    runs-on: ${{ vars.CI_RELEASE_RUNNER || vars.CI_RUNNER }}
     timeout-minutes: 65
     outputs:
       image: ${{ steps.build.outputs.image }}
@@ -159,10 +159,7 @@ jobs:
 
   workflow-lint:
     name: GitHub Actions syntax and shell safety
-    # Hosted Actions are unavailable when the organization spending limit is
-    # blocked. Keep PR lint on the untrusted pool and trusted events on the
-    # configured runner instead of making CI depend on account billing state.
-    runs-on: ${{ github.event_name == 'pull_request' && 'gcp-pr-ci' || vars.CI_RUNNER }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -178,7 +175,7 @@ jobs:
     # marketing, or deployment content cannot change what they build or
     # assert, so it skips them. Anything unclassifiable runs them.
     name: Changed paths
-    runs-on: ${{ github.event_name == 'pull_request' && 'gcp-pr-ci' || vars.CI_RUNNER }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -202,13 +199,9 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    # Pull-request code can execute arbitrary build.rs logic. Keep it off the
-    # GCP runner identity that can write the cache consumed by trusted main
-    # deployment jobs; only main/workflow_dispatch uses the private runner.
-    # The PR pool's own identity can only read that cache (gcs-ro below).
-    # Fail closed: untrusted PR code must never fall through to CI_RUNNER when
-    # a repository variable is absent or misspelled.
-    runs-on: ${{ github.event_name == 'pull_request' && 'gcp-pr-ci' || vars.CI_RUNNER }}
+    # Use standard hosted Linux. The rollback switch keeps PRs on the
+    # isolated scale set and gives them only the read-only GCS cache.
+    runs-on: ${{ vars.CI_RUST_SELF_HOSTED == 'true' && (github.event_name == 'pull_request' && 'gcp-pr-ci' || vars.CI_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 45
     env:
       # Cargo artifacts persist across runs; disable rustc incremental output
@@ -229,13 +222,13 @@ jobs:
       - name: Run Rust validation
         uses: ./.github/actions/rust-ci
         with:
-          cache-backend: ${{ github.event_name == 'pull_request' && 'gcs-ro' || startsWith(vars.CI_RUNNER, 'gcp') && 'gcs' || 'gha' }}
+          cache-backend: ${{ vars.CI_RUST_SELF_HOSTED == 'true' && (github.event_name == 'pull_request' && 'gcs-ro' || startsWith(vars.CI_RUNNER, 'gcp') && 'gcs') || 'gha' }}
 
   windows-cross-check:
     name: Windows build-engine cross-check
     # This pure-Rust graph needs no Windows linker. Run it independently so
     # cfg(windows) coverage does not extend the main Rust validation job.
-    runs-on: ${{ github.event_name == 'pull_request' && 'gcp-pr-ci' || vars.CI_RUNNER }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
       CARGO_INCREMENTAL: "0"
@@ -291,7 +284,7 @@ jobs:
 
   deployment-tests:
     name: Deployment tooling tests
-    runs-on: ${{ github.event_name == 'pull_request' && 'gcp-pr-ci' || vars.CI_RUNNER }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -314,9 +307,7 @@ jobs:
       - linked-acceptance
       - deployment-tests
       - marketing-tests
-    # Use the existing pools for the aggregate gate as well: GitHub-hosted
-    # runners may be unavailable independently of repository correctness.
-    runs-on: ${{ github.event_name == 'pull_request' && 'gcp-pr-ci' || vars.CI_RUNNER }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
       - name: Require every applicable CI job

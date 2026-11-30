@@ -23,22 +23,27 @@ runs:
     - name: Identify compiler cache compatibility
       id: compiler
       shell: bash
-      run: echo "identity=$(rustc -vV | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      env:
+        CACHE_PREFIX: ${{ runner.environment == 'github-hosted' && 'rust-validation-hosted-v1' || 'rust-validation-v1' }}
+      run: |
+        echo "identity=$(rustc -vV | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+        echo "prefix=$CACHE_PREFIX" >> "$GITHUB_OUTPUT"
 
-    # GitHub isolates PR cache writes from main. The default branch seeds a
-    # readable baseline; trusted jobs cannot restore PR-scoped archives.
-    # Keep complete Cargo artifacts, including nested UI/fixture targets.
+    # Hosted and self-hosted images have different system libraries. Keep
+    # their build archives separate, and skip whole-archive uploads from GCS
+    # compiler-cache jobs to avoid multi-GB GCP egress.
     - name: Restore Rust build artifacts
+      id: rust-cache
       continue-on-error: true
-      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: |
           target
           ~/.cargo/registry
           ~/.cargo/git
-        key: rust-validation-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.identity }}-${{ hashFiles('**/Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+        key: ${{ steps.compiler.outputs.prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.identity }}-${{ hashFiles('**/Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
         restore-keys: |
-          rust-validation-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.identity }}-${{ hashFiles('**/Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+          ${{ steps.compiler.outputs.prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.identity }}-${{ hashFiles('**/Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
 
     - name: Restore unchanged source timestamps
       shell: bash
@@ -203,6 +208,22 @@ runs:
     - name: Record source timestamps for the next build
       shell: bash
       run: python3 scripts/rust_ci.py save-mtimes --state target/.rust-ci-source-state.json
+
+    - name: Save Rust build artifacts
+      if: inputs.cache-backend == 'gha' && steps.rust-cache.outputs.cache-hit != 'true' && steps.rust-cache.outputs.cache-primary-key != ''
+      continue-on-error: true
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: |
+          target
+          ~/.cargo/registry
+          ~/.cargo/git
+        key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+
+    - name: Report workspace disk usage
+      if: always()
+      shell: bash
+      run: df -h "$GITHUB_WORKSPACE"
 
     - name: Upload Rust build timings
       if: always()
