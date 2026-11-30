@@ -90,6 +90,24 @@ disabled. If fork contributions are enabled later, require approval and keep
 write tokens and secrets unavailable to fork workflows. Runners are single-use
 JIT pods, but approved PRs still execute code inside this GCP project.
 
+## Runner placement and cache transfers
+
+CI's workflow lint, change detection, Windows cross-compilation check,
+deployment tooling tests, aggregate gate, and Rust validation use standard
+GitHub-hosted Linux. The aggregate check retains its required-check name.
+Marketing linked tests, linked acceptance, and trusted release jobs still use
+the configured self-hosted pools.
+
+Set the repository variable `CI_RUST_SELF_HOSTED=true` to return Rust validation
+to the self-hosted pools. The PR runner then uses read-only GCS sccache, and
+trusted main uses writable GCS sccache when `CI_RUNNER` is a GCP runner. Those
+jobs can restore existing GitHub build archives, but skip GitHub archive
+uploads. Whole-archive saves remain available on the GitHub cache backend.
+
+The live C4 pool scales from zero to four nodes total across its three zones.
+The cap is shared by all scale sets selecting C4. Excess jobs queue until a
+slot opens.
+
 ## Quota notes (learned the hard way, 2026-08-07)
 
 - `pd-balanced` (standard-rwo) counts against `SSD_TOTAL_GB`, same as

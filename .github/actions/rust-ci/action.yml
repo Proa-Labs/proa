@@ -25,12 +25,12 @@ runs:
       shell: bash
       run: echo "identity=$(rustc -vV | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
-    # GitHub isolates PR cache writes from main. The default branch seeds a
-    # readable baseline; trusted jobs cannot restore PR-scoped archives.
-    # Keep complete Cargo artifacts, including nested UI/fixture targets.
+    # Restore existing archives on either backend. Whole archives are saved
+    # only with the GitHub cache backend to avoid multi-GB GCP egress.
     - name: Restore Rust build artifacts
+      id: rust-cache
       continue-on-error: true
-      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: |
           target
@@ -203,6 +203,22 @@ runs:
     - name: Record source timestamps for the next build
       shell: bash
       run: python3 scripts/rust_ci.py save-mtimes --state target/.rust-ci-source-state.json
+
+    - name: Save Rust build artifacts
+      if: inputs.cache-backend == 'gha' && steps.rust-cache.outputs.cache-hit != 'true' && steps.rust-cache.outputs.cache-primary-key != ''
+      continue-on-error: true
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: |
+          target
+          ~/.cargo/registry
+          ~/.cargo/git
+        key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+
+    - name: Report workspace disk usage
+      if: always()
+      shell: bash
+      run: df -h "$GITHUB_WORKSPACE"
 
     - name: Upload Rust build timings
       if: always()
