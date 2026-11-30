@@ -23,10 +23,15 @@ runs:
     - name: Identify compiler cache compatibility
       id: compiler
       shell: bash
-      run: echo "identity=$(rustc -vV | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      env:
+        CACHE_PREFIX: ${{ runner.environment == 'github-hosted' && 'rust-validation-hosted-v1' || 'rust-validation-v1' }}
+      run: |
+        echo "identity=$(rustc -vV | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+        echo "prefix=$CACHE_PREFIX" >> "$GITHUB_OUTPUT"
 
-    # Restore existing archives on either backend. Whole archives are saved
-    # only with the GitHub cache backend to avoid multi-GB GCP egress.
+    # Hosted and self-hosted images have different system libraries. Keep
+    # their build archives separate, and skip whole-archive uploads from GCS
+    # compiler-cache jobs to avoid multi-GB GCP egress.
     - name: Restore Rust build artifacts
       id: rust-cache
       continue-on-error: true
@@ -36,9 +41,9 @@ runs:
           target
           ~/.cargo/registry
           ~/.cargo/git
-        key: rust-validation-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.identity }}-${{ hashFiles('**/Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+        key: ${{ steps.compiler.outputs.prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.identity }}-${{ hashFiles('**/Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
         restore-keys: |
-          rust-validation-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.identity }}-${{ hashFiles('**/Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+          ${{ steps.compiler.outputs.prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.identity }}-${{ hashFiles('**/Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
 
     - name: Restore unchanged source timestamps
       shell: bash
