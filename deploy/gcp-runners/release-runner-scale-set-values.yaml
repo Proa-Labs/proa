@@ -1,0 +1,24 @@
+# Copyright Proa Labs, Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+# Overlay the trusted runner values to keep its group and Workload Identity.
+# Cloud Build runs the compilation. This runner submits, waits, and copies the
+# verified image, so it can share a node in the cheaper n2d Spot pool.
+runnerScaleSetName: gcp-release-ci
+maxRunners: 1
+template:
+  spec:
+    nodeSelector:
+      ci-runner-family: "n2d"
+    containers:
+      - name: runner
+        image: us-west1-docker.pkg.dev/airy-cycle-504821-k9/ci-images/proa-runner:1.95.0-v6
+        command: ["/home/runner/run.sh"]
+        resources:
+          requests:
+            cpu: "500m"
+            memory: "1Gi"
+            ephemeral-storage: "10Gi"
+        volumeMounts:
+          - name: work
+            mountPath: /home/runner/_work

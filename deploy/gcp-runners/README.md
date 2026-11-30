@@ -95,8 +95,23 @@ JIT pods, but approved PRs still execute code inside this GCP project.
 CI's workflow lint, change detection, Windows cross-compilation check,
 deployment tooling tests, aggregate gate, and Rust validation use standard
 GitHub-hosted Linux. The aggregate check retains its required-check name.
-Marketing linked tests, linked acceptance, and trusted release jobs still use
-the configured self-hosted pools.
+Marketing linked tests, linked acceptance, and trusted release jobs use
+self-hosted pools. `CI_RELEASE_RUNNER=gcp-release-ci` sends the Cloud Build
+submit-and-wait job to the cheaper n2d Spot pool. This runner uses the same
+trusted runner group and Workload Identity as `gcp-ci`. Unset
+`CI_RELEASE_RUNNER` to return release builds to `CI_RUNNER`.
+
+Install the release scale set before setting the variable:
+
+```sh
+helm upgrade --install gcp-release \
+  oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set \
+  --version 0.14.2 -n arc-runners \
+  -f runner-scale-set-values.yaml -f release-runner-scale-set-values.yaml
+```
+
+Confirm the listener is ready in `arc-systems`. The release runner image
+can follow its own update cadence because Cloud Build supplies the compiler.
 
 Set the repository variable `CI_RUST_SELF_HOSTED=true` to return Rust validation
 to the self-hosted pools. The PR runner then uses read-only GCS sccache, and
@@ -144,7 +159,7 @@ in `us-west1-a` at the time; the pool therefore spans all three zones with
 the `ANY` location policy, and the cluster stays zonal (control plane in
 `us-west1-a`; cross-zone traffic within the region is free).
 
-Pool `runners-c4` was created with:
+Pool creation command with the current four-node ceiling:
 
 ```text
 gcloud container node-pools create runners-c4 \
@@ -152,7 +167,7 @@ gcloud container node-pools create runners-c4 \
   --machine-type c4-standard-16-lssd --spot \
   --node-locations us-west1-a,us-west1-b,us-west1-c --location-policy=ANY \
   --image-type COS_CONTAINERD --num-nodes 0 \
-  --enable-autoscaling --total-min-nodes 0 --total-max-nodes 6 \
+  --enable-autoscaling --total-min-nodes 0 --total-max-nodes 4 \
   --workload-metadata=GKE_METADATA --metadata disable-legacy-endpoints=true \
   --disk-type hyperdisk-balanced --disk-size 75 \
   --ephemeral-storage-local-ssd count=2 \
@@ -168,10 +183,9 @@ Notes that matter when changing it:
 - One runner per node: both values files request 15 CPU and 48Gi. An 8-vCPU
   C4 node (30 GB) leaves only about 25.7 GiB allocatable, so the previous
   26Gi request would never schedule there.
-- `--total-max-nodes` is the pool-wide cap for a multi-zone pool
-  (`--max-nodes` is per zone). Six nodes is the 96 preemptible-CPU quota in
-  `us-west1`; a main push can want eight runners, so the extra jobs queue for
-  a few minutes until a node frees up unless the quota is raised to 192.
+- `--total-max-nodes` caps the entire multi-zone pool. The four-node cap
+  allows 64 C4 vCPUs within the 96-vCPU Spot quota in `us-west1`. Main pushes
+  can request more runners than the cap, so excess jobs queue.
 - Both scale sets select the pool with `ci-runner-family: c4`. The legacy
   `runners` pool (n2d-standard-8) is labeled `ci-runner-family=n2d` and keeps
   the `ci-runner-pool` label and taint. To roll back a scale set, change

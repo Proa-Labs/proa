@@ -35,7 +35,7 @@ jobs:
     # This workflow reference is the one permitted on the trusted runner
     # group. PR code never gets its Cloud Build identity or production cache.
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    runs-on: ${{ vars.CI_RUNNER }}
+    runs-on: ${{ vars.CI_RELEASE_RUNNER || vars.CI_RUNNER }}
     timeout-minutes: 65
     outputs:
       image: ${{ steps.build.outputs.image }}
