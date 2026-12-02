@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Timer primitive emission: a hand-built island with one
 //! `rsjs::interval(ms, || ...)` declaration and one debounced event

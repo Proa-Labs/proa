@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Stage M7d: the `#[rsjs::client]` attribute macro for free-function
 //! client helpers.

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Interval timers: a prelude `rsjs::interval(20, || tick.update(|t| t + 1))`
 // lowers to `__rsjs_disposers.push(interval(20, () => { ... }));`. The

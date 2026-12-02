@@ -1,5 +1,5 @@
 # Copyright Proa Labs, Inc.
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT OR Apache-2.0
 
 # gha-runner-scale-set values for the Proa CI fleet on GKE (Standard mode,
 # Granite Rapids spot node pool with local SSD ephemeral storage). The

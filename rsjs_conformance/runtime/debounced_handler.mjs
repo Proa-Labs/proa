@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Debounced handlers: `on_input={rsjs::debounce(|event| ..., 30)}`
 // lowers to `const __handler_0 = debounce((event) => { ... }, 30);`

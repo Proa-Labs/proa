@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Update-latency microbenchmark: React (VDOM re-render + reconcile) vs
 // fine-grained signals (direct DOM write, the mechanism rsjs compiles to).

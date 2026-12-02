@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Memo (derived) signals end-to-end through the proc-macro
 //! pipeline: a `#[rsjs(component, client)]` island with two leaf signals and one

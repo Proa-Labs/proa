@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! The consolidation core: template validation, compile-time escaping,
 //! static rendering, and the static/dynamic chunking walk shared by the

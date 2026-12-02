@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! OpenAPI is derived from the handlers and their actual request/response types.
 //! Only cross-cutting HTTP middleware metadata and the deployment origin live here.

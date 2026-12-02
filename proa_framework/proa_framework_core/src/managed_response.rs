@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Managed readiness is independent of body byte availability.
 use crate::{FrameworkError, FrameworkLocalStream, FrameworkSendStream, FrameworkStreamFactory};

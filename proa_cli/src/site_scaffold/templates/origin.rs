@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! ORIGIN routing-atlas scaffold. The files under `templates/origin/` are the
 //! single source; linked acceptance generates and tests an application from them.

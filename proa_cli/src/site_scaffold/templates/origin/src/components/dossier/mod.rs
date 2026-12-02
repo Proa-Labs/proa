@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! The dossier component family: every pane awaits the same
 //! `ripestat:dossier:<query>` key through the request-scoped loader, so one

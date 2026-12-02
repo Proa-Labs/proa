@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! `route/express-path-syntax`: Express-style `:name` and `*name` segments in
 //! the path literal of an `axum::Router` call. Axum 0.8 writes them `{name}`

@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Stylesheet assembly: turn resolved faces and computed fallback overrides
 //! into the exact CSS embedded in a generated [`proa_fonts::Font`].

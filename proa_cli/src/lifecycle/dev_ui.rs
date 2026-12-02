@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Interactive `proa dev` output: a short header, then one line per change
 //! and one per outcome. Piped output and `--verbose` keep the detailed log,

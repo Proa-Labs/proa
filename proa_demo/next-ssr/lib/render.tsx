@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 import { buildEbayListingsFromProps } from "./ebay";
 import { renderEbayDocumentWithTimings } from "./ebay-render";

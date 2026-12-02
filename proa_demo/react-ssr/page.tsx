@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 // React eBay-shaped SRP demo: listing cards (watch-heart toggles) plus a
 // filter chip toolbar with three independent toggles.

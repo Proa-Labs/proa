@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 import assert from 'node:assert/strict';
 import { format_text, format_text_attr, signal, bind_text } from './rsjs-runtime.js';

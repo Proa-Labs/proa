@@ -1,6 +1,6 @@
 #!/usr/bin/env tsx
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 import { readFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";

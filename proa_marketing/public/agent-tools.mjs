@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Optional browser integration; all operations also work without JavaScript.
 // Use fixed same-origin API routes and let the server resolve public doc paths.

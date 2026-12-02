@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Reactive expression lowering: calls, method-call table, binary/unary ops, typed numeric fixups, and literal conversion.
 use super::*;

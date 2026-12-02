@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 pub(crate) fn collection_route_path(base_path: &'static str, path: &str) -> String {
     let path = path.trim_matches('/');

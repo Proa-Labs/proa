@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Public ownership proof for IndexNow search-engine notifications.
 //! This is deliberately a public verification file, not an API credential.

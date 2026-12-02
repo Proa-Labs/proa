@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 // The source-installed catalog intentionally exposes components beyond the
 // subset used by this example and follows the conventional name/name.rs layout.

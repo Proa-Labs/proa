@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 /// Build-time lowerer for the self-closing `<AgentTerminal />` directive.
 pub(crate) struct AgentTerminal;

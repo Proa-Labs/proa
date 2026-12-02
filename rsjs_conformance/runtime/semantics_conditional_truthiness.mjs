@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Numeric semantics: conditionals over i64 zero/non-zero and
 // empty/non-empty strings.

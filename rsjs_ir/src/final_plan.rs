@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Exact final-plan byte validation and owner/helper selection shared by the
 //! CLI and proc macros. This module has no filesystem or environment inputs.

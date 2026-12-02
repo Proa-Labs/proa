@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Microbenchmark: ChainedBumpWriter vs Vec vs ZeroCopyBuf for the eBay
 //! SRP listings render. All three render the same markup; only the write

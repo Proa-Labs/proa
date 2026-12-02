@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Generalizable asset-URL lints across HTML templates, Markdown templates,
 //! render/head/markdown methods, local/const bindings, struct fields, and

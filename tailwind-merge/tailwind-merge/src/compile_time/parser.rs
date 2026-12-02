@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::const_utils::{
     ends_with_char, slice_from, slice_prefix, slice_prefix_mut, slice_range, slice_to,

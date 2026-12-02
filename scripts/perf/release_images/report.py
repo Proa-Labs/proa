@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Copyright Proa Labs, Inc.
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT OR Apache-2.0
 
 """Compare downloaded benchmark directories, including runtime regressions."""
 

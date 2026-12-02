@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 // LSP framing counts UTF-8 bytes, independently of UTF-16 document positions.
 const maxBody = 64 * 1024 * 1024;

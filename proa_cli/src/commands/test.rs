@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! `proa test`: execute application tests through the linked RSJS pipeline with
 //! an isolated database lifecycle.

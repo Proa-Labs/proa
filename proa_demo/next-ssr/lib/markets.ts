@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Deterministic market watchlist dataset for the dashboard SSR benchmark.
 // Models a live quotes table: prices move every second in production, so the

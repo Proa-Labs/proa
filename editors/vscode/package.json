@@ -4,7 +4,7 @@
   "description": "Proa editor support, including Rust highlighting and navigation inside Markdown templates using your existing rust-analyzer.",
   "publisher": "proa-labs",
   "version": "0.2.0",
-  "license": "Apache-2.0",
+  "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
     "url": "https://github.com/Proa-Labs/proa.git",

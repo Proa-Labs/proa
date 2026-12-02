@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Google Analytics 4. Consent is controlled by the application; this crate
 //! does not display a consent banner or infer consent from a page visit.

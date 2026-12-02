@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Integration tests for the async root-render entry points in
 //! `proa_core::lib` (Phase C1 of the async-render migration).

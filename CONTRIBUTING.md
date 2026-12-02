@@ -1,18 +1,12 @@
 # Contributing To Proa
 
-Proa is licensed under the Apache License, Version 2.0; see `LICENSE` and
-`LICENSING.md`.
-
-Contributions are accepted under the same terms. Apache 2.0 section 5 already
-provides that any contribution you intentionally submit for inclusion is
-licensed to Proa Labs under those terms, unless you state otherwise in
-writing, so no separate contributor agreement is required.
+Contributions are accepted under MIT OR Apache-2.0. See [LICENSING.md](LICENSING.md) for the terms and exceptions for upstream code.
 
 First-party source files use this header (adapt the comment syntax to the file):
 
 ```rust
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 ```
 
 Run `python3 scripts/copyright_headers.py --fix` to normalize headers, then

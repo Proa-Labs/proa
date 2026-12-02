@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Tests for the rejection contract of query and mutation requests. A failed
 // request is recorded in query or mutation state, so a request promise that

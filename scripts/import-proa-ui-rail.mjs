@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Import the inert home-rail-section rendered by proa-ui/marketing/src/pages/home.rs.
 // Run against a locally built Proa UI marketing server:

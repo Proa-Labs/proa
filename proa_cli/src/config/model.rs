@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Shared by the CLI and the host executable that evaluates proa.config.rs.
 use std::{borrow::Borrow, collections::BTreeMap};
@@ -76,10 +76,7 @@ impl<Text: ConfigText> RegistriesConfig<Text> {
 
 impl<Text: ConfigText> Default for RegistriesConfig<Text> {
     fn default() -> Self {
-        Self {
-            proa_pro: Some("https://console.proa.so/r/{name}.json".into()),
-            ..Self::public_only()
-        }
+        Self::public_only()
     }
 }
 

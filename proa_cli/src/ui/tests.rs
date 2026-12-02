@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::*;
 
@@ -373,7 +373,7 @@ fn byte_identical_glue_is_shared_across_free_and_pro_registries() {
     );
 
     add_fixture(&project, "button").unwrap();
-    let report = add_fixture(&project, "calendar").unwrap();
+    let report = add_fixture(&project, "@proa-pro/calendar").unwrap();
 
     assert_eq!(report.registry, PRO_REGISTRY);
     assert!(
@@ -419,7 +419,9 @@ fn differing_glue_is_not_replaced_during_free_to_pro_install() {
     );
 
     add_fixture(&project, "button").unwrap();
-    let error = add_fixture(&project, "calendar").unwrap_err().to_string();
+    let error = add_fixture(&project, "@proa-pro/calendar")
+        .unwrap_err()
+        .to_string();
 
     assert!(
         error.contains("refusing to overwrite locally different file"),
@@ -478,7 +480,9 @@ fn managed_modules_cannot_mutate_an_installed_immutable_artifact() {
     .unwrap();
 
     add_fixture(&project, "button").unwrap();
-    let error = add_fixture(&project, "calendar").unwrap_err().to_string();
+    let error = add_fixture(&project, "@proa-pro/calendar")
+        .unwrap_err()
+        .to_string();
 
     assert!(
         error.contains("owns it as an immutable artifact"),
@@ -621,7 +625,7 @@ fn origin_scaffold_managed_block_accepts_ui_add() {
 }
 
 #[test]
-fn plain_slug_falls_back_to_pro_registry_only_after_public_not_found() {
+fn bare_slug_only_queries_public_registry_and_legacy_alias_is_explicit() {
     let temp = tempfile::tempdir().unwrap();
     let public = temp.path().join("public");
     let pro = temp.path().join("pro");
@@ -641,62 +645,14 @@ fn plain_slug_falls_back_to_pro_registry_only_after_public_not_found() {
         &[],
     );
 
-    let report = add_fixture(&project, "calendar").unwrap();
+    let error = add_fixture(&project, "calendar").unwrap_err().to_string();
+    assert!(error.contains("@proa/calendar"), "{error}");
+    assert!(!project.join(LOCK_FILE).exists());
+
+    let report = add_fixture(&project, "@proa-pro/calendar").unwrap();
 
     assert_eq!(report.resolved, "@proa-pro/calendar");
     assert_eq!(report.registry, "@proa-pro");
-}
-
-#[test]
-fn bare_slug_reports_public_and_pro_lookup_failures() {
-    let temp = tempfile::tempdir().unwrap();
-    let public = temp.path().join("public");
-    let pro = temp.path().join("pro");
-    fs::create_dir_all(&public).unwrap();
-    fs::create_dir_all(&pro).unwrap();
-    let project = temp.path().join("project");
-    fs::create_dir(&project).unwrap();
-    write_project(&project, &public, &pro);
-
-    let error = add_fixture(&project, "button").unwrap_err().to_string();
-
-    assert!(error.contains("public Free registry `@proa`"), "{error}");
-    assert!(error.contains(&public.display().to_string()), "{error}");
-    assert!(
-        error.contains("licensed Pro registry `@proa-pro`"),
-        "{error}"
-    );
-    assert!(error.contains(&pro.display().to_string()), "{error}");
-    assert!(
-        error.contains("Free registry access does not require a bearer token"),
-        "{error}"
-    );
-    assert!(error.contains("@proa/button"), "{error}");
-    assert!(!project.join(LOCK_FILE).exists());
-}
-
-#[test]
-fn bare_slug_preserves_non_not_found_pro_failure_context() {
-    let temp = tempfile::tempdir().unwrap();
-    let public = temp.path().join("public");
-    let pro = temp.path().join("pro");
-    fs::create_dir_all(&public).unwrap();
-    fs::create_dir_all(&pro).unwrap();
-    fs::write(pro.join("button.json"), b"{").unwrap();
-    let project = temp.path().join("project");
-    fs::create_dir(&project).unwrap();
-    write_project(&project, &public, &pro);
-
-    let error = add_fixture(&project, "button").unwrap_err().to_string();
-
-    assert!(error.contains(&public.display().to_string()), "{error}");
-    assert!(error.contains("parse component manifest"), "{error}");
-    assert!(error.contains(&pro.display().to_string()), "{error}");
-    assert!(
-        error.contains("Free registry access does not require a bearer token"),
-        "{error}"
-    );
-    assert!(!project.join(LOCK_FILE).exists());
 }
 
 #[test]

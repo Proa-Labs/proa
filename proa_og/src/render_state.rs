@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! The GLib main context dispatches the load, watchdog, and snapshot callbacks
 //! on the rendering thread. Each pending snapshot owns a reference to its state.

@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! `bool` and `char` children are render-path primitives: every HTML,
 //! attribute, Markdown, and async-bridge path must write straight into the

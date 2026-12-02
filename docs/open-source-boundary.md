@@ -95,7 +95,7 @@ material and exact-output fixtures; see [`LICENSING.md`](../LICENSING.md).
 
 [`scripts/check_crate_archives.py`](../scripts/check_crate_archives.py) applies
 the same boundary to each publishable Cargo archive and requires a top-level
-copy of the canonical Apache-2.0 license, plus public repository/homepage metadata
+copy of the canonical MIT OR Apache-2.0 license, plus public repository/homepage metadata
 and a crate-specific description. Real-browser streaming and CSP acceptance
 use the checked-in pnpm lockfile and run in the browser-smoke CI lane.
 

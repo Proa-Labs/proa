@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! The `TokenStream` emitter: the first [`ConsolidationSink`] implementation
 //! for reuse by runtime-template compilers.

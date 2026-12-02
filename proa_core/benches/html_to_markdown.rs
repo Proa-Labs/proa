@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Compare direct compiled Markdown with converting the same HTML content.
 //! Run: cargo bench -p proa_core --features html-to-markdown --locked --bench html_to_markdown

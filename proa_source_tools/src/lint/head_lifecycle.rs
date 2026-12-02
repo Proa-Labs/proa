@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Managed-head lifecycle mistakes that dispatch always rejects at runtime:
 //! checked head setters in a body, and metadata roles rendered inside

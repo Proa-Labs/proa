@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Exercise real HTTP rendering in the packaged companion, including components
 // that are never reached by /health or the Nike parity check.

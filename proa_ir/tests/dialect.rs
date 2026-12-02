@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Server-dialect validator: client-only, impure, and unsupported nodes
 //! are rejected with the variant name and a path into the tree.

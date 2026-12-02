@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Regression tests for page-lifecycle boundaries that do NOT go through an
 // explicit dispose_hydrated() call. Run with:

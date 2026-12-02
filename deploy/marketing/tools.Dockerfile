@@ -1,5 +1,5 @@
 # Copyright Proa Labs, Inc.
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Build these native amd64 tools once with tools.yaml, then pin their published
 # digests in cloudbuild.yaml and the profiling configuration.

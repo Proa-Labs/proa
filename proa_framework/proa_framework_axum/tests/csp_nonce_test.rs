@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! End-to-end tests for `FrameworkBuilder::with_strict_csp`: the nonce the
 //! layer puts in the `Content-Security-Policy` header must be the same one

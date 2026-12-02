@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Round-trip tests: parse a `html_sync!` body, re-emit it via `ToTokens`,
 //! re-parse the result, re-emit again, and assert the second emission is
