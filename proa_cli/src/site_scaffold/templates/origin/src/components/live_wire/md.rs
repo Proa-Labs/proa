@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 use proa::{MdRenderSync, WebContext, WriteBuf, WriteError};
 use proa::md_sync;

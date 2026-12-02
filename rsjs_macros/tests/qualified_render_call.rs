@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! A module that imports both render traits cannot call `.render(cx)` on a
 //! template (the method is ambiguous), so analyzed components must also accept

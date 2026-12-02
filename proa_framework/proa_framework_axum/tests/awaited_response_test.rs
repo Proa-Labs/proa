@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! Middleware between a handler and `RouteContextLayer` sees the rendered
 //! page when the handler awaits its `RouteResponse`.

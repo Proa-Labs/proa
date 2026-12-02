@@ -1,5 +1,5 @@
 # Copyright Proa Labs, Inc.
-# SPDX-License-Identifier: MIT OR Apache-2.0
+# SPDX-License-Identifier: Apache-2.0
 
 # Cargo logs the fingerprint it checks for each unit, including cache hits,
 # before it decides whether to run rustc. Keep the usual build diagnostics.

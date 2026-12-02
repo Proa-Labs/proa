@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! Markdown representation of the dossier: the machine-readable document
 //! served at `/site/<host>.md` and via Accept negotiation, rendered from the

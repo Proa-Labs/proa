@@ -21,7 +21,7 @@ existing `CARGO_TARGET_DIR` is also honored.
 ## Standalone repository guard
 
 First-party source and configuration use a consistent copyright holder and
-MIT OR Apache-2.0 SPDX header:
+Apache-2.0 SPDX header:
 
 ```bash
 python3 scripts/copyright_headers.py --check
@@ -67,7 +67,7 @@ rejects retired third-party fixture origins in demo and benchmark sources.
 Publishable crates have a second, narrower boundary: their registry archives
 must compile without files elsewhere in this repository. Check literal Rust
 includes and `#[path]` modules against Cargo's archive file list, and verify
-that every archive carries the canonical MIT OR Apache-2.0 license text, with:
+that every archive carries the canonical Apache-2.0 license text, with:
 
 ```bash
 python3 scripts/check_crate_archives.py

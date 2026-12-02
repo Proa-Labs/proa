@@ -1,6 +1,15 @@
 # Licensing Proa
 
-Proa Labs licenses its contributions under **MIT OR Apache-2.0**. Choose either license for commercial or noncommercial use. The complete texts are in [LICENSE](LICENSE).
+Proa is licensed under the **Apache License, Version 2.0**. See
+[LICENSE](LICENSE) for the full text.
+
+Copyright 2026 Proa Labs, Inc.
+
+There is no separate commercial license and nothing to purchase. Apache 2.0
+permits commercial use, modification, distribution, patent use, and private
+use, including inside closed-source products, provided you keep the license
+and copyright notice and state any significant changes you make to the files
+you redistribute.
 
 Every crate inherits `license-file = "LICENSE"` from the workspace, so Cargo
 ships the single root [LICENSE](LICENSE) in each published archive. Source
@@ -8,7 +17,7 @@ files carry the following header, using the file format's comment syntax:
 
 ```text
 Copyright Proa Labs, Inc.
-SPDX-License-Identifier: MIT OR Apache-2.0
+SPDX-License-Identifier: Apache-2.0
 ```
 
 Use the exact legal entity name `Proa Labs, Inc.` for first-party copyright

@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 use proa_dsl::content::{ContentPolicy, OmitContent, OmitSelector};
 use proc_macro2::TokenStream;

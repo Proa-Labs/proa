@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! Server evaluator semantics, asserted against hand-computed JavaScript
 //! behavior. Every expectation here was checked against the ECMAScript

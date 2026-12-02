@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! Reviewer A's gap notes flagged that `ClientExpr::Project` over
 //! `QueryAccessor::Error`, [`ClientExpr::IsPresent`], and [`ClientExpr::Neq`] had

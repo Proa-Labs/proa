@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! A small, compiled application-style pair kept under the content CI gate.
 use proa_core::{MdRenderSync, WebContext, WebRenderSync, WriteError};

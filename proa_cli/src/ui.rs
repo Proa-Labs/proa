@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 use base16ct::HexDisplay;
 use std::{
@@ -1428,9 +1428,14 @@ fn validate_manifest(registry: &str, slug: &str, manifest: &ComponentManifest) -
         }
         _ => bail!("unsupported component registry `{registry}`"),
     }
-    if manifest.tier == ComponentTier::Free && manifest.license != "MIT OR Apache-2.0" {
+    if manifest.tier == ComponentTier::Free
+        && !matches!(
+            manifest.license.as_str(),
+            "Apache-2.0" | "MIT OR Apache-2.0"
+        )
+    {
         bail!(
-            "Free component `{registry}/{slug}` must declare license `MIT OR Apache-2.0`, got `{}`",
+            "Free component `{registry}/{slug}` must declare Apache-2.0 or the historical MIT OR Apache-2.0 grant, got `{}`",
             manifest.license
         );
     }

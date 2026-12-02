@@ -24,7 +24,7 @@ strict JSON document:
   "registry": "@proa",
   "kind": "component",
   "tier": "free",
-  "license": "MIT OR Apache-2.0",
+  "license": "Apache-2.0",
   "dependencies": ["@proa/foundation", "spinner"],
   "files": [
     {
@@ -63,7 +63,7 @@ They never create a nested Cargo package and never install source tests.
 - `name` is a lowercase component or block slug and must match the requested slug.
 - `kind` is `component` or `block`; omitted legacy values default to `component`.
 - Free components come only from `@proa` and declare
-  `MIT OR Apache-2.0`. Historical commercial manifests use `@proa-pro`.
+  `Apache-2.0`. Older public manifests can declare `MIT OR Apache-2.0`. Historical commercial manifests use `@proa-pro`.
 - `source` is a relative artifact reference. The installer resolves it against
   the manifest URL and does not accept an arbitrary absolute artifact URL.
 - `target` and dependency `path` use the built-in `@components` or `@assets`

@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 /// Shared language icon used by code-block headers and explorer tabs.
 pub(super) struct LanguageIcon {

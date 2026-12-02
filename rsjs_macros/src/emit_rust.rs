@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 // Module-level docs intentionally live on `mod emit_rust` in
 // `lib.rs`. This file is also `include!`d by the build script of the

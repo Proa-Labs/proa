@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";

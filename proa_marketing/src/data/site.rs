@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! Shared site identity and external destinations. Keep page-specific copy in
 //! its owning component. Absolute links to this deployment use public_site_url().

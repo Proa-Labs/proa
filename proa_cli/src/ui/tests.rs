@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 use super::*;
 
@@ -143,7 +143,7 @@ fn installs_free_component_and_writes_lock() {
         "button",
         PUBLIC_REGISTRY,
         "free",
-        "MIT OR Apache-2.0",
+        "Apache-2.0",
         "@components/button/button.rs",
         b"pub struct Button;\n",
         &[],

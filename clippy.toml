@@ -1,5 +1,5 @@
 # Copyright Proa Labs, Inc.
-# SPDX-License-Identifier: MIT OR Apache-2.0
+# SPDX-License-Identifier: Apache-2.0
 
 # Proa contains compiler/linker passes whose typed inputs are intentionally
 # explicit, and diagnostic enums that retain enough structured context to

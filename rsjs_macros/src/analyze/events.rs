@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! Event attribute tables, payload accessor methods, node_ref accessor tables, and attribute safety checks.
 use super::*;

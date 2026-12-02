@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! `#[derive(rsjs::ClientProps)]` — generate a `ClientEncode` impl,
 //! a `ClientDecode` impl when the fields are owned/decodeable, plus a sibling

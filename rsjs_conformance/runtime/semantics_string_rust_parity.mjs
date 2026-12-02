@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 import { runSemanticDifferentialCorpus } from "../semantic-corpus.mjs";
 import { assert, finish } from "./harness.mjs";

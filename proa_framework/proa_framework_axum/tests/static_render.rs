@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! The Axum `RouteResponse` wrapper forwards the runtime-free static renderers.
 //! For a page that reads no request context (no route params, base path, or

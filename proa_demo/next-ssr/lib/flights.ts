@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 // Deterministic per-query flight dataset for the flight-results SSR benchmark.
 // Seeded by the search query so every (from, to, date) pair yields a stable

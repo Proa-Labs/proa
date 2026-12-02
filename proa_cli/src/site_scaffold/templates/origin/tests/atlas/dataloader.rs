@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! Every dossier pane requests the same `ripestat:dossier:<query>` key; the
 //! request-scoped resolver must collapse them into one origin fan-out.

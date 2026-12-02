@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 // Shared by the CLI and the host executable that evaluates proa.config.rs.
 use std::{borrow::Borrow, collections::BTreeMap};

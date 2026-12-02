@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! Event handler closure lowering: statement grammar, assignments, match/if/loop forms, and payload handling.
 use super::*;

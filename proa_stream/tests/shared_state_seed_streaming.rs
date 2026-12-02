@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! Regression tests for rsjs shared-state seed lifetime across the real
 //! in-order streaming paths (`Suspense` + `ErrorBoundary`).

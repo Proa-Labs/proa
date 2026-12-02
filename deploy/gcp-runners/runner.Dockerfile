@@ -1,5 +1,5 @@
 # Copyright Proa Labs, Inc.
-# SPDX-License-Identifier: MIT OR Apache-2.0
+# SPDX-License-Identifier: Apache-2.0
 
 # CI runner for Proa: ARC base + pinned Rust toolchain + link/build tools
 # + sccache. Rebuild on toolchain bumps (rust-toolchain 1.100.0).

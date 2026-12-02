@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Copyright Proa Labs, Inc.
-# SPDX-License-Identifier: MIT OR Apache-2.0
+# SPDX-License-Identifier: Apache-2.0
 
 """Exercise the public contract of a freshly deployed Proa marketing site."""
 

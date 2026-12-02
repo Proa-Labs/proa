@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Copyright Proa Labs, Inc.
-# SPDX-License-Identifier: MIT OR Apache-2.0
+# SPDX-License-Identifier: Apache-2.0
 
 """Verify that publishable crate archives are standalone and licensed."""
 
@@ -21,7 +21,6 @@ EXPECTED_REPOSITORY = "https://github.com/proa-labs/proa"
 EXPECTED_HOMEPAGE = "https://proa.so"
 PLACEHOLDER_DESCRIPTION = "Proa server-rendering framework workspace crate"
 LICENSE_TEXT_MARKERS = (
-    "Permission is hereby granted, free of charge",
     "Apache License",
     "Version 2.0, January 2004",
     "END OF TERMS AND CONDITIONS",
@@ -263,7 +262,7 @@ def main() -> int:
     for marker in LICENSE_TEXT_MARKERS:
         if marker not in license_text:
             problems.append(
-                f"{CANONICAL_LICENSE}: missing expected license text {marker!r}"
+                f"{CANONICAL_LICENSE}: missing expected Apache-2.0 text {marker!r}"
             )
 
     for package in sorted(workspace_packages(), key=lambda item: item["name"]):

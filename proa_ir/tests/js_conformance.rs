@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! Cross-checks the server evaluator against the ACTUAL JavaScript the
 //! emitter produces, executed by node. For each corpus expression the

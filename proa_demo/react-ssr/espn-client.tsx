@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 import { hydrateRoot } from "react-dom/client";
 import { EspnGamecastDocument, type EspnGamecastData } from "../react-ssr-shared/src/espn-gamecast";

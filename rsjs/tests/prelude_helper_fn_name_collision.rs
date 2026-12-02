@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! Regression: a prelude that calls a server helper function whose name is
 //! rebound to a signal further down must keep every server `let` it declared.

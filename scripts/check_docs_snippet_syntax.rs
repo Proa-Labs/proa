@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 use quote::ToTokens;
 use std::{env, fmt::Write, fs, path::PathBuf, process::ExitCode};

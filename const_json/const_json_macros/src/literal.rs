@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 use serde_json::{Map, Value};
 use syn::{braced, bracketed, parse::Parse, parse::ParseStream, Lit, Token};

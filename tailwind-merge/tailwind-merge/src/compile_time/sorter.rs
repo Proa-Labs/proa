@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 use super::const_utils::{cmp_str, starts_with_char, str_eq};
 use super::data::ORDER_SENSITIVE_MODIFIERS;

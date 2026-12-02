@@ -1,5 +1,5 @@
 # Copyright Proa Labs, Inc.
-# SPDX-License-Identifier: MIT OR Apache-2.0
+# SPDX-License-Identifier: Apache-2.0
 
 # Overlay the trusted runner values to keep its group and Workload Identity.
 # Cloud Build runs the compilation. This runner submits, waits, and copies the

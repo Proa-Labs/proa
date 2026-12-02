@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! The island hydration blob must stay inside the HTML script-data boundary
 //! even when a `ClientEncode` implementation does not.

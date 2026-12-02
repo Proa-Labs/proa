@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! Bounded source analysis of output contributions across registered targets.
 //! This is deliberately independent of execution mode and does not certify

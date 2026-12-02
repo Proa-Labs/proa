@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! Coverage for [`ClientBrowserEffect::Declared`], the statement-side
 //! mirror of `ClientBrowserRead::Declared`.

@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # Copyright Proa Labs, Inc.
-# SPDX-License-Identifier: MIT OR Apache-2.0
+# SPDX-License-Identifier: Apache-2.0
 
 # Build from the repository root:
 #   docker build -f proa_marketing/Dockerfile .

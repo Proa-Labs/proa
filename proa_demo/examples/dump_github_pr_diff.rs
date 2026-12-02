@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! Dump the rendered GitHub PR-diff page HTML to stdout, for parity diffing
 //! against the React SSR companion.

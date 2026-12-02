@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 pub(crate) fn path_to_slug<'a>(path: &'a str, base_path: &str) -> &'a str {
     let normalized = normalize_path(path);

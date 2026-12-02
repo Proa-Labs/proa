@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 import { hydrateRoot } from "react-dom/client";
 import { SentryOtelDocument, type SentryOtelProps } from "../react-ssr-shared/src/sentry-otel";

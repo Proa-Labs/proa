@@ -296,7 +296,7 @@ Security issues should be reported privately according to
 
 ## License
 
-Proa is licensed under MIT OR Apache-2.0. See
+Proa is licensed under the Apache License, Version 2.0. See
 [`LICENSE`](LICENSE), copyright 2026 Proa Labs, Inc.
 
 Commercial use, including inside closed-source products, is permitted with no

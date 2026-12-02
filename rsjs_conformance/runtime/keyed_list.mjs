@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 // Keyed lists: `{for item in items.get() { html_sync! { <li key={item}>{item}</li> } }}`
 // lowers to `bind_list(container, () => __sig_0.get(), { key, create,

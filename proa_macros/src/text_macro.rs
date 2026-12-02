@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 use crate::static_consolidation::{
     escape_attr_compile_time, escape_text_compile_time, MarkupDialect,

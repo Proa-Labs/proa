@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! Google Fonts `css2` resolution: URL building, response parsing, and (behind
 //! the `fetch` feature) the blocking fetcher the collector uses for

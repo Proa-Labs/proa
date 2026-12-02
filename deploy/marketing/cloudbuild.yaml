@@ -1,5 +1,5 @@
 # Copyright Proa Labs, Inc.
-# SPDX-License-Identifier: MIT OR Apache-2.0
+# SPDX-License-Identifier: Apache-2.0
 
 # The cache is an explicit archive, including source mtimes and both RSJS
 # targets. Docker layer cache exporters alone do not persist RUN cache mounts.

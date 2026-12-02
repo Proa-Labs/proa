@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! The ORIGIN atlas document: a composition of the component families. Every
 //! dossier pane loads through the request-scoped RIPEstat loader; the page

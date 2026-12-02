@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! One module per `proa` subcommand. Each module owns its clap argument
 //! types and a `run` entry point; this module owns the [`Command`] tree and

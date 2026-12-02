@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 use proa_core::shared::attr_value::AttrValue;
 use proa_core::{render_to_string, WebContext, WebRenderSync, WriteBuf, WriteError};

@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! `RouteResponse::render_to_bytes` renders a complete managed document with
 //! no HTTP server, no island manifest, and no async runtime. Every test here is

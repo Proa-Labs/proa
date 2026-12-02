@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! End-to-end regression coverage for a wide dynamic handler range whose
 //! induction variable crosses a standalone-helper boundary.

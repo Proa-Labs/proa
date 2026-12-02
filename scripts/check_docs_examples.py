@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Copyright Proa Labs, Inc.
-# SPDX-License-Identifier: MIT OR Apache-2.0
+# SPDX-License-Identifier: Apache-2.0
 
 """Compile the source printed in checked MDX fences. Link browser examples through the candidate CLI."""
 

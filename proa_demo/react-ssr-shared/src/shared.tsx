@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 // Shared components for the React SSR benchmark.
 // Mirrors the Proa Airbnb showcase shared image and layout helpers.

@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 /// Read a quoted attribute from an authored MDX tag.
 pub(crate) fn value(raw: &str, name: &str) -> Option<String> {

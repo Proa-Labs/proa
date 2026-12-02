@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! Cross-check between the declarative browser-helper registry in
 //! `rsjs_ir::browser_registry` and the hand-written SSR stubs in

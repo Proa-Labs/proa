@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 // rsjs::navigator::language() is the first helper lowered through the
 // declarative browser-helper registry's DeclaredRead path: the JS in

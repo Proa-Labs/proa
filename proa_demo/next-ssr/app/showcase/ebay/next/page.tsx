@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 import type { Metadata } from "next";
 import { EBAY_STYLE_CHIPS, EBAY_STYLE_MAIN, buildEbayListings } from "@lib/ebay";

@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! Tests the real Axum first-item gate and real local-stream executor with
 //! production core/macros, managed drivers and the typed readiness protocol.

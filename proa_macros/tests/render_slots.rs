@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 use proa_core::{DataLoader, MdRender, RenderOutcome, WebContext, WebRender, WriteBuf, WriteError};
 use proa_macros::{html, html_sync, md, md_sync, xml, xml_sync};

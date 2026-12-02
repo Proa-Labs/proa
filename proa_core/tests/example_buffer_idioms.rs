@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! Pins the buffer idioms shown in the authoring templates and READMEs:
 //! examples default to `RenderBuffer` as the `WriteBuf`.

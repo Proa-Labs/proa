@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! End-to-end acceptance coverage for an exact `NodeRef<T>` handle passed
 //! through a participant-only bridge and renamed direct component edges.

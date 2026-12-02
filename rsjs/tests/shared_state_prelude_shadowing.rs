@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! C8 regression: the server replay must drop the exact `let` shared-state
 //! lowering consumed, not every prelude `let` that happens to share its name.

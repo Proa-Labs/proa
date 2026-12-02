@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 // An adapter that serves its own copy of this module may write a base path
 // here. The framework leaves it empty, so one file serves every deployment,

@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 // Bundle @orama/orama plus the English stemmer into one self-contained ESM
 // file the marketing site serves from /_proa/mutable/vendor/orama.mjs. The .mjs

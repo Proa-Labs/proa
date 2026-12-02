@@ -1,6 +1,6 @@
 #!/bin/sh
 # Copyright Proa Labs, Inc.
-# SPDX-License-Identifier: MIT OR Apache-2.0
+# SPDX-License-Identifier: Apache-2.0
 
 # Start the SSR companion processes, then hand the foreground to the Rust
 # server.

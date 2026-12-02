@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! Experimental Tailwind merge engine optimised for `const fn` friendliness and
 //! zero heap allocation.

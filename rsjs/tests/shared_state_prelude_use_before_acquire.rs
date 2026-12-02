@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! C9 regression: `rsjs/shared-state-use-before-acquire` must key on the
 //! binding in scope at the call site, not on the set of names bound to an

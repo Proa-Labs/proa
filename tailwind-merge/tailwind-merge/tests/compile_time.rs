@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 use tailwind_merge::compile_time::{
     tw_merge_const, tw_merge_const_str, tw_merge_const_str_array, ConstMergeResult,

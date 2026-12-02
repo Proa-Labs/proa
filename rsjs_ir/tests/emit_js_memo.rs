@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! Memo (derived) cell emission: a hand-built island with two
 //! leaf signals and one derived cell bound to a `<span>` must emit a

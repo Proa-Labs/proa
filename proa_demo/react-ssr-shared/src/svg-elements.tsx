@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 // React-owned SVG elements for benchmark pages that must preserve the same
 // browser DOM as the Proa renderer. String injection needs a host wrapper in

@@ -244,4 +244,4 @@ cargo run -p proa_stream --example boundary_framing_fixture -- c3RyZWFtLW5vbmNl
 - [`proa_framework_core`](../proa_framework/proa_framework_core/README.md)
 - [`proa_framework_axum`](../proa_framework/proa_framework_axum/README.md)
 
-Licensed under [MIT OR Apache-2.0](../LICENSE).
+Licensed under the [Apache License 2.0](../LICENSE).

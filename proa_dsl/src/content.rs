@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! Shared syntax for content-coverage intent. These markers describe intent;
 //! `proa lint` performs the comparison, not the compiler macros.

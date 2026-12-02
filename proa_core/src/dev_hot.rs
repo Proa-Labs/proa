@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! Experimental static-template updates for an explicitly opted-in dev build.
 //! Ordinary and release macro expansions continue to write compiled literals.

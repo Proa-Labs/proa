@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! Diagnostic presentation shared by the command layer: human-readable
 //! terminal output, stable JSON, and GitHub Actions annotations.

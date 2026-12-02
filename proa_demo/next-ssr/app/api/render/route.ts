@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 import { loadDefaultProps } from "@lib/props";
 import { nowUs, renderPageWithTimings } from "@lib/render";

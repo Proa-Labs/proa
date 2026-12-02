@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! Showcase pages — pixel-perfect mirrors of real e-commerce / travel
 //! sites used as comparison targets for proa-rsjs vs Marko 6 / React 19 SSR.

@@ -1,5 +1,5 @@
 # Copyright Proa Labs, Inc.
-# SPDX-License-Identifier: MIT OR Apache-2.0
+# SPDX-License-Identifier: Apache-2.0
 
 # Ephemeral pull-request runners. Keep this pool separate from `gcp-ci`: PR
 # build scripts execute repository code and must not inherit the Workload

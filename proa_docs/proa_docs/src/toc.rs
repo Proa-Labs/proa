@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 use proa_core::{shared::attr_value::AttrValue, DataLoader, WebContext, WebRenderSync, WriteBuf};
 use proa_macros::html_sync;

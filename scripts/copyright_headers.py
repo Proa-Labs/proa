@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Copyright Proa Labs, Inc.
-# SPDX-License-Identifier: MIT OR Apache-2.0
+# SPDX-License-Identifier: Apache-2.0
 
 """Check or normalize copyright headers in first-party source and configuration.
 
@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OWNER = "Proa Labs, Inc."
-LICENSE = "MIT OR Apache-2.0"
+LICENSE = "Apache-2.0"
 SLASH_SUFFIXES = {".rs", ".js", ".mjs", ".ts", ".tsx", ".jsx"}
 HASH_SUFFIXES = {".py", ".sh", ".ps1", ".toml", ".yaml", ".yml"}
 BLOCK_SUFFIXES = {".css", ".c", ".h"}

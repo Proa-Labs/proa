@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! Nike Men's Shoes catalog — 120 product cards for benchmarking.
 #![allow(unused_must_use)]

@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! URL-aware transformations for managed application assets. Parsing and caching
 //! occur at the asset boundary, never while rendering or buffering page HTML.

@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! FormatNumber (JS `toFixed`) parity: server evaluator results asserted
 //! against hand-checked V8 outputs, plus the JS-emitter side of the pair.

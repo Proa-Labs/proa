@@ -14,7 +14,7 @@
   "repository": { "type": "git", "url": "git+https://github.com/Proa-Labs/proa.git", "directory": "sdk/javascript" },
   "bugs": "https://github.com/Proa-Labs/proa/issues",
   "author": "Proa Labs, Inc.",
-  "license": "MIT OR Apache-2.0",
+  "license": "Apache-2.0",
   "keywords": ["proa", "rust", "documentation", "sdk", "cli", "agents", "mcp"],
   "publishConfig": { "access": "public" }
 }

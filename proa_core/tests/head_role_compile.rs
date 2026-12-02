@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! Native async hook syntax is checked with warnings denied. Role assertions
 //! for every surface require code generation, so the fixture runs `cargo build`.

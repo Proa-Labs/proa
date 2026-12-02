@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! `proa font`: vendor and inspect self-hosted, metric-matched fonts
 //! (proa_fonts). Fonts are declared in code with `google_font!` /

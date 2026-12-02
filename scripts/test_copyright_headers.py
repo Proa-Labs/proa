@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Copyright Proa Labs, Inc.
-# SPDX-License-Identifier: MIT OR Apache-2.0
+# SPDX-License-Identifier: Apache-2.0
 
 """Header normalization must not change code or take over upstream notices."""
 
@@ -30,7 +30,7 @@ class Normalization(unittest.TestCase):
     def test_legacy_holder_and_year_are_normalized_without_touching_code(self) -> None:
         source = (
             b"// Copyright (c) 2024 The rsjs Authors. All rights reserved.\n"
-            b"// SPDX-License-Identifier: MIT OR Apache-2.0\n\n"
+            b"// SPDX-License-Identifier: Apache-2.0\n\n"
             b'const TEXT: &str = "Copyright The rsjs Authors.";\n'
         )
         result = headers.normalize(Path("src/lib.rs"), source)
@@ -40,7 +40,7 @@ class Normalization(unittest.TestCase):
     def test_legacy_notice_after_module_docs_is_not_left_behind(self) -> None:
         source = (
             b"#![allow(dead_code)]\n//! Module description.\n\n// Copyright The rsjs Authors.\n"
-            b"// SPDX-License-Identifier: MIT OR Apache-2.0\n\nuse std::fmt;\n"
+            b"// SPDX-License-Identifier: Apache-2.0\n\nuse std::fmt;\n"
         )
         result = headers.normalize(Path("src/lib.rs"), source)
         self.assertNotIn(b"The rsjs Authors", result)
@@ -158,7 +158,7 @@ class GitScope(unittest.TestCase):
             subprocess.run(["git", "init", "--quiet", str(root)], check=True)
             generated = root / "rsjs_web/src/generated.rs"
             generated.parent.mkdir(parents=True)
-            original = "// Copyright The rsjs Authors.\n// SPDX-License-Identifier: MIT OR Apache-2.0\n"
+            original = "// Copyright The rsjs Authors.\n// SPDX-License-Identifier: Apache-2.0\n"
             generated.write_text(original)
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(headers.run(root, True), 1)

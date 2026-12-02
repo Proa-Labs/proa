@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 // Client-side hydration entry. Reads the SSR'd seed data from a
 // `<script type="application/json" id="__app_data__">` tag, then

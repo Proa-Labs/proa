@@ -1,5 +1,5 @@
 /* Copyright Proa Labs, Inc. */
-/* SPDX-License-Identifier: MIT OR Apache-2.0 */
+/* SPDX-License-Identifier: Apache-2.0 */
 
 [data-proa-youtube] { margin: 0; }
 [data-proa-youtube-frame] { position: relative; aspect-ratio: 16 / 9; min-height: 200px; overflow: hidden; background: #111; }

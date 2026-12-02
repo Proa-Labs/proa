@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! Buffered Markdown responses share request setup with HTML while preserving
 //! the page allocations and omitting HTML bootstrap and document finalization.

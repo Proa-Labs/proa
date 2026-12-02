@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 // Hono-style React SSR server. Renders the full SRP document (header,
 // rail, cards, footer) to HTML on each request: every element is a React

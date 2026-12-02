@@ -1,5 +1,5 @@
 // Copyright Proa Labs, Inc.
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 //! Proa benchmark page implementation
 use crate::{CARDS_PER_SECTION, ITEMS_PER_CARD, NUM_SECTIONS};
