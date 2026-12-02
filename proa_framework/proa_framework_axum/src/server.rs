@@ -9,12 +9,12 @@ use std::time::Duration;
 
 use axum::{body::Body, Router};
 use hyper::body::Incoming;
-use hyper_util::{
-    rt::{TokioExecutor, TokioIo},
-    server::{conn::auto::Builder, graceful::GracefulShutdown},
-    service::TowerToHyperService,
-};
-use tokio::{net::TcpListener, task::JoinSet};
+#[cfg(not(feature = "http2"))]
+use hyper::server::conn::http1;
+#[cfg(feature = "http2")]
+use hyper_util::{rt::TokioExecutor, server::conn::auto};
+use hyper_util::{rt::TokioIo, service::TowerToHyperService};
+use tokio::{net::TcpListener, sync::watch, task::JoinSet};
 use tower::ServiceExt as _;
 
 /// The generated production scaffold's graceful-drain deadline.
@@ -32,9 +32,10 @@ pub enum ShutdownOutcome {
 /// Serve an Axum router until Ctrl-C or SIGTERM, then drain accepted
 /// connections for at most `drain_timeout`.
 ///
-/// The listener accepts HTTP/1.1 and cleartext HTTP/2 via prior knowledge.
-/// For browser-facing HTTPS, terminate TLS and negotiate HTTP/2 at a
-/// reverse proxy.
+/// The listener accepts HTTP/1.1 and, with the default `http2` Cargo feature,
+/// cleartext HTTP/2 via prior knowledge. To serve HTTP/1.1 only, depend on
+/// `proa_framework_axum` with `default-features = false`. For browser-facing
+/// HTTPS, terminate TLS at a reverse proxy and negotiate HTTP/2 there.
 ///
 /// The deadline starts when the signal arrives, not when the server starts.
 /// Once signalled, the listener is dropped so no new connections are accepted.
@@ -75,7 +76,7 @@ where
         }
         None => app,
     };
-    let graceful = GracefulShutdown::new();
+    let (drain, _) = watch::channel(());
     let mut connections = JoinSet::new();
     tokio::pin!(shutdown);
     crate::DevServerStartup::http_listener_ready(&listener)?;
@@ -92,15 +93,30 @@ where
                 let app = app.clone().map_request(|request: http::Request<Incoming>| {
                     request.map(Body::new)
                 });
-                let watcher = graceful.watcher();
+                let mut drain_signal = drain.subscribe();
 
                 connections.spawn(async move {
                     let io = TokioIo::new(stream);
                     let service = TowerToHyperService::new(app);
-                    let builder = Builder::new(TokioExecutor::new());
+                    #[cfg(feature = "http2")]
+                    let builder = auto::Builder::new(TokioExecutor::new());
+                    #[cfg(feature = "http2")]
                     let connection = builder.serve_connection_with_upgrades(io, service);
+                    #[cfg(not(feature = "http2"))]
+                    let connection = http1::Builder::new()
+                        .serve_connection(io, service)
+                        .with_upgrades();
+                    tokio::pin!(connection);
 
-                    if let Err(error) = watcher.watch(connection).await {
+                    let result = tokio::select! {
+                        biased;
+                        _ = drain_signal.changed() => {
+                            connection.as_mut().graceful_shutdown();
+                            connection.await
+                        }
+                        result = &mut connection => result,
+                    };
+                    if let Err(error) = result {
                         tracing::debug!(?error, %remote_addr, "HTTP connection ended with an error");
                     }
                 });
@@ -115,16 +131,19 @@ where
         reload.shutdown();
     }
     tracing::info!(
-        accepted_connections = graceful.count(),
+        accepted_connections = drain.receiver_count(),
         ?drain_timeout,
         "shutdown signal received; draining accepted connections"
     );
 
-    match tokio::time::timeout(drain_timeout, graceful.shutdown()).await {
+    let _ = drain.send(());
+    let drained = async {
+        while let Some(completed) = connections.join_next().await {
+            report_connection_task(Some(completed));
+        }
+    };
+    match tokio::time::timeout(drain_timeout, drained).await {
         Ok(()) => {
-            while let Some(completed) = connections.join_next().await {
-                report_connection_task(Some(completed));
-            }
             tracing::info!("graceful shutdown drain completed");
             Ok(ShutdownOutcome::Drained)
         }
