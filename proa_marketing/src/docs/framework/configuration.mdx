@@ -145,9 +145,11 @@ For public directories, keep untrusted writers out of the served tree. `ServeDir
 
 | Constructor | Use it for |
 |-------------|------------|
-| `RouteResponse::ssr(component)` | Sync `WebRenderSync` pages. |
-| `RouteResponse::ssr_async(component)` | Async pages that do not use a loader. |
-| `RouteResponse::ssr_async_with_loader(component, loader)` | Async pages with a typed loader. |
+| `RouteResponse::ssr(component)` | Stream a `WebRender` page out of order or render a sync-only page directly into one buffer. |
+| `RouteResponse::ssr_with_loader(component, loader)` | Stream a `WebRender` page with a typed loader. |
+| `RouteResponse::ssr_sync(component)` | Render a `WebRenderSync` page synchronously. |
+| `RouteResponse::ssr_async(component)` | Buffered async pages without a loader. |
+| `RouteResponse::ssr_async_with_loader(component, loader)` | Buffered async pages with a typed loader. |
 | `RouteResponse::ssr_stream(component)` | Streaming pages without a loader. |
 | `RouteResponse::ssr_stream_with_loader(component, loader)` | Streaming pages with a typed loader. |
 
@@ -155,6 +157,7 @@ Response modifiers:
 
 | Modifier | Applies to |
 |----------|------------|
+| `.buffered()` | Finish the whole page before sending the response. Await it in an async handler. |
 | `.with_head(config)` / `.without_head()` | Enable managed metadata for one response, or keep its document in manual mode. |
 | `.with_loader(loader)` | Async and streaming responses with typed loaders. |
 | `.with_render_mode(mode)` | Async render plans; chunked modes stream, while static and agent modes buffer. |

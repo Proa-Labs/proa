@@ -1117,8 +1117,10 @@ fn is_suspense_new(call: &ExprCall) -> bool {
 
 /// Every `RouteResponse` constructor whose first argument is the document it
 /// renders, in `proa_framework_core::response` and `proa_framework_axum`.
-const SSR_CONSTRUCTORS: [&str; 13] = [
+const SSR_CONSTRUCTORS: &[&str] = &[
     "ssr",
+    "ssr_sync",
+    "ssr_with_loader",
     "ssr_async",
     "ssr_stream",
     "ssr_async_send",

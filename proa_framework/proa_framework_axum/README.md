@@ -56,16 +56,18 @@ directory `proa build` wrote beside the executable, and enables
 
 ## Route responses
 
-`RouteResponse` is an opaque deferred-render plan. Its constructors expose
-five useful capabilities:
+`RouteResponse::ssr(page)` chooses delivery from the page's render trait.
 
-| Constructor | Use |
-|-------------|-----|
-| `ssr(component)` | Render a `WebRenderSync` component into a buffered HTML response. |
-| `ssr_async(component)` | Drive a `WebRender` component to completion, then emit buffered HTML. |
-| `ssr_stream(component)` | Stream an async component, including `Suspense` boundaries. |
-| `ssr_async_send(component)` | Buffer a compiler-proved `WebRenderSend` graph. |
-| `ssr_stream_send(component)` | Stream a compiler-proved `WebRenderSend` graph directly on Axum/Tokio. |
+| Constructor | Delivery |
+|-------------|----------|
+| `ssr(component)` | A `WebRender` page streams out of order. A sync-only `WebRenderSync` page renders directly into one buffer. |
+| `ssr_with_loader(component, loader)` | Stream a `WebRender<L>` page with the supplied typed loader. |
+| `ssr_sync(component)` | Render a `WebRenderSync` component synchronously. |
+| `ssr(component).buffered()` | Finish an async page before sending status, headers and body. |
+| `ssr_async_send(component)` / `ssr_stream_send(component)` | Buffer or directly stream a compiler-proved `WebRenderSend` graph. |
+
+If a root implements both `WebRender` and `WebRenderSync`, use `ssr_stream`
+or `ssr_sync` to select its implementation.
 
 Delivery mode and capability remain outside the public representation. All SSR
 paths ship baseline security headers by default (`X-Content-Type-Options:
@@ -75,12 +77,14 @@ Return Axum's `Html`, redirects, JSON, or other ordinary responses directly
 when no Proa render is needed. Mount client-rendered SPAs through Axum router
 composition.
 
-For async pages, use `RouteResponse::ssr_async(component)` and await it in the
-handler:
+Wrap slow children of a streamed page in `proa_stream::Suspense` to send
+their fallbacks with the shell. When middleware needs the complete response or
+a body failure should produce an HTTP 500, buffer the page and await it in
+the handler.
 
 ```rust,ignore
 async fn handler() -> axum::response::Response {
-    RouteResponse::ssr_async(Page).await
+    RouteResponse::ssr(Page).buffered().await
 }
 ```
 
@@ -88,15 +92,11 @@ The render then finishes inside the handler, so every middleware sees the
 finished page and a render error as a 500. Returned without `.await`, a
 buffered render blocks a multi-thread worker until it finishes, or, on a
 current-thread runtime, is finished by `RouteContextLayer` behind an empty
-placeholder that inner middleware sees. For streamed async
-pages with explicit fallback boundaries, use
-`RouteResponse::ssr_stream(component)` plus `proa_stream::Suspense`. These
-compatible paths allow local futures and use the bounded pinned-worker pool.
-If the full tree implements `WebRenderSend`, pair `html_send!` with
-`ssr_async_send(...)` or `ssr_stream_send(...)`, which bypass the local
-pool. Sync components can opt into the local async path with
-`proa_core::to_async(...)`, but `RouteResponse::ssr(...)` remains the preferred
-path for normal sync pages.
+placeholder that inner middleware sees. The explicit `ssr_async` and
+`ssr_async_with_loader` constructors also buffer. The local async paths use
+the bounded pinned-worker pool. If the full tree implements `WebRenderSend`,
+pair `html_send!` with `ssr_async_send(...)` or `ssr_stream_send(...)` to
+bypass that pool.
 
 Untimed Suspense children are concurrent futures owned by the response driver,
 not one Tokio task per boundary. Timed children are supervised in tasks so

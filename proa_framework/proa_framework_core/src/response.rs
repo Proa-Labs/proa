@@ -264,8 +264,36 @@ impl RouteResponse<DynLoaderHandle> {
     }
 }
 
+/// Selects the route plan from a page's render trait at compile time.
+/// The renderer parameter is inferred by [`RouteResponse::ssr`].
+pub trait IntoSsrResponse<Renderer: ?Sized> {
+    #[doc(hidden)]
+    fn into_ssr_response(self) -> RouteResponse;
+}
+
+// Keep the original explicit call `ssr::<Page>(page)` on the sync path.
+impl<T: proa_core::WebRenderSync + Send + 'static> IntoSsrResponse<T> for T {
+    fn into_ssr_response(self) -> RouteResponse {
+        RouteResponse::ssr_sync(self)
+    }
+}
+
+impl<T: proa_core::WebRender + Send + 'static> IntoSsrResponse<dyn DynWebRender> for T {
+    fn into_ssr_response(self) -> RouteResponse {
+        RouteResponse::ssr_stream(self)
+    }
+}
+
 impl RouteResponse<NoLoader> {
-    pub fn ssr<T>(component: T) -> Self
+    /// Stream a [`WebRender`](proa_core::WebRender) page out of order or render
+    /// a sync-only page directly into one buffer. For a root implementing both
+    /// traits, select [`ssr_stream`](Self::ssr_stream) or [`ssr_sync`](Self::ssr_sync).
+    pub fn ssr<Renderer: ?Sized>(component: impl IntoSsrResponse<Renderer>) -> Self {
+        component.into_ssr_response()
+    }
+
+    /// Render a synchronous page directly into a buffered response.
+    pub fn ssr_sync<T>(component: T) -> Self
     where
         T: proa_core::WebRenderSync<NoLoader, RenderBuffer> + Send + 'static,
     {
@@ -280,8 +308,7 @@ impl RouteResponse<NoLoader> {
     /// Rendering completes before the response is emitted, so root errors and
     /// response metadata are known before body delivery begins. Use this when
     /// the component never calls `cx.load_json(...)`. To install a
-    /// typed loader, use [`ssr_async_with_loader`](RouteResponse::<L>::ssr_async_with_loader)
-    /// or the type-changing builder [`with_loader`](RouteResponse::<L>::with_loader).
+    /// typed loader, use [`ssr_async_with_loader`](RouteResponse::<L>::ssr_async_with_loader).
     pub fn ssr_async<T>(component: T) -> Self
     where
         T: proa_core::WebRender<NoLoader, RenderBuffer> + Send + 'static,
@@ -302,15 +329,7 @@ impl RouteResponse<NoLoader> {
     where
         T: proa_core::WebRender<NoLoader, RenderBuffer> + Send + 'static,
     {
-        Self {
-            plan: RoutePlan::Async {
-                component: Box::new(component),
-                loader: Arc::new(NoLoader),
-                delivery: AsyncDelivery::StreamOutOfOrder,
-                preload_keys: Vec::new(),
-            },
-            head: None,
-        }
+        Self::ssr_with_loader(component, Arc::new(NoLoader))
     }
 
     /// Construct a buffered route whose active render future is `Send`.
@@ -367,8 +386,8 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
         }
     }
 
-    /// Construct a typed-loader streamed async route response.
-    pub fn ssr_stream_with_loader<T>(component: T, loader: Arc<L>) -> Self
+    /// Stream a page out of order with a typed data loader.
+    pub fn ssr_with_loader<T>(component: T, loader: Arc<L>) -> Self
     where
         T: proa_core::WebRender<L, RenderBuffer> + Send + 'static,
     {
@@ -381,6 +400,14 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
             },
             head: None,
         }
+    }
+
+    /// Explicit streaming spelling of [`ssr_with_loader`](Self::ssr_with_loader).
+    pub fn ssr_stream_with_loader<T>(component: T, loader: Arc<L>) -> Self
+    where
+        T: proa_core::WebRender<L, RenderBuffer> + Send + 'static,
+    {
+        Self::ssr_with_loader(component, loader)
     }
 
     /// Construct a buffered send-capable route with a typed loader.
@@ -439,6 +466,11 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
             RoutePlan::Sync(_) => {}
         }
         self
+    }
+
+    /// Finish rendering the whole document before sending status, headers and body.
+    pub fn buffered(self) -> Self {
+        self.with_render_mode(RenderMode::Static)
     }
 
     /// Select the route's render and delivery mode.
@@ -2752,9 +2784,12 @@ mod tests {
             };
             (send, bytes)
         };
-        assert_eq!(render(RouteResponse::ssr("sync")), (true, "sync".into()));
         assert_eq!(
-            render(RouteResponse::ssr_async(proa_core::to_async("local"))),
+            render(RouteResponse::ssr::<&str>("sync")),
+            (true, "sync".into())
+        );
+        assert_eq!(
+            render(RouteResponse::ssr(proa_core::to_async("local")).buffered()),
             (false, "local".into())
         );
         assert_eq!(
@@ -2762,7 +2797,7 @@ mod tests {
             (true, "send".into())
         );
         let streamed = finalize_route_response_deferred(
-            RouteResponse::ssr_stream(proa_core::to_async("streamed")),
+            RouteResponse::ssr(proa_core::to_async("streamed")),
             FrameworkRequestContext::default(),
             RouteFinalizeMode::Document,
         );

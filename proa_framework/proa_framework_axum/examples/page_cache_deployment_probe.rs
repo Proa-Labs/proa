@@ -52,7 +52,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Promotion",
         get(move || {
             count.fetch_add(1, Ordering::SeqCst);
-            async { RouteResponse::ssr(proa_core::text::text("identical page across builds")) }
+            async { RouteResponse::ssr_sync(proa_core::text::text("identical page across builds")) }
         }),
     )
     .with_page_cache(PageCacheLayer::for_current_build()?);

@@ -39,12 +39,12 @@ With managed metadata enabled, Proa runs layout and Page head hooks before publi
 
 ## Returning a streaming response
 
-Use the framework response helpers rather than driving the stream yourself:
+Return the async page from its handler. Streaming is the default for a `WebRender` root.
 
 ```rust filename="src/pages/product.rs"
 use proa::axum::RouteResponse;
 
-RouteResponse::ssr_stream(ProductPage { id })
+RouteResponse::ssr(ProductPage { id })
 ```
 
 The framework installs the stream recorder and the chunk flusher, then renders the root through them. [Route responses](/docs/framework/responses) covers the full set of constructors.
@@ -116,7 +116,7 @@ Out-of-order is the default for `ssr_stream`. Ask for the other one explicitly:
 ```rust filename="src/pages/product.rs"
 use proa::RenderMode;
 
-RouteResponse::ssr_stream(ProductPage { id })
+RouteResponse::ssr(ProductPage { id })
     .with_render_mode(RenderMode::ChunkedInOrder)
 ```
 

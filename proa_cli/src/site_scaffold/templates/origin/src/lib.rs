@@ -194,7 +194,7 @@ async fn index(
     let page = AtlasPage::resolve(query.q.as_deref()).with_host(host.clone());
     let lookup = page.query.clone();
     let resolver = DataResolver::request_scope(state.loader.clone());
-    let html = RouteResponse::ssr_stream_with_loader(RootDocument { content: page }, resolver);
+    let html = RouteResponse::ssr_with_loader(RootDocument { content: page }, resolver);
     // The markdown value must be sync-renderable inside negotiate, so its
     // dossier is prefetched, but only when the Accept header can actually
     // select markdown; the HTML path stays loader-driven.

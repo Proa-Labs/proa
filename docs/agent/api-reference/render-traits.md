@@ -237,15 +237,15 @@ request state, register artifacts, or install stream callbacks.
 
 At an Axum route boundary, choose `ssr_async_send(...)` for buffered delivery
 or `ssr_stream_send(...)` for direct streaming. Their typed-loader variants
-end in `_with_loader`. Ordinary `ssr_async(...)` and `ssr_stream(...)` retain
-support for local futures and therefore render on the bounded local executor,
-buffered or streamed.
+end in `_with_loader`. Ordinary `ssr(page)` streams a `WebRender` page on
+the local executor. A sync-only root takes the synchronous path. For a root
+implementing both traits, choose `ssr_sync` or `ssr_stream`.
 
 Await a buffered response in its handler:
 
 ```rust
 async fn handler() -> axum::response::Response {
-    RouteResponse::ssr_async(SearchPage { query }).await
+    RouteResponse::ssr(SearchPage { query }).buffered().await
 }
 ```
 

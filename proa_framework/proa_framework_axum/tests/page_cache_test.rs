@@ -297,7 +297,7 @@ async fn isr_serves_stale_collapses_refreshes_and_retains_route_context() {
                         signal.notify_one();
                         gate.notified().await;
                     }
-                    RouteResponse::ssr(proa_core::text::text(if generation == 0 {
+                    RouteResponse::ssr_sync(proa_core::text::text(if generation == 0 {
                         "initial"
                     } else {
                         "regenerated"
@@ -354,7 +354,7 @@ async fn isr_releases_the_lock_when_stream_preparation_stalls() {
                                 })}
                             });
                         }
-                        RouteResponse::ssr(generation)
+                        RouteResponse::ssr_sync(generation)
                     }
                 }
             }),
@@ -626,7 +626,7 @@ async fn framework_documents_without_a_policy_are_private_no_store() {
     let routes = Router::new()
         .route(
             "/",
-            get(|| async { RouteResponse::ssr(proa_core::text::text("page")) }),
+            get(|| async { RouteResponse::ssr_sync(proa_core::text::text("page")) }),
         )
         .route("/async", get(|| async { RouteResponse::ssr_async(Slow) }))
         .route("/stream", get(|| async { streamed_page() }))
@@ -652,7 +652,7 @@ async fn framework_documents_without_a_policy_are_private_no_store() {
             get(|| async {
                 (
                     [("cdn-cache-control", "max-age=60")],
-                    RouteResponse::ssr(proa_core::text::text("page")),
+                    RouteResponse::ssr_sync(proa_core::text::text("page")),
                 )
             }),
         )
@@ -851,7 +851,7 @@ async fn an_outer_page_cache_stores_framework_documents() {
             "/",
             get(move || {
                 sync.fetch_add(1, Ordering::SeqCst);
-                async { RouteResponse::ssr(proa_core::text::text("page")) }
+                async { RouteResponse::ssr_sync(proa_core::text::text("page")) }
             }),
         )
         .route(

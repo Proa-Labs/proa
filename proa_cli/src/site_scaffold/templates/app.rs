@@ -584,9 +584,9 @@ pub fn home_rs(
     };
     let html_response = if has_database {
         r#"let resolver = DataResolver::request_scope(state.loader.clone());
-    let html = RouteResponse::ssr_async_with_loader(RootDocument { content: __PAGE__ }, resolver.clone());"#
+    let html = RouteResponse::ssr_with_loader(RootDocument { content: __PAGE__ }, resolver.clone());"#
     } else {
-        r#"let html = RouteResponse::ssr_async(RootDocument { content: proa::to_async(HomePage) });"#
+        r#"let html = RouteResponse::ssr(RootDocument { content: proa::to_async(HomePage) });"#
     };
     let response = if markdown {
         if has_database {

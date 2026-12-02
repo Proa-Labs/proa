@@ -227,8 +227,11 @@ fn generate(args: &[&str], root: &Path) {
 fn generated_pages_and_documents_follow_a_managed_head_site() {
     let temp = tempfile::tempdir().unwrap();
     let root = new_minimal_site(temp.path());
+    let home = fs::read_to_string(root.join("src/pages/home.rs")).unwrap();
+    assert!(home.contains("RouteResponse::ssr("), "{home}");
     generate(&["generate", "page", "about"], &root);
     let about = fs::read_to_string(root.join("src/pages/about.rs")).unwrap();
+    assert!(about.contains("RouteResponse::ssr_stream("), "{about}");
     assert!(about.contains("ComponentRole::PAGE"), "{about}");
     assert!(about.contains("cx.head_mut().title(\"About\")"), "{about}");
     assert!(!about.contains("title: \"About\""), "{about}");
@@ -290,6 +293,7 @@ fn generated_pages_and_documents_follow_an_older_manual_head_site() {
 
     generate(&["generate", "page", "contact"], &root);
     let contact = fs::read_to_string(root.join("src/pages/contact.rs")).unwrap();
+    assert!(contact.contains("RouteResponse::ssr_stream("), "{contact}");
     assert!(contact.contains("title: \"Contact\","), "{contact}");
     assert!(!contact.contains("ComponentRole"), "{contact}");
 

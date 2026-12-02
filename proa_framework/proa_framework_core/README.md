@@ -23,6 +23,11 @@ If you are building an app on axum, depend on `proa_framework_axum` and you get
 all of this re-exported. Depend on this crate directly when you are writing
 an adapter for a different framework or runtime.
 
+An ordinary `RouteResponse::ssr(page)` streams a `WebRender` page out of
+order. A sync-only root takes the synchronous path. For a root implementing
+both traits, select `ssr_sync` or `ssr_stream`. Use `ssr_with_loader` to
+stream with a typed loader and `.buffered()` to finish before delivery.
+
 ## `Send` policy and runtime portability
 
 This is an intentional contract decision:

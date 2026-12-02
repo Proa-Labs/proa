@@ -73,11 +73,21 @@ pub use proa_framework_core::{
 pub struct RouteResponse<L: DataLoader = NoLoader>(CoreRouteResponse<L>);
 
 impl RouteResponse<NoLoader> {
-    pub fn ssr<T>(component: T) -> Self
+    /// Stream an async-capable page out of order or render a sync-only page
+    /// directly into one buffer. For roots implementing both traits, select
+    /// [`ssr_stream`](Self::ssr_stream) or [`ssr_sync`](Self::ssr_sync).
+    pub fn ssr<Renderer: ?Sized>(
+        component: impl proa_framework_core::response::IntoSsrResponse<Renderer>,
+    ) -> Self {
+        Self(CoreRouteResponse::ssr(component))
+    }
+
+    /// Render a synchronous page directly into a buffered response.
+    pub fn ssr_sync<T>(component: T) -> Self
     where
         T: proa_core::WebRenderSync<NoLoader, RenderBuffer> + Send + 'static,
     {
-        Self(CoreRouteResponse::ssr(component))
+        Self(CoreRouteResponse::ssr_sync(component))
     }
 
     /// Construct a buffered async route response with `L = NoLoader`.
@@ -129,6 +139,14 @@ impl RouteResponse<NoLoader> {
 }
 
 impl<L: DataLoader + 'static> RouteResponse<L> {
+    /// Stream a page out of order with a typed data loader.
+    pub fn ssr_with_loader<T>(component: T, loader: Arc<L>) -> Self
+    where
+        T: proa_core::WebRender<L, RenderBuffer> + Send + 'static,
+    {
+        Self(CoreRouteResponse::ssr_with_loader(component, loader))
+    }
+
     /// Construct a typed-loader buffered async route response.
     ///
     /// `L` is inferred from `loader`'s type. The component must implement
@@ -184,6 +202,12 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
     /// through a `Box::pin` at the dyn boundary.
     pub fn with_loader(self, loader: Arc<L>) -> Self {
         Self(self.0.with_loader(loader))
+    }
+
+    /// Finish rendering before sending the HTTP response. Await a buffered
+    /// async page in its handler so middleware sees the finished response.
+    pub fn buffered(self) -> Self {
+        Self(self.0.buffered())
     }
 
     /// Select both render semantics and response delivery for an async plan.

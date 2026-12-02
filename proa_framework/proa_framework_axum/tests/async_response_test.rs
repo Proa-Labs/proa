@@ -946,7 +946,7 @@ async fn middleware_outside_route_context_sees_only_final_statuses() {
     );
 }
 
-/// Both buffered constructors, awaited in their handlers.
+/// Await both the buffered override and the directly pollable buffered constructor.
 fn awaited_local_and_send<P>(page: fn() -> P) -> Vec<Route<()>>
 where
     P: WebRender + WebRenderSend + Send + 'static,
@@ -954,7 +954,7 @@ where
     vec![
         Route::endpoint(
             "/local",
-            get(move || async move { RouteResponse::ssr_async(page()).await }),
+            get(move || async move { RouteResponse::ssr(page()).buffered().await }),
         ),
         Route::endpoint(
             "/send",

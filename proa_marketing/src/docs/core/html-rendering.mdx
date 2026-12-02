@@ -310,7 +310,7 @@ parameter is reserved for lower-level custom-writer integrations.
 `Done(result)` on the sync path or `Pending(future)` on the async path, and a
 driver at the route or adapter boundary resolves it.
 
-For framework routes, use `RouteResponse::ssr_async(...)`, `ssr_async_with_loader(...)`, or the `ssr_stream*` constructors. For custom adapters and tests, `proa` exports drivers:
+Framework routes stream async pages with `RouteResponse::ssr(page)` or `ssr_with_loader(page, loader)`. Add `.buffered()` when the entire body must finish before the response begins. For custom adapters and tests, `proa` exports drivers:
 
 | Driver | Use it when |
 |--------|-------------|
