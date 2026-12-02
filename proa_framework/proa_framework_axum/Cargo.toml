@@ -12,10 +12,6 @@ license-file.workspace = true
 repository.workspace = true
 homepage.workspace = true
 
-[features]
-default = ["http2"]
-http2 = ["hyper-util/server-auto"]
-
 [dependencies]
 base16ct = { workspace = true }
 anyhow = { workspace = true }
@@ -34,9 +30,12 @@ oxc_span = "0.160.0"
 futures = { workspace = true }
 http = { workspace = true }
 http-body-util = { workspace = true }
-hyper = { workspace = true, features = ["client", "http1", "server"] }
+hyper = { workspace = true, features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = [
     "http1",
+    "http2",
+    "server-auto",
+    "server-graceful",
     "service",
     "tokio",
 ] }
