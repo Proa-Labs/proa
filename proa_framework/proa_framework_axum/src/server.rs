@@ -32,6 +32,10 @@ pub enum ShutdownOutcome {
 /// Serve an Axum router until Ctrl-C or SIGTERM, then drain accepted
 /// connections for at most `drain_timeout`.
 ///
+/// The listener accepts HTTP/1.1 and cleartext HTTP/2 via prior knowledge.
+/// For browser-facing HTTPS, terminate TLS and negotiate HTTP/2 at a
+/// reverse proxy.
+///
 /// The deadline starts when the signal arrives, not when the server starts.
 /// Once signalled, the listener is dropped so no new connections are accepted.
 /// Ordinary in-flight requests may finish. If the deadline expires, remaining

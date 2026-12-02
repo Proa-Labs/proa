@@ -11,7 +11,8 @@
 //! ```
 //!
 //! Rendering types and template macros are available at the root. Enable
-//! `axum` for Axum integration or `actions` for action data and derives. The default `stream` feature exposes
+//! `axum` for Axum integration, including an HTTP/1.1 and HTTP/2 server,
+//! or `actions` for action data and derives. The default `stream` feature exposes
 //! loaders and streaming components without selecting a runtime; `rt-tokio`
 //! enables eager Tokio loads. Markdown, streaming, framework, and RSJS are enabled
 //! by default; RSJS is available through `proa::rsjs`. Build-time font tools remain
