@@ -76,10 +76,7 @@ impl<Text: ConfigText> RegistriesConfig<Text> {
 
 impl<Text: ConfigText> Default for RegistriesConfig<Text> {
     fn default() -> Self {
-        Self {
-            proa_pro: Some("https://console.proa.so/r/{name}.json".into()),
-            ..Self::public_only()
-        }
+        Self::public_only()
     }
 }
 
