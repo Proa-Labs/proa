@@ -1040,50 +1040,10 @@ impl<'a> Resolver<'a> {
         explicit_registry: Option<&str>,
         slug: &str,
     ) -> Result<(&'static str, LoadedManifest)> {
-        if let Some(registry) = explicit_registry {
-            let registry = canonical_registry(registry)?;
-            return self
-                .fetch_manifest(registry, slug)
-                .map(|manifest| (registry, manifest))
-                .map_err(|error| fetch_error_to_anyhow(registry, slug, error));
-        }
-
-        let public_not_found = if self.config.registries.get(PUBLIC_REGISTRY).is_some() {
-            match self.fetch_manifest(PUBLIC_REGISTRY, slug) {
-                Ok(manifest) => return Ok((PUBLIC_REGISTRY, manifest)),
-                Err(FetchError::NotFound(detail)) => Some(detail),
-                Err(error) => {
-                    return Err(fetch_error_to_anyhow(PUBLIC_REGISTRY, slug, error));
-                }
-            }
-        } else {
-            None
-        };
-
-        if self.config.registries.get(PRO_REGISTRY).is_some() {
-            match self.fetch_manifest(PRO_REGISTRY, slug) {
-                Ok(manifest) => return Ok((PRO_REGISTRY, manifest)),
-                Err(error) => {
-                    if let Some(public_detail) = public_not_found {
-                        return Err(bare_registry_fallback_error(slug, &public_detail, error));
-                    }
-                    return Err(fetch_error_to_anyhow(PRO_REGISTRY, slug, error));
-                }
-            }
-        }
-
-        if let Some(public_detail) = public_not_found {
-            bail!(
-                "component `{slug}` was not found in the public Free registry \
-                 `{PUBLIC_REGISTRY}` ({public_detail}), and `{PRO_REGISTRY}` is not configured. \
-                 Free registry access does not require a bearer token. No project files were changed."
-            );
-        }
-
-        bail!(
-            "component `{slug}` was not found in {PUBLIC_REGISTRY} or {PRO_REGISTRY}; \
-             check the slug with `proa registry list`, or select a registry explicitly"
-        )
+        let registry = canonical_registry(explicit_registry.unwrap_or(PUBLIC_REGISTRY))?;
+        self.fetch_manifest(registry, slug)
+            .map(|manifest| (registry, manifest))
+            .map_err(|error| fetch_error_to_anyhow(registry, slug, error))
     }
 
     fn resolve(&mut self, registry: &'static str, slug: &str) -> Result<()> {
@@ -1468,9 +1428,14 @@ fn validate_manifest(registry: &str, slug: &str, manifest: &ComponentManifest) -
         }
         _ => bail!("unsupported component registry `{registry}`"),
     }
-    if manifest.tier == ComponentTier::Free && manifest.license != "MIT OR Apache-2.0" {
+    if manifest.tier == ComponentTier::Free
+        && !matches!(
+            manifest.license.as_str(),
+            "Apache-2.0" | "MIT OR Apache-2.0"
+        )
+    {
         bail!(
-            "Free component `{registry}/{slug}` must declare license `MIT OR Apache-2.0`, got `{}`",
+            "Free component `{registry}/{slug}` must declare Apache-2.0 or the historical MIT OR Apache-2.0 grant, got `{}`",
             manifest.license
         );
     }
@@ -2949,27 +2914,6 @@ fn pro_registry_bearer_token_from_sources(
     }
 
     Ok(None)
-}
-
-fn bare_registry_fallback_error(
-    slug: &str,
-    public_not_found: &str,
-    pro_error: FetchError,
-) -> anyhow::Error {
-    let pro_failure = match pro_error {
-        FetchError::NotFound(detail) => format!("also returned not found ({detail})"),
-        FetchError::Unauthorized(detail) => {
-            format!("rejected the Pro lookup as unauthorized ({detail})")
-        }
-        FetchError::Failed(detail) => format!("could not be fetched ({detail})"),
-    };
-    anyhow::anyhow!(
-        "component `{slug}` was not found in the public Free registry `{PUBLIC_REGISTRY}` \
-         ({public_not_found}). Bare slugs then fall back to the licensed Pro registry \
-         `{PRO_REGISTRY}`, which {pro_failure}. Free registry access does not require a bearer \
-         token. To limit resolution to the public registry, use `{PUBLIC_REGISTRY}/{slug}` or \
-         `--registry {PUBLIC_REGISTRY}`. No project files were changed."
-    )
 }
 
 fn fetch_error_to_anyhow(registry: &str, slug: &str, error: FetchError) -> anyhow::Error {
