@@ -538,7 +538,7 @@ pub static REGISTRY: &[BrowserHelperSpec] = &[
         value_type: ClientType::String,
         constraint: HelperConstraint::None,
         lowering: HelperLowering::DeclaredRead {
-            js: "(function(){ try { var s = String($1), d = s.slice(0, 10); if (d.length !== 10) return s; for (var i = 0; i < 10; i++) { var c = d.charCodeAt(i); if ((i === 4 || i === 7) ? c !== 45 : (c < 48 || c > 57)) return s; } var t = Date.parse(d + \"T00:00:00\"); return isNaN(t) ? s : new Intl.DateTimeFormat(String($0), { dateStyle: \"medium\" }).format(new Date(t)); } catch (e) { return String($1); } })()",
+            js: "(function(){ try { var s = String($1), d = s.slice(0, 10); if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(d)) return s; var t = d === s ? Date.parse(s + \"T00:00:00\") : Date.parse(s); return isNaN(t) ? s : new Intl.DateTimeFormat(String($0), { dateStyle: \"medium\" }).format(new Date(t)); } catch (e) { return String($1); } })()",
         },
         matrix_id: Some("platform.intl"),
     },
@@ -553,7 +553,7 @@ pub static REGISTRY: &[BrowserHelperSpec] = &[
         value_type: ClientType::String,
         constraint: HelperConstraint::None,
         lowering: HelperLowering::DeclaredRead {
-            js: "(function(){ try { var s = String($1), d = s.slice(0, 10); if (d.length !== 10) return s; for (var i = 0; i < 10; i++) { var c = d.charCodeAt(i); if ((i === 4 || i === 7) ? c !== 45 : (c < 48 || c > 57)) return s; } var t = Date.parse(d + \"T00:00:00\"); return isNaN(t) ? s : new Intl.DateTimeFormat(String($0), { dateStyle: String($2) }).format(new Date(t)); } catch (e) { return String($1); } })()",
+            js: "(function(){ try { var s = String($1), d = s.slice(0, 10); if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(d)) return s; var t = d === s ? Date.parse(s + \"T00:00:00\") : Date.parse(s); return isNaN(t) ? s : new Intl.DateTimeFormat(String($0), { dateStyle: String($2) }).format(new Date(t)); } catch (e) { return String($1); } })()",
         },
         matrix_id: Some("platform.intl"),
     },
@@ -568,7 +568,7 @@ pub static REGISTRY: &[BrowserHelperSpec] = &[
         value_type: ClientType::String,
         constraint: HelperConstraint::None,
         lowering: HelperLowering::DeclaredRead {
-            js: "(function(){ try { var s = String($1), d = s.slice(0, 10); if (d.length !== 10) return s; for (var i = 0; i < 10; i++) { var c = d.charCodeAt(i); if ((i === 4 || i === 7) ? c !== 45 : (c < 48 || c > 57)) return s; } var t = Date.parse(d + \"T00:00:00\"); return isNaN(t) ? s : new Intl.DateTimeFormat(String($0), { month: \"short\", year: \"numeric\" }).format(new Date(t)); } catch (e) { return String($1); } })()",
+            js: "(function(){ try { var s = String($1), d = s.slice(0, 10); if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(d)) return s; var t = d === s ? Date.parse(s + \"T00:00:00\") : Date.parse(s); return isNaN(t) ? s : new Intl.DateTimeFormat(String($0), { month: \"short\", year: \"numeric\" }).format(new Date(t)); } catch (e) { return String($1); } })()",
         },
         matrix_id: Some("platform.intl"),
     },
@@ -583,7 +583,7 @@ pub static REGISTRY: &[BrowserHelperSpec] = &[
         value_type: ClientType::String,
         constraint: HelperConstraint::None,
         lowering: HelperLowering::DeclaredRead {
-            js: "(function(){ try { var p = function(s){ var d = s.slice(0, 10); if (d.length !== 10) return NaN; for (var i = 0; i < 10; i++) { var c = d.charCodeAt(i); if ((i === 4 || i === 7) ? c !== 45 : (c < 48 || c > 57)) return NaN; } return Date.parse(d + \"T00:00:00\"); }; var a = String($1), b = String($2), x = p(a), y = p(b); return isNaN(x) || isNaN(y) ? a + \" – \" + b : new Intl.DateTimeFormat(String($0), { month: \"short\", day: \"numeric\", year: \"numeric\" }).formatRange(new Date(x), new Date(y)); } catch (e) { return String($1) + \" – \" + String($2); } })()",
+            js: "(function(){ try { var p = function(s){ var d = s.slice(0, 10); return /^\\d{4}-\\d{2}-\\d{2}$/.test(d) ? (d === s ? Date.parse(s + \"T00:00:00\") : Date.parse(s)) : NaN; }; var a = String($1), b = String($2), x = p(a), y = p(b); return isNaN(x) || isNaN(y) ? a + \" – \" + b : new Intl.DateTimeFormat(String($0), { month: \"short\", day: \"numeric\", year: \"numeric\" }).formatRange(new Date(x), new Date(y)); } catch (e) { return String($1) + \" – \" + String($2); } })()",
         },
         matrix_id: Some("platform.intl"),
     },
@@ -628,7 +628,7 @@ pub static REGISTRY: &[BrowserHelperSpec] = &[
         value_type: ClientType::String,
         constraint: HelperConstraint::None,
         lowering: HelperLowering::DeclaredRead {
-            js: "(function(){ try { var n = Number($1); return isFinite(n) ? new Intl.NumberFormat(String($0)).format(n) : String($1); } catch (e) { return String($1); } })()",
+            js: "(function(){ try { var v = $1, n = typeof v === \"bigint\" ? v : Number(v); return (typeof n === \"bigint\" || isFinite(n)) ? new Intl.NumberFormat(String($0)).format(n) : String($1); } catch (e) { return String($1); } })()",
         },
         matrix_id: Some("platform.intl"),
     },
@@ -643,7 +643,7 @@ pub static REGISTRY: &[BrowserHelperSpec] = &[
         value_type: ClientType::String,
         constraint: HelperConstraint::None,
         lowering: HelperLowering::DeclaredRead {
-            js: "(function(){ try { var n = Number($1); return isFinite(n) ? new Intl.NumberFormat(String($0), { notation: \"compact\" }).format(n) : String($1); } catch (e) { return String($1); } })()",
+            js: "(function(){ try { var v = $1, n = typeof v === \"bigint\" ? v : Number(v); return (typeof n === \"bigint\" || isFinite(n)) ? new Intl.NumberFormat(String($0), { notation: \"compact\" }).format(n) : String($1); } catch (e) { return String($1); } })()",
         },
         matrix_id: Some("platform.intl"),
     },
@@ -658,7 +658,7 @@ pub static REGISTRY: &[BrowserHelperSpec] = &[
         value_type: ClientType::String,
         constraint: HelperConstraint::None,
         lowering: HelperLowering::DeclaredRead {
-            js: "(function(){ try { var n = Number($1); return isFinite(n) ? new Intl.NumberFormat(String($0), { style: \"currency\", currency: String($2) }).format(n) : String($2) + \" \" + String($1); } catch (e) { return String($2) + \" \" + String($1); } })()",
+            js: "(function(){ try { var v = $1, n = typeof v === \"bigint\" ? v : Number(v); return (typeof n === \"bigint\" || isFinite(n)) ? new Intl.NumberFormat(String($0), { style: \"currency\", currency: String($2) }).format(n) : String($2) + \" \" + String($1); } catch (e) { return String($2) + \" \" + String($1); } })()",
         },
         matrix_id: Some("platform.intl"),
     },

@@ -71,7 +71,7 @@
     "signal": 1,
     "span": {
       "end": {
-        "column": 103,
+        "column": 86,
         "line": 2
       },
       "start": {
@@ -87,11 +87,11 @@
             "kind": "literal",
             "span": {
               "end": {
-                "column": 102,
+                "column": 85,
                 "line": 2
               },
               "start": {
-                "column": 39,
+                "column": 35,
                 "line": 2
               }
             },
@@ -104,12 +104,79 @@
             "kind": "literal",
             "span": {
               "end": {
-                "column": 102,
+                "column": 85,
                 "line": 2
               },
               "start": {
-                "column": 39,
+                "column": 35,
                 "line": 2
+              }
+            },
+            "value": {
+              "kind": "string",
+              "value": "2025-10-12garbage"
+            }
+          }
+        ],
+        "helper": "intl.format_date",
+        "kind": "declared"
+      },
+      "span": {
+        "end": {
+          "column": 85,
+          "line": 2
+        },
+        "start": {
+          "column": 35,
+          "line": 2
+        }
+      }
+    }
+  },
+  {
+    "kind": "signal_set",
+    "signal": 2,
+    "span": {
+      "end": {
+        "column": 98,
+        "line": 3
+      },
+      "start": {
+        "column": 20,
+        "line": 3
+      }
+    },
+    "value": {
+      "kind": "browser_read",
+      "read": {
+        "args": [
+          {
+            "kind": "literal",
+            "span": {
+              "end": {
+                "column": 97,
+                "line": 3
+              },
+              "start": {
+                "column": 34,
+                "line": 3
+              }
+            },
+            "value": {
+              "kind": "string",
+              "value": "en"
+            }
+          },
+          {
+            "kind": "literal",
+            "span": {
+              "end": {
+                "column": 97,
+                "line": 3
+              },
+              "start": {
+                "column": 34,
+                "line": 3
               }
             },
             "value": {
@@ -121,12 +188,12 @@
             "kind": "literal",
             "span": {
               "end": {
-                "column": 102,
-                "line": 2
+                "column": 97,
+                "line": 3
               },
               "start": {
-                "column": 39,
-                "line": 2
+                "column": 34,
+                "line": 3
               }
             },
             "value": {
@@ -140,27 +207,27 @@
       },
       "span": {
         "end": {
-          "column": 102,
-          "line": 2
+          "column": 97,
+          "line": 3
         },
         "start": {
-          "column": 39,
-          "line": 2
+          "column": 34,
+          "line": 3
         }
       }
     }
   },
   {
     "kind": "signal_set",
-    "signal": 2,
+    "signal": 3,
     "span": {
       "end": {
         "column": 83,
-        "line": 3
+        "line": 4
       },
       "start": {
         "column": 20,
-        "line": 3
+        "line": 4
       }
     },
     "value": {
@@ -172,11 +239,11 @@
             "span": {
               "end": {
                 "column": 82,
-                "line": 3
+                "line": 4
               },
               "start": {
                 "column": 35,
-                "line": 3
+                "line": 4
               }
             },
             "value": {
@@ -189,11 +256,11 @@
             "span": {
               "end": {
                 "column": 82,
-                "line": 3
+                "line": 4
               },
               "start": {
                 "column": 35,
-                "line": 3
+                "line": 4
               }
             },
             "value": {
@@ -206,11 +273,11 @@
             "span": {
               "end": {
                 "column": 82,
-                "line": 3
+                "line": 4
               },
               "start": {
                 "column": 35,
-                "line": 3
+                "line": 4
               }
             },
             "value": {
@@ -225,26 +292,26 @@
       "span": {
         "end": {
           "column": 82,
-          "line": 3
+          "line": 4
         },
         "start": {
           "column": 35,
-          "line": 3
+          "line": 4
         }
       }
     }
   },
   {
     "kind": "signal_set",
-    "signal": 3,
+    "signal": 4,
     "span": {
       "end": {
         "column": 91,
-        "line": 4
+        "line": 5
       },
       "start": {
         "column": 20,
-        "line": 4
+        "line": 5
       }
     },
     "value": {
@@ -256,11 +323,11 @@
             "span": {
               "end": {
                 "column": 90,
-                "line": 4
+                "line": 5
               },
               "start": {
                 "column": 37,
-                "line": 4
+                "line": 5
               }
             },
             "value": {
@@ -273,11 +340,11 @@
             "span": {
               "end": {
                 "column": 90,
-                "line": 4
+                "line": 5
               },
               "start": {
                 "column": 37,
-                "line": 4
+                "line": 5
               }
             },
             "value": {
@@ -290,11 +357,11 @@
             "span": {
               "end": {
                 "column": 90,
-                "line": 4
+                "line": 5
               },
               "start": {
                 "column": 37,
-                "line": 4
+                "line": 5
               }
             },
             "value": {
@@ -309,26 +376,26 @@
       "span": {
         "end": {
           "column": 90,
-          "line": 4
+          "line": 5
         },
         "start": {
           "column": 37,
-          "line": 4
+          "line": 5
         }
       }
     }
   },
   {
     "kind": "signal_set",
-    "signal": 4,
+    "signal": 5,
     "span": {
       "end": {
         "column": 98,
-        "line": 5
+        "line": 6
       },
       "start": {
         "column": 20,
-        "line": 5
+        "line": 6
       }
     },
     "value": {
@@ -340,11 +407,11 @@
             "span": {
               "end": {
                 "column": 97,
-                "line": 5
+                "line": 6
               },
               "start": {
                 "column": 37,
-                "line": 5
+                "line": 6
               }
             },
             "value": {
@@ -357,11 +424,11 @@
             "span": {
               "end": {
                 "column": 97,
-                "line": 5
+                "line": 6
               },
               "start": {
                 "column": 37,
-                "line": 5
+                "line": 6
               }
             },
             "value": {
@@ -374,11 +441,11 @@
             "span": {
               "end": {
                 "column": 97,
-                "line": 5
+                "line": 6
               },
               "start": {
                 "column": 37,
-                "line": 5
+                "line": 6
               }
             },
             "value": {
@@ -393,11 +460,11 @@
       "span": {
         "end": {
           "column": 97,
-          "line": 5
+          "line": 6
         },
         "start": {
           "column": 37,
-          "line": 5
+          "line": 6
         }
       }
     }

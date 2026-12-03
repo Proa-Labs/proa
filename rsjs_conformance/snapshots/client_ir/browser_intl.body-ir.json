@@ -42,6 +42,31 @@
             "kind": "literal",
             "value": {
               "kind": "string",
+              "value": "2025-10-12garbage"
+            }
+          }
+        ],
+        "helper": "intl.format_date",
+        "kind": "browser_read",
+        "read": "declared"
+      }
+    },
+    {
+      "kind": "signal_set",
+      "signal": 2,
+      "value": {
+        "args": [
+          {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": "en"
+            }
+          },
+          {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
               "value": "2025-10-15"
             }
           },
@@ -60,7 +85,7 @@
     },
     {
       "kind": "signal_set",
-      "signal": 2,
+      "signal": 3,
       "value": {
         "args": [
           {
@@ -92,7 +117,7 @@
     },
     {
       "kind": "signal_set",
-      "signal": 3,
+      "signal": 4,
       "value": {
         "args": [
           {
@@ -124,7 +149,7 @@
     },
     {
       "kind": "signal_set",
-      "signal": 4,
+      "signal": 5,
       "value": {
         "args": [
           {

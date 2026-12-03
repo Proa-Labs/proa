@@ -3687,7 +3687,7 @@ fn emit_browser_read_as_rust(
                     emit_expr_as_rust(arg, query_initializers).unwrap_or_else(|| quote! { "" })
                 })
                 .collect::<Vec<_>>();
-            perf_ok(quote! { ::rsjs::#module::#method(#(#emitted_args),*) })
+            perf_ok(quote! { ::rsjs::#module::#method(#(&#emitted_args),*) })
         }
         _ => perf_ok(quote! { "" }),
     }

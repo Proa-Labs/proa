@@ -3,9 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Exercises the nine rsjs::intl DeclaredRead templates at activation
-// (including BigInt i64 coercion and negative relative offsets), plus
-// invalid-argument and missing-Intl fallbacks across all four
-// constructors.
+// (including BigInt i64 fidelity past 2^53 and negative relative
+// offsets), plus invalid-argument fallbacks and the missing-Intl
+// floor, proven with valid inputs rather than stale text.
 
 import {
   assert,
@@ -20,39 +20,36 @@ const snapshotPath = "rsjs_conformance/snapshots/browser_api/intl.island.js";
 const islandId = await assetIdFromSnapshot(snapshotPath);
 const root = makeElement("rsjs-island", { id: islandId });
 const panel = makeElement("div");
-const dateSlot = makeElement("span", { "data-rsjs-bind": "1" });
-const styledDateSlot = makeElement("span", { "data-rsjs-bind": "2" });
-const monthSlot = makeElement("span", { "data-rsjs-bind": "3" });
-const rangeSlot = makeElement("span", { "data-rsjs-bind": "4" });
-const regionSlot = makeElement("span", { "data-rsjs-bind": "5" });
-const relativeSlot = makeElement("span", { "data-rsjs-bind": "6" });
-const yesterdaySlot = makeElement("span", { "data-rsjs-bind": "7" });
-const numberSlot = makeElement("span", { "data-rsjs-bind": "8" });
-const compactSlot = makeElement("span", { "data-rsjs-bind": "9" });
-const currencySlot = makeElement("span", { "data-rsjs-bind": "10" });
-const button = makeElement("button", { "data-rsjs-handler": "11" });
-const badDateSlot = makeElement("span", { "data-rsjs-bind": "13" });
-const badStyleSlot = makeElement("span", { "data-rsjs-bind": "14" });
-const badRegionSlot = makeElement("span", { "data-rsjs-bind": "15" });
-const badRelativeSlot = makeElement("span", { "data-rsjs-bind": "16" });
-const badCurrencySlot = makeElement("span", { "data-rsjs-bind": "17" });
+const slots = {};
+function slot(name, bind) {
+  slots[name] = makeElement("span", { "data-rsjs-bind": String(bind) });
+  return slots[name];
+}
+const fallbacksButton = makeElement("button", { "data-rsjs-handler": "15" });
+const noIntlButton = makeElement("button", { "data-rsjs-handler": "17" });
 for (const child of [
-  dateSlot,
-  styledDateSlot,
-  monthSlot,
-  rangeSlot,
-  regionSlot,
-  relativeSlot,
-  yesterdaySlot,
-  numberSlot,
-  compactSlot,
-  currencySlot,
-  button,
-  badDateSlot,
-  badStyleSlot,
-  badRegionSlot,
-  badRelativeSlot,
-  badCurrencySlot,
+  slot("date", 1),
+  slot("styled_date", 2),
+  slot("month", 3),
+  slot("range", 4),
+  slot("region", 5),
+  slot("relative", 6),
+  slot("yesterday", 7),
+  slot("number", 8),
+  slot("big_number", 9),
+  slot("max_i64", 10),
+  slot("compact", 11),
+  slot("big_compact", 12),
+  slot("currency", 13),
+  slot("big_currency", 14),
+  fallbacksButton,
+  noIntlButton,
+  slot("bad_date", 19),
+  slot("bad_suffix", 20),
+  slot("bad_style", 21),
+  slot("bad_region", 22),
+  slot("bad_relative", 23),
+  slot("bad_currency", 24),
 ]) {
   panel.appendChild(child);
 }
@@ -66,107 +63,134 @@ await importSnapshot(
 );
 
 assert(
-  dateSlot.textContent === "Oct 12, 2025",
-  `format_date should format the ISO date for the visitor locale, got ${JSON.stringify(dateSlot.textContent)}`,
+  slots.date.textContent === "Oct 12, 2025",
+  `format_date should format the ISO date, got ${JSON.stringify(slots.date.textContent)}`,
 );
 assert(
-  styledDateSlot.textContent === "October 15, 2025",
-  `format_date_with_style should apply dateStyle, got ${JSON.stringify(styledDateSlot.textContent)}`,
+  slots.styled_date.textContent === "October 15, 2025",
+  `format_date_with_style should apply dateStyle, got ${JSON.stringify(slots.styled_date.textContent)}`,
 );
 assert(
-  monthSlot.textContent === "Oct 2025",
-  `format_month_year should render month + year, got ${JSON.stringify(monthSlot.textContent)}`,
+  slots.month.textContent === "Oct 2025",
+  `format_month_year should render month + year, got ${JSON.stringify(slots.month.textContent)}`,
 );
 assert(
   // ICU's formatRange pads the en dash with thin spaces (U+2009).
-  rangeSlot.textContent === "Oct 12\u2009–\u2009Nov 2, 2025",
-  `format_range should render the date range, got ${JSON.stringify(rangeSlot.textContent)}`,
+  slots.range.textContent === "Oct 12\u2009–\u2009Nov 2, 2025",
+  `format_range should render the date range, got ${JSON.stringify(slots.range.textContent)}`,
 );
 assert(
-  regionSlot.textContent === "Brazil",
-  `display_name should localize region code, got ${JSON.stringify(regionSlot.textContent)}`,
+  slots.region.textContent === "Brazil",
+  `display_name should localize region code, got ${JSON.stringify(slots.region.textContent)}`,
 );
 assert(
-  relativeSlot.textContent === "in 3 days",
-  `format_relative should coerce BigInt i64 and render relative offset, got ${JSON.stringify(relativeSlot.textContent)}`,
+  slots.relative.textContent === "in 3 days",
+  `format_relative should coerce BigInt i64 and render relative offset, got ${JSON.stringify(slots.relative.textContent)}`,
 );
 assert(
-  yesterdaySlot.textContent === "yesterday",
-  `format_relative with numeric: "auto" should format -1 day as yesterday, got ${JSON.stringify(yesterdaySlot.textContent)}`,
+  slots.yesterday.textContent === "yesterday",
+  `format_relative with numeric: "auto" should format -1 day as yesterday, got ${JSON.stringify(slots.yesterday.textContent)}`,
 );
 assert(
-  numberSlot.textContent === "1,234",
-  `format_number should coerce BigInt i64 and group digits, got ${JSON.stringify(numberSlot.textContent)}`,
+  slots.number.textContent === "1,234",
+  `format_number should group digits, got ${JSON.stringify(slots.number.textContent)}`,
 );
 assert(
-  compactSlot.textContent === "1.2K",
-  `format_compact should format compact notation, got ${JSON.stringify(compactSlot.textContent)}`,
+  slots.big_number.textContent === "9,007,199,254,740,993",
+  `format_number must keep BigInt i64 exact past 2^53, got ${JSON.stringify(slots.big_number.textContent)}`,
 );
 assert(
-  currencySlot.textContent === "$19.99",
-  `format_currency should format currency for locale, got ${JSON.stringify(currencySlot.textContent)}`,
+  slots.max_i64.textContent === "9,223,372,036,854,775,807",
+  `format_number must keep i64::MAX exact, got ${JSON.stringify(slots.max_i64.textContent)}`,
 );
-for (const [name, slot] of [
-  ["bad_date", badDateSlot],
-  ["bad_style", badStyleSlot],
-  ["bad_region", badRegionSlot],
-  ["bad_relative", badRelativeSlot],
-  ["bad_currency", badCurrencySlot],
+assert(
+  slots.compact.textContent === "1.2K",
+  `format_compact should format compact notation, got ${JSON.stringify(slots.compact.textContent)}`,
+);
+assert(
+  slots.big_compact.textContent === "1,234,568T",
+  `format_compact must keep BigInt exact, got ${JSON.stringify(slots.big_compact.textContent)}`,
+);
+assert(
+  slots.currency.textContent === "$19.99",
+  `format_currency should format currency for locale, got ${JSON.stringify(slots.currency.textContent)}`,
+);
+assert(
+  slots.big_currency.textContent === "$9,007,199,254,740,993.00",
+  `format_currency must keep BigInt exact, got ${JSON.stringify(slots.big_currency.textContent)}`,
+);
+for (const name of [
+  "bad_date",
+  "bad_suffix",
+  "bad_style",
+  "bad_region",
+  "bad_relative",
+  "bad_currency",
 ]) {
   assert(
-    slot.textContent === "",
-    `${name} signal should seed empty before click, got ${JSON.stringify(slot.textContent)}`,
+    slots[name].textContent === "",
+    `${name} signal should seed empty before click, got ${JSON.stringify(slots[name].textContent)}`,
   );
 }
 
-button.dispatchEvent({ type: "click", target: button });
+fallbacksButton.dispatchEvent({ type: "click", target: fallbacksButton });
 await Promise.resolve();
 
 assert(
-  badDateSlot.textContent === "not-a-date",
-  `an unparseable date must fall back to the raw input, got ${JSON.stringify(badDateSlot.textContent)}`,
+  slots.bad_date.textContent === "not-a-date",
+  `an unparseable date must fall back to the raw input, got ${JSON.stringify(slots.bad_date.textContent)}`,
 );
 assert(
-  badStyleSlot.textContent === "2025-10-15",
-  `an invalid dateStyle must fall back to the raw ISO date, got ${JSON.stringify(badStyleSlot.textContent)}`,
+  slots.bad_suffix.textContent === "2025-10-12garbage",
+  `a malformed date-time suffix must fall back to the raw input, got ${JSON.stringify(slots.bad_suffix.textContent)}`,
 );
 assert(
-  badRegionSlot.textContent === "ZZZ",
-  `an invalid region code must fall back to the raw code, got ${JSON.stringify(badRegionSlot.textContent)}`,
+  slots.bad_style.textContent === "2025-10-15",
+  `an invalid dateStyle must fall back to the raw ISO date, got ${JSON.stringify(slots.bad_style.textContent)}`,
 );
 assert(
-  badRelativeSlot.textContent === "3 fortnight",
-  `an invalid relative unit must fall back to "<value> <unit>", got ${JSON.stringify(badRelativeSlot.textContent)}`,
+  slots.bad_region.textContent === "ZZZ",
+  `an invalid region code must fall back to the raw code, got ${JSON.stringify(slots.bad_region.textContent)}`,
 );
 assert(
-  badCurrencySlot.textContent === "NOTACURRENCY 19.99",
-  `an invalid currency code must fall back to "<currency> <amount>", got ${JSON.stringify(badCurrencySlot.textContent)}`,
+  slots.bad_relative.textContent === "3 fortnight",
+  `an invalid relative unit must fall back to "<value> <unit>", got ${JSON.stringify(slots.bad_relative.textContent)}`,
+);
+assert(
+  slots.bad_currency.textContent === "NOTACURRENCY 19.99",
+  `an invalid currency code must fall back to "<currency> <amount>", got ${JSON.stringify(slots.bad_currency.textContent)}`,
 );
 
 // Removing Intl must fall back in every constructor without throwing.
+// The second handler feeds valid inputs, so each assertion below can
+// only pass if the raw value was written after Intl disappeared.
 delete globalThis.Intl;
-button.dispatchEvent({ type: "click", target: button });
+noIntlButton.dispatchEvent({ type: "click", target: noIntlButton });
 await Promise.resolve();
 
 assert(
-  badDateSlot.textContent === "not-a-date",
-  `undefined Intl global must fall back for format_date, got ${JSON.stringify(badDateSlot.textContent)}`,
+  slots.bad_date.textContent === "2025-12-25",
+  `missing Intl must fall back for format_date, got ${JSON.stringify(slots.bad_date.textContent)}`,
 );
 assert(
-  badStyleSlot.textContent === "2025-10-15",
-  `undefined Intl global must fall back for format_date_with_style, got ${JSON.stringify(badStyleSlot.textContent)}`,
+  slots.bad_suffix.textContent === "2025-10-12T23:30:00",
+  `missing Intl must fall back for a date-time input, got ${JSON.stringify(slots.bad_suffix.textContent)}`,
 );
 assert(
-  badRegionSlot.textContent === "ZZZ",
-  `undefined Intl global must fall back for display_name, got ${JSON.stringify(badRegionSlot.textContent)}`,
+  slots.bad_style.textContent === "2025-12-25",
+  `missing Intl must fall back for format_date_with_style, got ${JSON.stringify(slots.bad_style.textContent)}`,
 );
 assert(
-  badRelativeSlot.textContent === "3 fortnight",
-  `undefined Intl global must fall back for format_relative, got ${JSON.stringify(badRelativeSlot.textContent)}`,
+  slots.bad_region.textContent === "BR",
+  `missing Intl must fall back for display_name, got ${JSON.stringify(slots.bad_region.textContent)}`,
 );
 assert(
-  badCurrencySlot.textContent === "NOTACURRENCY 19.99",
-  `undefined Intl global must fall back for format_currency, got ${JSON.stringify(badCurrencySlot.textContent)}`,
+  slots.bad_relative.textContent === "7 day",
+  `missing Intl must fall back for format_relative, got ${JSON.stringify(slots.bad_relative.textContent)}`,
+);
+assert(
+  slots.bad_currency.textContent === "USD 19.99",
+  `missing Intl must fall back for format_currency, got ${JSON.stringify(slots.bad_currency.textContent)}`,
 );
 
 finish("rsjs conformance runtime intl");
