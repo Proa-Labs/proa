@@ -143,7 +143,7 @@ assert(
   `an invalid currency code must fall back to "<currency> <amount>", got ${JSON.stringify(badCurrencySlot.textContent)}`,
 );
 
-// Removing Intl must hit the typeof guard in every constructor without throwing.
+// Removing Intl must fall back in every constructor without throwing.
 delete globalThis.Intl;
 button.dispatchEvent({ type: "click", target: button });
 await Promise.resolve();
