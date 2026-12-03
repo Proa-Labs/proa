@@ -17,6 +17,7 @@ impl<L: proa_core::DataLoader, B: WriteBuf> WebRenderSync<L, B> for Intl {
         proa_macros::html_sync! {
             <div>
                 <span>{rsjs::intl::format_date("en", "2025-10-12")}</span>
+                <span>{rsjs::intl::format_date_with_style("en", "2025-10-15", "long")}</span>
                 <span>{rsjs::intl::format_month_year("en", "2025-10-12")}</span>
                 <span>{rsjs::intl::format_range("en", "2025-10-12", "2025-11-02")}</span>
                 <span>{rsjs::intl::display_name("en", "region", "BR")}</span>
@@ -29,6 +30,7 @@ impl<L: proa_core::DataLoader, B: WriteBuf> WebRenderSync<L, B> for Intl {
                     type="button"
                     on_click={|_| {
                     lang.set(rsjs::intl::format_date("en", "not-a-date"));
+                    lang.set(rsjs::intl::format_date_with_style("en", "2025-10-15", "bogus"));
                     lang.set(rsjs::intl::display_name("en", "region", "ZZZ"));
                     lang.set(rsjs::intl::format_relative("en", 3_i64, "fortnight"));
                     lang.set(rsjs::intl::format_currency("en", 19.99_f64, "NOTACURRENCY"));

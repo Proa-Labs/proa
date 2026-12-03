@@ -42,6 +42,38 @@
             "kind": "literal",
             "value": {
               "kind": "string",
+              "value": "2025-10-15"
+            }
+          },
+          {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": "bogus"
+            }
+          }
+        ],
+        "helper": "intl.format_date_with_style",
+        "kind": "browser_read",
+        "read": "declared"
+      }
+    },
+    {
+      "kind": "signal_set",
+      "signal": 2,
+      "value": {
+        "args": [
+          {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": "en"
+            }
+          },
+          {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
               "value": "region"
             }
           },
@@ -60,7 +92,7 @@
     },
     {
       "kind": "signal_set",
-      "signal": 2,
+      "signal": 3,
       "value": {
         "args": [
           {
@@ -92,7 +124,7 @@
     },
     {
       "kind": "signal_set",
-      "signal": 3,
+      "signal": 4,
       "value": {
         "args": [
           {

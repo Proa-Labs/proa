@@ -1855,7 +1855,7 @@
     {
       "id": "browser.intl.basic",
       "category": "browser_api",
-      "description": "rsjs::intl::{format_date,format_month_year,format_range,display_name,format_relative,format_number,format_compact,format_currency} format dates, display names, relative times, and numbers via browser Intl DeclaredRead templates, with each Rust stub supplying the SSR fallback",
+      "description": "rsjs::intl helpers format dates, display names, relative times, and numbers in text slots and handler payloads via browser Intl DeclaredRead templates",
       "status": "supported",
       "source_positions": [
         "reactive_expr",
@@ -1883,7 +1883,7 @@
           "expect": "pass"
         }
       ],
-      "notes": "Templates guard missing Intl constructors and invalid arguments so SSR and degraded browsers produce the same string. Registry entries: rsjs_ir::browser_registry, ids intl.*."
+      "notes": "Each Rust stub supplies the SSR fallback; templates guard missing Intl constructors and invalid arguments to return the same string. Registry entries: rsjs_ir::browser_registry (intl.format_date, intl.format_date_with_style, intl.format_month_year, intl.format_range, intl.display_name, intl.format_relative, intl.format_number, intl.format_compact, intl.format_currency)."
     }
   ]
 }

@@ -543,6 +543,21 @@ pub static REGISTRY: &[BrowserHelperSpec] = &[
         matrix_id: Some("platform.intl"),
     },
     BrowserHelperSpec {
+        id: "intl.format_date_with_style",
+        module: "intl",
+        method: "format_date_with_style",
+        context: HelperContext::ReactiveRead,
+        args: &[reactive("lang"), reactive("iso"), reactive("style")],
+        usage: "rsjs::intl::format_date_with_style(lang, iso, style)",
+        suggestion: "rsjs::intl::format_date_with_style(lang, iso, style)",
+        value_type: ClientType::String,
+        constraint: HelperConstraint::None,
+        lowering: HelperLowering::DeclaredRead {
+            js: "(function(){ try { if (typeof Intl === \"undefined\" || !Intl.DateTimeFormat) { return String($1); } var t = function(v){ if (typeof v !== \"string\") { return NaN; } var d = v.slice(0, 10); for (var i = 0; i < d.length; i++) { var c = d.charCodeAt(i); var ok = (i === 4 || i === 7) ? c === 45 : (c >= 48 && c <= 57); if (!ok) { return NaN; } } return Date.parse(d + \"T00:00:00\"); }(String($1)); if (isNaN(t)) { return String($1); } return new Intl.DateTimeFormat(String($0), { dateStyle: String($2) }).format(new Date(t)); } catch (e) { return String($1); } })()",
+        },
+        matrix_id: Some("platform.intl"),
+    },
+    BrowserHelperSpec {
         id: "intl.format_month_year",
         module: "intl",
         method: "format_month_year",
@@ -859,6 +874,7 @@ mod tests {
         // stay within its declared arity.
         for (id, arity) in [
             ("intl.format_date", 2),
+            ("intl.format_date_with_style", 3),
             ("intl.format_month_year", 2),
             ("intl.format_range", 3),
             ("intl.display_name", 3),

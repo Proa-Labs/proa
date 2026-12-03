@@ -868,8 +868,8 @@
         "javascript.builtins.Intl.NumberFormat"
       ],
       "baseline": "high",
-      "evidence": "feature browser.intl.basic; registry entries intl.{format_date,format_month_year,format_range,display_name,format_relative,format_number,format_compact,format_currency} in rsjs_ir::browser_registry",
-      "notes": "Supported as registry DeclaredReads whose Rust stubs supply the SSR fallback. PluralRules and ListFormat are not yet registered."
+      "evidence": "feature browser.intl.basic; intl.* entries in rsjs_ir::browser_registry",
+      "notes": "rsjs::intl helpers (format_date, format_date_with_style, format_month_year, format_range, display_name, format_relative, format_number, format_compact, format_currency) are supported as registry DeclaredReads whose Rust stubs supply the SSR fallback. PluralRules and ListFormat are not yet registered."
     },
     {
       "id": "animation.frame",

@@ -3804,6 +3804,18 @@ pub mod intl {
         iso.as_ref().to_owned()
     }
 
+    /// Format an ISO date (`YYYY-MM-DD` or date-time) for `lang` with
+    /// `Intl.DateTimeFormat` using `dateStyle: style` (`"full"`, `"long"`,
+    /// `"medium"`, or `"short"`), or return `iso` unchanged.
+    pub fn format_date_with_style<L, I, S>(_lang: L, iso: I, _style: S) -> String
+    where
+        L: AsRef<str>,
+        I: AsRef<str>,
+        S: AsRef<str>,
+    {
+        iso.as_ref().to_owned()
+    }
+
     /// Format an ISO date (`YYYY-MM-DD` or date-time) for `lang` as month
     /// and year (`month: "short", year: "numeric"`), or return `iso`
     /// unchanged.

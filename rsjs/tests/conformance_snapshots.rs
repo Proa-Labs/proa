@@ -2359,6 +2359,7 @@ impl<L: ::proa_core::DataLoader, B: ::proa_core::WriteBuf> ::proa_core::WebRende
         cx: &mut ::proa_core::WebContext<L, B>,
     ) -> ::core::result::Result<(), ::proa_core::WriteError> {
         let bad_date = rsjs::signal(String::new()); // proa-perf-ok: conformance fixture exercises String signal state
+        let bad_date_style = rsjs::signal(String::new()); // proa-perf-ok: conformance fixture exercises String signal state
         let bad_region = rsjs::signal(String::new()); // proa-perf-ok: conformance fixture exercises String signal state
         let bad_relative = rsjs::signal(String::new()); // proa-perf-ok: conformance fixture exercises String signal state
         let bad_currency = rsjs::signal(String::new()); // proa-perf-ok: conformance fixture exercises String signal state
@@ -2366,6 +2367,7 @@ impl<L: ::proa_core::DataLoader, B: ::proa_core::WriteBuf> ::proa_core::WebRende
         ::proa_macros::html_sync! {
             <div>
                 <span>{rsjs::intl::format_date("en", "2025-10-12")}</span>
+                <span>{rsjs::intl::format_date_with_style("en", "2025-10-15", "long")}</span>
                 <span>{rsjs::intl::format_month_year("en", "2025-10-12")}</span>
                 <span>{rsjs::intl::format_range("en", "2025-10-12", "2025-11-02")}</span>
                 <span>{rsjs::intl::display_name("en", "region", "BR")}</span>
@@ -2378,6 +2380,7 @@ impl<L: ::proa_core::DataLoader, B: ::proa_core::WriteBuf> ::proa_core::WebRende
                     type="button"
                     on_click={|_| {
                     bad_date.set(rsjs::intl::format_date("en", "not-a-date"));
+                    bad_date_style.set(rsjs::intl::format_date_with_style("en", "2025-10-15", "bogus"));
                     bad_region.set(rsjs::intl::display_name("en", "region", "ZZZ"));
                     bad_relative.set(rsjs::intl::format_relative("en", 3_i64, "fortnight"));
                     bad_currency.set(rsjs::intl::format_currency("en", 19.99_f64, "NOTACURRENCY"));
@@ -2386,6 +2389,7 @@ impl<L: ::proa_core::DataLoader, B: ::proa_core::WriteBuf> ::proa_core::WebRende
                     "Fallbacks"
                 </button>
                 <span>{bad_date.get()}</span>
+                <span>{bad_date_style.get()}</span>
                 <span>{bad_region.get()}</span>
                 <span>{bad_relative.get()}</span>
                 <span>{bad_currency.get()}</span>
@@ -2524,6 +2528,7 @@ fn intl_hir_sidecar_matches_conformance_snapshot() {
 fn intl_ssr_renders_raw_inputs() {
     let html = proa_core::render_to_string(IntlSnapshot);
     assert!(html.contains(">2025-10-12</span>"), "SSR html: {html}");
+    assert!(html.contains(">2025-10-15</span>"), "SSR html: {html}");
     assert!(
         html.contains(">2025-10-12 – 2025-11-02</span>"),
         "SSR html: {html}"
