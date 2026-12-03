@@ -1851,6 +1851,39 @@
           "expect": "fail"
         }
       ]
+    },
+    {
+      "id": "browser.intl.basic",
+      "category": "browser_api",
+      "description": "rsjs::intl::{format_date,format_month_year,format_range,display_name,format_relative,format_number,format_compact,format_currency} format dates, display names, relative times, and numbers via browser Intl DeclaredRead templates, with each Rust stub supplying the SSR fallback",
+      "status": "supported",
+      "source_positions": [
+        "reactive_expr",
+        "event_handler"
+      ],
+      "coverage": {
+        "compile_pass": true,
+        "compile_fail": false,
+        "hir_snapshot": true,
+        "ir_snapshot": true,
+        "js_snapshot": true,
+        "descriptor_snapshot": false,
+        "runtime": true
+      },
+      "snapshots": {
+        "hir_snapshot": "rsjs_conformance/snapshots/hir/browser_intl.hir.json",
+        "ir_snapshot": "rsjs_conformance/snapshots/client_ir/browser_intl.body-ir.json",
+        "js_snapshot": "rsjs_conformance/snapshots/browser_api/intl.island.js"
+      },
+      "runtime_script": "rsjs_conformance/runtime/intl.mjs",
+      "fixtures": [
+        {
+          "case_id": "browser.intl.basic",
+          "path": "rsjs_macros/tests/ui/conformance/pass/41_intl.rs",
+          "expect": "pass"
+        }
+      ],
+      "notes": "Templates guard missing Intl constructors and invalid arguments so SSR and degraded browsers produce the same string. Registry entries: rsjs_ir::browser_registry, ids intl.*."
     }
   ]
 }

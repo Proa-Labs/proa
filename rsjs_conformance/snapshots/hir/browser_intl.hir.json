@@ -1,0 +1,321 @@
+[
+  {
+    "kind": "signal_set",
+    "signal": 0,
+    "span": {
+      "end": {
+        "column": 77,
+        "line": 1
+      },
+      "start": {
+        "column": 20,
+        "line": 1
+      }
+    },
+    "value": {
+      "kind": "browser_read",
+      "read": {
+        "args": [
+          {
+            "kind": "literal",
+            "span": {
+              "end": {
+                "column": 76,
+                "line": 1
+              },
+              "start": {
+                "column": 33,
+                "line": 1
+              }
+            },
+            "value": {
+              "kind": "string",
+              "value": "en"
+            }
+          },
+          {
+            "kind": "literal",
+            "span": {
+              "end": {
+                "column": 76,
+                "line": 1
+              },
+              "start": {
+                "column": 33,
+                "line": 1
+              }
+            },
+            "value": {
+              "kind": "string",
+              "value": "not-a-date"
+            }
+          }
+        ],
+        "helper": "intl.format_date",
+        "kind": "declared"
+      },
+      "span": {
+        "end": {
+          "column": 76,
+          "line": 1
+        },
+        "start": {
+          "column": 33,
+          "line": 1
+        }
+      }
+    }
+  },
+  {
+    "kind": "signal_set",
+    "signal": 1,
+    "span": {
+      "end": {
+        "column": 83,
+        "line": 2
+      },
+      "start": {
+        "column": 20,
+        "line": 2
+      }
+    },
+    "value": {
+      "kind": "browser_read",
+      "read": {
+        "args": [
+          {
+            "kind": "literal",
+            "span": {
+              "end": {
+                "column": 82,
+                "line": 2
+              },
+              "start": {
+                "column": 35,
+                "line": 2
+              }
+            },
+            "value": {
+              "kind": "string",
+              "value": "en"
+            }
+          },
+          {
+            "kind": "literal",
+            "span": {
+              "end": {
+                "column": 82,
+                "line": 2
+              },
+              "start": {
+                "column": 35,
+                "line": 2
+              }
+            },
+            "value": {
+              "kind": "string",
+              "value": "region"
+            }
+          },
+          {
+            "kind": "literal",
+            "span": {
+              "end": {
+                "column": 82,
+                "line": 2
+              },
+              "start": {
+                "column": 35,
+                "line": 2
+              }
+            },
+            "value": {
+              "kind": "string",
+              "value": "ZZZ"
+            }
+          }
+        ],
+        "helper": "intl.display_name",
+        "kind": "declared"
+      },
+      "span": {
+        "end": {
+          "column": 82,
+          "line": 2
+        },
+        "start": {
+          "column": 35,
+          "line": 2
+        }
+      }
+    }
+  },
+  {
+    "kind": "signal_set",
+    "signal": 2,
+    "span": {
+      "end": {
+        "column": 91,
+        "line": 3
+      },
+      "start": {
+        "column": 20,
+        "line": 3
+      }
+    },
+    "value": {
+      "kind": "browser_read",
+      "read": {
+        "args": [
+          {
+            "kind": "literal",
+            "span": {
+              "end": {
+                "column": 90,
+                "line": 3
+              },
+              "start": {
+                "column": 37,
+                "line": 3
+              }
+            },
+            "value": {
+              "kind": "string",
+              "value": "en"
+            }
+          },
+          {
+            "kind": "literal",
+            "span": {
+              "end": {
+                "column": 90,
+                "line": 3
+              },
+              "start": {
+                "column": 37,
+                "line": 3
+              }
+            },
+            "value": {
+              "kind": "bigint",
+              "value": 3
+            }
+          },
+          {
+            "kind": "literal",
+            "span": {
+              "end": {
+                "column": 90,
+                "line": 3
+              },
+              "start": {
+                "column": 37,
+                "line": 3
+              }
+            },
+            "value": {
+              "kind": "string",
+              "value": "fortnight"
+            }
+          }
+        ],
+        "helper": "intl.format_relative",
+        "kind": "declared"
+      },
+      "span": {
+        "end": {
+          "column": 90,
+          "line": 3
+        },
+        "start": {
+          "column": 37,
+          "line": 3
+        }
+      }
+    }
+  },
+  {
+    "kind": "signal_set",
+    "signal": 3,
+    "span": {
+      "end": {
+        "column": 98,
+        "line": 4
+      },
+      "start": {
+        "column": 20,
+        "line": 4
+      }
+    },
+    "value": {
+      "kind": "browser_read",
+      "read": {
+        "args": [
+          {
+            "kind": "literal",
+            "span": {
+              "end": {
+                "column": 97,
+                "line": 4
+              },
+              "start": {
+                "column": 37,
+                "line": 4
+              }
+            },
+            "value": {
+              "kind": "string",
+              "value": "en"
+            }
+          },
+          {
+            "kind": "literal",
+            "span": {
+              "end": {
+                "column": 97,
+                "line": 4
+              },
+              "start": {
+                "column": 37,
+                "line": 4
+              }
+            },
+            "value": {
+              "kind": "float",
+              "value": 19.99
+            }
+          },
+          {
+            "kind": "literal",
+            "span": {
+              "end": {
+                "column": 97,
+                "line": 4
+              },
+              "start": {
+                "column": 37,
+                "line": 4
+              }
+            },
+            "value": {
+              "kind": "string",
+              "value": "NOTACURRENCY"
+            }
+          }
+        ],
+        "helper": "intl.format_currency",
+        "kind": "declared"
+      },
+      "span": {
+        "end": {
+          "column": 97,
+          "line": 4
+        },
+        "start": {
+          "column": 37,
+          "line": 4
+        }
+      }
+    }
+  }
+]

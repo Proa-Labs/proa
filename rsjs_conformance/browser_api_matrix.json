@@ -856,6 +856,22 @@
       "notes": "rsjs::navigator::language() is supported as a registry DeclaredRead (SSR-safe \"\" fallback). hardwareConcurrency and isSecureContext are still missing; each would be one more registry entry plus stub."
     },
     {
+      "id": "platform.intl",
+      "area": "platform",
+      "description": "Locale formatting: Intl.DateTimeFormat, Intl.DisplayNames, Intl.RelativeTimeFormat, Intl.NumberFormat",
+      "status": "partial",
+      "bcd_keys": [
+        "javascript.builtins.Intl.DateTimeFormat",
+        "javascript.builtins.Intl.DateTimeFormat.formatRange",
+        "javascript.builtins.Intl.DisplayNames",
+        "javascript.builtins.Intl.RelativeTimeFormat",
+        "javascript.builtins.Intl.NumberFormat"
+      ],
+      "baseline": "high",
+      "evidence": "feature browser.intl.basic; registry entries intl.{format_date,format_month_year,format_range,display_name,format_relative,format_number,format_compact,format_currency} in rsjs_ir::browser_registry",
+      "notes": "Supported as registry DeclaredReads whose Rust stubs supply the SSR fallback. PluralRules and ListFormat are not yet registered."
+    },
+    {
       "id": "animation.frame",
       "area": "timers",
       "description": "requestAnimationFrame",

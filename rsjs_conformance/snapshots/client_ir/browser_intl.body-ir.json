@@ -1,0 +1,126 @@
+{
+  "kind": "block",
+  "stmts": [
+    {
+      "kind": "signal_set",
+      "signal": 0,
+      "value": {
+        "args": [
+          {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": "en"
+            }
+          },
+          {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": "not-a-date"
+            }
+          }
+        ],
+        "helper": "intl.format_date",
+        "kind": "browser_read",
+        "read": "declared"
+      }
+    },
+    {
+      "kind": "signal_set",
+      "signal": 1,
+      "value": {
+        "args": [
+          {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": "en"
+            }
+          },
+          {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": "region"
+            }
+          },
+          {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": "ZZZ"
+            }
+          }
+        ],
+        "helper": "intl.display_name",
+        "kind": "browser_read",
+        "read": "declared"
+      }
+    },
+    {
+      "kind": "signal_set",
+      "signal": 2,
+      "value": {
+        "args": [
+          {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": "en"
+            }
+          },
+          {
+            "kind": "literal",
+            "value": {
+              "kind": "bigint",
+              "value": "3"
+            }
+          },
+          {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": "fortnight"
+            }
+          }
+        ],
+        "helper": "intl.format_relative",
+        "kind": "browser_read",
+        "read": "declared"
+      }
+    },
+    {
+      "kind": "signal_set",
+      "signal": 3,
+      "value": {
+        "args": [
+          {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": "en"
+            }
+          },
+          {
+            "kind": "literal",
+            "value": {
+              "kind": "float",
+              "value": 19.99
+            }
+          },
+          {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": "NOTACURRENCY"
+            }
+          }
+        ],
+        "helper": "intl.format_currency",
+        "kind": "browser_read",
+        "read": "declared"
+      }
+    }
+  ]
+}
