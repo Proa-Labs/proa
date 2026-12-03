@@ -228,7 +228,7 @@ fn generated_pages_and_documents_follow_a_managed_head_site() {
     let temp = tempfile::tempdir().unwrap();
     let root = new_minimal_site(temp.path());
     let home = fs::read_to_string(root.join("src/pages/home.rs")).unwrap();
-    assert!(home.contains("RouteResponse::ssr("), "{home}");
+    assert!(home.contains("RouteResponse::ssr_stream("), "{home}");
     generate(&["generate", "page", "about"], &root);
     let about = fs::read_to_string(root.join("src/pages/about.rs")).unwrap();
     assert!(about.contains("RouteResponse::ssr_stream("), "{about}");

@@ -469,8 +469,13 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
     }
 
     /// Finish rendering the whole document before sending status, headers and body.
+    /// Keep the selected render mode when the response is already buffered.
     pub fn buffered(self) -> Self {
-        self.with_render_mode(RenderMode::Static)
+        if self.is_streaming() {
+            self.with_render_mode(RenderMode::Static)
+        } else {
+            self
+        }
     }
 
     /// Select the route's render and delivery mode.
@@ -2979,6 +2984,34 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(buffered.body, FrameworkBody::Full(_)));
+    }
+
+    #[test]
+    fn buffering_preserves_agent_rendering_and_converts_streams_to_static() {
+        struct ModePage;
+        impl proa_core::WebRenderSync for ModePage {
+            fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
+                cx.out.extend_static_str(cx.render_mode().as_str())
+            }
+        }
+
+        for (selected, expected) in [
+            (RenderMode::Agent, RenderMode::Agent),
+            (RenderMode::Static, RenderMode::Static),
+            (RenderMode::ChunkedInOrder, RenderMode::Static),
+            (RenderMode::ChunkedOutOfOrder, RenderMode::Static),
+        ] {
+            let plan = RouteResponse::ssr(proa_core::to_async(ModePage))
+                .with_render_mode(selected)
+                .buffered();
+            let response =
+                futures::executor::block_on(plan.into_framework_response(&Default::default()))
+                    .unwrap();
+            let FrameworkBody::Full(bytes) = response.body else {
+                panic!("expected a buffered document");
+            };
+            assert_eq!(bytes, expected.as_str(), "selected {selected:?}");
+        }
     }
 
     #[test]

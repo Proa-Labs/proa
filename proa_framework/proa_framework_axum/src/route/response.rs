@@ -41,11 +41,12 @@ pub use proa_framework_core::{
 ///
 /// # Awaiting buffered renders
 ///
-/// Await an async plan in its handler:
+/// Return `RouteResponse::ssr(page)` directly for a streaming document.
+/// To finish the body in the handler, select buffered delivery and await it.
 ///
 /// ```rust,ignore
 /// async fn handler() -> Response {
-///     RouteResponse::ssr_async(Page).await
+///     RouteResponse::ssr(Page).buffered().await
 /// }
 /// ```
 ///
@@ -61,7 +62,7 @@ pub use proa_framework_core::{
 /// installs; without one the response is an HTTP 500, as with
 /// `into_response`.
 ///
-/// Returned without `.await`, an async plan still renders. On a
+/// Returning a buffered async plan without `.await` still renders it. On a
 /// multi-thread runtime `into_response` blocks the handler's worker until
 /// the render finishes (`block_in_place`); under many concurrent renders
 /// that wait on timers or I/O this can exhaust Tokio's blocking pool. On a
@@ -204,8 +205,9 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
         Self(self.0.with_loader(loader))
     }
 
-    /// Finish rendering before sending the HTTP response. Await a buffered
-    /// async page in its handler so middleware sees the finished response.
+    /// Finish rendering before sending the HTTP response. An already buffered
+    /// plan keeps its render mode. Await a buffered async page in its handler
+    /// so middleware sees the finished response.
     pub fn buffered(self) -> Self {
         Self(self.0.buffered())
     }

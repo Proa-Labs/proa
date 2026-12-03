@@ -466,7 +466,7 @@ mod tests {
         assert!(layout.contains("const ROLE: ComponentRole = ComponentRole::LAYOUT;"));
         assert!(layout.contains("{cx.head()}"));
         assert!(home.contains("DataResolver::request_scope"));
-        assert!(home.contains("RouteResponse::ssr_with_loader("));
+        assert!(home.contains("RouteResponse::ssr_stream_with_loader("));
         assert!(home.contains("MdRender<L> for HomePage"));
         assert!(home.contains("# {HEADLINE}"));
         assert!(!home.contains("Rust\\."));

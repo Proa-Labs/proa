@@ -9,7 +9,7 @@ Use ordinary Axum responses for JSON APIs, form handlers, early status codes, re
 
 ## Streaming SSR
 
-Return `RouteResponse::ssr(page)` from a handler. A page that implements `WebRender` streams out of order by default. Wrap a slow child in `Suspense` to send the shell and fallback while the child is still loading. The page generator uses the equivalent `ssr_stream` spelling so its handlers also compile in projects using earlier framework versions.
+Return `RouteResponse::ssr(page)` from a handler. A page that implements `WebRender` streams out of order by default. Wrap a slow child in `Suspense` to send the shell and fallback while the child is still loading.
 
 ```rust
 use proa::axum::RouteResponse;
@@ -20,6 +20,8 @@ pub async fn handler() -> RouteResponse {
 ```
 
 Pass a typed loader to `RouteResponse::ssr_with_loader(page, loader)` for the same behavior. A managed document publishes its status and headers once the Page head is ready. Make those decisions in the handler or `render_head`. Work awaited by the handler or by the head hook delays the shell.
+
+`proa new site` and `proa generate page` emit the equivalent `ssr_stream` or `ssr_stream_with_loader` calls so generated handlers also compile against Proa 0.4.3.
 
 Use `with_render_mode(RenderMode::ChunkedInOrder)` for HTML that arrives in document order. A cache policy can also select in-order delivery for cacheable requests. [Page caching](/docs/framework/page-caching)
 
