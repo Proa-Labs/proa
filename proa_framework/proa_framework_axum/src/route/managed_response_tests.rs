@@ -1136,7 +1136,7 @@ async fn sync_app_defaults_explicit_clear_and_manual_override() {
             assert_eq!(payload["title"], "default title");
         }
     }
-    let response = CoreRouteResponse::ssr("manual")
+    let response = CoreRouteResponse::ssr_sync("manual")
         .without_head()
         .into_framework_response(&request)
         .await
@@ -1238,9 +1238,7 @@ impl WebRender for SeedPage {
 }
 #[tokio::test]
 async fn managed_ooo_keeps_rsjs_seed_before_boundary_swap_after_shell() {
-    let route = CoreRouteResponse::ssr_stream(SeedPage)
-        .with_render_mode(proa_core::RenderMode::ChunkedOutOfOrder)
-        .with_head(proa_core::HeadConfig::default());
+    let route = CoreRouteResponse::ssr(SeedPage).with_head(proa_core::HeadConfig::default());
     let response = route
         .into_stream_framework_response(&Default::default())
         .unwrap();

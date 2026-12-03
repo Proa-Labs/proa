@@ -204,10 +204,10 @@ Two pages: a listing that maps over `PRODUCTS`, and a detail page whose
 add-to-cart control is a native form posting `sku` and `qty`. There is no
 JavaScript in either one.
 
-Each handler wraps its page in the generated `RootDocument`, passes it to
-`RouteResponse::ssr_async`, and awaits the render so middleware sees the
-finished page. The generated router enables the managed head once. Each
-page declares `ROLE = PAGE` and sets its title in `render_head`.
+Each handler returns its page inside a `RootDocument`. The framework streams
+that document through `RouteResponse::ssr`. The generated router enables
+the managed head once. Each page declares `ROLE = PAGE` and sets its title
+in `render_head`.
 
 `RootDocument` is async-capable, so a synchronous page goes in through
 `proa::to_async`. A loop body is its own template, so it needs its own
@@ -231,10 +231,9 @@ use crate::data::products::PRODUCTS;
 use crate::layouts::RootDocument;
 
 pub async fn handler() -> impl IntoResponse {
-    RouteResponse::ssr_async(RootDocument {
+    RouteResponse::ssr(RootDocument {
         content: to_async(ProductsPage),
     })
-    .await
 }
 
 struct ProductsPage;
@@ -280,10 +279,9 @@ use crate::layouts::RootDocument;
 
 pub async fn handler(Path(slug): Path<String>) -> Result<impl IntoResponse, StatusCode> {
     let product = find_product(&slug).ok_or(StatusCode::NOT_FOUND)?;
-    Ok(RouteResponse::ssr_async(RootDocument {
+    Ok(RouteResponse::ssr(RootDocument {
         content: to_async(ProductPage { product }),
-    })
-    .await)
+    }))
 }
 
 struct ProductPage {

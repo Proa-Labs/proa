@@ -8266,6 +8266,8 @@ impl WebRenderSync for Leaf {
     fn render(self, cx: &mut WebContext) -> Result<(), WriteError> { html_sync! { <p>"body"</p> }.render(cx) }
 }
 fn routes(resolver: Arc<Resolver>, dynamic: Arc<dyn DynDataLoader>) {
+    RouteResponse::ssr_sync(RootDocument { content: Leaf });
+    RouteResponse::ssr_with_loader(RootDocument { content: Leaf }, resolver.clone());
     RouteResponse::ssr_stream_with_loader(RootDocument { content: Leaf }, resolver.clone());
     RouteResponse::ssr(RootDocument { content: Leaf });
     RouteResponse::ssr_async(RootDocument { content: Leaf });
@@ -8284,7 +8286,7 @@ fn routes(resolver: Arc<Resolver>, dynamic: Arc<dyn DynDataLoader>) {
     let diagnostics = lint_paths(&[path], LintOptions::default()).unwrap();
     assert_eq!(
         codes_at(&diagnostics, "render/head-page-missing"),
-        (16..=28).collect::<Vec<_>>(),
+        (16..=30).collect::<Vec<_>>(),
         "{diagnostics:#?}"
     );
 }

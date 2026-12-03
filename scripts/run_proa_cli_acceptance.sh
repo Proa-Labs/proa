@@ -314,6 +314,17 @@ esac
 # former monolithic CI job populated their crates as an incidental side effect
 # of earlier workspace tests; independent acceptance jobs must do so explicitly.
 cargo fetch --locked
+# The CLI builds proa.config.rs with a separate, embedded lockfile. Its
+# registry versions can legitimately differ from the workspace's versions.
+(
+  runner_dir="$(mktemp -d)"
+  trap 'rm -rf "$runner_dir"' EXIT
+  mkdir -p "$runner_dir/src"
+  touch "$runner_dir/src/lib.rs"
+  cp proa_cli/src/config/runner/Cargo.toml.in "$runner_dir/Cargo.toml"
+  cp proa_cli/src/config/runner/Cargo.lock.in "$runner_dir/Cargo.lock"
+  cargo fetch --locked --manifest-path "$runner_dir/Cargo.toml"
+)
 
 if ((${#tests[@]} > 0)); then
   cargo_arguments=(test -p proa-cli --locked)

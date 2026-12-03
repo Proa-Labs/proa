@@ -275,7 +275,7 @@ async fn render_head(&self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
 }
 ```
 
-Use a `WebRender` layout around an async Page, keeping `ROLE = LAYOUT` on that implementation. A sync-only child inside an async tree uses `to_async(child)`. A synchronous Page uses `RouteResponse::ssr`; an async-capable tree uses `ssr_async` or `ssr_stream`.
+Use a `WebRender` layout around an async Page, keeping `ROLE = LAYOUT` on that implementation. A sync-only child inside an async tree uses `to_async(child)`. Return `RouteResponse::ssr(document)` for either tree. A sync-only root renders in one buffer. A `WebRender` root streams and can send `Suspense` fallbacks with the shell.
 
 The [metadata guide](/docs/framework/metadata) covers async document templates, request-scoped loader reuse, and social images. [Routing](/docs/framework/routing#read-route-parameters-from-cx) shows how the route above supplies `cx.param("id")`.
 

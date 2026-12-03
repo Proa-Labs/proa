@@ -177,7 +177,7 @@ use proa::html_sync;
 use crate::layouts::RootDocument;
 
 pub async fn handler() -> impl IntoResponse {
-    RouteResponse::ssr_async(RootDocument {
+    RouteResponse::ssr_stream(RootDocument {
         content: to_async(AboutPage {
             heading: "About",
             body: "This route renders from src/pages/about.rs.",

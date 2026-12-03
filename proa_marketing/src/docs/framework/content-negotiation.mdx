@@ -227,7 +227,7 @@ pub async fn handler(
 ) -> Result<impl IntoResponse, AppError> {
     let resolver = DataResolver::request_scope(state.loader.clone());
     let html =
-        RouteResponse::ssr_async_with_loader(RootDocument { content: HomePage }, resolver.clone());
+        RouteResponse::ssr_with_loader(RootDocument { content: HomePage }, resolver.clone());
     Ok(negotiate_async_with_loader(
         &headers,
         html,

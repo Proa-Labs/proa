@@ -23,6 +23,13 @@ program = Path(sys.argv[0]).name
 args = sys.argv[1:]
 if program == "cargo" and args[0] == "metadata":
     print(os.environ["TEST_METADATA"])
+elif program == "cargo" and args[0] == "fetch" and "--manifest-path" in args:
+    manifest = Path(args[args.index("--manifest-path") + 1])
+    templates = Path("proa_cli/src/config/runner")
+    assert "--locked" in args
+    assert manifest.read_bytes() == (templates / "Cargo.toml.in").read_bytes()
+    assert manifest.with_name("Cargo.lock").read_bytes() == (templates / "Cargo.lock.in").read_bytes()
+    (Path(os.environ["TEST_STATE"]).parent / "fetched-config-runner").touch()
 elif program == "cargo" and args[0] == "test" and "--no-run" in args:
     # The prelude: compile without running, leaving the CLI in debug/.
     debug = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve() / "debug"
@@ -70,6 +77,8 @@ class AcceptanceRunnerTests(unittest.TestCase):
     def run_shards(self, custom_target=None, fail_consumer=None):
         with tempfile.TemporaryDirectory(prefix="proa acceptance runner ") as temporary:
             checkout = Path(temporary).resolve()
+            templates = Path("proa_cli/src/config/runner")
+            shutil.copytree(ROOT / templates, checkout / templates)
             script = checkout / "run.sh"
             shutil.copy2(ROOT / "scripts/run_proa_cli_acceptance.sh", script)
             scripts = checkout / "scripts"
@@ -104,6 +113,7 @@ class AcceptanceRunnerTests(unittest.TestCase):
                 env["TEST_FAIL_CONSUMER"] = fail_consumer
             result = subprocess.run(["bash", str(script), "pr"], cwd=checkout,
                                     env=env, capture_output=True, text=True, timeout=60)
+            self.assertTrue((checkout / "fetched-config-runner").is_file(), result.stdout + result.stderr)
             records = {path.name: path.read_text().split("\n") for path in state.iterdir()}
             paths = {name: Path(record[0]) for name, record in records.items()}
             executables = {name: Path(record[1]) for name, record in records.items()}

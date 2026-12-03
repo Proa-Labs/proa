@@ -296,7 +296,7 @@ async fn inner_if_not_present_headers_yield_to_the_page() {
     let app = pages(|| PolicyPage)
         .route(
             "/default",
-            get(|| async { RouteResponse::ssr(proa_core::text::text("page")).await }),
+            get(|| async { RouteResponse::ssr_sync(proa_core::text::text("page")).await }),
         )
         .layer(SetResponseHeaderLayer::if_not_present(
             header::CACHE_CONTROL,

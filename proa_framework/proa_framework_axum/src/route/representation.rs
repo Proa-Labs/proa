@@ -563,7 +563,7 @@ mod tests {
                 get(|| async {
                     negotiate(
                         &headers(None),
-                        RouteResponse::ssr(StaticRaw("<!DOCTYPE html><p>HTML</p>")),
+                        RouteResponse::ssr_sync(StaticRaw("<!DOCTYPE html><p>HTML</p>")),
                         MarkdownPage,
                         MarkdownAlternate::new("/index.md"),
                     )
@@ -589,7 +589,7 @@ mod tests {
                 get(|| async {
                     negotiate(
                         &headers(None),
-                        RouteResponse::ssr(StaticRaw("HTML")),
+                        RouteResponse::ssr_sync(StaticRaw("HTML")),
                         MarkdownPage,
                         MarkdownAlternate::new("/guides/{slug}.md"),
                     )
@@ -638,7 +638,7 @@ mod tests {
     async fn canonical_and_explicit_markdown_bodies_are_identical() {
         let canonical = negotiate(
             &headers(Some("text/markdown")),
-            RouteResponse::ssr(StaticRaw("unused")),
+            RouteResponse::ssr_sync(StaticRaw("unused")),
             MarkdownPage,
             MarkdownAlternate::new("/index.md"),
         )
