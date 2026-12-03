@@ -2348,6 +2348,133 @@ fn keyed_list_hir_sidecar_matches_conformance_snapshot() {
     );
 }
 
+pub struct IntlSnapshot;
+
+#[rsjs::rsjs(component, client)]
+impl<L: ::proa_core::DataLoader, B: ::proa_core::WriteBuf> ::proa_core::WebRenderSync<L, B>
+    for IntlSnapshot
+{
+    fn render(
+        self,
+        cx: &mut ::proa_core::WebContext<L, B>,
+    ) -> ::core::result::Result<(), ::proa_core::WriteError> {
+        let bad_date = rsjs::signal(String::new()); // proa-perf-ok: conformance fixture exercises String signal state
+        let bad_suffix = rsjs::signal(String::new()); // proa-perf-ok: conformance fixture exercises String signal state
+        let bad_style = rsjs::signal(String::new()); // proa-perf-ok: conformance fixture exercises String signal state
+        let bad_region = rsjs::signal(String::new()); // proa-perf-ok: conformance fixture exercises String signal state
+        let bad_relative = rsjs::signal(String::new()); // proa-perf-ok: conformance fixture exercises String signal state
+        let bad_currency = rsjs::signal(String::new()); // proa-perf-ok: conformance fixture exercises String signal state
+
+        ::proa_macros::html_sync! {
+            <div>
+                <span>{rsjs::intl::format_date("en", "2025-10-12")}</span>
+                <span>{rsjs::intl::format_date_with_style("en", "2025-10-15", "long")}</span>
+                <span>{rsjs::intl::format_month_year("en", "2025-10-12")}</span>
+                <span>{rsjs::intl::format_range("en", "2025-10-12", "2025-11-02")}</span>
+                <span>{rsjs::intl::display_name("en", "region", "BR")}</span>
+                <span>{rsjs::intl::format_relative("en", 3_i64, "day")}</span>
+                <span>{rsjs::intl::format_relative("en", -1_i32, "day")}</span>
+                <span>{rsjs::intl::format_number("en", 1234_i64)}</span>
+                <span>{rsjs::intl::format_number("en", 9007199254740993_i64)}</span>
+                <span>{rsjs::intl::format_number("en", 9223372036854775807_i64)}</span>
+                <span>{rsjs::intl::format_compact("en", 1200_i32)}</span>
+                <span>{rsjs::intl::format_compact("en", 1234567890123456789_i64)}</span>
+                <span>{rsjs::intl::format_currency("en", 19.99_f64, "USD")}</span>
+                <span>{rsjs::intl::format_currency("en", 9007199254740993_i64, "USD")}</span>
+                <button
+                    type="button"
+                    on_click={|_| {
+                    bad_date.set(rsjs::intl::format_date("en", "not-a-date"));
+                    bad_suffix.set(rsjs::intl::format_date("en", "2025-10-12garbage"));
+                    bad_style.set(rsjs::intl::format_date_with_style("en", "2025-10-15", "bogus"));
+                    bad_region.set(rsjs::intl::display_name("en", "region", "ZZZ"));
+                    bad_relative.set(rsjs::intl::format_relative("en", 3_i64, "fortnight"));
+                    bad_currency.set(rsjs::intl::format_currency("en", 19.99_f64, "NOTACURRENCY"));
+                }}
+                >
+                    "Fallbacks"
+                </button>
+                <button
+                    type="button"
+                    on_click={|_| {
+                    bad_date.set(rsjs::intl::format_date("en", "2025-12-25"));
+                    bad_suffix.set(rsjs::intl::format_date("en", "2025-10-12T23:30:00"));
+                    bad_style.set(rsjs::intl::format_date_with_style("en", "2025-12-25", "long"));
+                    bad_region.set(rsjs::intl::display_name("en", "region", "BR"));
+                    bad_relative.set(rsjs::intl::format_relative("en", 7_i64, "day"));
+                    bad_currency.set(rsjs::intl::format_currency("en", 19.99_f64, "USD"));
+                }}
+                >
+                    "Without Intl"
+                </button>
+                <span>{bad_date.get()}</span>
+                <span>{bad_suffix.get()}</span>
+                <span>{bad_style.get()}</span>
+                <span>{bad_region.get()}</span>
+                <span>{bad_relative.get()}</span>
+                <span>{bad_currency.get()}</span>
+            </div>
+        }
+        .render(cx)
+    }
+}
+
+pub struct IntlCapturedSnapshot<'a> {
+    pub lang: &'a str,
+    pub iso: &'a str,
+    pub code: &'a str,
+    pub count: i64,
+}
+
+#[rsjs::rsjs(component, client)]
+impl<L: ::proa_core::DataLoader, B: ::proa_core::WriteBuf> ::proa_core::WebRenderSync<L, B>
+    for IntlCapturedSnapshot<'_>
+{
+    fn render(
+        self,
+        cx: &mut ::proa_core::WebContext<L, B>,
+    ) -> ::core::result::Result<(), ::proa_core::WriteError> {
+        let lang = self.lang;
+        let iso = self.iso;
+        let code = self.code;
+        let count = self.count;
+
+        ::proa_macros::html_sync! {
+            <div>
+                <time datetime={iso}>{rsjs::intl::format_date(lang, iso)}</time>
+                <span>{rsjs::intl::display_name(lang, "region", code)}</span>
+                <span>{rsjs::intl::format_number(lang, count)}</span>
+            </div>
+        }
+        .render(cx)
+    }
+}
+
+pub struct IntlSharedSignalSnapshot;
+
+#[rsjs::rsjs(component, client)]
+impl<L: ::proa_core::DataLoader, B: ::proa_core::WriteBuf> ::proa_core::WebRenderSync<L, B>
+    for IntlSharedSignalSnapshot
+{
+    fn render(
+        self,
+        cx: &mut ::proa_core::WebContext<L, B>,
+    ) -> ::core::result::Result<(), ::proa_core::WriteError> {
+        // One owned String signal read by two helpers: the emitted SSR
+        // stub dispatch must borrow the seed local, not move it.
+        let lang = rsjs::signal(String::from("en")); // proa-perf-ok: conformance fixture exercises a shared String signal
+
+        ::proa_macros::html_sync! {
+            <div>
+                <span>{rsjs::intl::format_date(lang.get(), "2025-10-12")}</span>
+                <span>{rsjs::intl::display_name(lang.get(), "region", "BR")}</span>
+                <span>{lang.get()}</span>
+            </div>
+        }
+        .render(cx)
+    }
+}
+
 pub struct NavigatorLanguageSnapshot;
 
 #[rsjs::rsjs(component, client)]
@@ -2408,6 +2535,92 @@ fn navigator_language_hir_sidecar_matches_conformance_snapshot() {
         0,
         "rsjs_conformance/snapshots/hir/browser_navigator_language.hir.json",
     );
+}
+
+#[test]
+fn intl_island_js_matches_conformance_snapshot() {
+    let manifest = rsjs::manifest();
+    let island = manifest
+        .islands
+        .iter()
+        .find(|entry| entry.struct_name == "IntlSnapshot")
+        .expect("IntlSnapshot island registered");
+    assert_js_snapshot(
+        island.js_source,
+        "rsjs_conformance/snapshots/browser_api/intl.island.js",
+    );
+}
+
+#[test]
+fn intl_client_ir_sidecar_matches_conformance_snapshot() {
+    assert_client_ir_sidecar_handler_snapshot(
+        "IntlSnapshot",
+        0,
+        "rsjs_conformance/snapshots/client_ir/browser_intl.body-ir.json",
+    );
+}
+
+#[test]
+fn intl_hir_sidecar_matches_conformance_snapshot() {
+    assert_hir_sidecar_handler_snapshot(
+        "IntlSnapshot",
+        0,
+        "rsjs_conformance/snapshots/hir/browser_intl.hir.json",
+    );
+}
+
+#[test]
+fn intl_ssr_renders_raw_inputs() {
+    let html = proa_core::render_to_string(IntlSnapshot);
+    assert!(html.contains(">2025-10-12</span>"), "SSR html: {html}");
+    assert!(html.contains(">2025-10-15</span>"), "SSR html: {html}");
+    assert!(
+        html.contains(">9007199254740993</span>"),
+        "SSR html: {html}"
+    );
+    assert!(
+        html.contains(">9223372036854775807</span>"),
+        "SSR html: {html}"
+    );
+    assert!(
+        html.contains(">1234567890123456789</span>"),
+        "SSR html: {html}"
+    );
+    assert!(
+        html.contains(">USD 9007199254740993</span>"),
+        "SSR html: {html}"
+    );
+    assert!(
+        html.contains(">2025-10-12 – 2025-11-02</span>"),
+        "SSR html: {html}"
+    );
+    assert!(html.contains(">BR</span>"), "SSR html: {html}");
+    assert!(html.contains(">3 day</span>"), "SSR html: {html}");
+    assert!(html.contains(">-1 day</span>"), "SSR html: {html}");
+    assert!(html.contains(">1234</span>"), "SSR html: {html}");
+    assert!(html.contains(">1200</span>"), "SSR html: {html}");
+    assert!(html.contains(">USD 19.99</span>"), "SSR html: {html}");
+}
+
+#[test]
+fn intl_ssr_handles_borrowed_server_captures() {
+    let html = proa_core::render_to_string(IntlCapturedSnapshot {
+        lang: "pt-BR",
+        iso: "2026-11-29",
+        code: "BR",
+        count: 42_000_i64,
+    });
+    assert!(html.contains(">2026-11-29</time>"), "SSR html: {html}");
+    assert!(html.contains(">BR</span>"), "SSR html: {html}");
+    assert!(html.contains(">42000</span>"), "SSR html: {html}");
+}
+
+#[test]
+fn intl_ssr_shares_owned_string_signal_across_calls() {
+    let html = proa_core::render_to_string(IntlSharedSignalSnapshot);
+    assert!(html.contains(">2025-10-12</span>"), "SSR html: {html}");
+    assert!(html.contains(">BR</span>"), "SSR html: {html}");
+    assert!(html.contains(">en</span>"), "SSR html: {html}");
 }
 
 #[path = "../../rsjs_macros/tests/ui/conformance/pass/42_reactive_text.rs"]

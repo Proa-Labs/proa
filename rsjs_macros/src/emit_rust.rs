@@ -3673,26 +3673,21 @@ fn emit_browser_read_as_rust(
             emit_expr_as_rust(fallback, query_initializers).unwrap_or_else(|| quote! { "" }),
         ),
         ClientBrowserRead::UrlSearchParam { fallback: None, .. } => perf_ok(quote! { "" }),
-        // Registry-declared reads SSR-render the type-appropriate
-        // empty value; the JS template's own SSR guard returns the
-        // same shape client-side before hydration.
-        ClientBrowserRead::Declared { helper, .. } => {
-            let fallback = match rsjs_ir::browser_registry::find_by_id(helper)
-                .map(|spec| spec.value_type.clone())
-            {
-                Some(rsjs_ir::client::ClientType::Bool) => quote! { false },
-                Some(
-                    rsjs_ir::client::ClientType::I32
-                    | rsjs_ir::client::ClientType::U32
-                    | rsjs_ir::client::ClientType::I64
-                    | rsjs_ir::client::ClientType::U64,
-                ) => quote! { 0 },
-                Some(rsjs_ir::client::ClientType::F32 | rsjs_ir::client::ClientType::F64) => {
-                    quote! { 0.0 }
-                }
-                _ => quote! { "" },
+        // Emit the registry entry's `::rsjs::<module>::<method>` stub for
+        // SSR; `browser_registry_stubs` verifies that every entry has one.
+        ClientBrowserRead::Declared { helper, args } => {
+            let Some(spec) = rsjs_ir::browser_registry::find_by_id(helper) else {
+                return perf_ok(quote! { "" });
             };
-            perf_ok(fallback)
+            let module = format_ident!("{}", spec.module);
+            let method = format_ident!("{}", spec.method);
+            let emitted_args = args
+                .iter()
+                .map(|arg| {
+                    emit_expr_as_rust(arg, query_initializers).unwrap_or_else(|| quote! { "" })
+                })
+                .collect::<Vec<_>>();
+            perf_ok(quote! { ::rsjs::#module::#method(#(&#emitted_args),*) })
         }
         _ => perf_ok(quote! { "" }),
     }

@@ -525,6 +525,143 @@ pub static REGISTRY: &[BrowserHelperSpec] = &[
         lowering: HelperLowering::StorageRemoveItem(StorageArea::Session),
         matrix_id: Some("storage.web_storage"),
     },
+    // intl (locale formatting; SSR stubs and browser failure paths return
+    // the same unformatted fallback string)
+    BrowserHelperSpec {
+        id: "intl.format_date",
+        module: "intl",
+        method: "format_date",
+        context: HelperContext::ReactiveRead,
+        args: &[reactive("lang"), reactive("iso")],
+        usage: "rsjs::intl::format_date(lang, iso)",
+        suggestion: "rsjs::intl::format_date(lang, iso)",
+        value_type: ClientType::String,
+        constraint: HelperConstraint::None,
+        lowering: HelperLowering::DeclaredRead {
+            js: "(function(){ try { var s = String($1), d = s.slice(0, 10); if (!/^\\d{4}-\\d{2}-\\d{2}/.test(d)) return s; var t = d === s ? Date.parse(s + \"T00:00:00\") : Date.parse(s); return isNaN(t) ? s : new Intl.DateTimeFormat(String($0), { dateStyle: \"medium\" }).format(new Date(t)); } catch (e) { return String($1); } })()",
+        },
+        matrix_id: Some("platform.intl"),
+    },
+    BrowserHelperSpec {
+        id: "intl.format_date_with_style",
+        module: "intl",
+        method: "format_date_with_style",
+        context: HelperContext::ReactiveRead,
+        args: &[reactive("lang"), reactive("iso"), reactive("style")],
+        usage: "rsjs::intl::format_date_with_style(lang, iso, style)",
+        suggestion: "rsjs::intl::format_date_with_style(lang, iso, style)",
+        value_type: ClientType::String,
+        constraint: HelperConstraint::None,
+        lowering: HelperLowering::DeclaredRead {
+            js: "(function(){ try { var s = String($1), d = s.slice(0, 10); if (!/^\\d{4}-\\d{2}-\\d{2}/.test(d)) return s; var t = d === s ? Date.parse(s + \"T00:00:00\") : Date.parse(s); return isNaN(t) ? s : new Intl.DateTimeFormat(String($0), { dateStyle: String($2) }).format(new Date(t)); } catch (e) { return String($1); } })()",
+        },
+        matrix_id: Some("platform.intl"),
+    },
+    BrowserHelperSpec {
+        id: "intl.format_month_year",
+        module: "intl",
+        method: "format_month_year",
+        context: HelperContext::ReactiveRead,
+        args: &[reactive("lang"), reactive("iso")],
+        usage: "rsjs::intl::format_month_year(lang, iso)",
+        suggestion: "rsjs::intl::format_month_year(lang, iso)",
+        value_type: ClientType::String,
+        constraint: HelperConstraint::None,
+        lowering: HelperLowering::DeclaredRead {
+            js: "(function(){ try { var s = String($1), d = s.slice(0, 10); if (!/^\\d{4}-\\d{2}-\\d{2}/.test(d)) return s; var t = d === s ? Date.parse(s + \"T00:00:00\") : Date.parse(s); return isNaN(t) ? s : new Intl.DateTimeFormat(String($0), { month: \"short\", year: \"numeric\" }).format(new Date(t)); } catch (e) { return String($1); } })()",
+        },
+        matrix_id: Some("platform.intl"),
+    },
+    BrowserHelperSpec {
+        id: "intl.format_range",
+        module: "intl",
+        method: "format_range",
+        context: HelperContext::ReactiveRead,
+        args: &[reactive("lang"), reactive("start"), reactive("end")],
+        usage: "rsjs::intl::format_range(lang, start, end)",
+        suggestion: "rsjs::intl::format_range(lang, start, end)",
+        value_type: ClientType::String,
+        constraint: HelperConstraint::None,
+        lowering: HelperLowering::DeclaredRead {
+            js: "(function(){ try { var p = function(s){ var d = s.slice(0, 10); return /^\\d{4}-\\d{2}-\\d{2}/.test(d) ? (d === s ? Date.parse(s + \"T00:00:00\") : Date.parse(s)) : NaN; }; var a = String($1), b = String($2), x = p(a), y = p(b); return isNaN(x) || isNaN(y) ? a + \" – \" + b : new Intl.DateTimeFormat(String($0), { month: \"short\", day: \"numeric\", year: \"numeric\" }).formatRange(new Date(x), new Date(y)); } catch (e) { return String($1) + \" – \" + String($2); } })()",
+        },
+        matrix_id: Some("platform.intl"),
+    },
+    BrowserHelperSpec {
+        id: "intl.display_name",
+        module: "intl",
+        method: "display_name",
+        context: HelperContext::ReactiveRead,
+        args: &[reactive("lang"), reactive("kind"), reactive("code")],
+        usage: "rsjs::intl::display_name(lang, kind, code)",
+        suggestion: "rsjs::intl::display_name(lang, kind, code)",
+        value_type: ClientType::String,
+        constraint: HelperConstraint::None,
+        lowering: HelperLowering::DeclaredRead {
+            js: "(function(){ try { var r = new Intl.DisplayNames([String($0)], { type: String($1) }).of(String($2)); return typeof r === \"string\" && r.length > 0 ? r : String($2); } catch (e) { return String($2); } })()",
+        },
+        matrix_id: Some("platform.intl"),
+    },
+    BrowserHelperSpec {
+        id: "intl.format_relative",
+        module: "intl",
+        method: "format_relative",
+        context: HelperContext::ReactiveRead,
+        args: &[reactive("lang"), reactive("value"), reactive("unit")],
+        usage: "rsjs::intl::format_relative(lang, value, unit)",
+        suggestion: "rsjs::intl::format_relative(lang, value, unit)",
+        value_type: ClientType::String,
+        constraint: HelperConstraint::None,
+        lowering: HelperLowering::DeclaredRead {
+            js: "(function(){ try { var n = Number($1); return isFinite(n) ? new Intl.RelativeTimeFormat(String($0), { numeric: \"auto\" }).format(n, String($2)) : String($1) + \" \" + String($2); } catch (e) { return String($1) + \" \" + String($2); } })()",
+        },
+        matrix_id: Some("platform.intl"),
+    },
+    BrowserHelperSpec {
+        id: "intl.format_number",
+        module: "intl",
+        method: "format_number",
+        context: HelperContext::ReactiveRead,
+        args: &[reactive("lang"), reactive("value")],
+        usage: "rsjs::intl::format_number(lang, value)",
+        suggestion: "rsjs::intl::format_number(lang, value)",
+        value_type: ClientType::String,
+        constraint: HelperConstraint::None,
+        lowering: HelperLowering::DeclaredRead {
+            js: "(function(){ try { var v = $1, n = typeof v === \"bigint\" ? v : Number(v); return (typeof n === \"bigint\" || isFinite(n)) ? new Intl.NumberFormat(String($0)).format(n) : String($1); } catch (e) { return String($1); } })()",
+        },
+        matrix_id: Some("platform.intl"),
+    },
+    BrowserHelperSpec {
+        id: "intl.format_compact",
+        module: "intl",
+        method: "format_compact",
+        context: HelperContext::ReactiveRead,
+        args: &[reactive("lang"), reactive("value")],
+        usage: "rsjs::intl::format_compact(lang, value)",
+        suggestion: "rsjs::intl::format_compact(lang, value)",
+        value_type: ClientType::String,
+        constraint: HelperConstraint::None,
+        lowering: HelperLowering::DeclaredRead {
+            js: "(function(){ try { var v = $1, n = typeof v === \"bigint\" ? v : Number(v); return (typeof n === \"bigint\" || isFinite(n)) ? new Intl.NumberFormat(String($0), { notation: \"compact\" }).format(n) : String($1); } catch (e) { return String($1); } })()",
+        },
+        matrix_id: Some("platform.intl"),
+    },
+    BrowserHelperSpec {
+        id: "intl.format_currency",
+        module: "intl",
+        method: "format_currency",
+        context: HelperContext::ReactiveRead,
+        args: &[reactive("lang"), reactive("amount"), reactive("currency")],
+        usage: "rsjs::intl::format_currency(lang, amount, currency)",
+        suggestion: "rsjs::intl::format_currency(lang, amount, currency)",
+        value_type: ClientType::String,
+        constraint: HelperConstraint::None,
+        lowering: HelperLowering::DeclaredRead {
+            js: "(function(){ try { var v = $1, n = typeof v === \"bigint\" ? v : Number(v); return (typeof n === \"bigint\" || isFinite(n)) ? new Intl.NumberFormat(String($0), { style: \"currency\", currency: String($2) }).format(n) : String($2) + \" \" + String($1); } catch (e) { return String($2) + \" \" + String($1); } })()",
+        },
+        matrix_id: Some("platform.intl"),
+    },
     // navigator
     BrowserHelperSpec {
         id: "navigator.language",
@@ -732,6 +869,36 @@ mod tests {
         assert!(find_read("clipboard", "write_text").is_none());
         assert!(find_by_id("navigator.language").is_some());
         assert!(find_by_id("navigator.does_not_exist").is_none());
+
+        // Every intl entry must be a DeclaredRead whose $0..$9 placeholders
+        // stay within its declared arity.
+        for (id, arity) in [
+            ("intl.format_date", 2),
+            ("intl.format_date_with_style", 3),
+            ("intl.format_month_year", 2),
+            ("intl.format_range", 3),
+            ("intl.display_name", 3),
+            ("intl.format_relative", 3),
+            ("intl.format_number", 2),
+            ("intl.format_compact", 2),
+            ("intl.format_currency", 3),
+        ] {
+            let spec = find_by_id(id).unwrap_or_else(|| panic!("missing {id}"));
+            assert_eq!(spec.args.len(), arity, "{id} arity");
+            match spec.lowering {
+                HelperLowering::DeclaredRead { js } => {
+                    let highest = (0..10)
+                        .filter(|n| js.contains(&format!("${n}")))
+                        .max()
+                        .unwrap_or(0);
+                    assert!(
+                        highest < arity,
+                        "{id} template references ${highest} beyond its {arity} args"
+                    );
+                }
+                other => panic!("{id} must be a DeclaredRead, got {other:?}"),
+            }
+        }
     }
 
     #[test]
