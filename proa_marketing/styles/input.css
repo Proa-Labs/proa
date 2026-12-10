@@ -8,6 +8,9 @@
 :root {
   --color-brand: #ff6a13;
   --site-header-height: 4.5rem;
+  --site-width: 87.5rem;
+  --site-gutter: 1rem;
+  --site-inset: max(var(--site-gutter), calc((100% - var(--site-width)) / 2 + var(--site-gutter)));
   --font-system-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
   --font-sans: var(--font-system-sans);
   --font-display: var(--font-sans);
@@ -73,6 +76,21 @@ body {
   border-color: #ff8a3d !important;
   background-color: #ff8a3d !important;
   color: #1a0f06 !important;
+}
+
+@media (min-width: 640px) {
+  :root { --site-gutter: 1.5rem; }
+}
+
+@media (min-width: 1024px) {
+  :root { --site-gutter: 2rem; }
+}
+
+.site-container {
+  width: 100%;
+  max-width: var(--site-width);
+  margin-inline: auto;
+  padding-inline: var(--site-gutter);
 }
 
 .landing-shell {
@@ -562,13 +580,8 @@ rsjs-island {
 
 .docs-layout {
   display: grid;
-  grid-template-columns:
-    minmax(0, 1fr)
-    var(--docs-sidebar-width)
-    minmax(0, 890px)
-    var(--docs-toc-width)
-    minmax(0, 1fr);
-  grid-template-areas: ". sidebar main toc .";
+  grid-template-columns: var(--docs-sidebar-width) minmax(0, 1fr) var(--docs-toc-width);
+  grid-template-areas: "sidebar main toc";
   min-height: calc(100dvh - var(--site-header-height));
   border-bottom: 1px solid var(--docs-line);
 }
@@ -611,11 +624,8 @@ rsjs-island {
 .site-header-inner {
   display: flex;
   min-height: calc(var(--site-header-height) - 1px);
-  max-width: 82rem;
   align-items: center;
-  gap: clamp(1rem, 3vw, 2.5rem);
-  margin-inline: auto;
-  padding-inline: clamp(1rem, 3vw, 2rem);
+  gap: clamp(0.5rem, 8vw - 3.5rem, 2.5rem);
 }
 
 .site-header-brand {
@@ -728,7 +738,7 @@ rsjs-island {
 
 .marketing-nav-dropdown-content {
   position: fixed;
-  inset: var(--site-header-height) auto auto max(1rem, calc((100vw - 82rem) / 2 + 2rem));
+  inset: var(--site-header-height) auto auto var(--site-inset);
   width: 15rem;
   max-height: calc(100dvh - var(--site-header-height) - 0.5rem);
   overflow-y: auto;
@@ -862,8 +872,8 @@ rsjs-island {
   }
 
   .marketing-nav-dropdown-content {
-    inset: var(--site-header-height) auto auto clamp(1rem, 3vw, 2rem);
-    width: min(calc(100% - 2rem), 20rem);
+    inset: var(--site-header-height) auto auto var(--site-gutter);
+    width: min(calc(100% - 2 * var(--site-gutter)), 20rem);
   }
 }
 
@@ -1185,6 +1195,14 @@ rsjs-island {
   gap: 0.5rem;
   border-top: 1px solid var(--docs-line-soft);
   padding: 0.65rem 1rem;
+}
+
+.docs-sidebar :is(.docs-sidebar-header, .docs-sidebar-content, .docs-sidebar-footer) {
+  padding-inline-start: 0;
+}
+
+.docs-layout > .docs-toc {
+  padding-inline-end: 0;
 }
 
 .docs-article.prose {
@@ -2340,6 +2358,10 @@ rsjs-island {
       "sidebar main";
   }
 
+  .docs-layout > .docs-article {
+    padding-inline-end: 0;
+  }
+
   .docs-toc {
     display: none;
   }
@@ -2444,7 +2466,11 @@ rsjs-island {
   }
 
   .docs-article.prose {
-    padding: 2rem 1.25rem 4rem;
+    padding: 2rem 0 4rem;
+  }
+
+  .docs-layout > .docs-mobile-outline summary {
+    padding-inline: 0;
   }
 
   .docs-article .proa-docs-pager {
@@ -2454,7 +2480,6 @@ rsjs-island {
 
 /* Blog covers and archive cards share the same illustration and editorial palette. */
 .blog-shell {
-  --blog-edge: clamp(1rem, 3vw, 2rem);
   --blog-wash: radial-gradient(ellipse at 15% 20%, #ffd9b8, transparent 55%),
     radial-gradient(ellipse at 85% 10%, #d9d4ff, transparent 50%),
     radial-gradient(ellipse at 70% 90%, #ffb59a, transparent 55%),
@@ -2471,7 +2496,7 @@ rsjs-island {
 .blog-archive,
 .blog-article,
 .blog-shell [data-marketing-footer] {
-  width: min(calc(100% - 2 * var(--blog-edge)), 80rem);
+  width: calc(100% - 2 * var(--site-inset));
   margin-inline: auto;
 }
 
@@ -2681,10 +2706,6 @@ rsjs-island {
 
 .blog-post-link p {
   margin-top: 0.25rem;
-}
-
-.blog-article {
-  max-width: 77.5rem;
 }
 
 .blog-back {
@@ -3286,24 +3307,10 @@ rsjs-island {
   background: transparent;
 }
 
-/* The rail track pads its left edge with --rail-inset and its right with
-   --rail-gutter so the first card lines up with the section container while
-   the last one bleeds off the viewport. Both variables live here because the
-   rail sheet is generated; without them the track loses its padding and the
-   cards no longer line up with the header above them. Keep the gutters in
-   step with the container padding (px-4 / sm:px-6 / lg:px-8) and its
-   max-w-[1400px] measure. */
+/* The generated rail uses these two properties to align its first card with the page. */
 [data-page="home"] #proa-ui-components .home-rail-section {
-  --rail-gutter: 16px;
-  --rail-inset: max(var(--rail-gutter), calc((100% - 1400px) / 2 + var(--rail-gutter)));
-}
-
-@media (min-width: 640px) {
-  [data-page="home"] #proa-ui-components .home-rail-section { --rail-gutter: 24px; }
-}
-
-@media (min-width: 1024px) {
-  [data-page="home"] #proa-ui-components .home-rail-section { --rail-gutter: 32px; }
+  --rail-gutter: var(--site-gutter);
+  --rail-inset: var(--site-inset);
 }
 
 /* The performance band's demo used to run the full 1400px measure, so the

@@ -263,7 +263,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for SiteHeader {
         let classes = ClassList::<2>::new().add("site-header").add_opt(self.class);
         html_sync! {
             <header data-site-header data-marketing-header class={classes}>
-                <div data-marketing-header-inner class="site-header-inner">
+                <div data-marketing-header-inner class="site-container site-header-inner">
                     <a href={routes::HOME} class="site-header-brand" aria-label="Proa home">
                         {ProaBrand}
                     </a>

@@ -52,7 +52,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsPageView {
             </aside>
             <main
                 id="main"
-                class="docs-layout"
+                class="site-container docs-layout"
                 data-component="docs-page"
                 data-docs-collection={self.label}
                 tabindex="-1"

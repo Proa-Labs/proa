@@ -12,7 +12,7 @@
 //! `frame-ancestors 'self'` (or `X-Frame-Options: SAMEORIGIN`) or the embedded
 //! demo renders as a blank box.
 
-use axum::{extract::Form, response::Html};
+use axum::{extract::Form, http::StatusCode, response::Html};
 use proa_core::{
     raw_text_ok, DataLoader, StaticRaw, WebContext, WebRenderSync, WriteBuf, WriteError,
 };
@@ -22,6 +22,7 @@ use serde::Deserialize;
 use crate::components::demos::quantity_stepper::QuantityStepper;
 use crate::layout::{render_chained_html, RsjsRuntimeTags, STYLESHEET_PATH, THEME_BOOT};
 
+const ATLAS_JACKET_SKU: &str = "atlas-jacket";
 /// Price of the tutorial's example product, in whole dollars.
 const ATLAS_JACKET_USD: i64 = 248;
 
@@ -70,19 +71,21 @@ pub struct AddToCart {
 /// This is the point of the demo: the number the server receives comes from the
 /// hidden input the island keeps up to date, and it is still posted when the
 /// island never hydrates.
-pub async fn quantity_stepper_cart_handler(Form(form): Form<AddToCart>) -> Html<String> {
-    quantity_stepper_cart_page(form)
-}
+pub async fn quantity_stepper_cart_handler(
+    Form(form): Form<AddToCart>,
+) -> Result<Html<String>, StatusCode> {
+    if form.sku != ATLAS_JACKET_SKU || !(1..=99).contains(&form.qty) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
 
-fn quantity_stepper_cart_page(form: AddToCart) -> Html<String> {
-    render_chained_html(proa_core::to_async(DemoDocument {
+    Ok(render_chained_html(proa_core::to_async(DemoDocument {
         title: "Quantity stepper demo",
         content: CartReceipt {
             sku: form.sku,
             qty: form.qty,
             subtotal: i64::from(form.qty) * ATLAS_JACKET_USD,
         },
-    }))
+    })))
 }
 
 struct DemoDocument<C> {
@@ -219,7 +222,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for QuantityStepperDemo {
                         "Weatherproof shell with a quiet technical finish."
                     </p>
                     <form method="post" action="/demos/quantity-stepper/cart" class="mt-5">
-                        <input type="hidden" name="sku" value="atlas-jacket" />
+                        <input type="hidden" name="sku" value={ATLAS_JACKET_SKU} />
                         {QuantityStepper {
                             unit_price: ATLAS_JACKET_USD,
                         }}
