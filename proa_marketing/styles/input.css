@@ -2709,18 +2709,6 @@ rsjs-island {
     radial-gradient(ellipse at 20% 100%, #263e52, transparent 60%), #25222a;
 }
 
-.blog-archive,
-.blog-article {
-  width: calc(100% - 2 * var(--site-inset));
-  margin-inline: auto;
-}
-
-.blog-archive-header,
-.blog-list,
-.blog-back {
-  margin-inline: clamp(0rem, 3vw, 2.5rem);
-}
-
 .blog-archive-header {
   padding-block: clamp(3rem, 6.6vw, 6rem) clamp(2.5rem, 4vw, 3.5rem);
 }
@@ -3094,12 +3082,6 @@ rsjs-island {
 }
 
 @media (max-width: 680px) {
-  .blog-archive-header,
-  .blog-list,
-  .blog-back {
-    margin-inline: 0.25rem;
-  }
-
   .blog-feature,
   .blog-cover {
     grid-template-columns: minmax(0, 1fr);

@@ -442,7 +442,7 @@ where
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         let class = match self.shell {
             Shell::Docs => return self.content.render(cx),
-            Shell::Blog => "blog-shell flex-1",
+            Shell::Blog => "site-container blog-shell flex-1",
             Shell::Marketing => "landing-shell flex-1",
         };
         WebRenderSync::render(
