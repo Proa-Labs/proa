@@ -7,7 +7,7 @@
 // (src/components/search.rs):
 //
 // - The island owns the <dialog>: trigger clicks, Cmd+K, Escape, the
-//   backdrop, the ESC button, and focusing/clearing the input on open. Each
+//   backdrop, the close button, and focusing/clearing the input on open. Each
 //   open dispatches a `proa:search-open` event on `document`.
 // - This module owns everything the user sees while typing: it loads the
 //   search documents the docs build emits, indexes them with Orama, renders
@@ -36,7 +36,7 @@ function init() {
   let timer = 0;
   let latest = '';
 
-  const hint = results.querySelector('[data-search-hint]');
+  const hint = status?.textContent || '';
 
   document.addEventListener('proa:search-open', () => {
     reset();
@@ -128,38 +128,30 @@ function init() {
     hits = [];
     active = -1;
     latest = '';
-    clearHits();
-    if (hint) hint.hidden = false;
-    input.removeAttribute('aria-activedescendant');
-    input.setAttribute('aria-expanded', 'false');
-    setStatus('');
+    results.replaceChildren();
+    showResults(false);
+    setStatus(hint);
   }
 
-  function clearHits() {
-    for (const node of results.querySelectorAll('[data-search-hit], [data-search-none]')) {
-      node.remove();
-    }
+  function showResults(visible) {
+    results.hidden = !visible;
+    input.setAttribute('aria-expanded', String(visible));
+    if (!visible) input.removeAttribute('aria-activedescendant');
   }
 
   function render(outcome) {
     hits = outcome.hits;
-    clearHits();
-    if (hint) hint.hidden = true;
     if (hits.length === 0) {
-      const none = document.createElement('div');
-      none.className = 'search-empty';
-      none.setAttribute('data-search-none', '');
-      none.textContent = `No results for “${outcome.query}”`;
-      results.appendChild(none);
-      input.setAttribute('aria-expanded', 'false');
-      input.removeAttribute('aria-activedescendant');
-      setStatus('');
+      results.replaceChildren();
+      showResults(false);
+      setStatus(`No results for “${outcome.query}”`);
       return;
     }
     const fragment = document.createDocumentFragment();
     hits.forEach((hit, index) => fragment.appendChild(hitElement(hit, index)));
-    results.appendChild(fragment);
-    input.setAttribute('aria-expanded', 'true');
+    results.replaceChildren(fragment);
+    results.scrollTop = 0;
+    showResults(true);
     setActive(0, false);
     const shown = hits.length;
     const total = outcome.count;
@@ -175,34 +167,23 @@ function init() {
     anchor.className = 'search-hit';
     anchor.id = `search-hit-${index}`;
     anchor.href = hit.href;
+    anchor.tabIndex = -1;
     anchor.setAttribute('role', 'option');
     anchor.setAttribute('aria-selected', 'false');
     anchor.setAttribute('data-search-hit', String(index));
 
-    const icon = document.createElement('span');
-    icon.className = 'search-hit-icon';
-    icon.setAttribute('aria-hidden', 'true');
-    anchor.appendChild(icon);
-
-    const body = document.createElement('span');
-    body.className = 'search-hit-body';
-
     const title = document.createElement('span');
     title.className = 'search-hit-title';
-    if (hit.section) {
-      const section = document.createElement('span');
-      section.className = 'search-hit-section';
-      section.textContent = hit.section;
-      title.appendChild(section);
+    title.textContent = hit.heading || hit.title;
+    anchor.appendChild(title);
+
+    const context = [hit.section, hit.heading && hit.title].filter(Boolean).join(' › ');
+    if (context) {
+      const path = document.createElement('span');
+      path.className = 'search-hit-context';
+      path.textContent = context;
+      anchor.appendChild(path);
     }
-    title.appendChild(document.createTextNode(hit.title));
-    if (hit.heading) {
-      const heading = document.createElement('span');
-      heading.className = 'search-hit-heading';
-      heading.textContent = hit.heading;
-      title.appendChild(heading);
-    }
-    body.appendChild(title);
 
     const sub = document.createElement('span');
     sub.className = 'search-hit-sub';
@@ -215,22 +196,19 @@ function init() {
         sub.appendChild(document.createTextNode(segment.text));
       }
     }
-    body.appendChild(sub);
-    anchor.appendChild(body);
+    anchor.appendChild(sub);
     return anchor;
   }
 
   function setActive(index, scroll) {
     if (hits.length === 0) return;
     const next = ((index % hits.length) + hits.length) % hits.length;
-    const previous = results.querySelector('.search-hit-active');
+    const previous = results.querySelector('[aria-selected="true"]');
     if (previous) {
-      previous.classList.remove('search-hit-active');
       previous.setAttribute('aria-selected', 'false');
     }
     const current = document.getElementById(`search-hit-${next}`);
     if (!current) return;
-    current.classList.add('search-hit-active');
     current.setAttribute('aria-selected', 'true');
     input.setAttribute('aria-activedescendant', current.id);
     if (scroll) current.scrollIntoView({ block: 'nearest' });
