@@ -218,9 +218,9 @@ Before publishing a docs site:
 
 ---
 
-# Reference
+## Reference
 
-## Config
+### Config
 
 `Config` is the top-level build object that you pass to `proa_docs_build::compile(config)`.
 
@@ -243,7 +243,7 @@ let config = proa_docs_build::Config::new()
 
 Sources do the compiling, and `DocsSource` is the one that produces docs pages.
 
-## DocsSource
+### DocsSource
 
 `DocsSource::new(root)` compiles one documentation tree.
 
@@ -265,7 +265,7 @@ The compiler normalizes `base_path`. Empty input and `/` become `/`; all other v
 
 Two of those settings, `schema` and `meta_schema`, describe the metadata a tree must carry.
 
-## PageSchema
+### PageSchema
 
 `PageSchema` validates frontmatter fields that your collection requires:
 
@@ -288,7 +288,7 @@ Schema validation checks the fields you configure. The compiler allows unknown f
 
 Directory metadata lives in `meta.json` files, and `MetaSchema` checks those.
 
-## MetaSchema
+### MetaSchema
 
 `MetaSchema` supports optional string validation:
 
@@ -302,7 +302,7 @@ Use it when a site wants typed checks for custom `meta.json` metadata.
 
 Past validation, `Postprocess` decides which side artifacts the build keeps.
 
-## Postprocess
+### Postprocess
 
 `Postprocess` controls generated side artifacts.
 
@@ -316,7 +316,7 @@ The current compiler always produces all three artifacts; these flags are config
 
 The largest artifact, page HTML, comes out of the Markdown pipeline.
 
-## MarkdownPipeline
+### MarkdownPipeline
 
 `MarkdownPipeline` controls the Markdown compiler:
 
@@ -345,7 +345,7 @@ let markdown = proa_docs_build::MarkdownPipeline::default()
 
 Each builder gets its own section below, starting with `CodeHighlight`.
 
-## CodeHighlight
+### CodeHighlight
 
 | Constructor | Behavior |
 |-------------|----------|
@@ -363,7 +363,7 @@ safe fallback blocks included, so client-side highlighters can skip them.
 
 `MathMode` handles the other class of typeset content.
 
-## MathMode
+### MathMode
 
 | Mode | Behavior today |
 |------|----------------|
@@ -372,7 +372,7 @@ safe fallback blocks included, so client-side highlighters can skip them.
 
 MDX lowering, unlike math handling, rewrites the source before the parser sees it.
 
-## MdxConfig
+### MdxConfig
 
 `MdxConfig` is an optional build-time lowering pass for `.mdx` files. It does not execute arbitrary MDX or JavaScript. It rewrites a small configured helper subset to plain Markdown before the normal Markdown compiler runs.
 
@@ -408,7 +408,7 @@ The pass writes its processed Markdown into `DocPage::markdown`, which the `.md`
 
 Images take enough options to warrant their own config.
 
-## MdxImageConfig
+### MdxImageConfig
 
 `MdxImageConfig` controls simple image lowering:
 
@@ -428,7 +428,7 @@ let images = proa_docs_build::MdxImageConfig::new()
 
 Diagrams survive lowering as `mermaid` fences, which `MermaidConfig` picks up.
 
-## MermaidConfig
+### MermaidConfig
 
 `MermaidConfig::new()` enables Mermaid support.
 
@@ -443,7 +443,7 @@ The renderer accepts `Client`, `StaticSvg`, and `Custom`. The current compiler e
 
 Components the lowerer leaves alone can still reach an app-level pass through `ComponentIndexing`.
 
-## ComponentIndexing
+### ComponentIndexing
 
 | Method | Purpose |
 |--------|---------|
@@ -453,7 +453,7 @@ Components the lowerer leaves alone can still reach an app-level pass through `C
 
 This is reserved configuration surface: the builder is accepted and stored, but no compile step reads `preserve` or `children_only_default` yet. Inline HTML that is not a recognized container tag or type-table directive is always escaped.
 
-## TypeScriptDocgen
+### TypeScriptDocgen
 
 `TypeScriptDocgen::new()` enables type-table requests. The default component name is `auto-type-table`.
 
@@ -472,7 +472,7 @@ Compilation fails when Markdown requests type tables and you enable TypeScript d
 
 With the pages compiled, `SearchConfig` decides how readers find them.
 
-## SearchConfig
+### SearchConfig
 
 | Mode | Constructor |
 |------|-------------|
@@ -486,7 +486,7 @@ Every enabled mode emits a search manifest and documents JSON today. Your app de
 
 `LinkValidation` guards the other half of navigation: the links themselves.
 
-## LinkValidation
+### LinkValidation
 
 `LinkValidation::default()` uses `Warn` mode, which `compile` does not act on: no validation runs and nothing is printed. `LinkValidation::strict()` (`Error` mode) validates during `compile` and fails the build, printing each broken link first. To get a report without failing, call `validate_links` yourself.
 
@@ -504,7 +504,7 @@ See [Link validation](/docs/proa-docs/link-validation) for examples.
 
 Collections reuse the same source shape for data that is not a docs page.
 
-## CollectionSource
+### CollectionSource
 
 `CollectionSource` is available for future collection compilation.
 
@@ -518,7 +518,7 @@ Collections reuse the same source shape for data that is not a docs page.
 
 Plugins are the last extension point on `Config`.
 
-## Plugins
+### Plugins
 
 `proa_docs_build` exposes two plugin constructors today:
 
@@ -529,7 +529,7 @@ Plugins are the last extension point on `Config`.
 
 The plugin API stays small while docs compilation stabilizes.
 
-## Next steps
+### Next steps
 
 - [Markdown pipeline](/docs/proa-docs/markdown)
   - Follow a page through MDX lowering, fences, Mermaid, and search text.

@@ -13,13 +13,15 @@ use proa_core::{
     NoLoader, OpenGraph, RenderBuffer, RenderOutcome, StaticRaw, TryIntoHeadUrl, Twitter,
     TwitterCard, WebContext, WebRender, WebRenderSync, WriteBuf, WriteError,
 };
+use proa_fonts::Font;
+use proa_fonts_macros::local_font;
 use proa_framework_core::{FrameworkBody, FrameworkRequestContext, RouteResponse};
 use proa_macros::{html, html_sync};
 
 use crate::{analytics::google_analytics, static_assets, utils::site_url::public_site_url};
 
 use crate::components::{
-    landing_shell::{LandingFooter, LandingHeader, MarketingNavActive},
+    landing_shell::{SiteFooter, SiteHeader},
     search::SearchModal,
 };
 
@@ -30,7 +32,7 @@ pub struct PageMeta {
     pub path: &'static str,
 }
 
-/// Render the marketing shell: landing header, `<main>`, landing footer.
+/// Render a marketing page with the shared site header and footer.
 pub fn render_page<C>(meta: PageMeta, content: C) -> Html<String>
 where
     C: WebRenderSync<NoLoader, RenderBuffer> + Send + 'static,
@@ -44,8 +46,7 @@ where
     })
 }
 
-/// Render the docs shell: no landing chrome, the docs enhancement script, and
-/// the content owning its own layout.
+/// Render a documentation page with the site header and its own reading layout.
 pub fn render_docs_page<C>(meta: PageMeta, content: C) -> Html<String>
 where
     C: WebRenderSync<NoLoader, RenderBuffer> + Send + 'static,
@@ -67,11 +68,11 @@ where
     render_managed(Shell::Marketing, path, content)
 }
 
-pub(crate) fn render_managed_docs_page<C>(path: &'static str, content: C) -> Response
+pub(crate) fn render_managed_blog_page<C>(path: &'static str, content: C) -> Response
 where
     C: WebRenderSync<NoLoader, RenderBuffer> + Send + 'static,
 {
-    render_managed(Shell::Docs, path, content)
+    render_managed(Shell::Blog, path, content)
 }
 
 fn render_managed<C>(shell: Shell, path: &'static str, content: C) -> Response
@@ -133,9 +134,8 @@ where
 
 /// Drive any async root to a finished HTML response.
 ///
-/// This is the one place a render becomes a `String`. Pages with their own
-/// document shell (demos, the ecosystem microsites) call it directly instead
-/// of going through [`render_page`] / [`render_docs_page`].
+/// This is the one place a render becomes a `String`. The demo pages call it
+/// with their own document shell.
 ///
 /// `block_on` is safe here rather than making the whole call chain async:
 /// nothing in a marketing render awaits I/O, so the future completes on its
@@ -154,11 +154,11 @@ where
     Html(out.into_string())
 }
 
-/// Which chrome a page wears. Both shells share one `<head>` and one `<body>`
-/// tail; this is the whole of what differs between them.
+/// The blog uses the marketing navigation and the same reading tools as the docs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Shell {
     Marketing,
+    Blog,
     Docs,
 }
 
@@ -166,14 +166,11 @@ impl Shell {
     const fn body_class(self) -> &'static str {
         match self {
             Self::Marketing => {
-                "min-h-screen bg-[#f7f4ee] text-zinc-950 antialiased dark:bg-[#0b0b0d] dark:text-zinc-100"
+                "flex min-h-screen flex-col bg-[#f7f4ee] text-zinc-950 antialiased dark:bg-[#0b0b0d] dark:text-zinc-100"
             }
+            Self::Blog => "docs-body flex min-h-screen flex-col antialiased",
             Self::Docs => "docs-body min-h-screen antialiased",
         }
-    }
-
-    const fn is_docs(self) -> bool {
-        matches!(self, Self::Docs)
     }
 }
 
@@ -191,22 +188,31 @@ struct Document<C, M> {
 /// first paint or the page flashes the wrong theme, and an rsjs island ships
 /// as `<script type="module">`, which is deferred by definition. It also
 /// needs `matchMedia`, which the rsjs browser registry does not expose.
+/// The same resolver keeps open documents, including embedded demos, in sync
+/// when a user changes their saved theme or system preference.
 ///
 /// The flip side (the toggle button) is an rsjs island: see
 /// [`crate::components::theme_toggle::ThemeToggle`]. Both agree on the same
 /// contract, the `dark` class on `<html>`, and `color-scheme` follows from
 /// that class in CSS rather than being set here as an inline style.
-pub(crate) const THEME_BOOT: &str = r#"
-(function() {
-  try {
-    var saved = localStorage.getItem('theme');
-    var dark = saved === 'dark' || (!saved && window.matchMedia('(prefers-color-scheme: dark)').matches);
-    document.documentElement.classList.toggle('dark', dark);
-  } catch (_) {}
-})();
-"#;
+pub(crate) const THEME_BOOT: &str = include_str!("theme.js");
 
 pub(crate) const STYLESHEET_PATH: &str = "public/styles.css";
+static SITE_SANS: Font = local_font!(
+    "Geist",
+    files = ["fonts/geist-latin.woff2"],
+    variable_font = true,
+    variable = "--font-geist",
+    license = "OFL-1.1"
+);
+static READING_MONO: Font = local_font!(
+    "Geist Mono",
+    files = ["fonts/geist-mono-latin.woff2"],
+    variable_font = true,
+    generic = mono,
+    variable = "--font-mono",
+    license = "OFL-1.1"
+);
 const SOCIAL_IMAGE_ALT: &str =
     "Proa: a person and a robot in a boat with an orange sail, traveling through streams of HTML and Markdown.";
 const SOCIAL_IMAGE_PATH: &str = "public/og.jpg";
@@ -380,10 +386,10 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for ManagedMetadata {
     }
 }
 
-/// The `<head>` both shells share. Only the docs enhancement script differs.
-struct PageHead<M> {
-    article_tools: bool,
-    metadata: M,
+/// Shared assets for the site header and the optional article reading tools.
+pub(crate) struct PageHead<M> {
+    pub(crate) article_tools: bool,
+    pub(crate) metadata: M,
 }
 
 impl<L, B, M> WebRenderSync<L, B> for PageHead<M>
@@ -401,7 +407,9 @@ where
             {SiteIcons}
             <link rel="stylesheet" href={cx.url(STYLESHEET_PATH)} />
             <script type="module" src={cx.url("public/search.mjs")}></script>
+            {SITE_SANS.head(cx)?}
             {if self.article_tools {
+                READING_MONO.head(cx)?;
                 WebRenderSync::render(
                     html_sync! {
                         <script src={cx.url("public/docs.js")} defer></script>
@@ -419,12 +427,9 @@ where
     }
 }
 
-/// Everything inside `<body>` above the shared tail. The marketing shell wraps
-/// the content in the landing chrome; the docs shell hands `<body>` straight to
-/// the content, which owns its own layout.
+/// Docs owns its reading layout. Marketing and blog pages share a main landmark and footer.
 struct PageBody<C> {
     shell: Shell,
-    path: &'static str,
     content: C,
 }
 
@@ -435,25 +440,15 @@ where
     C: WebRenderSync<L, B>,
 {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
-        if self.shell.is_docs() {
-            // The child slot dispatches managed Page metadata without adding markup.
-            return WebRenderSync::render(
-                html_sync! {
-                    {self.content}
-                },
-                cx,
-            );
-        }
-
+        let class = match self.shell {
+            Shell::Docs => return self.content.render(cx),
+            Shell::Blog => "site-container blog-shell flex-1",
+            Shell::Marketing => "landing-shell flex-1",
+        };
         WebRenderSync::render(
             html_sync! {
-                <div class="landing-shell min-h-screen">
-                    {LandingHeader {
-                        active: MarketingNavActive::for_path(self.path),
-                    }}
-                    <main id="main-content">{self.content}</main>
-                    {LandingFooter}
-                </div>
+                <main id="main-content" class={class}>{self.content}</main>
+                {SiteFooter::default()}
             },
             cx,
         )
@@ -477,14 +472,14 @@ where
                 <html lang="en">
                     <head>
                         {proa_core::to_async(PageHead {
-                            article_tools: self.shell.is_docs(),
+                            article_tools: self.shell != Shell::Marketing,
                             metadata: self.metadata,
                         })}
                     </head>
                     <body class={self.shell.body_class()}>
+                        {proa_core::to_async(SiteHeader::for_path(self.path))}
                         {proa_core::to_async(PageBody {
                             shell: self.shell,
-                            path: self.path,
                             content: self.content,
                         })}
                         {SearchModal}
@@ -506,6 +501,30 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn site_and_article_fonts_use_the_published_assets_where_needed() {
+        for article_tools in [false, true] {
+            let html = render_chained_html(proa_core::to_async(PageHead {
+                article_tools,
+                metadata: (),
+            }))
+            .0;
+            for (font, expected) in [(&SITE_SANS, true), (&READING_MONO, article_tools)] {
+                let face = &font.faces()[0];
+                let name = face.url.rsplit('/').next().unwrap();
+                assert_eq!(
+                    static_assets::get().url(&format!("fonts/{name}")).unwrap(),
+                    face.url
+                );
+                assert_eq!(
+                    html.contains(&format!(r#"href="{}" crossorigin="anonymous""#, face.url)),
+                    expected
+                );
+                assert_eq!(html.contains(font.family_stack()), expected);
+            }
+        }
+    }
 
     #[test]
     fn page_shells_load_the_search_islands_runtime_and_modules() {

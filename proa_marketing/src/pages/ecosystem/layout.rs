@@ -1,30 +1,102 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::data::{routes, site};
-
 use proa_core::{
-    DataLoader, RenderOutcome, StaticRaw, WebContext, WebRenderSync, WriteBuf, WriteError,
+    ClassList, DataLoader, StaticRaw, WebContext, WebRenderSync, WriteBuf, WriteError,
 };
-use proa_macros::{html, html_sync};
+use proa_macros::html_sync;
 
-use crate::{
-    components::{
-        landing_shell::{LandingHeader, MarketingNavActive},
-        search::SearchModal,
-    },
-    layout::{DocumentMetadata, PageMeta, RsjsRuntimeTags, SiteIcons, STYLESHEET_PATH, THEME_BOOT},
-};
+use super::data::EcosystemFilter;
+use crate::components::icons::SearchIcon;
 
-pub(crate) struct EcosystemStandaloneDocument<C> {
-    pub(crate) meta: PageMeta,
-    pub(crate) content: C,
+pub(super) struct EcosystemPage<C> {
+    pub section: &'static str,
+    pub title: &'static str,
+    pub description: &'static str,
+    pub content: C,
+    pub class: Option<&'static str>,
 }
 
-pub(crate) struct EcosystemMockFooter;
+impl<L, B, C> WebRenderSync<L, B> for EcosystemPage<C>
+where
+    L: DataLoader,
+    B: WriteBuf,
+    C: WebRenderSync<L, B>,
+{
+    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+        let class = ClassList::<2>::new()
+            .add("ecosystem-page")
+            .add_opt(self.class);
+        html_sync! {
+            <div data-ecosystem-page class={class}>
+                <header class="ecosystem-intro">
+                    <div class="site-container">
+                        <p class="ecosystem-section-label">"Ecosystem · "{self.section}</p>
+                        <h1>{self.title}</h1>
+                        <p class="ecosystem-intro-description">{self.description}</p>
+                    </div>
+                </header>
+                {self.content}
+            </div>
+            <script>{StaticRaw(ECOSYSTEM_SCRIPT)}</script>
+        }
+        .render(cx)
+    }
+}
 
-struct EcosystemMockLogo {
-    class: &'static str,
+pub(super) struct DirectoryControls<'a> {
+    pub filters: &'a [EcosystemFilter<'a>],
+    pub filter_id: &'static str,
+    pub search_id: &'static str,
+    pub search_label: &'static str,
+    pub count_id: &'static str,
+    pub count: usize,
+    pub class: Option<&'static str>,
+}
+
+impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DirectoryControls<'_> {
+    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+        let class = ClassList::<2>::new()
+            .add("ecosystem-controls")
+            .add_opt(self.class);
+        html_sync! {
+            <div data-directory-controls class={class}>
+                <div
+                    id={self.filter_id}
+                    class="ecosystem-filters"
+                    role="group"
+                    aria-label="Filter by category"
+                >
+                    {for filter in self.filters {
+                        html_sync! {
+                            <button type="button" data-filter={filter.key} aria-pressed={if filter.key == "all" { "true" } else { "false" }}>
+                                {filter.label}
+                            </button>
+                        }
+                    }}
+                </div>
+                <div class="ecosystem-search">
+                    <label>
+                        {SearchIcon::new(16)}
+                        <input
+                            type="search"
+                            id={self.search_id}
+                            placeholder={self.search_label}
+                            aria-label={self.search_label}
+                            autocomplete="off"
+                        />
+                    </label>
+                    <span id={self.count_id} role="status">
+                        "Showing "
+                        {self.count}
+                        " of "
+                        {self.count}
+                    </span>
+                </div>
+            </div>
+        }
+        .render(cx)
+    }
 }
 
 const ECOSYSTEM_SCRIPT: &str = r##"
@@ -56,7 +128,7 @@ const ECOSYSTEM_SCRIPT: &str = r##"
     button.addEventListener("click", function () {
       activeFilter = button.dataset.filter || "all";
       bar.querySelectorAll("button").forEach(function (candidate) {
-        candidate.dataset.active = String(candidate === button);
+        candidate.setAttribute("aria-pressed", String(candidate === button));
       });
       refresh();
     });
@@ -66,10 +138,11 @@ const ECOSYSTEM_SCRIPT: &str = r##"
     clear.addEventListener("click", function () {
       activeFilter = "all";
       bar.querySelectorAll("button").forEach(function (button) {
-        button.dataset.active = String(button.dataset.filter === "all");
+        button.setAttribute("aria-pressed", String(button.dataset.filter === "all"));
       });
       search.value = "";
       refresh();
+      search.focus();
     });
   }
   refresh();
@@ -90,7 +163,7 @@ const ECOSYSTEM_SCRIPT: &str = r##"
     var q = (search.value || "").trim().toLowerCase();
     var shown = 0;
     items.forEach(function (item) {
-      var matchCat = activeFilter === "all" || item.dataset.cat === activeFilter;
+      var matchCat = activeFilter === "all" || item.dataset.cat === activeFilter || (activeFilter === "claimed" && item.hasAttribute("data-claimed"));
       var matchSearch = !q || item.textContent.toLowerCase().indexOf(q) !== -1;
       var show = matchCat && matchSearch;
       item.style.display = show ? "" : "none";
@@ -103,7 +176,7 @@ const ECOSYSTEM_SCRIPT: &str = r##"
     button.addEventListener("click", function () {
       activeFilter = button.dataset.filter || "all";
       bar.querySelectorAll("button").forEach(function (candidate) {
-        candidate.dataset.active = String(candidate === button);
+        candidate.setAttribute("aria-pressed", String(candidate === button));
       });
       refresh();
     });
@@ -113,10 +186,11 @@ const ECOSYSTEM_SCRIPT: &str = r##"
     clear.addEventListener("click", function () {
       activeFilter = "all";
       bar.querySelectorAll("button").forEach(function (button) {
-        button.dataset.active = String(button.dataset.filter === "all");
+        button.setAttribute("aria-pressed", String(button.dataset.filter === "all"));
       });
       search.value = "";
       refresh();
+      search.focus();
     });
   }
   list.querySelectorAll(".registry-vote").forEach(function (button) {
@@ -128,131 +202,9 @@ const ECOSYSTEM_SCRIPT: &str = r##"
       event.preventDefault();
       voted = !voted;
       number.textContent = String(base + (voted ? 1 : 0));
-      button.style.borderColor = voted ? "#dd7627" : "";
-      button.style.backgroundColor = voted ? "#dd76270a" : "";
-      number.style.color = voted ? "#dd7627" : "";
+      button.setAttribute("aria-pressed", String(voted));
     });
   });
   refresh();
 })();
 "##;
-
-impl<L, B, C> proa_core::WebRender<L, B> for EcosystemStandaloneDocument<C>
-where
-    B: WriteBuf,
-    L: DataLoader,
-    C: WebRenderSync<L, B> + Send + 'static,
-{
-    fn render(
-        self,
-        cx: &mut WebContext<L, B>,
-    ) -> RenderOutcome<impl std::future::Future<Output = Result<(), WriteError>>> {
-        RenderOutcome::pending(async move {
-            html! {
-                <!DOCTYPE html>
-                <html lang="en">
-                    <head>
-                        <meta charset="utf-8" />
-                        <meta name="viewport" content="width=device-width, initial-scale=1" />
-                        {proa_core::to_async(DocumentMetadata::new(self.meta))}
-                        {proa_core::to_async(SiteIcons)}
-                        <link rel="stylesheet" href={cx.url(STYLESHEET_PATH)} />
-                        <script>{StaticRaw(THEME_BOOT)}</script>
-                    </head>
-                    <body class="min-h-screen bg-[#f7f4ee] text-[#18181b] font-sans antialiased dark:bg-[#0b0b0d] dark:text-zinc-100">
-                        {proa_core::to_async(LandingHeader {
-                            active: MarketingNavActive::for_path(self.meta.path),
-                        })}
-                        {proa_core::to_async(self.content)}
-                        {SearchModal}
-                        <script>{StaticRaw(ECOSYSTEM_SCRIPT)}</script>
-                        {proa_core::to_async(RsjsRuntimeTags)}
-                    </body>
-                </html>
-            }
-            .render(cx)
-            .resolve()
-            .await
-        })
-    }
-}
-
-impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for EcosystemMockLogo {
-    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
-        html_sync! {
-            <svg
-                class={self.class}
-                viewBox="0 0 64 64"
-                fill="none"
-                xmlns="http://www.w3.org/2000/svg"
-                aria-label="Proa"
-            >
-                <path d="M13 36.5C17.6 25.7 25.5 18 36.2 13L34.8 33.5L13 36.5Z" fill="#dd7627" />
-                <path
-                    d="M34.6 14.5L30.9 44.6"
-                    stroke="#18181b"
-                    stroke-width="2.8"
-                    stroke-linecap="round"
-                />
-                <path
-                    d="M10 39.5C16.2 39.8 23.4 39.2 31.3 37.9C41.2 36.3 49 33.7 54 30.2C50.9 39.8 42.3 46.5 30 47.8C18.7 49 11.5 46 10 39.5Z"
-                    fill="#18181b"
-                />
-                <path
-                    d="M23.5 50.6L29.4 43.8"
-                    stroke="#18181b"
-                    stroke-width="2.4"
-                    stroke-linecap="round"
-                />
-                <path
-                    d="M40.9 49.7L35.3 42.4"
-                    stroke="#18181b"
-                    stroke-width="2.4"
-                    stroke-linecap="round"
-                />
-                <path
-                    d="M19.8 52.2C23.3 51.7 27.2 51.2 31.4 50.7C36.1 50.1 39.8 49.4 42.8 48.5C40.7 54 35.5 56.5 27.4 56C24 55.8 21.4 54.5 19.8 52.2Z"
-                    fill="#18181b"
-                    opacity="0.6"
-                />
-            </svg>
-        }
-        .render(cx)
-    }
-}
-
-impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for EcosystemMockFooter {
-    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
-        html_sync! {
-            <footer class="border-t border-[#00000014] pb-14 pt-10">
-                <div class="mx-auto flex max-w-[1400px] flex-col items-center justify-between gap-6 px-4 sm:flex-row sm:px-6 lg:px-8">
-                    <span class="flex items-center text-[16px] font-semibold">
-                        {EcosystemMockLogo { class: "mr-[7px] h-[22px] w-[22px]" }}
-                        {site::NAME}
-                    </span>
-                    <div class="flex flex-wrap justify-center gap-6">
-                        <a class="text-[13.5px] text-[#7b746b]" href={routes::DOCS}>"Docs"</a>
-                        <a class="text-[13.5px] text-[#7b746b]" href={routes::ECOSYSTEM}>
-                            "Ecosystem"
-                        </a>
-                        <a class="text-[13.5px] text-[#7b746b]" href="/#bench">"Benchmarks"</a>
-                        <a
-                            class="text-[13.5px] text-[#7b746b]"
-                            href={site::GITHUB_URL}
-                            rel="noreferrer noopener"
-                            target="_blank"
-                        >
-                            "GitHub"
-                        </a>
-                    </div>
-                    <span class="font-mono text-[11px] text-[#a59f97]">
-                        "© "
-                        {site::ORGANIZATION}
-                        " · Rust · Islands"
-                    </span>
-                </div>
-            </footer>
-        }
-        .render(cx)
-    }
-}

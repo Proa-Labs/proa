@@ -139,7 +139,7 @@ pub(crate) fn render_markdown_with_cache(
                     let _ = write!(html, "{tag} id=\"", tag = heading_tag(level));
                     escape_attr(&id, &mut html);
                     html.push_str("\">");
-                    escape_text(&heading_text, &mut html);
+                    emit_heading_text(&heading_text, &mut html);
                     let _ = write!(html, "</{tag}", tag = heading_tag(level));
                     html.push('>');
                     heading_text.clear();
@@ -173,7 +173,7 @@ pub(crate) fn render_markdown_with_cache(
                 let _ = write!(html, "{tag} id=\"", tag = heading_tag(heading_level));
                 escape_attr(&id, &mut html);
                 html.push_str("\">");
-                escape_text(&heading_text, &mut html);
+                emit_heading_text(&heading_text, &mut html);
                 let _ = write!(html, "</{tag}", tag = heading_tag(heading_level));
                 html.push('>');
                 heading_text.clear();
@@ -193,7 +193,7 @@ pub(crate) fn render_markdown_with_cache(
             Event::End(TagEnd::List(true)) => html.push_str("</ol>"),
             Event::Start(Tag::Item) => html.push_str("<li>"),
             Event::End(TagEnd::Item) => html.push_str("</li>"),
-            Event::Start(Tag::Table(_)) => html.push_str("<table>"),
+            Event::Start(Tag::Table(_)) => html.push_str("<table tabindex=\"0\">"),
             Event::End(TagEnd::Table) => html.push_str("</table>"),
             Event::Start(Tag::TableHead) => {
                 in_table_head = true;
@@ -484,6 +484,23 @@ pub fn slugify(text: &str) -> String {
     out
 }
 
+// Keep the authored heading text, slug, and TOC label together. Only isolate
+// the ordinal so themes can style a numbered step without parsing the DOM.
+// proa-perf-ok(scope): fixed heading markup is compiled at build time; the ordinal is numeric and the remaining text is escaped
+fn emit_heading_text(text: &str, html: &mut String) {
+    if let Some((number, title)) = text
+        .split_once(". ")
+        .filter(|(number, _)| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+    {
+        html.push_str("<span data-heading-number>");
+        html.push_str(number);
+        html.push_str("<span data-heading-dot>.</span></span> ");
+        escape_text(title, html);
+    } else {
+        escape_text(text, html);
+    }
+}
+
 fn heading_tag(level: HeadingLevel) -> &'static str {
     match level {
         HeadingLevel::H1 => "h1",
@@ -594,6 +611,21 @@ mod tests {
             rendered.hashes,
             vec!["intro".to_string(), "install".to_string()]
         );
+    }
+
+    #[test]
+    fn numbered_headings_preserve_text_anchors_and_escaping() {
+        let rendered = render_markdown(
+            "## 12. Build & run\n\n## 0.5. Preview",
+            Path::new("docs/index.md"),
+            &MarkdownPipeline::default(),
+        );
+        assert_eq!(rendered.toc[0].title, "12. Build & run");
+        assert_eq!(rendered.toc[0].id, "12-build-run");
+        assert!(rendered.html.contains(
+            "<span data-heading-number>12<span data-heading-dot>.</span></span> Build &amp; run"
+        ));
+        assert_eq!(rendered.html.matches("data-heading-number").count(), 1);
     }
 
     #[test]

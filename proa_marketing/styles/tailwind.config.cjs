@@ -12,9 +12,9 @@ module.exports = {
         brand: "#ff6a13",
       },
       fontFamily: {
-        sans: ["Geist", "Inter", "ui-sans-serif", "system-ui", "sans-serif"],
-        display: ["Geist", "Inter", "ui-sans-serif", "system-ui", "sans-serif"],
-        mono: ["Geist Mono", "IBM Plex Mono", "ui-monospace", "monospace"],
+        sans: ["var(--font-sans)"],
+        display: ["var(--font-display)"],
+        mono: ["var(--font-mono)"],
       },
     },
   },

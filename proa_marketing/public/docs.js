@@ -1,4 +1,4 @@
-// Docs-only page helpers. The global search modal is an rsjs island; its
+// Reading tools shared by docs and blog pages. The global search modal is an rsjs island; its
 // results are rendered by search.mjs (Orama in the browser).
 
 (function () {
@@ -101,10 +101,9 @@
     if (typeof window.IntersectionObserver !== 'function') return;
 
     var article = document.querySelector('.docs-article');
-    var toc = document.querySelector('.docs-toc');
-    if (!article || !toc) return;
+    if (!article) return;
 
-    var links = toc.querySelectorAll('a[href^="#"]');
+    var links = document.querySelectorAll('.docs-toc-nav a[href^="#"]');
     if (!links.length) return;
 
     var firstId = '';
@@ -142,8 +141,13 @@
 
   function setActiveTocLink(links, id) {
     links.forEach(function (link) {
-      if (tocLinkId(link) === id) link.setAttribute('data-active', 'true');
-      else link.removeAttribute('data-active');
+      if (tocLinkId(link) === id) {
+        link.setAttribute('data-active', 'true');
+        link.setAttribute('aria-current', 'location');
+      } else {
+        link.removeAttribute('data-active');
+        link.removeAttribute('aria-current');
+      }
     });
   }
 
@@ -167,12 +171,21 @@
   // scrollTop on the container cannot move the page, whereas scrollIntoView
   // can walk up and scroll ancestors including the document.
   function revealActiveSidebarItem() {
-    // The page renders two of these: the mobile drawer copy comes first in
-    // the DOM and is zero-height on desktop, so querySelector would silently
-    // target the wrong one. Walk all of them and skip any that is not laid
-    // out (clientHeight 0) or has nothing to scroll.
     var containers = document.querySelectorAll('.docs-sidebar-content');
-    for (var i = 0; i < containers.length; i++) revealIn(containers[i]);
+    if (!containers.length) return;
+    if (typeof IntersectionObserver !== 'function') {
+      containers.forEach(revealIn);
+      return;
+    }
+    // A closed popover has no layout. Reveal the selection when its rail
+    // becomes visible, including after a viewport change. RSJS only exposes
+    // IntersectionObserver for island hydration, not arbitrary nav elements.
+    var observer = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (entry.isIntersecting) revealIn(entry.target);
+      });
+    });
+    containers.forEach(function (container) { observer.observe(container); });
   }
 
   function revealIn(container) {

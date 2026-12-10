@@ -331,7 +331,7 @@ const HERO_LEAD: &str = "mt-7 max-w-[68ch] text-balance text-lg leading-[1.55] t
 /// same ground. Every section sits on the one surface, so a hairline does the
 /// separating rather than a change of colour.
 const SECTION_SHELL: &str = "scroll-mt-24 border-t border-black/10 bg-[oklch(1_0_0)] py-16 dark:border-white/10 dark:bg-transparent sm:py-20 lg:py-24";
-const SECTION_CONTAINER: &str = "mx-auto w-full max-w-[1400px] px-4 sm:px-6 lg:px-8";
+const SECTION_CONTAINER: &str = "site-container";
 const SECTION_HEADER: &str = "mx-auto flex max-w-[56rem] flex-col items-center text-center";
 const SECTION_TITLE: &str = "mt-4 text-balance font-display text-[32px] font-semibold leading-[1.02] tracking-[-0.04em] text-black dark:text-zinc-50 sm:text-[44px] lg:text-[52px]";
 const SECTION_LEAD: &str = "mt-5 max-w-[60ch] text-balance text-base leading-[1.6] text-[#777169] dark:text-zinc-300 sm:text-lg lg:max-w-[68ch] lg:text-xl lg:leading-[1.55]";

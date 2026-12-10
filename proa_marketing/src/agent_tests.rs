@@ -31,6 +31,69 @@ async fn fetch(app: &Router, path: &str, accept: &str) -> (StatusCode, HeaderMap
 }
 
 #[tokio::test]
+async fn public_page_layouts_render_their_expected_header_and_footer() {
+    use crate::components::landing_shell::SiteFooter;
+    use crate::data::routes;
+
+    let app = super::app();
+    let search = crate::static_assets::get().url("search.mjs").unwrap();
+    let footer = proa_core::render_to_string(SiteFooter::default());
+    for path in [
+        routes::HOME,
+        routes::DOCS,
+        "/docs/guides/tutorial",
+        routes::BLOG,
+        routes::APPS,
+        routes::TEAM,
+        "/missing-page",
+    ] {
+        let (status, _, html) = fetch(&app, path, "text/html").await;
+        assert_eq!(
+            status,
+            if path == "/missing-page" {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::OK
+            }
+        );
+        let docs = path == routes::DOCS || path.starts_with(routes::DOCS_PREFIX);
+        assert_eq!(html.matches("data-site-header").count(), 1, "{path}");
+        assert_eq!(
+            html.matches("data-site-footer").count(),
+            usize::from(!docs),
+            "{path}"
+        );
+        let (_, after_main) = html.rsplit_once("</main>").unwrap();
+        assert_eq!(after_main.starts_with(&footer), !docs, "{path}");
+        let (_, header) = html.split_once("data-site-header").unwrap();
+        let (header, after_header) = header.split_once("</header>").unwrap();
+        if docs {
+            let social_link = r#"data-component="social-link""#;
+            assert!(header.contains(social_link), "{path}");
+            assert!(!after_header.contains(social_link), "{path}");
+        }
+        assert_eq!(header.matches("data-search-open").count(), 1, "{path}");
+        assert_eq!(header.matches("data-theme-toggle").count(), 1, "{path}");
+        for destination in [routes::HOME, routes::DOCS, routes::BLOG, routes::APPS] {
+            assert!(
+                header.contains(&format!(r#"href="{destination}""#)),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            header.contains(r#"popovertarget="docs-mobile-navigation""#),
+            docs
+        );
+        assert_eq!(html.contains(r#"id="docs-mobile-navigation""#), docs);
+        assert_eq!(
+            html.matches(&format!(r#"src="{search}""#)).count(),
+            1,
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn blog_links_compiled_posts_and_negotiates_their_representations() {
     let app = super::app();
     let collection = crate::pages::blog::docs();
@@ -39,7 +102,7 @@ async fn blog_links_compiled_posts_and_negotiates_their_representations() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers[header::VARY], "Accept");
     assert!(archive.contains("data-component=\"blog-archive\""));
-    assert!(archive.contains("href=\"/blog\" aria-current=\"page\""));
+    assert!(archive.contains("href=\"/blog\" aria-current=\"location\""));
     let (_, _, archive_markdown) = fetch(&app, "/blog", "text/markdown").await;
     assert_eq!(
         archive_markdown,
@@ -64,7 +127,10 @@ async fn blog_links_compiled_posts_and_negotiates_their_representations() {
             .to_str()
             .unwrap()
             .contains(page.markdown_path));
-        assert!(article.contains(&format!("{href} aria-current=\"page\"")));
+        assert!(article.contains("href=\"/blog\" aria-current=\"location\""));
+        for item in page.toc {
+            assert!(article.contains(&format!("href=\"#{}\"", item.id)));
+        }
         assert_eq!(article.matches("<h1").count(), 1);
         assert!(article.contains("rel=\"canonical\""));
         assert!(article.contains(page.article_html));

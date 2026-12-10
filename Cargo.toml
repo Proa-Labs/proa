@@ -116,7 +116,7 @@ proa_docs = { path = "proa_docs/proa_docs", version = "0.3.3" }
 proa_docs_build = { path = "proa_docs/proa_docs_build", version = "0.3.2" }
 proa_dsl = { path = "proa_dsl", version = "0.2.2", default-features = false }
 proa_fonts = { path = "proa_fonts/proa_fonts", version = "0.2.3", default-features = false }
-proa_fonts_build = { path = "proa_fonts/proa_fonts_build", version = "0.2.3" }
+proa_fonts_build = { path = "proa_fonts/proa_fonts_build", version = "0.2.3", default-features = false }
 proa_fonts_macros = { path = "proa_fonts/proa_fonts_macros", version = "0.2.3" }
 proa_fonts_parse = { path = "proa_fonts/proa_fonts_parse", version = "0.2.3" }
 proa_framework_axum = { path = "proa_framework/proa_framework_axum", version = "0.4.3" }

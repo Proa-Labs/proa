@@ -28,6 +28,10 @@ mod pages;
 mod static_assets;
 mod utils;
 
+mod __proa_fonts_generated {
+    include!(concat!(env!("OUT_DIR"), "/proa_fonts.rs"));
+}
+
 #[cfg(test)]
 mod agent_tests;
 

@@ -14,7 +14,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsToc<'_> {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), proa_core::WriteError> {
         if self.items.is_empty() {
             html_sync! {
-                <nav>
+                <nav aria-label="Page contents">
                     <div class="proa-docs-toc-title">"On this page"</div>
                     <p class="proa-docs-toc-empty">"No sections"</p>
                 </nav>
@@ -22,7 +22,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsToc<'_> {
             .render(cx)
         } else {
             html_sync! {
-                <nav>
+                <nav aria-label="Page contents">
                     <div class="proa-docs-toc-title">"On this page"</div>
                     <ul>
                         {for item in self.items {

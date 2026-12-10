@@ -3,28 +3,21 @@ title: "Tutorial: A Product Page"
 description: Server-render a catalog, then add a quantity stepper that still works with JavaScript off.
 ---
 
-Here you'll be building a sample product page! Build a small product catalog and a product page whose add-to-cart form is a plain HTML form. Then add an interactive quantity stepper with a live subtotal.
+Build a three-product catalog and a product page with a native add-to-cart form. Then add a quantity stepper that updates the subtotal in the browser. Try the finished interaction below. The embedded demo shows what the server received when you submit.
 
 <Demo src="/demos/quantity-stepper" title="Quantity stepper" height="470" />
 
-
-Start from the project created in [Getting Started](/docs):
+Use Rust 1.98 or newer, the Proa CLI, and the Tailwind CSS v4 CLI from [Getting Started](/docs). Create a fresh marketing starter in the directory where you keep your projects.
 
 ```bash
-proa new site shop-demo --template marketing --tailwind --yes
+proa new site shop-demo --template marketing --styling tailwind --yes
 cd shop-demo
-proa run dev --open
+RUST_LOG=shop_demo=info proa run dev
 ```
 
-`proa dev` builds the Tailwind assets before starting the server, runs the
-binary through the linked pipeline, and restarts on changes. Open tabs reload
-themselves after each rebuild, and stylesheet edits are applied without
-navigating. See [Live reload](/docs/cli/new-site#live-reload) for the flags.
+In PowerShell, set `$env:RUST_LOG = 'shop_demo=info'` before running `proa run dev`. The log filter makes cart submissions visible in the terminal.
 
-The generated site already has a home page, a `RootDocument` layout in
-`src/layouts/root.rs`, a router in `src/routes.rs`, and health endpoints. You
-will add files beside them and register new routes between the
-`proa:route-specs` markers.
+Open `http://localhost:3000` to see the starter. Leave the dev server running while you edit. It builds the stylesheet and restarts the application when the sources change.
 
 ## Target Files
 
@@ -43,9 +36,6 @@ will add files beside them and register new routes between the
       <File name="mod.rs" />
       <File name="cart.rs" />
     </Folder>
-    <Folder name="layouts" defaultOpen>
-      <File name="root.rs" />
-    </Folder>
     <Folder name="pages" defaultOpen>
       <File name="mod.rs" />
       <File name="products.rs" />
@@ -53,20 +43,18 @@ will add files beside them and register new routes between the
     </Folder>
     <File name="routes.rs" />
     <File name="lib.rs" />
-    <File name="main.rs" />
   </Folder>
 </Files>
 
 ## Product Data
 
-Prices are whole dollars as `i64` so the browser can multiply them later without
-a money-formatting helper.
+Create `src/data/` and the two files below. In the existing `src/lib.rs`, add the one module declaration shown in its tab. The catalog uses whole-dollar prices so the subtotal can use integer arithmetic.
 
 <CodeExplorer>
 
 <CodeFile name="src/data/products.rs">
 
-```rust
+```rust check="data/products"
 #[derive(Debug, Clone, Copy)]
 pub struct Product {
     pub slug: &'static str,
@@ -122,7 +110,6 @@ pub mod products;
 <CodeFile name="src/lib.rs">
 
 ```rust
-// The generated lib.rs declares each module explicitly. Add the new one:
 pub mod data;
 ```
 
@@ -132,21 +119,14 @@ pub mod data;
 
 ## Product Card
 
-The generated starter manages the document head: its router enables the managed
-head once, `RootDocument` places the `{cx.head()}` outlet, and each page declares
-`ROLE = PAGE` (see [Layouts and Pages](/docs/framework/layouts-and-pages)). A
-component such as this card keeps the default role and renders only its body.
-
-The whole card is the link, and the image slot is a placeholder box until you
-have real photography.
+Create `src/components/product_card.rs` and append its module declaration to `src/components/mod.rs`. The card links to the product through `cx.url`, which includes the application's configured base path.
 
 <CodeExplorer>
 
 <CodeFile name="src/components/product_card.rs">
 
-```rust
-use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
-use proa::html_sync;
+```rust check="components/product_card"
+use proa::{html_sync, DataLoader, WebContext, WebRenderSync, WriteError};
 
 use crate::data::products::Product;
 
@@ -158,16 +138,16 @@ impl<L: DataLoader> WebRenderSync<L> for ProductCard {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let product = self.product;
         html_sync! {
-            <a class="grid gap-3" href={cx.url(product.path)}>
-                <div class="flex aspect-square w-full items-center justify-center rounded-lg bg-zinc-100">
-                    <span class="text-xs uppercase tracking-[0.25em] text-zinc-400">
+            <a data-product-card class="grid gap-3" href={cx.url(product.path)}>
+                <div class="flex aspect-square w-full items-center justify-center rounded-lg bg-zinc-800">
+                    <span class="text-xs uppercase tracking-[0.25em] text-zinc-300">
                         {product.name}
                     </span>
                 </div>
                 <div>
-                    <h2 class="text-base font-medium text-zinc-950">{product.name}</h2>
-                    <p class="text-sm text-zinc-500">{product.category}</p>
-                    <p class="mt-2 text-base font-medium text-zinc-950">"$"{product.price_usd}</p>
+                    <h2 class="text-base font-medium text-zinc-50">{product.name}</h2>
+                    <p class="text-sm text-zinc-300">{product.category}</p>
+                    <p class="mt-2 text-base font-medium text-zinc-50">"$"{product.price_usd}</p>
                 </div>
             </a>
         }
@@ -181,37 +161,18 @@ impl<L: DataLoader> WebRenderSync<L> for ProductCard {
 <CodeFile name="src/components/mod.rs">
 
 ```rust
-pub mod badge;
-pub mod button;
-pub mod card;
 pub mod product_card;
-
-pub use badge::Badge;
-pub use button::Button;
-pub use card::Card;
 ```
 
 </CodeFile>
 
 </CodeExplorer>
 
-The scaffold's `mod.rs` already declares the vendored `Badge`, `Button`, and
-`Card`, which the home page uses, so append to it rather than replacing it.
-
 ## Routes
 
-Two pages: a listing that maps over `PRODUCTS`, and a detail page whose
-add-to-cart control is a native form posting `sku` and `qty`. There is no
-JavaScript in either one.
+Create the catalog and detail pages, then append both module declarations to `src/pages/mod.rs`. Each handler wraps its page in the starter's `RootDocument`. The layout renders `cx.head()`, so each page can supply its own document title through `render_head`.
 
-Each handler returns its page inside a `RootDocument`. The framework streams
-that document through `RouteResponse::ssr`. The generated router enables
-the managed head once. Each page declares `ROLE = PAGE` and sets its title
-in `render_head`.
-
-`RootDocument` is async-capable, so a synchronous page goes in through
-`proa::to_async`. A loop body is its own template, so it needs its own
-`html_sync!` block.
+The catalog renders one card per product. The detail page looks up the slug from the URL, returns a 404 for an unknown product, and posts the SKU with an initial quantity of one.
 
 <CodeExplorer>
 
@@ -219,19 +180,18 @@ in `render_head`.
 
 ```rust
 use axum::response::IntoResponse;
+use proa::axum::RouteResponse;
 use proa::{
-    to_async, ComponentRole, DataLoader, SyncHeadOperation, WebContext, WebRenderSync,
+    html_sync, to_async, ComponentRole, DataLoader, SyncHeadOperation, WebContext, WebRenderSync,
     WriteError,
 };
-use proa::axum::RouteResponse;
-use proa::html_sync;
 
 use crate::components::product_card::ProductCard;
 use crate::data::products::PRODUCTS;
 use crate::layouts::RootDocument;
 
 pub async fn handler() -> impl IntoResponse {
-    RouteResponse::ssr(RootDocument {
+    RouteResponse::ssr_stream(RootDocument {
         content: to_async(ProductsPage),
     })
 }
@@ -248,7 +208,7 @@ impl<L: DataLoader> WebRenderSync<L> for ProductsPage {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         html_sync! {
             <main class="mx-auto grid max-w-6xl gap-8 px-6 py-12">
-                <h1 class="text-3xl font-medium text-zinc-950">"Products"</h1>
+                <h1 class="text-3xl font-medium text-zinc-50">"Products"</h1>
                 <ul class="grid gap-8 sm:grid-cols-2 lg:grid-cols-3">
                     {for product in PRODUCTS {
                         html_sync! { <li>{ProductCard { product }}</li> }
@@ -267,19 +227,18 @@ impl<L: DataLoader> WebRenderSync<L> for ProductsPage {
 
 ```rust
 use axum::{extract::Path, http::StatusCode, response::IntoResponse};
+use proa::axum::RouteResponse;
 use proa::{
-    to_async, ComponentRole, DataLoader, SyncHeadOperation, WebContext, WebRenderSync,
+    html_sync, to_async, ComponentRole, DataLoader, SyncHeadOperation, WebContext, WebRenderSync,
     WriteError,
 };
-use proa::axum::RouteResponse;
-use proa::html_sync;
 
 use crate::data::products::{find_product, Product};
 use crate::layouts::RootDocument;
 
 pub async fn handler(Path(slug): Path<String>) -> Result<impl IntoResponse, StatusCode> {
     let product = find_product(&slug).ok_or(StatusCode::NOT_FOUND)?;
-    Ok(RouteResponse::ssr(RootDocument {
+    Ok(RouteResponse::ssr_stream(RootDocument {
         content: to_async(ProductPage { product }),
     }))
 }
@@ -299,37 +258,37 @@ impl<L: DataLoader> WebRenderSync<L> for ProductPage {
         let product = self.product;
         html_sync! {
             <main class="mx-auto max-w-6xl px-6 py-10">
-                <nav class="flex items-center gap-2 text-xs text-zinc-500">
+                <nav aria-label="Breadcrumb" class="flex items-center gap-2 text-xs text-zinc-300">
                     <a href={cx.url("/products")}>"Products"</a>
                     <span>"/"</span>
-                    <span class="text-zinc-900">{product.name}</span>
+                    <span class="text-zinc-100">{product.name}</span>
                 </nav>
                 <div class="mt-6 flex flex-col gap-10 lg:flex-row">
                     <div class="lg:w-[55%]">
-                        <div class="flex aspect-square w-full items-center justify-center rounded-lg bg-zinc-100">
-                            <span class="text-xs uppercase tracking-[0.25em] text-zinc-400">
+                        <div class="flex aspect-square w-full items-center justify-center rounded-lg bg-zinc-800">
+                            <span class="text-xs uppercase tracking-[0.25em] text-zinc-300">
                                 {product.name}
                             </span>
                         </div>
                     </div>
                     <div class="lg:w-[45%]">
-                        <h1 class="text-[28px] font-medium leading-tight text-zinc-950">
+                        <h1 class="text-[28px] font-medium leading-tight text-zinc-50">
                             {product.name}
                         </h1>
-                        <p class="mt-1 text-base text-zinc-500">{product.category}</p>
-                        <p class="mt-4 text-xl font-medium text-zinc-950">"$"{product.price_usd}</p>
-                        <p class="mt-6 text-base leading-7 text-zinc-600">{product.summary}</p>
+                        <p class="mt-1 text-base text-zinc-300">{product.category}</p>
+                        <p class="mt-4 text-xl font-medium text-zinc-50">"$"{product.price_usd}</p>
+                        <p class="mt-6 text-base leading-7 text-zinc-300">{product.summary}</p>
                         <form method="post" action={cx.url("/cart")} class="mt-8">
                             <input type="hidden" name="sku" value={product.slug} />
                             <input type="hidden" name="qty" value="1" />
                             <button
-                                class="mt-6 flex h-[60px] w-full items-center justify-center rounded-full bg-zinc-950 text-lg font-medium text-white transition hover:opacity-80"
+                                class="mt-6 flex h-[60px] w-full items-center justify-center rounded-full bg-zinc-100 text-lg font-medium text-zinc-950 transition hover:opacity-80"
                                 type="submit"
                             >
                                 "Add to Bag"
                             </button>
                         </form>
-                        <div class="mt-8 border-t border-zinc-200 pt-2 text-sm text-zinc-600">
+                        <div class="mt-8 border-t border-zinc-700 pt-2 text-sm text-zinc-300">
                             <p class="py-2">"Free standard shipping on orders over $150."</p>
                             <p class="py-2">"Free 60-day returns."</p>
                         </div>
@@ -347,7 +306,6 @@ impl<L: DataLoader> WebRenderSync<L> for ProductPage {
 <CodeFile name="src/pages/mod.rs">
 
 ```rust
-pub mod home;
 pub mod product;
 pub mod products;
 ```
@@ -358,8 +316,7 @@ pub mod products;
 
 ## Form Action
 
-Add the POST handler beside the generated health endpoints, then register all
-three routes in `src/routes.rs`.
+Create `src/endpoints/cart.rs` and append `pub mod cart;` to `src/endpoints/mod.rs`. In the existing `router` function in `src/routes.rs`, update the `router_from_spec` block as shown. The generated health and Markdown routes follow that block.
 
 <CodeExplorer>
 
@@ -382,7 +339,6 @@ pub async fn add_to_cart(Form(form): Form<AddToCart>) -> Result<Redirect, Status
     {
         return Err(StatusCode::BAD_REQUEST);
     }
-    // Persist the validated cart change in your application's session/store.
     tracing::info!(sku = %form.sku, qty = form.qty, "add to cart");
     Ok(Redirect::to(&app_url("/products").to_string()))
 }
@@ -394,7 +350,6 @@ pub async fn add_to_cart(Form(form): Form<AddToCart>) -> Result<Redirect, Status
 
 ```rust
 pub mod cart;
-pub mod health;
 ```
 
 </CodeFile>
@@ -402,16 +357,12 @@ pub mod health;
 <CodeFile name="src/routes.rs">
 
 ```rust
-use axum::routing::{get, post};
-
-// ... inside router(), between the markers the generator maintains:
-
 let (router, metadata) = router_from_spec(vec![
     // proa:route-specs:start
     Route::endpoint("/", get(pages::home::handler)),
     Route::endpoint("/products", get(pages::products::handler)),
     Route::endpoint("/products/{slug}", get(pages::product::handler)),
-    Route::endpoint("/cart", post(endpoints::cart::add_to_cart)),
+    Route::endpoint("/cart", axum::routing::post(endpoints::cart::add_to_cart)),
     // proa:route-specs:end
 ]);
 ```
@@ -420,49 +371,19 @@ let (router, metadata) = router_from_spec(vec![
 
 </CodeExplorer>
 
-Two pieces of Axum vocabulary are worth naming here, because they look unusual
-the first time:
-
-- `Form<T>` is a newtype wrapper, `struct Form<T>(pub T)`. The type is the
-  instruction: it tells Axum to parse the request body as
-  `application/x-www-form-urlencoded` into `T`. Swap it for `Json<T>`, `Path<T>`,
-  or `Query<T>` to read a different part of the request.
-- `Form(form):` is ordinary Rust pattern destructuring in the parameter
-  position, the same thing as `let Form(form) = ...` written inline. You can
-  write `form: Form<AddToCart>` instead and reach the value through `form.0`.
-
-Deserializing into a typed struct rather than a `HashMap` means a missing or
-non-numeric `qty` is rejected by the extractor with a 422 before your handler
-runs.
-
-Open `http://localhost:3000/products/atlas-jacket` and submit the form. It posts
-`sku=atlas-jacket` and `qty=1`, then redirects. No JavaScript has been involved
-so far.
+Visit `http://localhost:3000/products`, choose **Atlas Jacket**, and submit **Add to Bag**. Axum's `Form<AddToCart>` extractor reads the two form fields. The handler checks the product and quantity, logs `sku=atlas-jacket qty=1` to the server terminal, and redirects to the catalog. A production cart would persist the validated item here.
 
 ## The Island
 
-Now make the quantity adjustable in the browser, without giving up anything
-above.
+Create the stepper below and append its declaration to `src/components/mod.rs`. The starter's `proa` dependency exposes RSJS through `proa::rsjs`.
 
 <CodeExplorer>
-
-<CodeFile name="Cargo.toml">
-
-```toml
-rsjs = "0.3"
-```
-
-Cargo resolves `"0.3"` to the newest `0.3` release. `rsjs` re-exports the
-`#[rsjs]` attribute, so no separate macro crate is needed, and the scaffold
-already depends on `serde`.
-
-</CodeFile>
 
 <CodeFile name="src/components/quantity_stepper.rs">
 
 ```rust check="tutorial_quantity_stepper"
+use proa::rsjs::{self, rsjs, signal};
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
-use rsjs::{rsjs, signal};
 
 pub struct QuantityStepper {
     pub unit_price: i64,
@@ -476,29 +397,29 @@ impl<L: DataLoader> WebRenderSync<L> for QuantityStepper {
         let subtotal = rsjs::memo(|| qty.get() * unit_price.get());
 
         proa::html_sync! {
-            <div>
+            <div data-quantity-stepper>
                 <div class="flex items-center justify-between">
-                    <span class="text-base font-medium text-zinc-950">"Quantity"</span>
-                    <span class="text-sm text-zinc-500" aria-live="polite">
-                        {proa::text!("Subtotal ${}", subtotal.get())}
+                    <span class="text-base font-medium text-zinc-50">"Quantity"</span>
+                    <span class="text-sm text-zinc-300" aria-live="polite">
+                        {text!("Subtotal ${}", subtotal.get())}
                     </span>
                 </div>
                 <div class="mt-3 flex items-center gap-2">
                     <button
                         type="button"
-                        class="h-12 w-12 rounded-lg border border-zinc-300 text-lg transition hover:border-zinc-950 disabled:border-zinc-100 disabled:bg-zinc-100 disabled:text-zinc-400"
+                        class="h-12 w-12 rounded-lg border border-zinc-600 text-lg transition hover:border-zinc-200 disabled:opacity-40"
                         aria-label="Decrease quantity"
                         disabled={qty.get() == 1}
                         on_click={|_| qty.update(|q| if q > 1 { q - 1 } else { q })}
                     >
                         "-"
                     </button>
-                    <span class="flex h-12 w-16 items-center justify-center rounded-lg border border-zinc-300 text-base font-medium">
+                    <span class="flex h-12 w-16 items-center justify-center rounded-lg border border-zinc-600 text-base font-medium">
                         {qty.get()}
                     </span>
                     <button
                         type="button"
-                        class="h-12 w-12 rounded-lg border border-zinc-300 text-lg transition hover:border-zinc-950"
+                        class="h-12 w-12 rounded-lg border border-zinc-600 text-lg transition hover:border-zinc-200 disabled:opacity-40"
                         aria-label="Increase quantity"
                         disabled={qty.get() == 99}
                         on_click={|_| qty.update(|q| if q < 99 { q + 1 } else { q })}
@@ -519,138 +440,58 @@ impl<L: DataLoader> WebRenderSync<L> for QuantityStepper {
 <CodeFile name="src/components/mod.rs">
 
 ```rust
-pub mod badge;
-pub mod button;
-pub mod card;
-pub mod product_card;
 pub mod quantity_stepper;
-
-pub use badge::Badge;
-pub use button::Button;
-pub use card::Card;
-```
-
-</CodeFile>
-
-<CodeFile name="src/pages/product.rs">
-
-```rust
-use crate::components::quantity_stepper::QuantityStepper;
-
-html_sync! {
-    <form method="post" action={cx.url("/cart")} class="mt-8">
-        <input type="hidden" name="sku" value={product.slug} />
-        {QuantityStepper { unit_price: product.price_usd }}
-        <button
-            class="mt-6 flex h-[60px] w-full items-center justify-center rounded-full bg-zinc-950 text-lg font-medium text-white transition hover:opacity-80"
-            type="submit"
-        >
-            "Add to Bag"
-        </button>
-    </form>
-}
 ```
 
 </CodeFile>
 
 </CodeExplorer>
 
-Four things in `quantity_stepper.rs` carry the whole idea:
+Add this import to `src/pages/product.rs`.
 
-- `#[rsjs(component, client)]` marks an otherwise ordinary `WebRenderSync` impl
-  for analysis. `component` asks the compiler to analyze it; `client` grants
-  permission to originate browser behavior.
-- `signal(1_i64)` is island-local state. `signal(self.unit_price)` seeds a prop
-  into browser-visible state once, at mount. The explicit
-  `rsjs::Signal<i64>` annotation gives the arithmetic a proven fixed-width
-  integer domain, which the compiler requires before it will lower `*` into
-  JavaScript; without it you get `rsjs/integer-domain-unproven`.
-- `rsjs::memo(...)` derives the subtotal. It recomputes in the browser when
-  either input changes, and it is evaluated once on the server for the initial
-  HTML.
-- The hidden input is the bridge back to the plain form. Its `value` is a
-  reactive attribute, and the runtime writes the DOM `value` property, so the
-  form submits the current quantity.
+```rust
+use crate::components::quantity_stepper::QuantityStepper;
+```
 
-In `product.rs` the stepper replaces the fixed hidden `qty` input. An island is
-invoked exactly like any other component: a struct literal in a slot. That is
-the component running in the demo at the top of this page.
+Inside the existing form, replace the single `<input type="hidden" name="qty" value="1" />` with the stepper.
+
+```rust
+{QuantityStepper { unit_price: product.price_usd }}
+```
+
+The `qty` signal starts at one. The typed `unit_price` signal carries this product's price into the browser. The memo multiplies the two for the subtotal. The button states, visible count, and hidden form field all read the same quantity.
 
 ## Serving the Island
 
-`FrameworkBuilder` serves the linked core runtime, query runtime,
-island modules, and component fragments by default at content-hashed URLs under
-`/_proa/immutable/rsjs/`, with the configured URL prefix.
-
-`RouteResponse` records the rendered owners and emits the required runtime tags
-automatically, including owners arriving in streamed boundaries. Do not append
-runtime tags in `RootDocument` or add a separate `rsjs_assets.rs` implementation.
-A response without hydrated owners emits no RSJS runtime tags.
-
-For an existing hand-written Axum router without `FrameworkBuilder`, follow
-[Runtime wiring](/docs/rsjs/runtime) to prepare `RsjsAssets` and attach it
-explicitly.
+The starter's `FrameworkBuilder` serves the linked browser assets. `RouteResponse::ssr_stream` includes the runtime when the rendered page contains the stepper. The catalog only renders product cards. See [Runtime wiring](/docs/rsjs/runtime) for setups with a custom router.
 
 ## Verify
 
-`proa dev` restarts on its own after the change; if you stopped it, run it
-again. Open `http://localhost:3000/products/atlas-jacket` and check three
-things.
+1. Open `http://localhost:3000/products/atlas-jacket`. The initial subtotal is **$248** and the decrease button is disabled. Click **Increase quantity** twice. The count should be **3** and the subtotal **$744**. Submit the form and check the server log for `qty=3`.
+2. Open the Field Pack from the catalog. Increasing its quantity to two should show **$336**. The increase button disables at 99 and the decrease button disables at one.
+3. Disable JavaScript in the browser and reload a product page. The name, price, and initial subtotal are present in the HTML. **Add to Bag** still submits one item and returns to the catalog.
 
-**The server sent working HTML.** View source. The stepper is real markup with
-the correct starting state, wrapped in an island boundary next to a small seed
-script:
+Run these requests in a second terminal to check the handler directly.
 
-```html
-<rsjs-island data-rsjs-island-root="rsjs_owner_...">
-  <div>
-    <div class="flex items-center justify-between">
-      <span class="...">Quantity</span>
-      <span class="..." aria-live="polite" data-rsjs-bind="4">Subtotal $248</span>
-    </div>
-    <div class="mt-3 flex items-center gap-2">
-      <button type="button" class="..." aria-label="Decrease quantity" disabled data-rsjs-attr="6" data-rsjs-handler="6">-</button>
-      <span class="..." data-rsjs-bind="8">1</span>
-      <button type="button" class="..." aria-label="Increase quantity" data-rsjs-handler="9">+</button>
-    </div>
-    <input type="hidden" name="qty" value="1" data-rsjs-attr="11">
-  </div>
-</rsjs-island>
-<script type="application/json" data-rsjs-island="rsjs_owner_...">{"signals":["1","248"]}</script>
+```bash
+curl -i -d 'sku=atlas-jacket&qty=3' http://localhost:3000/cart
+curl -i -d 'sku=atlas-jacket&qty=100' http://localhost:3000/cart
+curl -i -d 'sku=atlas-jacket' http://localhost:3000/cart
 ```
 
-The `data-rsjs-*` attributes are compiler-owned markers that tell the runtime
-which nodes to bind on hydration. The seed script carries the exact initial
-signal values, so the browser rebuilds state without re-fetching anything.
-
-The minus button is already `disabled` because `qty` starts at 1. That state was
-computed on the server, not after hydration.
-
-**The island works.** Click `+` twice. The quantity reads `3`, the subtotal
-reads `$744`, the minus button re-enables, and the hidden input now submits
-`qty=3`.
-
-**It degrades.** Disable JavaScript in devtools and reload. The stepper buttons
-do nothing, but the hidden input still carries `value="1"`, so "Add to Bag"
-posts `sku=atlas-jacket` and `qty=1` exactly as it did before the island
-existed. Nothing on the page is blank or broken.
-
-That is the whole trade. The island is opt-in behavior layered onto HTML that
-already works, not the mechanism that makes the page appear.
+The first response is a `303 See Other` with `Location: /products`. The second is a `400 Bad Request` because the quantity is out of range. The last is a `422 Unprocessable Entity` because the required quantity is missing.
 
 ## Validate
 
+From `shop-demo/`, format the source, lint the templates, run the starter's tests, and build the linked application.
+
 ```bash
 cargo fmt --all
-cargo check
-proa fmt --check --verify src
-proa lint src
+proa fmt src
+proa lint src --deny warnings
+proa test
+proa build
 ```
-
-`cargo check` still works on a project with islands. `cargo build` and
-`cargo run` do not: the link step deliberately fails so that a binary is never
-shipped without its compiled island modules. Use `proa dev`, `proa run`, or
-`proa build` instead.
 
 ## Next
 

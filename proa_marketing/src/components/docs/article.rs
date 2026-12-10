@@ -8,7 +8,10 @@ use proa_core::{DataLoader, StaticRaw, WebContext, WebRenderSync, WriteBuf, Writ
 use proa_docs::DocPage;
 use proa_macros::html_sync;
 
-use crate::components::icons::{CopyIcon, ExternalLinkIcon};
+use crate::{
+    components::icons::{CopyIcon, ExternalLinkIcon},
+    data::routes,
+};
 
 pub(super) struct DocsPageDescription {
     pub(super) description: Option<&'static str>,
@@ -38,34 +41,20 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsArticleContent {
             .get(self.page.route_path)
             .map(Vec::as_slice)
             .unwrap_or_default();
-        if let Some(insert_at) = article_actions_insert_at(html) {
-            html_sync! {
-                {DocsArticleHtml { html, range: 0..insert_at, images }}
-                {DocsArticleActions { page: self.page }}
-                {DocsArticleHtml { html, range: insert_at..html.len(), images }}
-            }
-            .render(cx)
-        } else {
-            html_sync! {
-                {DocsArticleActions { page: self.page }}
-                {DocsArticleHtml { html, range: 0..html.len(), images }}
-            }
-            .render(cx)
+        // Only published image URLs vary within the trusted, build-time HTML.
+        let mut offset = 0;
+        for image in images {
+            StaticRaw(&html[offset..image.value.start]).render(cx)?;
+            cx.url(&image.logical_path).render_attr_value(cx)?;
+            offset = image.value.end;
         }
+        StaticRaw(&html[offset..]).render(cx)
     }
-}
-
-fn article_actions_insert_at(html: &'static str) -> Option<usize> {
-    let after_h1 = html.find("</h1>")? + "</h1>".len();
-    let after_intro = match html[after_h1..].find("</p>") {
-        Some(offset) => after_h1 + offset + "</p>".len(),
-        None => after_h1,
-    };
-    Some(after_intro)
 }
 
 pub(crate) struct DocsArticleActions {
     pub(crate) page: &'static DocPage,
+    pub(crate) link_to_mcp: bool,
 }
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsArticleActions {
@@ -83,8 +72,15 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsArticleActions {
                 </button>
                 <a class="docs-article-action" href={self.page.markdown_path}>
                     {ExternalLinkIcon::new(14)}
-                    <span>"Open Markdown"</span>
+                    <span>"Open .md"</span>
                 </a>
+                {if self.link_to_mcp {
+                    html_sync! {
+                        <a class="docs-article-action" href={const_format::concatcp!(routes::API_GUIDE, "#connect-through-mcp")}>
+                            "Connect via MCP"
+                        </a>
+                    }
+                }}
             </div>
         }
         .render(cx)
@@ -124,28 +120,3 @@ static DOCS_IMAGES: LazyLock<BTreeMap<&'static str, Vec<DocsImage>>> = LazyLock:
         })
         .collect()
 });
-
-struct DocsArticleHtml {
-    html: &'static str,
-    range: Range<usize>,
-    images: &'static [DocsImage],
-}
-
-impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsArticleHtml {
-    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
-        // The compiled article is build-time markup with escaped text. Only
-        // the image URLs between its slices are dynamic, and they are written
-        // as escaped attribute values.
-        let mut offset = self.range.start;
-        for image in self
-            .images
-            .iter()
-            .filter(|image| self.range.contains(&image.value.start))
-        {
-            StaticRaw(&self.html[offset..image.value.start]).render(cx)?;
-            cx.url(&image.logical_path).render_attr_value(cx)?;
-            offset = image.value.end;
-        }
-        StaticRaw(&self.html[offset..self.range.end]).render(cx)
-    }
-}
