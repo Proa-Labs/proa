@@ -31,7 +31,7 @@ async fn fetch(app: &Router, path: &str, accept: &str) -> (StatusCode, HeaderMap
 }
 
 #[tokio::test]
-async fn public_page_layouts_share_one_site_header_and_footer() {
+async fn public_page_layouts_render_their_expected_header_and_footer() {
     use crate::components::landing_shell::SiteFooter;
     use crate::data::routes;
 
@@ -41,6 +41,7 @@ async fn public_page_layouts_share_one_site_header_and_footer() {
     for path in [
         routes::HOME,
         routes::DOCS,
+        "/docs/guides/tutorial",
         routes::BLOG,
         routes::APPS,
         routes::TEAM,
@@ -55,10 +56,15 @@ async fn public_page_layouts_share_one_site_header_and_footer() {
                 StatusCode::OK
             }
         );
+        let docs = path == routes::DOCS || path.starts_with(routes::DOCS_PREFIX);
         assert_eq!(html.matches("data-site-header").count(), 1, "{path}");
-        assert_eq!(html.matches("data-site-footer").count(), 1, "{path}");
+        assert_eq!(
+            html.matches("data-site-footer").count(),
+            usize::from(!docs),
+            "{path}"
+        );
         let (_, after_main) = html.rsplit_once("</main>").unwrap();
-        assert!(after_main.starts_with(&footer), "{path}");
+        assert_eq!(after_main.starts_with(&footer), !docs, "{path}");
         let (_, header) = html.split_once("data-site-header").unwrap();
         let (header, _) = header.split_once("</header>").unwrap();
         assert_eq!(header.matches("data-search-open").count(), 1, "{path}");
@@ -71,12 +77,9 @@ async fn public_page_layouts_share_one_site_header_and_footer() {
         }
         assert_eq!(
             header.contains(r#"popovertarget="docs-mobile-navigation""#),
-            path == routes::DOCS
+            docs
         );
-        assert_eq!(
-            html.contains(r#"id="docs-mobile-navigation""#),
-            path == routes::DOCS
-        );
+        assert_eq!(html.contains(r#"id="docs-mobile-navigation""#), docs);
         assert_eq!(
             html.matches(&format!(r#"src="{search}""#)).count(),
             1,

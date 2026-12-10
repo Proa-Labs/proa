@@ -168,7 +168,8 @@ impl Shell {
             Self::Marketing => {
                 "flex min-h-screen flex-col bg-[#f7f4ee] text-zinc-950 antialiased dark:bg-[#0b0b0d] dark:text-zinc-100"
             }
-            Self::Blog | Self::Docs => "docs-body flex min-h-screen flex-col antialiased",
+            Self::Blog => "docs-body flex min-h-screen flex-col antialiased",
+            Self::Docs => "docs-body min-h-screen antialiased",
         }
     }
 }
@@ -426,7 +427,7 @@ where
     }
 }
 
-/// Docs renders its own main landmark. The other shells wrap their page content here.
+/// Docs owns its reading layout. Marketing and blog pages share a main landmark and footer.
 struct PageBody<C> {
     shell: Shell,
     content: C,
@@ -447,6 +448,7 @@ where
         WebRenderSync::render(
             html_sync! {
                 <main id="main-content" class={class}>{self.content}</main>
+                {SiteFooter::default()}
             },
             cx,
         )
@@ -480,7 +482,6 @@ where
                             shell: self.shell,
                             content: self.content,
                         })}
-                        {proa_core::to_async(SiteFooter::default())}
                         {SearchModal}
                         // Must stay last in `<body>`: it snapshots the islands
                         // rendered so far, so anything after it ships no JS.
