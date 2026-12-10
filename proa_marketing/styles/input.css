@@ -1452,6 +1452,11 @@ rsjs-island {
   outline-offset: -2px;
 }
 
+.docs-body .prose [data-code-lines] pre > code {
+  width: max-content;
+  min-width: 100%;
+}
+
 .docs-body .prose [data-code-line] {
   box-sizing: border-box;
   display: inline-block;
@@ -1461,8 +1466,11 @@ rsjs-island {
 }
 
 .docs-body .prose [data-highlighted-line] {
-  background: color-mix(in srgb, var(--docs-accent) 12%, transparent);
-  box-shadow: inset 2px 0 color-mix(in srgb, var(--docs-accent) 70%, transparent);
+  box-sizing: content-box;
+  margin-inline-start: -0.5rem;
+  border-inline-start: 3px solid var(--syntax-type);
+  padding-inline-start: calc(0.5rem - 3px);
+  background: var(--syntax-highlight);
 }
 
 .docs-body .prose [data-code-copy] {
@@ -3211,6 +3219,7 @@ rsjs-island {
    token classes, including inside tabs and code explorers. */
 .docs-body [data-code-block] {
   --syntax-ink: var(--docs-fg);
+  --syntax-highlight: #dce6ef;
   --syntax-keyword: #963c22;
   --syntax-string: #266145;
   --syntax-comment: #626262;
@@ -3221,6 +3230,7 @@ rsjs-island {
 .dark .docs-body [data-code-block],
 .docs-body [data-code-block]:is([data-lang="rust"], [data-lang="rs"]) {
   --syntax-ink: #ededed;
+  --syntax-highlight: #343c45;
   --syntax-keyword: #ff9f6b;
   --syntax-string: #b9e3a0;
   --syntax-comment: #adadad;
