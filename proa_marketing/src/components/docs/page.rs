@@ -36,7 +36,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsPageView {
         };
         html_sync! {
             <header class="docs-mobile-topbar" aria-label="Docs navigation">
-                {DocsBrand { label: self.label }}
+                {DocsBrand::new(self.label)}
                 <div class="docs-mobile-actions">
                     {SearchIconButton::new("Search docs").with_class("docs-mobile-icon-button")}
                     {ThemeToggle { class: Some("docs-mobile-icon-button") }}

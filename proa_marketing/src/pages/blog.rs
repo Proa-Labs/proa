@@ -183,7 +183,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Archive {
                 {if let Some(post) = visible_posts().next() {
                     html_sync! {
                         <a class="blog-feature" href={post.page.route_path} aria-label={post.page.title}>
-                            <div class="blog-feature-art" aria-hidden="true">{CoverArt { post }}</div>
+                            {CoverArt { terminal: post.terminal_cover, class: Some("blog-feature-art") }}
                             <div class="blog-feature-copy">
                                 <div class="blog-post-meta">
                                     {if let Some(label) = post.category {
@@ -261,7 +261,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Article {
                             <h1 aria-label={page.title}>{self.post.cover_title.unwrap_or(page.title)}</h1>
                             <p>{page.description}</p>
                         </div>
-                        <div class="blog-cover-art" aria-hidden="true">{CoverArt { post: self.post }}</div>
+                        {CoverArt { terminal: self.post.terminal_cover, class: Some("blog-cover-art") }}
                     </div>
                     <div class="blog-byline">
                         <p class="blog-post-meta">
@@ -290,44 +290,70 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Article {
 // Decorative cover shared by the archive and article. Posts opt in to the
 // illustrated terminal through frontmatter. Other stories use the brand mark.
 struct CoverArt {
-    post: &'static Post,
+    terminal: bool,
+    class: Option<&'static str>,
 }
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for CoverArt {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
-        if !self.post.terminal_cover {
-            return ProaLogoMark {
-                class: "blog-cover-mark",
-            }
-            .render(cx);
-        }
+        let variant = if self.terminal { "terminal" } else { "mark" };
         html_sync! {
-            <div class="blog-terminal">
-                <div class="blog-terminal-bar">
-                    <i></i>
-                    <i></i>
-                    <i></i>
-                </div>
-                <div class="blog-terminal-lines">
-                    <div>
-                        <span>"$ "</span>
-                        "proa new site hello-proa"
-                    </div>
-                    <div>
-                        <span>"$ "</span>
-                        "cd hello-proa"
-                    </div>
-                    <div>
-                        <span>"$ "</span>
-                        "proa run dev --open"
-                    </div>
-                    <div>
-                        <b>"✓ ready"</b>
-                        <span>" · live reload on"</span>
-                    </div>
-                </div>
+            <div data-cover-art data-variant={variant} class={self.class} aria-hidden="true">
+                {if self.terminal {
+                    html_sync! {
+                        <div class="blog-terminal">
+                            <div class="blog-terminal-bar">
+                                <i></i>
+                                <i></i>
+                                <i></i>
+                            </div>
+                            <div class="blog-terminal-lines">
+                                <div>
+                                    <span>"$ "</span>
+                                    "proa new site hello-proa"
+                                </div>
+                                <div>
+                                    <span>"$ "</span>
+                                    "cd hello-proa"
+                                </div>
+                                <div>
+                                    <span>"$ "</span>
+                                    "proa run dev --open"
+                                </div>
+                                <div>
+                                    <b>"✓ ready"</b>
+                                    <span>" · live reload on"</span>
+                                </div>
+                            </div>
+                        </div>
+                    }
+                } else {
+                    ProaLogoMark { class: "blog-cover-mark" }
+                }}
             </div>
         }
         .render(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_cover_variants_expose_a_customizable_decorative_root() {
+        for (terminal, variant) in [(true, "terminal"), (false, "mark")] {
+            let html = proa_core::render_to_string(CoverArt {
+                terminal,
+                class: Some("custom-cover"),
+            });
+            let root = html.split_once('>').unwrap().0;
+            assert!(root.contains("data-cover-art"));
+            assert!(root.contains(&format!(r#"data-variant="{variant}""#)));
+            assert!(root.contains(r#"class="custom-cover""#));
+            assert!(root.contains(r#"aria-hidden="true""#));
+            assert_eq!(html.contains(r#"class="blog-terminal""#), terminal);
+            assert_eq!(html.contains(r#"class="blog-cover-mark""#), !terminal);
+        }
     }
 }

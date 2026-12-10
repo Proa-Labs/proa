@@ -3,7 +3,7 @@
 
 use crate::data::{routes, site};
 
-use proa_core::{DataLoader, WebContext, WebRenderSync, WriteBuf, WriteError};
+use proa_core::{ClassList, DataLoader, WebContext, WebRenderSync, WriteBuf, WriteError};
 use proa_docs::{Docs, DocsNav, DocsSectionMenu, NavItem};
 use proa_macros::html_sync;
 
@@ -26,7 +26,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsSidebar {
         html_sync! {
             <div data-component="docs-sidebar" class="docs-sidebar-inner">
                 <div class="docs-sidebar-header">
-                    {DocsBrand { label: self.label }}
+                    {DocsBrand::new(self.label)}
                     {SearchTrigger { class: Some("docs-sidebar-search") }}
                     {DocsSectionMenu { docs: self.docs, active_path }}
                 </div>
@@ -40,12 +40,22 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsSidebar {
 
 pub(super) struct DocsBrand {
     pub(super) label: &'static str,
+    pub(super) class: Option<&'static str>,
+}
+
+impl DocsBrand {
+    pub(super) const fn new(label: &'static str) -> Self {
+        Self { label, class: None }
+    }
 }
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsBrand {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+        let classes = ClassList::<2>::new()
+            .add("docs-sidebar-brand")
+            .add_opt(self.class);
         html_sync! {
-            <a class="docs-sidebar-brand" href={routes::HOME} aria-label="Proa home">
+            <a data-docs-brand class={classes} href={routes::HOME} aria-label="Proa home">
                 {ProaLogoMark { class: "docs-sidebar-logo-svg" }}
                 <strong>{site::NAME}</strong>
                 <span>{self.label}</span>
@@ -69,5 +79,22 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for ReadingSidebarFooter {
             </div>
         }
         .render(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn brand_link_keeps_its_base_class_and_exposes_a_stable_marker() {
+        let html = proa_core::render_to_string(DocsBrand {
+            class: Some("custom-brand"),
+            ..DocsBrand::new("Reference")
+        });
+        let root = html.split_once('>').unwrap().0;
+        assert!(root.contains("data-docs-brand"));
+        assert!(root.contains(r#"class="docs-sidebar-brand custom-brand""#));
+        assert!(root.contains(&format!(r#"href="{}""#, routes::HOME)));
     }
 }
