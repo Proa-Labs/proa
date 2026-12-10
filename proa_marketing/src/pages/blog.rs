@@ -274,7 +274,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Article {
                     </div>
                 </header>
                 <div class="blog-reading-layout">
-                    {ArticleOutline { items: page.toc }}
+                    {ArticleOutline::new(page.toc)}
                     <div class="docs-article prose blog-prose">
                         // The MDX compiler renders and escapes the authored source at build time.
                         {StaticRaw(page.article_html)}

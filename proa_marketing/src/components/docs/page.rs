@@ -1,7 +1,7 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use proa_core::{DataLoader, WebContext, WebRenderSync, WriteBuf, WriteError};
+use proa_core::{ClassList, DataLoader, WebContext, WebRenderSync, WriteBuf, WriteError};
 use proa_docs::{DocPage, Docs, DocsPager, DocsToc, NavItemKind, NavRoot, TocItem};
 use proa_macros::html_sync;
 
@@ -80,7 +80,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsPageView {
             >
                 <aside class="docs-sidebar" aria-label="Docs sidebar">{sidebar}</aside>
                 {DocsHeader { active_path }}
-                {ArticleOutline { items: self.page.toc }}
+                {ArticleOutline::new(self.page.toc)}
                 <article class="docs-article prose" data-full="false">
                     <p class="docs-kicker">{section}</p>
                     <h1 class="docs-page-title">{self.page.title}</h1>
@@ -133,6 +133,13 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsHeader {
 
 pub(crate) struct ArticleOutline {
     pub(crate) items: &'static [TocItem],
+    pub(crate) class: Option<&'static str>,
+}
+
+impl ArticleOutline {
+    pub(crate) const fn new(items: &'static [TocItem]) -> Self {
+        Self { items, class: None }
+    }
 }
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for ArticleOutline {
@@ -140,15 +147,43 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for ArticleOutline {
         if self.items.is_empty() {
             return Ok(());
         }
+        let desktop = ClassList::<2>::new().add("docs-toc").add_opt(self.class);
+        let mobile = ClassList::<2>::new()
+            .add("docs-mobile-outline")
+            .add_opt(self.class);
         html_sync! {
-            <aside class="docs-toc" aria-label="On this page">
+            <aside data-article-outline="desktop" class={desktop} aria-label="On this page">
                 <div class="docs-toc-nav">{DocsToc { items: self.items }}</div>
             </aside>
-            <details class="docs-mobile-outline">
+            <details data-article-outline="mobile" class={mobile}>
                 <summary>"On this page"</summary>
                 <div class="docs-toc-nav">{DocsToc { items: self.items }}</div>
             </details>
         }
         .render(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_outline_roots_expose_their_layout_and_accept_custom_classes() {
+        let outline = ArticleOutline {
+            items: &[TocItem {
+                depth: 2,
+                id: "example",
+                title: "Example",
+            }],
+            class: Some("custom-outline"),
+        };
+        let html = proa_core::render_to_string(outline);
+        assert!(html.contains(r#"data-article-outline="desktop" class="docs-toc custom-outline""#));
+        assert!(html.contains(
+            r#"data-article-outline="mobile" class="docs-mobile-outline custom-outline""#
+        ));
+        assert_eq!(html.matches(r##"href="#example""##).count(), 2);
+        assert!(proa_core::render_to_string(ArticleOutline::new(&[])).is_empty());
     }
 }

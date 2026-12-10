@@ -13,6 +13,8 @@ use proa_core::{
     NoLoader, OpenGraph, RenderBuffer, RenderOutcome, StaticRaw, TryIntoHeadUrl, Twitter,
     TwitterCard, WebContext, WebRender, WebRenderSync, WriteBuf, WriteError,
 };
+use proa_fonts::Font;
+use proa_fonts_macros::local_font;
 use proa_framework_core::{FrameworkBody, FrameworkRequestContext, RouteResponse};
 use proa_macros::{html, html_sync};
 
@@ -197,6 +199,21 @@ struct Document<C, M> {
 pub(crate) const THEME_BOOT: &str = include_str!("theme.js");
 
 pub(crate) const STYLESHEET_PATH: &str = "public/styles.css";
+static READING_SANS: Font = local_font!(
+    "Geist",
+    files = ["fonts/geist-latin.woff2"],
+    variable_font = true,
+    variable = "--font-sans",
+    license = "OFL-1.1"
+);
+static READING_MONO: Font = local_font!(
+    "Geist Mono",
+    files = ["fonts/geist-mono-latin.woff2"],
+    variable_font = true,
+    generic = mono,
+    variable = "--font-mono",
+    license = "OFL-1.1"
+);
 const SOCIAL_IMAGE_ALT: &str =
     "Proa: a person and a robot in a boat with an orange sail, traveling through streams of HTML and Markdown.";
 const SOCIAL_IMAGE_PATH: &str = "public/og.jpg";
@@ -392,9 +409,10 @@ where
             <link rel="stylesheet" href={cx.url(STYLESHEET_PATH)} />
             <script type="module" src={cx.url("public/search.mjs")}></script>
             {if self.article_tools {
+                READING_SANS.head(cx)?;
+                READING_MONO.head(cx)?;
                 WebRenderSync::render(
                     html_sync! {
-                        <link rel="stylesheet" href={cx.url("public/fonts/geist.css")} />
                         <script src={cx.url("public/docs.js")} defer></script>
                     },
                     cx,
@@ -499,6 +517,30 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reading_fonts_use_the_published_assets_in_the_article_head() {
+        for article_tools in [false, true] {
+            let html = render_chained_html(proa_core::to_async(PageHead {
+                article_tools,
+                metadata: (),
+            }))
+            .0;
+            for font in [&READING_SANS, &READING_MONO] {
+                let face = &font.faces()[0];
+                let name = face.url.rsplit('/').next().unwrap();
+                assert_eq!(
+                    static_assets::get().url(&format!("fonts/{name}")).unwrap(),
+                    face.url
+                );
+                assert_eq!(
+                    html.contains(&format!(r#"href="{}" crossorigin="anonymous""#, face.url)),
+                    article_tools
+                );
+                assert_eq!(html.contains(font.family_stack()), article_tools);
+            }
+        }
+    }
 
     #[test]
     fn page_shells_load_the_search_islands_runtime_and_modules() {

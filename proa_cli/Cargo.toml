@@ -32,7 +32,7 @@ proa_dsl = { workspace = true, features = ["markdown"] }
 proa_assets = { workspace = true, features = ["build"] }
 proa_build = { workspace = true }
 proa_source_tools = { workspace = true }
-proa_fonts_build = { workspace = true }
+proa_fonts_build = { workspace = true, features = ["fetch"] }
 proc-macro2 = { workspace = true, features = ["span-locations"] }
 quote = { workspace = true }
 reqwest = { workspace = true, features = ["blocking"] }

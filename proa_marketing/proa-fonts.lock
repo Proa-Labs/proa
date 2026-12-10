@@ -1,0 +1,67 @@
+[fonts.geist_2ef70ec4]
+family = "Geist"
+request_id = "2ef70ec4"
+const_name = "FONT_2EF70EC4"
+class_name = "__proa_font_geist_d46e4f31"
+css_variable = "--font-sans"
+family_stack = "'Geist','Geist Fallback',sans-serif"
+license = "OFL-1.1"
+
+[[fonts.geist_2ef70ec4.files]]
+filename = "geist-latin.9b6f5ff45b278c74.woff2"
+url = "/_proa/immutable/fonts/geist-latin.9b6f5ff45b278c74.woff2"
+sha256 = "9b6f5ff45b278c744b5f379a2c4ecbaf858a842b8eaf82ac8d21b699ca16c608"
+bytes = 29288
+stem = "geist-latin"
+weight = "100..900"
+style = "normal"
+display = "swap"
+preload = true
+
+[fonts.geist_2ef70ec4.metrics]
+units_per_em = 1000
+ascent = 1005
+descent = -295
+line_gap = 0
+x_width_avg = 472.9655394470383
+
+[fonts.geist_2ef70ec4.fallback]
+local = "Arial"
+ascent_override = "93.79%"
+descent_override = "27.53%"
+line_gap_override = "0.00%"
+size_adjust = "107.15%"
+
+[fonts.geist_mono_a8bac3df]
+family = "Geist Mono"
+request_id = "a8bac3df"
+const_name = "FONT_A8BAC3DF"
+class_name = "__proa_font_geist_mono_c2e11412"
+css_variable = "--font-mono"
+family_stack = "'Geist Mono','Geist Mono Fallback',monospace"
+license = "OFL-1.1"
+
+[[fonts.geist_mono_a8bac3df.files]]
+filename = "geist-mono-latin.5f3d6ad60f29d6cb.woff2"
+url = "/_proa/immutable/fonts/geist-mono-latin.5f3d6ad60f29d6cb.woff2"
+sha256 = "5f3d6ad60f29d6cb708414ec6887163d63bf197377ef5417d2483ff31ace6c3b"
+bytes = 23108
+stem = "geist-mono-latin"
+weight = "100..900"
+style = "normal"
+display = "swap"
+preload = true
+
+[fonts.geist_mono_a8bac3df.metrics]
+units_per_em = 1000
+ascent = 1005
+descent = -295
+line_gap = 0
+x_width_avg = 600.0000000000001
+
+[fonts.geist_mono_a8bac3df.fallback]
+local = "Courier New"
+ascent_override = "100.52%"
+descent_override = "29.50%"
+line_gap_override = "0.00%"
+size_adjust = "99.98%"
