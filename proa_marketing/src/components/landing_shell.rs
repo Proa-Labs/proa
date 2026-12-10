@@ -327,11 +327,11 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for FooterLinks {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         html_sync! {
             <div data-footer-links>
-                <p class="font-medium text-zinc-950 dark:text-zinc-100">{self.title}</p>
-                <ul class="mt-4 space-y-3 text-zinc-600 dark:text-zinc-400">
+                <p class="font-medium">{self.title}</p>
+                <ul class="mt-3 space-y-1 text-[color:var(--docs-fg-muted)]">
                     {for &(label, href) in self.links {
                         html_sync! {
-                            <li><a href={href} class="transition-colors hover:text-zinc-950 dark:hover:text-zinc-50">{label}</a></li>
+                            <li><a href={href} class="inline-block py-1 underline-offset-4 hover:text-[color:var(--docs-fg)] hover:underline">{label}</a></li>
                         }
                     }}
                 </ul>
@@ -353,59 +353,57 @@ impl<L: DataLoader, B: WriteBuf> MdRenderSync<L, B> for FooterLinks {
     }
 }
 
-pub struct LandingFooter;
+#[derive(Default)]
+pub(crate) struct SiteFooter {
+    pub(crate) class: Option<&'static str>,
+}
 
-impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for LandingFooter {
+impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for SiteFooter {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+        let class = ClassList::<2>::new().add("site-footer").add_opt(self.class);
         html_sync! {
-            <footer
-                data-marketing-footer
-                class="border-t border-black/10 bg-[#fdfcfc]/70 dark:border-white/10 dark:bg-zinc-950/55"
-            >
-                <div class="mx-auto grid max-w-[1400px] gap-10 px-4 py-12 sm:px-6 lg:grid-cols-[minmax(0,1fr)_auto] lg:px-8">
-                    <div class="max-w-md">
-                        <a href={routes::HOME} class="inline-flex text-zinc-950 dark:text-zinc-100">
-                            {ProaBrand}
-                        </a>
-                        <p class="mt-4 text-sm leading-7 text-zinc-600 dark:text-zinc-300">
-                            {site::TAGLINE}
-                        </p>
-                        <nav
-                            data-footer-socials
-                            aria-label="Social links"
-                            class="mt-5 flex items-center gap-2"
+            <footer id="site-footer" data-site-footer data-marketing-footer class={class}>
+                <div class="site-container">
+                    <div class="site-footer-panel">
+                        <div class="grid gap-8 md:grid-cols-[minmax(0,1fr)_auto] md:gap-12">
+                            <div class="max-w-sm">
+                                <a
+                                    href={routes::HOME}
+                                    class="site-footer-brand inline-flex"
+                                    aria-label="Proa home"
+                                >
+                                    {ProaBrand}
+                                </a>
+                                <p class="mt-3 text-[15px] leading-6 text-[color:var(--docs-fg-muted)]">
+                                    {site::TAGLINE}
+                                </p>
+                                <nav
+                                    data-footer-socials
+                                    aria-label="Footer social links"
+                                    class="mt-4 flex flex-wrap gap-2"
+                                >
+                                    {SocialLink::GitHub}
+                                    {SocialLink::Discord}
+                                    {SocialLink::X}
+                                    {SocialLink::Reddit}
+                                    {SocialLink::YouTube}
+                                </nav>
+                            </div>
+                            <nav
+                                aria-label="Footer navigation"
+                                class="grid grid-cols-2 gap-6 text-sm sm:gap-x-12 lg:gap-x-16"
+                            >
+                                {EXPLORE_LINKS}
+                                {RESOURCE_LINKS}
+                            </nav>
+                        </div>
+                        <div
+                            data-footer-fine-print
+                            class="mt-8 flex flex-wrap justify-between gap-x-6 gap-y-2 border-t border-[color:var(--docs-border)] pt-5 text-xs text-[color:var(--docs-fg-muted)] sm:mt-10"
                         >
-                            {SocialLink::GitHub}
-                            {SocialLink::Discord}
-                            {SocialLink::X}
-                            {SocialLink::Reddit}
-                            {SocialLink::YouTube}
-                        </nav>
-                        // Temporarily hidden until the legal pages are ready.
-                        /* <div class="mt-6 flex flex-col items-start gap-2 text-sm text-zinc-600 dark:text-zinc-400">
-                            <a
-                                href={routes::PRIVACY}
-                                class="transition-colors hover:text-zinc-950 dark:hover:text-zinc-50"
-                            >
-                                "Privacy Policy"
-                            </a>
-                            <a
-                                href={routes::TERMS}
-                                class="transition-colors hover:text-zinc-950 dark:hover:text-zinc-50"
-                            >
-                                "Terms and Conditions"
-                            </a>
-                        </div> */
-                    </div>
-                    <nav aria-label="Footer navigation" class="grid grid-cols-2 gap-8 text-sm">
-                        {EXPLORE_LINKS}
-                        {RESOURCE_LINKS}
-                    </nav>
-                </div>
-                <div class="border-t border-black/10 dark:border-white/10">
-                    <div data-footer-fine-print class="mx-auto flex max-w-[1400px] flex-col gap-3 px-4 py-5 text-xs text-zinc-500 dark:text-zinc-500 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
-                        <p>"© "{site::ORGANIZATION}" All rights reserved."</p>
-                        <p>"Rendered by Proa."</p>
+                            <p>"© "{site::ORGANIZATION}" All rights reserved."</p>
+                            <p>"Rendered by Proa."</p>
+                        </div>
                     </div>
                 </div>
             </footer>

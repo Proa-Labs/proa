@@ -21,7 +21,7 @@ use proa_macros::{html, html_sync};
 use crate::{analytics::google_analytics, static_assets, utils::site_url::public_site_url};
 
 use crate::components::{
-    landing_shell::{LandingFooter, SiteHeader},
+    landing_shell::{SiteFooter, SiteHeader},
     search::SearchModal,
 };
 
@@ -32,7 +32,7 @@ pub struct PageMeta {
     pub path: &'static str,
 }
 
-/// Render the marketing shell: landing header, `<main>`, landing footer.
+/// Render a marketing page with the shared site header and footer.
 pub fn render_page<C>(meta: PageMeta, content: C) -> Html<String>
 where
     C: WebRenderSync<NoLoader, RenderBuffer> + Send + 'static,
@@ -166,9 +166,9 @@ impl Shell {
     const fn body_class(self) -> &'static str {
         match self {
             Self::Marketing => {
-                "min-h-screen bg-[#f7f4ee] text-zinc-950 antialiased dark:bg-[#0b0b0d] dark:text-zinc-100"
+                "flex min-h-screen flex-col bg-[#f7f4ee] text-zinc-950 antialiased dark:bg-[#0b0b0d] dark:text-zinc-100"
             }
-            Self::Blog | Self::Docs => "docs-body min-h-screen antialiased",
+            Self::Blog | Self::Docs => "docs-body flex min-h-screen flex-col antialiased",
         }
     }
 }
@@ -426,7 +426,7 @@ where
     }
 }
 
-/// The docs content owns its main landmark. Marketing and blog share a main and footer.
+/// Docs renders its own main landmark. The other shells wrap their page content here.
 struct PageBody<C> {
     shell: Shell,
     content: C,
@@ -440,23 +440,13 @@ where
 {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         let class = match self.shell {
-            Shell::Docs => {
-                return WebRenderSync::render(
-                    html_sync! {
-                        {self.content}
-                    },
-                    cx,
-                );
-            }
-            Shell::Blog => "blog-shell",
-            Shell::Marketing => "landing-shell min-h-screen",
+            Shell::Docs => return self.content.render(cx),
+            Shell::Blog => "blog-shell flex-1",
+            Shell::Marketing => "landing-shell flex-1",
         };
         WebRenderSync::render(
             html_sync! {
-                <div class={class}>
-                    <main id="main-content">{self.content}</main>
-                    {LandingFooter}
-                </div>
+                <main id="main-content" class={class}>{self.content}</main>
             },
             cx,
         )
@@ -490,6 +480,7 @@ where
                             shell: self.shell,
                             content: self.content,
                         })}
+                        {proa_core::to_async(SiteFooter::default())}
                         {SearchModal}
                         // Must stay last in `<body>`: it snapshots the islands
                         // rendered so far, so anything after it ships no JS.

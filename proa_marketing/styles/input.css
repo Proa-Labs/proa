@@ -544,7 +544,8 @@ rsjs-island {
 }
 
 .docs-body :focus-visible,
-.site-header :focus-visible {
+.site-header :focus-visible,
+.site-footer :focus-visible {
   outline: 2px solid var(--docs-fg);
   outline-offset: 3px;
 }
@@ -609,7 +610,8 @@ rsjs-island {
   color: var(--docs-fg);
 }
 
-.site-header-brand .font-display {
+.site-header-brand .font-display,
+.site-footer-brand .font-display {
   font-size: 1.1875rem;
 }
 
@@ -638,6 +640,7 @@ rsjs-island {
 }
 
 .site-header .site-header-actions > a,
+.site-footer [data-footer-socials] a,
 .site-header .theme-toggle-button,
 .site-header-docs-menu {
   width: 2.5rem;
@@ -659,6 +662,26 @@ rsjs-island {
 
 .site-header-docs-menu {
   display: none;
+}
+
+.site-footer {
+  --font-sans: var(--font-geist, var(--font-system-sans));
+  --font-display: var(--font-sans);
+  background: var(--docs-bg);
+  color: var(--docs-fg);
+  font-family: var(--font-sans);
+  padding-block: clamp(2rem, 5vw, 4.5rem) 1.5rem;
+}
+
+.site-footer-panel {
+  border-radius: clamp(1.25rem, 3vw, 2rem);
+  background: var(--docs-bg-2);
+  padding: clamp(1.5rem, 4vw, 3rem) clamp(1rem, 4vw, 3.5rem) clamp(1.25rem, 2vw, 1.75rem);
+}
+
+.site-footer [data-footer-socials] a:hover {
+  background: var(--docs-bg-3);
+  color: var(--docs-fg);
 }
 
 .marketing-nav {
@@ -2696,8 +2719,7 @@ rsjs-island {
 }
 
 .blog-archive,
-.blog-article,
-.blog-shell [data-marketing-footer] {
+.blog-article {
   width: calc(100% - 2 * var(--site-inset));
   margin-inline: auto;
 }
@@ -3066,18 +3088,6 @@ rsjs-island {
 
 .docs-body .blog-quickstart:hover {
   background: var(--docs-bg-3);
-}
-
-.docs-body .blog-shell [data-marketing-footer] {
-  margin-block: clamp(4rem, 8vw, 7.5rem) 1.5rem;
-  padding-inline: clamp(0.5rem, 2vw, 1.5rem);
-  background: var(--docs-bg-2);
-  border: none;
-  border-radius: 2rem;
-}
-
-.docs-body .blog-shell [data-footer-fine-print] {
-  color: var(--docs-fg-muted);
 }
 
 @media (max-width: 1080px) {

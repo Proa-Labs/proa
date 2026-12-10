@@ -31,11 +31,13 @@ async fn fetch(app: &Router, path: &str, accept: &str) -> (StatusCode, HeaderMap
 }
 
 #[tokio::test]
-async fn public_page_layouts_share_one_working_site_header() {
+async fn public_page_layouts_share_one_site_header_and_footer() {
+    use crate::components::landing_shell::SiteFooter;
     use crate::data::routes;
 
     let app = super::app();
     let search = crate::static_assets::get().url("search.mjs").unwrap();
+    let footer = proa_core::render_to_string(SiteFooter::default());
     for path in [
         routes::HOME,
         routes::DOCS,
@@ -54,6 +56,9 @@ async fn public_page_layouts_share_one_working_site_header() {
             }
         );
         assert_eq!(html.matches("data-site-header").count(), 1, "{path}");
+        assert_eq!(html.matches("data-site-footer").count(), 1, "{path}");
+        let (_, after_main) = html.rsplit_once("</main>").unwrap();
+        assert!(after_main.starts_with(&footer), "{path}");
         let (_, header) = html.split_once("data-site-header").unwrap();
         let (header, _) = header.split_once("</header>").unwrap();
         assert_eq!(header.matches("data-search-open").count(), 1, "{path}");
