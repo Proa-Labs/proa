@@ -1187,16 +1187,7 @@ rsjs-island {
   font-weight: 500;
 }
 
-.docs-sidebar-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  border-top: 1px solid var(--docs-line-soft);
-  padding: 0.65rem 1rem;
-}
-
-.docs-sidebar :is(.docs-sidebar-header, .docs-sidebar-content, .docs-sidebar-footer) {
+.docs-sidebar :is(.docs-sidebar-header, .docs-sidebar-content) {
   padding-inline-start: 0;
 }
 

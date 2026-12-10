@@ -66,7 +66,12 @@ async fn public_page_layouts_render_their_expected_header_and_footer() {
         let (_, after_main) = html.rsplit_once("</main>").unwrap();
         assert_eq!(after_main.starts_with(&footer), !docs, "{path}");
         let (_, header) = html.split_once("data-site-header").unwrap();
-        let (header, _) = header.split_once("</header>").unwrap();
+        let (header, after_header) = header.split_once("</header>").unwrap();
+        if docs {
+            let social_link = r#"data-component="social-link""#;
+            assert!(header.contains(social_link), "{path}");
+            assert!(!after_header.contains(social_link), "{path}");
+        }
         assert_eq!(header.matches("data-search-open").count(), 1, "{path}");
         assert_eq!(header.matches("data-theme-toggle").count(), 1, "{path}");
         for destination in [routes::HOME, routes::DOCS, routes::BLOG, routes::APPS] {

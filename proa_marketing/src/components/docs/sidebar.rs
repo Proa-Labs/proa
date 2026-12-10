@@ -1,13 +1,12 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::components::brand::ProaLogoMark;
 use crate::data::{routes, site};
 
 use proa_core::{ClassList, DataLoader, WebContext, WebRenderSync, WriteBuf, WriteError};
 use proa_docs::{Docs, DocsNav, DocsSectionMenu, NavItem};
 use proa_macros::html_sync;
-
-use crate::components::{brand::ProaLogoMark, social_link::SocialLink};
 
 #[derive(Clone, Copy)]
 pub(super) struct DocsSidebar {
@@ -25,7 +24,6 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsSidebar {
                     {DocsSectionMenu { docs: self.docs, active_path }}
                 </div>
                 <div class="docs-sidebar-content">{DocsNav { items: self.items, active_path }}</div>
-                {ReadingSidebarFooter}
             </div>
         }
         .render(cx)
@@ -54,22 +52,6 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsBrand {
                 <strong>{site::NAME}</strong>
                 <span>{self.label}</span>
             </a>
-        }
-        .render(cx)
-    }
-}
-
-struct ReadingSidebarFooter;
-
-impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for ReadingSidebarFooter {
-    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
-        html_sync! {
-            <div class="docs-sidebar-footer" data-component="reading-sidebar-footer">
-                <nav aria-label="Social links" class="flex items-center gap-2">
-                    {SocialLink::GitHub}
-                    {SocialLink::YouTube}
-                </nav>
-            </div>
         }
         .render(cx)
     }
