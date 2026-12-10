@@ -67,11 +67,11 @@ where
     render_managed(Shell::Marketing, path, content)
 }
 
-pub(crate) fn render_managed_docs_page<C>(path: &'static str, content: C) -> Response
+pub(crate) fn render_managed_blog_page<C>(path: &'static str, content: C) -> Response
 where
     C: WebRenderSync<NoLoader, RenderBuffer> + Send + 'static,
 {
-    render_managed(Shell::Docs, path, content)
+    render_managed(Shell::Blog, path, content)
 }
 
 fn render_managed<C>(shell: Shell, path: &'static str, content: C) -> Response
@@ -154,11 +154,11 @@ where
     Html(out.into_string())
 }
 
-/// Which chrome a page wears. Both shells share one `<head>` and one `<body>`
-/// tail; this is the whole of what differs between them.
+/// The blog uses the marketing navigation and the same reading tools as the docs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Shell {
     Marketing,
+    Blog,
     Docs,
 }
 
@@ -168,12 +168,8 @@ impl Shell {
             Self::Marketing => {
                 "min-h-screen bg-[#f7f4ee] text-zinc-950 antialiased dark:bg-[#0b0b0d] dark:text-zinc-100"
             }
-            Self::Docs => "docs-body min-h-screen antialiased",
+            Self::Blog | Self::Docs => "docs-body min-h-screen antialiased",
         }
-    }
-
-    const fn is_docs(self) -> bool {
-        matches!(self, Self::Docs)
     }
 }
 
@@ -404,6 +400,7 @@ where
             {if self.article_tools {
                 WebRenderSync::render(
                     html_sync! {
+                        <link rel="stylesheet" href={cx.url("public/fonts/geist.css")} />
                         <script src={cx.url("public/docs.js")} defer></script>
                     },
                     cx,
@@ -435,19 +432,21 @@ where
     C: WebRenderSync<L, B>,
 {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
-        if self.shell.is_docs() {
-            // The child slot dispatches managed Page metadata without adding markup.
-            return WebRenderSync::render(
-                html_sync! {
-                    {self.content}
-                },
-                cx,
-            );
-        }
-
+        let class = match self.shell {
+            Shell::Docs => {
+                return WebRenderSync::render(
+                    html_sync! {
+                        {self.content}
+                    },
+                    cx,
+                );
+            }
+            Shell::Blog => "blog-shell",
+            Shell::Marketing => "landing-shell min-h-screen",
+        };
         WebRenderSync::render(
             html_sync! {
-                <div class="landing-shell min-h-screen">
+                <div class={class}>
                     {LandingHeader {
                         active: MarketingNavActive::for_path(self.path),
                     }}
@@ -477,7 +476,7 @@ where
                 <html lang="en">
                     <head>
                         {proa_core::to_async(PageHead {
-                            article_tools: self.shell.is_docs(),
+                            article_tools: self.shell != Shell::Marketing,
                             metadata: self.metadata,
                         })}
                     </head>

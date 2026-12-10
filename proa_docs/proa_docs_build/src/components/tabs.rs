@@ -12,11 +12,11 @@ pub(super) struct Tabs {
     panel_index: usize,
 }
 
+// proa-perf-ok(scope): docs tabs are lowered once at build time into trusted static HTML; authored labels are escaped before insertion
 impl Tabs {
     /// Render the tab controls and return state for the panels that follow.
-    // proa-perf-ok(scope): docs tabs are lowered once at build time into trusted static HTML; authored labels are escaped before insertion
     pub(super) fn open(group: usize, labels: Vec<String>, html: &mut String) -> Self {
-        html.push_str("<div class=\"proa-docs-tabs\" data-proa-docs-tabs>");
+        html.push_str("<div class=\"proa-docs-tabs\" data-proa-docs-tabs role=\"group\" aria-label=\"Content options\">");
         for (index, _) in labels.iter().enumerate() {
             let _ = write!(
                 html,
@@ -27,7 +27,7 @@ impl Tabs {
             }
             html.push('>');
         }
-        html.push_str("<div class=\"proa-docs-tabs-list\" role=\"tablist\">");
+        html.push_str("<div class=\"proa-docs-tabs-list\">");
         for (index, label) in labels.iter().enumerate() {
             let _ = write!(
                 html,
@@ -74,11 +74,12 @@ struct Tab<'a> {
     label: &'a str,
 }
 
+// proa-perf-ok(scope): tab panels use fixed build-time markup and escape their authored label
 impl Tab<'_> {
     fn open(self, html: &mut String) {
         let _ = write!(
             html,
-            "<div class=\"proa-docs-tabs-panel\" role=\"tabpanel\" data-index=\"{index}\" aria-label=\"",
+            "<div class=\"proa-docs-tabs-panel\" role=\"group\" data-index=\"{index}\" aria-label=\"",
             index = self.index
         );
         escape_attr(self.label, html);

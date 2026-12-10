@@ -85,7 +85,7 @@ impl<'a> CodeBlock<'a> {
         } else {
             CopyButton::emit_html(html);
         }
-        html.push_str("<pre><code");
+        html.push_str("<pre tabindex=\"0\"><code");
         if is_safe_language_class(language) {
             let _ = write!(html, " class=\"language-{language}");
             html.push('"');

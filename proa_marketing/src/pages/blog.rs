@@ -8,6 +8,7 @@ use axum::{
     http::{header, HeaderMap, HeaderValue},
     response::{IntoResponse, Response},
 };
+use jiff::civil::Date;
 use proa_core::{
     ComponentRole, DataLoader, HeadMetadata, MdRenderSync, StaticRaw, WebContext, WebRenderSync,
     WriteBuf, WriteError,
@@ -18,13 +19,10 @@ use proa_macros::{html_sync, md_sync};
 use crate::{
     components::{
         brand::ProaLogoMark,
-        docs::{DocsArticleActions, DocsHeader, ReadingSidebar, ReadingSidebarFooter},
-        icons::PanelLeftIcon,
-        search_trigger::SearchIconButton,
-        theme_toggle::ThemeToggle,
+        docs::{ArticleOutline, DocsArticleActions},
     },
     data::{routes, site},
-    layout::{render_managed_docs_page, PageMeta},
+    layout::{render_managed_blog_page, PageMeta},
     utils::{
         document::{render_markdown, Url},
         http::accepts_markdown,
@@ -53,10 +51,14 @@ struct Post {
     page: &'static DocPage,
     author: &'static str,
     date: &'static str,
+    display_date: String,
+    category: Option<&'static str>,
+    cover_title: Option<&'static str>,
+    terminal_cover: bool,
 }
 
 // The compiler checks the required fields and retains the authored frontmatter
-// in the Markdown export. Read the two blog-specific fields once per process.
+// in the Markdown export. Prepare post metadata once for both HTML views.
 static POSTS: LazyLock<Vec<Post>> = LazyLock::new(|| {
     let mut posts: Vec<_> = BLOG
         .pages
@@ -70,12 +72,19 @@ static POSTS: LazyLock<Vec<Post>> = LazyLock::new(|| {
                     .filter_map(|line| line.split_once(':'))
                     .find(|(key, _)| key.trim() == name)
                     .map(|(_, value)| value.trim().trim_matches(['"', '\'']))
-                    .expect("blog frontmatter validated at build time")
             };
+            let date = field("date").expect("blog date validated at build time");
             Post {
                 page,
-                author: field("author"),
-                date: field("date"),
+                author: field("author").expect("blog author validated at build time"),
+                date,
+                display_date: date.parse::<Date>().map_or_else(
+                    |_| date.to_owned(),
+                    |date| date.strftime("%B %-d, %Y").to_string(),
+                ),
+                category: field("category").filter(|value| !value.is_empty()),
+                cover_title: field("cover_title").filter(|value| !value.is_empty()),
+                terminal_cover: field("cover") == Some("site-terminal"),
             }
         })
         .collect();
@@ -91,7 +100,7 @@ pub async fn handler(headers: HeaderMap) -> Response {
     if accepts_markdown(&headers) {
         return archive_markdown();
     }
-    let mut response = render_managed_docs_page(INDEX.path, BlogPage { post: None });
+    let mut response = render_managed_blog_page(INDEX.path, BlogPage { post: None });
     response
         .headers_mut()
         .insert(header::VARY, HeaderValue::from_static("Accept"));
@@ -121,7 +130,7 @@ pub async fn path_handler(headers: HeaderMap, Path(path): Path<String>) -> Respo
             .iter()
             .find(|post| post.page.slug == page.slug)
             .expect("compiled blog post");
-        render_managed_docs_page(page.route_path, BlogPage { post: Some(post) })
+        render_managed_blog_page(page.route_path, BlogPage { post: Some(post) })
     })
 }
 
@@ -153,93 +162,10 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for BlogPage {
     }
 
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
-        let current = self.meta().path;
-        html_sync! {
-            <header class="docs-mobile-topbar blog-mobile-header" aria-label="Blog navigation">
-                <a class="docs-sidebar-brand" href={routes::HOME} aria-label="Proa home">
-                    <span class="docs-sidebar-mark" aria-hidden="true">
-                        {ProaLogoMark { class: "docs-sidebar-logo-svg" }}
-                    </span>
-                    <strong>{TITLE}</strong>
-                </a>
-                <div class="docs-mobile-actions">
-                    {SearchIconButton::new("Search Proa").with_class("docs-mobile-icon-button")}
-                    {ThemeToggle { class: Some("docs-mobile-icon-button") }}
-                    <button
-                        type="button"
-                        class="docs-mobile-icon-button"
-                        popovertarget="blog-posts-menu"
-                        aria-label="Browse posts"
-                    >
-                        {PanelLeftIcon::new(19)}
-                    </button>
-                    <a
-                        class="docs-mobile-icon-button blog-posts-fallback"
-                        href={routes::BLOG}
-                        aria-label={ALL_POSTS}
-                    >
-                        {PanelLeftIcon::new(19)}
-                    </a>
-                    <div id="blog-posts-menu" popover="auto" class="blog-mobile-menu">
-                        {PostNav { current }}
-                        {ReadingSidebarFooter}
-                    </div>
-                </div>
-            </header>
-            <main
-                class="docs-layout blog-layout"
-                id="main"
-                data-component="blog-page"
-                tabindex="-1"
-            >
-                <aside class="docs-sidebar blog-sidebar" aria-label="Blog sidebar">
-                    {ReadingSidebar::<PostNav> {
-                        title: TITLE,
-                        section: None,
-                        content: PostNav { current },
-                    }}
-                </aside>
-                {DocsHeader { active_path: current }}
-                {match self.post {
-                    Some(post) => html_sync! { {Article { post }} },
-                    None => html_sync! { {Archive} },
-                }}
-            </main>
+        match self.post {
+            Some(post) => Article { post }.render(cx),
+            None => Archive.render(cx),
         }
-        .render(cx)
-    }
-}
-
-struct PostNav {
-    current: &'static str,
-}
-
-impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for PostNav {
-    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
-        html_sync! {
-            <nav class="proa-docs-nav blog-nav" data-component="blog-nav" aria-label="Blog posts">
-                <ul>
-                    <li>
-                        <a
-                            href={routes::BLOG}
-                            aria-current={(self.current == routes::BLOG).then_some("page")}
-                        >
-                            {ALL_POSTS}
-                        </a>
-                    </li>
-                    {for post in visible_posts() {
-                        html_sync! {
-                            <li>
-                                <a href={post.page.route_path} aria-current={(self.current == post.page.route_path).then_some("page")}>
-                                    {post.page.title}
-                                </a>
-                            </li>
-                        }
-                    }}
-                </ul>
-            </nav>
-        }
-        .render(cx)
     }
 }
 
@@ -247,28 +173,53 @@ struct Archive;
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Archive {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+        let count = visible_posts().count();
         html_sync! {
             <section class="blog-archive" data-component="blog-archive">
-                <header>
-                    <h1 class="blog-heading">{TITLE}</h1>
-                    <p class="blog-intro">{INTRO}</p>
+                <header class="blog-archive-header">
+                    <h1>{LABEL}</h1>
+                    <p>{INTRO}</p>
                 </header>
-                <ul class="blog-posts">
-                    {for post in visible_posts() {
-                        html_sync! {
-                            <li>
-                                <a href={post.page.route_path} class="blog-post-link">
-                                    <time datetime={post.date}>{post.date}</time>
-                                    <div>
-                                        <h2>{post.page.title}</h2>
-                                        <p>{post.page.description}</p>
-                                    </div>
-                                    <span class="blog-post-arrow" aria-hidden="true">"→"</span>
-                                </a>
-                            </li>
-                        }
-                    }}
-                </ul>
+                {if let Some(post) = visible_posts().next() {
+                    html_sync! {
+                        <a class="blog-feature" href={post.page.route_path} aria-label={post.page.title}>
+                            <div class="blog-feature-art" aria-hidden="true">{CoverArt { post }}</div>
+                            <div class="blog-feature-copy">
+                                <div class="blog-post-meta">
+                                    {if let Some(label) = post.category {
+                                html_sync! { <span class="blog-category">{label}</span> }
+                            }}
+                                    <time datetime={post.date}>{post.display_date.as_str()}</time>
+                                </div>
+                                <h2>{post.page.title}</h2>
+                                <p>{post.page.description}</p>
+                                <span class="blog-feature-link">"Read the post "<span aria-hidden="true">"→"</span></span>
+                            </div>
+                        </a>
+                    }
+                }}
+                <div class="blog-list">
+                    <header>
+                        <h2>{ALL_POSTS}</h2>
+                        <span>{count}{if count == 1 { " post" } else { " posts" }}</span>
+                    </header>
+                    <ul class="blog-posts">
+                        {for post in visible_posts() {
+                            html_sync! {
+                                <li>
+                                    <a href={post.page.route_path} class="blog-post-link">
+                                        <time datetime={post.date}>{post.display_date.as_str()}</time>
+                                        <div>
+                                            <h3>{post.page.title}</h3>
+                                            <p>{post.page.description}</p>
+                                        </div>
+                                        <span aria-hidden="true">"→"</span>
+                                    </a>
+                                </li>
+                            }
+                        }}
+                    </ul>
+                </div>
             </section>
         }
         .render(cx)
@@ -300,21 +251,82 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Article {
         let page = self.post.page;
         html_sync! {
             <article class="blog-article" data-component="blog-article">
+                <a class="blog-back" href={routes::BLOG}><span aria-hidden="true">"←"</span>{ALL_POSTS}</a>
                 <header class="blog-article-header">
-                    <a class="blog-back" href={routes::BLOG}><span aria-hidden="true">"←"</span>{ALL_POSTS}</a>
-                    <h1 class="blog-heading">{page.title}</h1>
-                    <p class="blog-article-credit">
-                        <span>{self.post.author}</span>
-                        <time datetime={self.post.date}>{self.post.date}</time>
-                    </p>
-                    <p class="blog-intro">{page.description}</p>
-                    {DocsArticleActions { page }}
+                    <div class="blog-cover" data-short-title={self.post.cover_title.is_some().then_some("true")}>
+                        <div class="blog-cover-copy">
+                            {if let Some(label) = self.post.category {
+                                html_sync! { <span class="blog-category">{label}</span> }
+                            }}
+                            <h1 aria-label={page.title}>{self.post.cover_title.unwrap_or(page.title)}</h1>
+                            <p>{page.description}</p>
+                        </div>
+                        <div class="blog-cover-art" aria-hidden="true">{CoverArt { post: self.post }}</div>
+                    </div>
+                    <div class="blog-byline">
+                        <p class="blog-post-meta">
+                            <span class="blog-author-mark" aria-hidden="true">{ProaLogoMark::default()}</span>
+                            <span>{self.post.author}</span>
+                            <span aria-hidden="true">"·"</span>
+                            <time datetime={self.post.date}>{self.post.display_date.as_str()}</time>
+                        </p>
+                        {DocsArticleActions { page, link_to_mcp: false }}
+                    </div>
                 </header>
-                <div class="docs-article prose blog-prose">
-                    // The MDX compiler renders and escapes the authored source at build time.
-                    {StaticRaw(page.article_html)}
+                <div class="blog-reading-layout">
+                    {ArticleOutline { items: page.toc }}
+                    <div class="docs-article prose blog-prose">
+                        // The MDX compiler renders and escapes the authored source at build time.
+                        {StaticRaw(page.article_html)}
+                        <a class="blog-quickstart" href={routes::DOCS}>"Read the quickstart"<span aria-hidden="true">"→"</span></a>
+                    </div>
                 </div>
             </article>
+        }
+        .render(cx)
+    }
+}
+
+// Decorative cover shared by the archive and article. Posts opt in to the
+// illustrated terminal through frontmatter. Other stories use the brand mark.
+struct CoverArt {
+    post: &'static Post,
+}
+
+impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for CoverArt {
+    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+        if !self.post.terminal_cover {
+            return ProaLogoMark {
+                class: "blog-cover-mark",
+            }
+            .render(cx);
+        }
+        html_sync! {
+            <div class="blog-terminal">
+                <div class="blog-terminal-bar">
+                    <i></i>
+                    <i></i>
+                    <i></i>
+                </div>
+                <div class="blog-terminal-lines">
+                    <div>
+                        <span>"$ "</span>
+                        "proa new site hello-proa"
+                    </div>
+                    <div>
+                        <span>"$ "</span>
+                        "cd hello-proa"
+                    </div>
+                    <div>
+                        <span>"$ "</span>
+                        "proa run dev --open"
+                    </div>
+                    <div>
+                        <b>"✓ ready"</b>
+                        <span>" · live reload on"</span>
+                    </div>
+                </div>
+            </div>
         }
         .render(cx)
     }

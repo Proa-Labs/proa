@@ -168,8 +168,11 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for MarketingNavLink {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         let class = self.variant.link_class();
         let active = self.active.then_some("true");
+        let current = self.active.then_some("location");
         html_sync! {
-            <a href={self.href} class={class} data-active={active}>{self.label}</a>
+            <a href={self.href} aria-current={current} class={class} data-active={active}>
+                {self.label}
+            </a>
         }
         .render(cx)
     }
@@ -309,12 +312,18 @@ pub struct LandingHeader {
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for LandingHeader {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         html_sync! {
-            <header class="sticky top-0 z-50 border-b border-black/10 bg-[#fdfcfc]/85 backdrop-blur-xl dark:border-white/10 dark:bg-zinc-950/75">
+            <header
+                data-marketing-header
+                class="sticky top-0 z-50 border-b border-black/10 bg-[#fdfcfc]/85 backdrop-blur-xl dark:border-white/10 dark:bg-zinc-950/75"
+            >
                 <div
                     data-marketing-header-inner
                     class="mx-auto flex max-w-[1400px] items-center justify-between gap-6 px-4 py-3 sm:px-6 lg:px-8"
                 >
-                    <div class="flex min-w-0 items-center gap-8 lg:gap-10">
+                    <div
+                        data-marketing-header-nav
+                        class="flex min-w-0 items-center gap-8 lg:gap-10"
+                    >
                         <a href={routes::HOME} class="shrink-0 text-zinc-950 dark:text-zinc-100">
                             {ProaBrand}
                         </a>
@@ -323,7 +332,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for LandingHeader {
                             active: self.active,
                         }}
                     </div>
-                    <div class="flex shrink-0 items-center gap-2">
+                    <div data-marketing-header-actions class="flex shrink-0 items-center gap-2">
                         {SearchTrigger::new()}
                         {ThemeToggle::new()}
                         <a
@@ -491,7 +500,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for LandingFooter {
                     </nav>
                 </div>
                 <div class="border-t border-black/10 dark:border-white/10">
-                    <div class="mx-auto flex max-w-[1400px] flex-col gap-3 px-4 py-5 text-xs text-zinc-500 dark:text-zinc-500 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
+                    <div data-footer-fine-print class="mx-auto flex max-w-[1400px] flex-col gap-3 px-4 py-5 text-xs text-zinc-500 dark:text-zinc-500 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
                         <p>"© "{site::ORGANIZATION}" All rights reserved."</p>
                         <p>"Rendered by Proa."</p>
                     </div>

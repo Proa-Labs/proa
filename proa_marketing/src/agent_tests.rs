@@ -39,7 +39,7 @@ async fn blog_links_compiled_posts_and_negotiates_their_representations() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers[header::VARY], "Accept");
     assert!(archive.contains("data-component=\"blog-archive\""));
-    assert!(archive.contains("href=\"/blog\" aria-current=\"page\""));
+    assert!(archive.contains("href=\"/blog\" aria-current=\"location\""));
     let (_, _, archive_markdown) = fetch(&app, "/blog", "text/markdown").await;
     assert_eq!(
         archive_markdown,
@@ -64,7 +64,10 @@ async fn blog_links_compiled_posts_and_negotiates_their_representations() {
             .to_str()
             .unwrap()
             .contains(page.markdown_path));
-        assert!(article.contains(&format!("{href} aria-current=\"page\"")));
+        assert!(article.contains("href=\"/blog\" aria-current=\"location\""));
+        for item in page.toc {
+            assert!(article.contains(&format!("href=\"#{}\"", item.id)));
+        }
         assert_eq!(article.matches("<h1").count(), 1);
         assert!(article.contains("rel=\"canonical\""));
         assert!(article.contains(page.article_html));

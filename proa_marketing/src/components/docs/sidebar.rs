@@ -1,10 +1,10 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::data::routes;
+use crate::data::{routes, site};
 
 use proa_core::{DataLoader, WebContext, WebRenderSync, WriteBuf, WriteError};
-use proa_docs::{DocPage, Docs, DocsNav, DocsSectionMenu};
+use proa_docs::{Docs, DocsNav, DocsSectionMenu, NavItem};
 use proa_macros::html_sync;
 
 use crate::components::{
@@ -12,55 +12,25 @@ use crate::components::{
     theme_toggle::ThemeToggle,
 };
 
+#[derive(Clone, Copy)]
 pub(super) struct DocsSidebar {
     pub(super) docs: &'static Docs,
-    pub(super) page: &'static DocPage,
+    pub(super) items: &'static [NavItem],
+    pub(super) active_path: &'static str,
+    pub(super) label: &'static str,
 }
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsSidebar {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
-        ReadingSidebar {
-            title: self.docs.config.site_name,
-            section: Some(DocsSectionMenu {
-                docs: self.docs,
-                active_path: self.page.route_path,
-            }),
-            content: DocsNav {
-                items: self.docs.nav_items_for_path(self.page.route_path),
-                active_path: self.page.route_path,
-            },
-        }
-        .render(cx)
-    }
-}
-
-pub(crate) struct ReadingSidebar<C, S = ()> {
-    pub(crate) title: &'static str,
-    pub(crate) section: Option<S>,
-    pub(crate) content: C,
-}
-
-impl<L: DataLoader, B: WriteBuf, C: WebRenderSync<L, B>, S: WebRenderSync<L, B>> WebRenderSync<L, B>
-    for ReadingSidebar<C, S>
-{
-    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+        let active_path = self.active_path;
         html_sync! {
             <div data-component="docs-sidebar" class="docs-sidebar-inner">
                 <div class="docs-sidebar-header">
-                    <a href={routes::HOME} class="docs-sidebar-brand" aria-label="Proa home">
-                        <span class="docs-sidebar-mark" aria-hidden="true">
-                            {ProaLogoMark { class: "docs-sidebar-logo-svg" }}
-                        </span>
-                        <span class="docs-sidebar-brand-copy">
-                            <strong>{self.title}</strong>
-                        </span>
-                    </a>
-                    {SearchTrigger {
-                        class: Some("docs-sidebar-search"),
-                    }}
-                    {self.section}
+                    {DocsBrand { label: self.label }}
+                    {SearchTrigger { class: Some("docs-sidebar-search") }}
+                    {DocsSectionMenu { docs: self.docs, active_path }}
                 </div>
-                <div class="docs-sidebar-content">{self.content}</div>
+                <div class="docs-sidebar-content">{DocsNav { items: self.items, active_path }}</div>
                 {ReadingSidebarFooter}
             </div>
         }
@@ -68,7 +38,24 @@ impl<L: DataLoader, B: WriteBuf, C: WebRenderSync<L, B>, S: WebRenderSync<L, B>>
     }
 }
 
-pub(crate) struct ReadingSidebarFooter;
+pub(super) struct DocsBrand {
+    pub(super) label: &'static str,
+}
+
+impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsBrand {
+    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+        html_sync! {
+            <a class="docs-sidebar-brand" href={routes::HOME} aria-label="Proa home">
+                {ProaLogoMark { class: "docs-sidebar-logo-svg" }}
+                <strong>{site::NAME}</strong>
+                <span>{self.label}</span>
+            </a>
+        }
+        .render(cx)
+    }
+}
+
+struct ReadingSidebarFooter;
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for ReadingSidebarFooter {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {

@@ -37,7 +37,10 @@ fn main() {
                         .required_string("title")
                         .required_string("description")
                         .required_string("author")
-                        .required_string("date"),
+                        .required_string("date")
+                        .optional_string("category")
+                        .optional_string("cover")
+                        .optional_string("cover_title"),
                 )
                 .search(proa_docs_build::SearchConfig::disabled())
                 .markdown(markdown),
