@@ -9,11 +9,8 @@ use proa_core::{
 use proa_macros::{html, html_sync};
 
 use crate::{
-    components::{
-        landing_shell::{LandingHeader, MarketingNavActive},
-        search::SearchModal,
-    },
-    layout::{DocumentMetadata, PageMeta, RsjsRuntimeTags, SiteIcons, STYLESHEET_PATH, THEME_BOOT},
+    components::{landing_shell::SiteHeader, search::SearchModal},
+    layout::{DocumentMetadata, PageHead, PageMeta, RsjsRuntimeTags},
 };
 
 pub(crate) struct EcosystemStandaloneDocument<C> {
@@ -152,17 +149,13 @@ where
                 <!DOCTYPE html>
                 <html lang="en">
                     <head>
-                        <meta charset="utf-8" />
-                        <meta name="viewport" content="width=device-width, initial-scale=1" />
-                        {proa_core::to_async(DocumentMetadata::new(self.meta))}
-                        {proa_core::to_async(SiteIcons)}
-                        <link rel="stylesheet" href={cx.url(STYLESHEET_PATH)} />
-                        <script>{StaticRaw(THEME_BOOT)}</script>
+                        {proa_core::to_async(PageHead {
+                            article_tools: false,
+                            metadata: DocumentMetadata::new(self.meta),
+                        })}
                     </head>
                     <body class="min-h-screen bg-[#f7f4ee] text-[#18181b] font-sans antialiased dark:bg-[#0b0b0d] dark:text-zinc-100">
-                        {proa_core::to_async(LandingHeader {
-                            active: MarketingNavActive::for_path(self.meta.path),
-                        })}
+                        {proa_core::to_async(SiteHeader::for_path(self.meta.path))}
                         {proa_core::to_async(self.content)}
                         {SearchModal}
                         <script>{StaticRaw(ECOSYSTEM_SCRIPT)}</script>

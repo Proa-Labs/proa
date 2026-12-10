@@ -35,52 +35,14 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for SearchTrigger {
                 aria-haspopup="dialog"
             >
                 {SearchIcon {
-                    size: 16,
                     class: Some("search-trigger-icon"),
+                    ..SearchIcon::new(16)
                 }}
                 <span class="search-trigger-label">"Search"</span>
                 <span class="search-trigger-kbds">
                     <kbd>"⌘"</kbd>
                     <kbd>"K"</kbd>
                 </span>
-            </button>
-        }
-        .render(cx)
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct SearchIconButton {
-    pub aria_label: &'static str,
-    pub class: Option<&'static str>,
-}
-
-impl SearchIconButton {
-    pub const fn new(aria_label: &'static str) -> Self {
-        Self {
-            aria_label,
-            class: None,
-        }
-    }
-
-    pub const fn with_class(mut self, class: &'static str) -> Self {
-        self.class = Some(class);
-        self
-    }
-}
-
-impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for SearchIconButton {
-    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
-        html_sync! {
-            <button
-                type="button"
-                class={self.class}
-                data-component="search-icon-button"
-                data-search-open="true"
-                aria-label={self.aria_label}
-                aria-haspopup="dialog"
-            >
-                {SearchIcon::new(19)}
             </button>
         }
         .render(cx)

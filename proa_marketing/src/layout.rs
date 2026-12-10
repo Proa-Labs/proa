@@ -21,7 +21,7 @@ use proa_macros::{html, html_sync};
 use crate::{analytics::google_analytics, static_assets, utils::site_url::public_site_url};
 
 use crate::components::{
-    landing_shell::{LandingFooter, LandingHeader, MarketingNavActive},
+    landing_shell::{LandingFooter, SiteHeader},
     search::SearchModal,
 };
 
@@ -46,8 +46,7 @@ where
     })
 }
 
-/// Render the docs shell: no landing chrome, the docs enhancement script, and
-/// the content owning its own layout.
+/// Render a documentation page with the site header and its own reading layout.
 pub fn render_docs_page<C>(meta: PageMeta, content: C) -> Html<String>
 where
     C: WebRenderSync<NoLoader, RenderBuffer> + Send + 'static,
@@ -199,11 +198,11 @@ struct Document<C, M> {
 pub(crate) const THEME_BOOT: &str = include_str!("theme.js");
 
 pub(crate) const STYLESHEET_PATH: &str = "public/styles.css";
-static READING_SANS: Font = local_font!(
+static SITE_SANS: Font = local_font!(
     "Geist",
     files = ["fonts/geist-latin.woff2"],
     variable_font = true,
-    variable = "--font-sans",
+    variable = "--font-geist",
     license = "OFL-1.1"
 );
 static READING_MONO: Font = local_font!(
@@ -387,10 +386,10 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for ManagedMetadata {
     }
 }
 
-/// The `<head>` both shells share. Only the docs enhancement script differs.
-struct PageHead<M> {
-    article_tools: bool,
-    metadata: M,
+/// Shared assets for the site header and the optional article reading tools.
+pub(crate) struct PageHead<M> {
+    pub(crate) article_tools: bool,
+    pub(crate) metadata: M,
 }
 
 impl<L, B, M> WebRenderSync<L, B> for PageHead<M>
@@ -408,8 +407,8 @@ where
             {SiteIcons}
             <link rel="stylesheet" href={cx.url(STYLESHEET_PATH)} />
             <script type="module" src={cx.url("public/search.mjs")}></script>
+            {SITE_SANS.head(cx)?}
             {if self.article_tools {
-                READING_SANS.head(cx)?;
                 READING_MONO.head(cx)?;
                 WebRenderSync::render(
                     html_sync! {
@@ -428,12 +427,9 @@ where
     }
 }
 
-/// Everything inside `<body>` above the shared tail. The marketing shell wraps
-/// the content in the landing chrome; the docs shell hands `<body>` straight to
-/// the content, which owns its own layout.
+/// The docs content owns its main landmark. Marketing and blog share a main and footer.
 struct PageBody<C> {
     shell: Shell,
-    path: &'static str,
     content: C,
 }
 
@@ -459,9 +455,6 @@ where
         WebRenderSync::render(
             html_sync! {
                 <div class={class}>
-                    {LandingHeader {
-                        active: MarketingNavActive::for_path(self.path),
-                    }}
                     <main id="main-content">{self.content}</main>
                     {LandingFooter}
                 </div>
@@ -493,9 +486,9 @@ where
                         })}
                     </head>
                     <body class={self.shell.body_class()}>
+                        {proa_core::to_async(SiteHeader::for_path(self.path))}
                         {proa_core::to_async(PageBody {
                             shell: self.shell,
-                            path: self.path,
                             content: self.content,
                         })}
                         {SearchModal}
@@ -519,14 +512,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reading_fonts_use_the_published_assets_in_the_article_head() {
+    fn site_and_article_fonts_use_the_published_assets_where_needed() {
         for article_tools in [false, true] {
             let html = render_chained_html(proa_core::to_async(PageHead {
                 article_tools,
                 metadata: (),
             }))
             .0;
-            for font in [&READING_SANS, &READING_MONO] {
+            for (font, expected) in [(&SITE_SANS, true), (&READING_MONO, article_tools)] {
                 let face = &font.faces()[0];
                 let name = face.url.rsplit('/').next().unwrap();
                 assert_eq!(
@@ -535,9 +528,9 @@ mod tests {
                 );
                 assert_eq!(
                     html.contains(&format!(r#"href="{}" crossorigin="anonymous""#, face.url)),
-                    article_tools
+                    expected
                 );
-                assert_eq!(html.contains(font.family_stack()), article_tools);
+                assert_eq!(html.contains(font.family_stack()), expected);
             }
         }
     }

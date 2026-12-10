@@ -1,13 +1,13 @@
-[fonts.geist_2ef70ec4]
+[fonts.geist_4e689321]
 family = "Geist"
-request_id = "2ef70ec4"
-const_name = "FONT_2EF70EC4"
+request_id = "4e689321"
+const_name = "FONT_4E689321"
 class_name = "__proa_font_geist_d46e4f31"
-css_variable = "--font-sans"
+css_variable = "--font-geist"
 family_stack = "'Geist','Geist Fallback',sans-serif"
 license = "OFL-1.1"
 
-[[fonts.geist_2ef70ec4.files]]
+[[fonts.geist_4e689321.files]]
 filename = "geist-latin.9b6f5ff45b278c74.woff2"
 url = "/_proa/immutable/fonts/geist-latin.9b6f5ff45b278c74.woff2"
 sha256 = "9b6f5ff45b278c744b5f379a2c4ecbaf858a842b8eaf82ac8d21b699ca16c608"
@@ -18,14 +18,14 @@ style = "normal"
 display = "swap"
 preload = true
 
-[fonts.geist_2ef70ec4.metrics]
+[fonts.geist_4e689321.metrics]
 units_per_em = 1000
 ascent = 1005
 descent = -295
 line_gap = 0
 x_width_avg = 472.9655394470383
 
-[fonts.geist_2ef70ec4.fallback]
+[fonts.geist_4e689321.fallback]
 local = "Arial"
 ascent_override = "93.79%"
 descent_override = "27.53%"

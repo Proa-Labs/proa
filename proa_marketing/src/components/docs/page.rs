@@ -5,12 +5,7 @@ use proa_core::{ClassList, DataLoader, WebContext, WebRenderSync, WriteBuf, Writ
 use proa_docs::{DocPage, Docs, DocsPager, DocsToc, NavItemKind, NavRoot, TocItem};
 use proa_macros::html_sync;
 
-use crate::components::{
-    icons::PanelLeftIcon,
-    landing_shell::{MarketingNav, MarketingNavActive, MarketingNavVariant},
-    search_trigger::SearchIconButton,
-    theme_toggle::ThemeToggle,
-};
+use crate::components::search_trigger::SearchTrigger;
 
 use super::{
     article::{DocsArticleActions, DocsArticleContent, DocsPageDescription},
@@ -32,44 +27,28 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsPageView {
             docs: self.docs,
             items: root.items,
             active_path,
-            label: self.label,
         };
         html_sync! {
-            <header class="docs-mobile-topbar" aria-label="Docs navigation">
-                {DocsBrand::new(self.label)}
-                <div class="docs-mobile-actions">
-                    {SearchIconButton::new("Search docs").with_class("docs-mobile-icon-button")}
-                    {ThemeToggle { class: Some("docs-mobile-icon-button") }}
-                    <button
-                        type="button"
-                        popovertarget="docs-mobile-navigation"
-                        class="docs-mobile-icon-button"
-                        aria-label="Browse documentation"
-                    >
-                        {PanelLeftIcon::new(19)}
-                    </button>
-                </div>
-            </header>
             <aside
                 id="docs-mobile-navigation"
                 popover="auto"
                 class="docs-mobile-drawer"
                 aria-label="Browse documentation"
             >
-                <button
-                    type="button"
-                    class="docs-drawer-close docs-mobile-icon-button"
-                    popovertarget="docs-mobile-navigation"
-                    popovertargetaction="hide"
-                    aria-label="Close navigation"
-                >
-                    "×"
-                </button>
+                <div class="docs-drawer-header">
+                    {DocsBrand::new(self.label)}
+                    <button
+                        type="button"
+                        class="docs-drawer-close"
+                        popovertarget="docs-mobile-navigation"
+                        popovertargetaction="hide"
+                        aria-label="Close navigation"
+                    >
+                        "×"
+                    </button>
+                    {SearchTrigger { class: Some("docs-sidebar-search") }}
+                </div>
                 {sidebar}
-                {MarketingNav {
-                    variant: MarketingNavVariant::Docs,
-                    active: MarketingNavActive::Docs,
-                }}
             </aside>
             <main
                 id="main"
@@ -79,7 +58,6 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsPageView {
                 tabindex="-1"
             >
                 <aside class="docs-sidebar" aria-label="Docs sidebar">{sidebar}</aside>
-                {DocsHeader { active_path }}
                 {ArticleOutline::new(self.page.toc)}
                 <article class="docs-article prose" data-full="false">
                     <p class="docs-kicker">{section}</p>
@@ -109,26 +87,6 @@ fn section_title(root: NavRoot, path: &str) -> &'static str {
         }
     }
     root.title
-}
-
-struct DocsHeader {
-    active_path: &'static str,
-}
-
-impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsHeader {
-    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
-        html_sync! {
-            <header data-component="docs-header" class="docs-header" aria-label="Site navigation">
-                <div class="docs-header-inner">
-                    {MarketingNav {
-                        variant: MarketingNavVariant::Docs,
-                        active: MarketingNavActive::for_path(self.active_path),
-                    }}
-                </div>
-            </header>
-        }
-        .render(cx)
-    }
 }
 
 pub(crate) struct ArticleOutline {

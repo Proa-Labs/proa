@@ -7,17 +7,13 @@ use proa_core::{ClassList, DataLoader, WebContext, WebRenderSync, WriteBuf, Writ
 use proa_docs::{Docs, DocsNav, DocsSectionMenu, NavItem};
 use proa_macros::html_sync;
 
-use crate::components::{
-    brand::ProaLogoMark, search_trigger::SearchTrigger, social_link::SocialLink,
-    theme_toggle::ThemeToggle,
-};
+use crate::components::{brand::ProaLogoMark, social_link::SocialLink};
 
 #[derive(Clone, Copy)]
 pub(super) struct DocsSidebar {
     pub(super) docs: &'static Docs,
     pub(super) items: &'static [NavItem],
     pub(super) active_path: &'static str,
-    pub(super) label: &'static str,
 }
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsSidebar {
@@ -26,8 +22,6 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsSidebar {
         html_sync! {
             <div data-component="docs-sidebar" class="docs-sidebar-inner">
                 <div class="docs-sidebar-header">
-                    {DocsBrand::new(self.label)}
-                    {SearchTrigger { class: Some("docs-sidebar-search") }}
                     {DocsSectionMenu { docs: self.docs, active_path }}
                 </div>
                 <div class="docs-sidebar-content">{DocsNav { items: self.items, active_path }}</div>
@@ -75,7 +69,6 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for ReadingSidebarFooter {
                     {SocialLink::GitHub}
                     {SocialLink::YouTube}
                 </nav>
-                {ThemeToggle::new()}
             </div>
         }
         .render(cx)

@@ -31,6 +31,56 @@ async fn fetch(app: &Router, path: &str, accept: &str) -> (StatusCode, HeaderMap
 }
 
 #[tokio::test]
+async fn public_page_layouts_share_one_working_site_header() {
+    use crate::data::routes;
+
+    let app = super::app();
+    let search = crate::static_assets::get().url("search.mjs").unwrap();
+    for path in [
+        routes::HOME,
+        routes::DOCS,
+        routes::BLOG,
+        routes::APPS,
+        routes::TEAM,
+        "/missing-page",
+    ] {
+        let (status, _, html) = fetch(&app, path, "text/html").await;
+        assert_eq!(
+            status,
+            if path == "/missing-page" {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::OK
+            }
+        );
+        assert_eq!(html.matches("data-site-header").count(), 1, "{path}");
+        let (_, header) = html.split_once("data-site-header").unwrap();
+        let (header, _) = header.split_once("</header>").unwrap();
+        assert_eq!(header.matches("data-search-open").count(), 1, "{path}");
+        assert_eq!(header.matches("data-theme-toggle").count(), 1, "{path}");
+        for destination in [routes::HOME, routes::DOCS, routes::BLOG, routes::APPS] {
+            assert!(
+                header.contains(&format!(r#"href="{destination}""#)),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            header.contains(r#"popovertarget="docs-mobile-navigation""#),
+            path == routes::DOCS
+        );
+        assert_eq!(
+            html.contains(r#"id="docs-mobile-navigation""#),
+            path == routes::DOCS
+        );
+        assert_eq!(
+            html.matches(&format!(r#"src="{search}""#)).count(),
+            1,
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn blog_links_compiled_posts_and_negotiates_their_representations() {
     let app = super::app();
     let collection = crate::pages::blog::docs();

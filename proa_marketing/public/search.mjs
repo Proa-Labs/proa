@@ -81,7 +81,6 @@ function init() {
         console.error('[search] failed to load the search index', error);
         enginePromise = null;
         setStatus('Search is unavailable right now.');
-        throw error;
       });
     return enginePromise;
   }

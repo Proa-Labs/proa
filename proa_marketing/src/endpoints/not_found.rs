@@ -8,8 +8,12 @@ use axum::{
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
-use proa_core::{DataLoader, MdRenderSync, WebContext, WebRenderSync, WriteBuf, WriteError};
+use proa_core::{
+    ComponentRole, DataLoader, MdRenderSync, WebContext, WebRenderSync, WriteBuf, WriteError,
+};
 use proa_macros::{html_sync, md_sync};
+
+const TITLE: &str = "Page not found";
 
 struct NotFoundPage {
     title: &'static str,
@@ -24,7 +28,7 @@ struct NotFoundPage {
 impl NotFoundPage {
     const fn new() -> Self {
         Self {
-            title: "Page not found",
+            title: TITLE,
             message: "This URL does not identify a public Proa page. Visit the ",
             docs_label: "documentation",
             docs_url: routes::DOCS,
@@ -36,32 +40,25 @@ impl NotFoundPage {
 }
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for NotFoundPage {
+    const ROLE: ComponentRole = ComponentRole::PAGE;
+
+    fn render_head(&self, cx: &mut WebContext<L, B>) -> impl proa_core::SyncHeadOperation {
+        cx.head_mut()
+            .title(const_format::concatcp!(TITLE, " - Proa"))
+    }
+
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         html_sync! {
-            <!DOCTYPE html>
-            <html lang="en">
-                <head>
-                    <title>
-                        {html_sync! {
-                            {self.title}
-                            " - Proa"
-                        }}
-                    </title>
-                    <meta name="viewport" content="width=device-width, initial-scale=1" />
-                </head>
-                <body>
-                    <main data-not-found-page>
-                        <h1>{self.title}</h1>
-                        <p>
-                            {self.message}
-                            <a href={self.docs_url}>{self.docs_label}</a>
-                            {self.conjunction}
-                            <a href={self.home_url}>{self.home_label}</a>
-                            "."
-                        </p>
-                    </main>
-                </body>
-            </html>
+            <section data-not-found-page class="mx-auto max-w-3xl px-6 py-24">
+                <h1 class="text-4xl font-semibold tracking-tight">{self.title}</h1>
+                <p class="mt-4">
+                    {self.message}
+                    <a href={self.docs_url} class="underline">{self.docs_label}</a>
+                    {self.conjunction}
+                    <a href={self.home_url} class="underline">{self.home_label}</a>
+                    "."
+                </p>
+            </section>
         }
         .render(cx)
     }
@@ -100,7 +97,7 @@ pub fn html() -> Response {
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
             (header::VARY, "Accept"),
         ],
-        proa_core::render_to_string(NotFoundPage::new()),
+        crate::layout::render_managed_page("/404", NotFoundPage::new()),
     )
         .into_response()
 }
