@@ -134,9 +134,8 @@ where
 
 /// Drive any async root to a finished HTML response.
 ///
-/// This is the one place a render becomes a `String`. Pages with their own
-/// document shell (demos, the ecosystem microsites) call it directly instead
-/// of going through [`render_page`] / [`render_docs_page`].
+/// This is the one place a render becomes a `String`. The demo pages call it
+/// with their own document shell.
 ///
 /// `block_on` is safe here rather than making the whole call chain async:
 /// nothing in a marketing render awaits I/O, so the future completes on its

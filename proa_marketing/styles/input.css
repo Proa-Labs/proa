@@ -54,30 +54,6 @@ body {
   margin: 0;
 }
 
-.dark #filter-bar button[data-filter] {
-  border-color: rgba(255, 255, 255, 0.18) !important;
-  background-color: rgba(255, 255, 255, 0.06) !important;
-  color: #d4d4d8 !important;
-}
-
-.dark #filter-bar button[data-filter]:hover {
-  border-color: #dd7627 !important;
-  background-color: rgba(221, 118, 39, 0.12) !important;
-  color: #ffb070 !important;
-}
-
-.dark #filter-bar button[data-filter][data-active="true"] {
-  border-color: #dd7627 !important;
-  background-color: #dd7627 !important;
-  color: #1a0f06 !important;
-}
-
-.dark #filter-bar button[data-filter][data-active="true"]:hover {
-  border-color: #ff8a3d !important;
-  background-color: #ff8a3d !important;
-  color: #1a0f06 !important;
-}
-
 @media (min-width: 640px) {
   :root { --site-gutter: 1.5rem; }
 }
@@ -2483,6 +2459,224 @@ rsjs-island {
 
   .docs-article .proa-docs-pager {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Ecosystem directories share the site's column edges, typography and theme. */
+.ecosystem-page {
+  background: var(--docs-bg);
+  color: var(--docs-fg);
+  font-family: var(--font-geist, var(--font-system-sans));
+}
+
+.ecosystem-page :focus-visible {
+  outline: 2px solid var(--docs-fg);
+  outline-offset: 3px;
+}
+
+.ecosystem-page section[id] {
+  scroll-margin-top: calc(var(--site-header-height) + 1rem);
+}
+
+.ecosystem-intro {
+  padding-block: clamp(2.75rem, 6vw, 5.5rem) clamp(2rem, 4vw, 3.5rem);
+}
+
+.ecosystem-section-label,
+.ecosystem-search [role="status"] {
+  color: var(--docs-fg-muted);
+  font-size: 0.8125rem;
+}
+
+.ecosystem-intro h1 {
+  max-width: 19ch;
+  margin-top: 0.875rem;
+  font-size: clamp(2.5rem, 5.5vw, 4.5rem);
+  font-weight: 500;
+  letter-spacing: -0.05em;
+  line-height: 1.04;
+  text-wrap: balance;
+}
+
+.ecosystem-intro-description {
+  max-width: 56ch;
+  margin-top: 1.125rem;
+  color: var(--docs-fg-muted);
+  font-size: clamp(1rem, 1.4vw, 1.125rem);
+  line-height: 1.55;
+}
+
+.ecosystem-controls,
+.ecosystem-filters,
+.ecosystem-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.ecosystem-controls {
+  justify-content: space-between;
+  gap: 1rem 1.5rem;
+  margin-bottom: 1.5rem;
+}
+
+.ecosystem-search {
+  gap: 0.5rem 0.875rem;
+}
+
+.ecosystem-filters button,
+.ecosystem-button,
+.ecosystem-search label {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.375rem;
+  gap: 0.5rem;
+  border: 1px solid var(--docs-border);
+  border-radius: 999px;
+  background: var(--docs-bg);
+  color: var(--docs-fg);
+  padding: 0.4rem 0.875rem;
+  font-size: 0.875rem;
+  line-height: 1.3;
+}
+
+.ecosystem-button,
+.ecosystem-filters button {
+  font-weight: 500;
+}
+
+.ecosystem-search label {
+  width: 14rem;
+  max-width: 100%;
+  color: var(--docs-fg-muted);
+}
+
+.ecosystem-search input {
+  min-width: 0;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--docs-fg);
+  padding: 0;
+  font: inherit;
+}
+
+.ecosystem-search input::placeholder {
+  color: var(--docs-fg-muted);
+}
+
+.ecosystem-search label:focus-within {
+  outline: 2px solid var(--docs-fg-muted);
+  outline-offset: 2px;
+}
+
+.ecosystem-search input:focus {
+  outline: none;
+}
+
+.ecosystem-filters button:hover,
+.ecosystem-button:hover {
+  background: var(--docs-bg-2);
+}
+
+.ecosystem-button-primary,
+.ecosystem-filters button[aria-pressed="true"],
+.registry-vote[aria-pressed="true"] {
+  border-color: var(--docs-fg);
+  background: var(--docs-fg);
+  color: var(--docs-bg);
+}
+
+.ecosystem-button-primary:hover {
+  background: var(--docs-fg-dim);
+}
+
+@media (forced-colors: active) {
+  .ecosystem-filters button[aria-pressed="true"],
+  .registry-vote[aria-pressed="true"] {
+    border-color: Highlight;
+    text-decoration: underline;
+  }
+}
+
+.ecosystem-card {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--docs-border);
+  border-radius: 1rem;
+  background: var(--docs-bg);
+}
+
+@supports (grid-template-rows: subgrid) {
+  .ecosystem-tool-card {
+    display: grid;
+    grid-row: span 3;
+    grid-template-rows: subgrid;
+    row-gap: 0;
+  }
+}
+
+.ecosystem-card:hover {
+  border-color: var(--docs-line-strong);
+}
+
+.ecosystem-empty {
+  border: 1px dashed var(--docs-line-strong);
+  border-radius: 1rem;
+  padding: clamp(2.5rem, 6vw, 5rem) 1rem;
+  color: var(--docs-fg-muted);
+  text-align: center;
+}
+
+.ecosystem-callout {
+  background: var(--docs-bg-2);
+}
+
+.ecosystem-download-trigger {
+  anchor-name: --download-trigger;
+}
+
+.ecosystem-download-options {
+  position: fixed;
+  inset: 0;
+  width: min(16rem, calc(100% - 2 * var(--site-gutter)));
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+  margin: auto;
+  border: 1px solid var(--docs-border);
+  border-radius: 1rem;
+  background: var(--docs-bg);
+  color: var(--docs-fg);
+  box-shadow: 0 12px 40px -20px rgb(0 0 0 / 35%);
+  padding: 0.5rem;
+}
+
+@supports (top: anchor(bottom)) {
+  .ecosystem-download-options {
+    position-anchor: --download-trigger;
+    inset: calc(anchor(bottom) + 0.375rem) auto auto;
+    left: clamp(var(--site-gutter), anchor(left), calc(100% - 16rem - var(--site-gutter)));
+    position-try-fallbacks: flip-block;
+    margin: 0;
+  }
+}
+
+@media (max-width: 560px) {
+  .ecosystem-button,
+  .ecosystem-filters button,
+  .ecosystem-search label {
+    min-height: 2.75rem;
+  }
+
+  .ecosystem-search {
+    width: 100%;
+  }
+
+  .ecosystem-search label {
+    width: auto;
+    flex: 1 1 9rem;
   }
 }
 
