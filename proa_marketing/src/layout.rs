@@ -187,20 +187,14 @@ struct Document<C, M> {
 /// first paint or the page flashes the wrong theme, and an rsjs island ships
 /// as `<script type="module">`, which is deferred by definition. It also
 /// needs `matchMedia`, which the rsjs browser registry does not expose.
+/// The same resolver keeps open documents, including embedded demos, in sync
+/// when a user changes their saved theme or system preference.
 ///
 /// The flip side (the toggle button) is an rsjs island: see
 /// [`crate::components::theme_toggle::ThemeToggle`]. Both agree on the same
 /// contract, the `dark` class on `<html>`, and `color-scheme` follows from
 /// that class in CSS rather than being set here as an inline style.
-pub(crate) const THEME_BOOT: &str = r#"
-(function() {
-  try {
-    var saved = localStorage.getItem('theme');
-    var dark = saved === 'dark' || (!saved && window.matchMedia('(prefers-color-scheme: dark)').matches);
-    document.documentElement.classList.toggle('dark', dark);
-  } catch (_) {}
-})();
-"#;
+pub(crate) const THEME_BOOT: &str = include_str!("theme.js");
 
 pub(crate) const STYLESHEET_PATH: &str = "public/styles.css";
 const SOCIAL_IMAGE_ALT: &str =

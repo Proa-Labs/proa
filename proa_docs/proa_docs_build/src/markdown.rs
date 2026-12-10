@@ -494,7 +494,7 @@ fn emit_heading_text(text: &str, html: &mut String) {
     {
         html.push_str("<span data-heading-number>");
         html.push_str(number);
-        html.push_str(".</span> ");
+        html.push_str("<span data-heading-dot>.</span></span> ");
         escape_text(title, html);
     } else {
         escape_text(text, html);
@@ -622,9 +622,9 @@ mod tests {
         );
         assert_eq!(rendered.toc[0].title, "12. Build & run");
         assert_eq!(rendered.toc[0].id, "12-build-run");
-        assert!(rendered
-            .html
-            .contains("<span data-heading-number>12.</span> Build &amp; run"));
+        assert!(rendered.html.contains(
+            "<span data-heading-number>12<span data-heading-dot>.</span></span> Build &amp; run"
+        ));
         assert_eq!(rendered.html.matches("data-heading-number").count(), 1);
     }
 

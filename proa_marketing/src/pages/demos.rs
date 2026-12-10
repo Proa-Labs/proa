@@ -5,7 +5,7 @@
 //!
 //! Docs articles are inert HTML by design, so a demo that must actually run is
 //! served as its own page and framed. Each demo is a full document: it links the
-//! site stylesheet, restores the saved theme, and emits its own rsjs runtime
+//! site stylesheet, follows the shared theme, and emits its own rsjs runtime
 //! tags. The framing page therefore needs no client code of its own.
 //!
 //! If a deployment ever adds a framing policy, these routes need
@@ -108,7 +108,7 @@ where
                     <link rel="stylesheet" href={cx.url(STYLESHEET_PATH)} />
                     <script>{StaticRaw(THEME_BOOT)}</script>
                 </head>
-                <body class="demo-frame-body">
+                <body class="docs-body demo-frame-body">
                     <main class="demo-frame-main">{self.content}</main>
                     {RsjsRuntimeTags}
                 </body>
@@ -205,13 +205,13 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for QuantityStepperDemo {
             <div class="demo-pdp">
                 <div class="demo-pdp-media">{Gallery}</div>
                 <div class="demo-pdp-info">
-                    <nav class="text-[11px] uppercase tracking-[0.16em] text-zinc-400 dark:text-zinc-500">
+                    <nav class="text-[11px] uppercase tracking-[0.16em] text-zinc-600 dark:text-zinc-400">
                         "Men / Outerwear"
                     </nav>
                     <h1 class="mt-2 text-xl font-medium leading-tight text-zinc-950 dark:text-zinc-50">
                         "Atlas Jacket"
                     </h1>
-                    <p class="text-sm text-zinc-500 dark:text-zinc-400">
+                    <p class="text-sm text-zinc-600 dark:text-zinc-400">
                         "Men's Weatherproof Shell"
                     </p>
                     <p class="mt-3 text-base font-medium text-zinc-950 dark:text-zinc-50">"$248"</p>
@@ -224,13 +224,13 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for QuantityStepperDemo {
                             unit_price: ATLAS_JACKET_USD,
                         }}
                         <button
-                            class="mt-5 flex h-12 w-full items-center justify-center rounded-full bg-zinc-950 text-base font-medium text-white transition hover:opacity-80 dark:bg-zinc-50 dark:text-zinc-950"
+                            class="mt-5 flex h-12 w-full items-center justify-center rounded-full bg-zinc-950 text-base font-medium text-white transition-opacity hover:opacity-80 dark:bg-zinc-50 dark:text-zinc-950"
                             type="submit"
                         >
                             "Add to Bag"
                         </button>
                     </form>
-                    <div class="mt-5 border-t border-zinc-200 pt-3 text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+                    <div class="mt-5 border-t border-zinc-200 pt-3 text-xs text-zinc-600 dark:border-zinc-800 dark:text-zinc-400">
                         <p class="py-1">"Free standard shipping on orders over $150."</p>
                         <p class="py-1">"Free 60-day returns."</p>
                     </div>
@@ -263,7 +263,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for CartReceipt {
                     <dd>"$"{self.subtotal}</dd>
                 </dl>
                 <a
-                    class="mt-4 inline-block text-sm text-zinc-500 underline underline-offset-4 dark:text-zinc-400"
+                    class="mt-4 inline-block text-sm text-zinc-600 underline underline-offset-4 dark:text-zinc-400"
                     href="/demos/quantity-stepper"
                 >
                     "Run it again"

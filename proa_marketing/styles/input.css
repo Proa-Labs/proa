@@ -17,7 +17,6 @@
   --search-surface-hover: #f4f4f5;
   --search-line-soft: rgba(24, 24, 27, 0.12);
   --search-line-strong: rgba(24, 24, 27, 0.2);
-  --search-modal-border: rgba(24, 24, 27, 0.14);
   --search-fg: #18181b;
   --search-fg-dim: #71717a;
   --search-accent: #dd7627;
@@ -33,7 +32,6 @@
   --search-surface-hover: rgba(255, 255, 255, 0.06);
   --search-line-soft: rgba(255, 255, 255, 0.1);
   --search-line-strong: rgba(255, 255, 255, 0.16);
-  --search-modal-border: rgba(255, 255, 255, 0.12);
   --search-fg: #f4f4f5;
   --search-fg-dim: #a1a1aa;
   --search-accent: #dd7627;
@@ -236,7 +234,7 @@ html.dark .theme-toggle-sun {
   margin: var(--search-top) auto 0;
   padding: 0;
   overflow: hidden;
-  border: 1px solid var(--search-modal-border);
+  border: 0;
   border-radius: 1.25rem;
   background: var(--search-bg);
   color: var(--search-fg);
@@ -274,14 +272,13 @@ html.dark .theme-toggle-sun {
   align-items: center;
   gap: 0.65rem;
   padding-inline: 0.85rem;
-  border: 1px solid transparent;
   border-radius: 0.85rem;
   background: var(--search-bg-2);
   color: var(--search-fg-dim);
 }
 
 .search-field:focus-within {
-  border-color: var(--search-fg-dim);
+  background: var(--search-surface-hover);
   color: var(--search-fg);
 }
 
@@ -302,7 +299,6 @@ html.dark .theme-toggle-sun {
   font-size: 1.0625rem;
 }
 
-/* The field's rounded focus border encloses the input and its icon. */
 .search-field .search-input:focus-visible {
   outline: none;
 }
@@ -512,7 +508,6 @@ rsjs-island {
   --search-surface-hover: var(--docs-surface-hover);
   --search-line-soft: var(--docs-line);
   --search-line-strong: var(--docs-border);
-  --search-modal-border: var(--docs-border);
   --search-fg: var(--docs-fg);
   --search-fg-dim: var(--docs-fg-muted);
   --search-accent: var(--docs-bg-3);
@@ -1287,19 +1282,29 @@ rsjs-island {
   margin: 2.75rem 0 1rem;
 }
 
+.docs-body .docs-article.prose :is(h1, h2, h3, h4, h5, h6):has(> [data-heading-number]) {
+  display: grid;
+  grid-template-columns: minmax(1lh, max-content) minmax(0, 1fr);
+  align-items: start;
+  column-gap: 0.65rem;
+  text-wrap: balance;
+}
+
 .docs-body .docs-article.prose [data-heading-number] {
-  display: inline-grid;
-  min-width: 2rem;
-  height: 2rem;
-  padding-inline: 0.3rem;
-  margin-inline-end: 0.35rem;
-  place-items: center;
-  vertical-align: 0.14em;
+  display: block;
+  aspect-ratio: 1;
+  align-content: center;
+  text-align: center;
   border-radius: 999px;
   background: var(--docs-fg);
   color: var(--docs-bg);
   font: 500 0.8rem/1 var(--font-mono);
   letter-spacing: 0;
+}
+
+.docs-body [data-heading-dot] {
+  /* Keep the period in the heading's accessible name while centering the digit. */
+  font-size: 0;
 }
 
 .docs-body .docs-article.prose h3 {
@@ -1819,7 +1824,6 @@ rsjs-island {
   border: 1px solid var(--docs-line);
   border-radius: 8px;
   background: var(--docs-bg-2);
-  color-scheme: light dark;
 }
 
 .docs-body .docs-article.prose .proa-docs-demo-link {
@@ -1834,11 +1838,10 @@ rsjs-island {
   text-decoration: underline;
 }
 
-/* The framed demo document itself: no page chrome, transparent so the
-   article's background shows through the frame. */
+/* Match the frame's surface, including when the demo is opened on its own. */
 .demo-frame-body {
   margin: 0;
-  background: transparent;
+  background: var(--docs-bg-2);
 }
 
 .demo-frame-main {
