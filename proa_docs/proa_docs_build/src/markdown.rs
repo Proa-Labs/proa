@@ -629,6 +629,59 @@ mod tests {
     }
 
     #[test]
+    fn local_video_preserves_a_markdown_fallback_and_native_controls() {
+        let source = r#"<video controls src="/demo.mp4" poster="/poster.png" aria-label="Build & run" autoplay>
+
+[Watch the recording](/demo.mp4)
+
+</video>
+
+After the video."#;
+        let rendered = render_markdown(
+            source,
+            Path::new("docs/demos.mdx"),
+            &MarkdownPipeline::default(),
+        );
+        assert!(rendered.html.contains(r#"<video controls playsinline preload="none" src="/demo.mp4" aria-label="Build &amp; run" poster="/poster.png">"#));
+        assert!(rendered.html.contains(
+            r#"<a href="/demo.mp4">Watch the recording</a></p></video><p>After the video.</p>"#
+        ));
+        assert!(!rendered.html.contains("autoplay"));
+        assert_eq!(rendered.links[0].href, "/demo.mp4");
+
+        for src in ["//other.example/demo.mp4", "https://other.example/demo.mp4"] {
+            let rendered = render_markdown(
+                &source.replace("src=\"/demo.mp4\"", &format!("src=\"{src}\"")),
+                Path::new("docs/demos.mdx"),
+                &MarkdownPipeline::default(),
+            );
+            assert!(!rendered.html.contains("<video"));
+            assert!(rendered.html.contains(r#"<a href="/demo.mp4">"#));
+        }
+    }
+
+    #[test]
+    fn visible_autoplay_emits_a_muted_player_without_starting_at_page_load() {
+        let rendered = render_markdown(
+            r#"<video src="/clip.mp4" aria-label="Clip" data-autoplay="visible" />"#,
+            Path::new("blog/post.mdx"),
+            &MarkdownPipeline::default(),
+        );
+        assert!(rendered.html.contains(r#" muted data-autoplay="visible""#));
+        assert!(!rendered.html.contains(" autoplay"));
+    }
+
+    #[test]
+    fn self_closing_video_leaves_the_following_block_outside_the_player() {
+        let rendered = render_markdown(
+            "<video src=\"/clip.mp4\" aria-label=\"Clip\" />\n\n## Next",
+            Path::new("docs/demos.mdx"),
+            &MarkdownPipeline::default(),
+        );
+        assert!(rendered.html.contains(r#"></video><h2 id="next">"#));
+    }
+
+    #[test]
     fn image_bracket_text_becomes_alt_instead_of_body_text() {
         let rendered = render_markdown(
             "![A *nested* layout with `RootDocument`\naround a Page.](/static/images/docs/layout.svg)",
