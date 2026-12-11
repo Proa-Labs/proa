@@ -31,13 +31,12 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsSidebar {
 }
 
 pub(super) struct DocsBrand {
-    pub(super) label: &'static str,
     pub(super) class: Option<&'static str>,
 }
 
 impl DocsBrand {
-    pub(super) const fn new(label: &'static str) -> Self {
-        Self { label, class: None }
+    pub(super) const fn new() -> Self {
+        Self { class: None }
     }
 }
 
@@ -47,10 +46,14 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsBrand {
             .add("docs-sidebar-brand")
             .add_opt(self.class);
         html_sync! {
-            <a data-docs-brand class={classes} href={routes::HOME} aria-label="Proa home">
+            <a
+                data-docs-brand
+                class={classes}
+                href={routes::DOCS}
+                aria-label="Proa documentation home"
+            >
                 {ProaLogoMark { class: "docs-sidebar-logo-svg" }}
                 <strong>{site::NAME}</strong>
-                <span>{self.label}</span>
             </a>
         }
         .render(cx)
@@ -65,11 +68,10 @@ mod tests {
     fn brand_link_keeps_its_base_class_and_exposes_a_stable_marker() {
         let html = proa_core::render_to_string(DocsBrand {
             class: Some("custom-brand"),
-            ..DocsBrand::new("Reference")
         });
         let root = html.split_once('>').unwrap().0;
         assert!(root.contains("data-docs-brand"));
         assert!(root.contains(r#"class="docs-sidebar-brand custom-brand""#));
-        assert!(root.contains(&format!(r#"href="{}""#, routes::HOME)));
+        assert!(root.contains(&format!(r#"href="{}""#, routes::DOCS)));
     }
 }

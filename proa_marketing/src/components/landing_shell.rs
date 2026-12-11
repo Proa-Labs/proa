@@ -38,18 +38,8 @@ impl MarketingNavActive {
     }
 }
 
-pub(crate) struct MarketingNav {
+struct MarketingNav {
     active: MarketingNavActive,
-    in_docs_drawer: bool,
-}
-
-impl MarketingNav {
-    pub(crate) const fn docs_drawer() -> Self {
-        Self {
-            active: MarketingNavActive::Docs,
-            in_docs_drawer: true,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,11 +75,7 @@ const ECOSYSTEM_NAV_ITEMS: &[EcosystemNavEntry] = &[
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for MarketingNav {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         html_sync! {
-            <nav
-                data-marketing-header-nav={(!self.in_docs_drawer).then_some("")}
-                class="marketing-nav"
-                aria-label="Main navigation"
-            >
+            <nav data-marketing-header-nav class="marketing-nav" aria-label="Main navigation">
                 {MarketingNavLink {
                     href: routes::DOCS,
                     label: "Docs",
@@ -100,16 +86,8 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for MarketingNav {
                     label: crate::pages::blog::LABEL,
                     active: self.active == MarketingNavActive::Blog,
                 }}
-                {if self.in_docs_drawer {
-                    html_sync! {
-                        {for item in ECOSYSTEM_NAV_ITEMS {
-                            MarketingNavLink { href: item.href, label: item.title, active: false }
-                        }}
-                    }
-                } else {
-                    html_sync! {
-                        {MarketingEcosystemNav { active: self.active == MarketingNavActive::Ecosystem }}
-                    }
+                {MarketingEcosystemNav {
+                    active: self.active == MarketingNavActive::Ecosystem,
                 }}
                 {MarketingNavLink {
                     href: site::UI_URL,
@@ -289,7 +267,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for SiteHeader {
                     <a href={routes::HOME} class="site-header-brand" aria-label="Proa home">
                         {ProaBrand}
                     </a>
-                    {MarketingNav { active: self.active, in_docs_drawer: false }}
+                    {MarketingNav { active: self.active }}
                     <div data-marketing-header-actions class="site-header-actions">
                         {SearchTrigger::new()}
                         {if self.active == MarketingNavActive::Docs {

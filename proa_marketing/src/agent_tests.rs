@@ -94,8 +94,8 @@ async fn public_page_layouts_render_their_expected_header_and_footer() {
 }
 
 #[tokio::test]
-async fn docs_drawer_keeps_site_destinations_and_actions_use_the_pages_markdown() {
-    use crate::data::{routes, site};
+async fn docs_drawer_links_to_documentation_and_actions_use_the_pages_markdown() {
+    use crate::data::routes;
 
     let app = super::app();
     let page = crate::pages::docs::docs()
@@ -106,18 +106,14 @@ async fn docs_drawer_keeps_site_destinations_and_actions_use_the_pages_markdown(
 
     let (_, drawer) = html.split_once(r#"id="docs-mobile-navigation""#).unwrap();
     let (drawer, _) = drawer.split_once("</aside>").unwrap();
-    let (_, site_links) = drawer
-        .split_once(r#"class="docs-drawer-site-links""#)
-        .unwrap();
-    let (site_links, _) = site_links.split_once("</details>").unwrap();
-    for href in [
-        routes::DOCS,
-        routes::BLOG,
-        routes::APPS,
-        routes::DEVELOPER_TOOLS,
-        site::UI_URL,
-    ] {
-        assert!(site_links.contains(&format!(r#"href="{href}""#)), "{href}");
+    assert!(drawer.contains(r#"aria-label="Documentation""#));
+    assert!(drawer.contains(&format!(r#"href="{}""#, page.route_path)));
+    for link in drawer.split(r#"href=""#).skip(1) {
+        let (href, _) = link.split_once('"').unwrap();
+        assert!(
+            href == routes::DOCS || href.starts_with(routes::DOCS_PREFIX),
+            "{href}"
+        );
     }
     assert!(drawer.contains("data-theme-toggle"));
     assert_eq!(html.matches("data-search-open").count(), 1);

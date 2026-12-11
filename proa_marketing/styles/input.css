@@ -902,10 +902,6 @@ rsjs-island {
   font-weight: 600;
 }
 
-.docs-sidebar-brand span {
-  color: var(--docs-fg-muted);
-}
-
 .docs-sidebar-logo-svg {
   width: 1.75rem;
   height: 1.75rem;
@@ -1530,6 +1526,11 @@ rsjs-island {
 .docs-body .docs-article.prose .proa-docs-tabs-panel {
   display: none;
   padding: 0.85rem;
+  background: var(--docs-bg);
+}
+
+.docs-body .prose .proa-docs-tabs-panel [data-code-block] {
+  border: 1px solid var(--docs-line-strong);
 }
 
 .docs-body .docs-article.prose .proa-docs-tabs-panel > :first-child {
@@ -2359,6 +2360,7 @@ rsjs-island {
     display: block;
     grid-area: outline;
     min-width: 0;
+    padding-inline: var(--docs-article-gutter);
     border-bottom: 1px solid var(--docs-line);
     color: var(--docs-fg-muted);
     font-size: 0.825rem;
@@ -2366,13 +2368,13 @@ rsjs-island {
 
   .docs-mobile-outline summary {
     cursor: pointer;
-    padding: 0.85rem var(--docs-article-gutter);
+    padding-block: 0.85rem;
   }
 
   .docs-mobile-outline .docs-toc-nav {
     max-height: 45vh;
     overflow: auto;
-    padding: 0 1.5rem 0.75rem;
+    padding-bottom: 0.75rem;
   }
 
   .docs-mobile-outline .proa-docs-toc-title {
@@ -2419,8 +2421,7 @@ rsjs-island {
     background: var(--docs-bg-2);
   }
 
-  .docs-mobile-drawer:popover-open {
-    display: flex;
+  .docs-mobile-drawer {
     flex-direction: column;
     position: fixed;
     inset: 0 auto 0 0;
@@ -2433,6 +2434,10 @@ rsjs-island {
     border-right: 1px solid var(--docs-rail-border);
     background: var(--docs-rail-bg);
     color: var(--docs-fg);
+  }
+
+  .docs-mobile-drawer:popover-open {
+    display: flex;
   }
 
   .docs-mobile-drawer::backdrop {
@@ -2472,32 +2477,6 @@ rsjs-island {
     background: var(--docs-bg-2);
   }
 
-  .docs-drawer-site-links {
-    margin-inline: 1rem;
-    border-bottom: 1px solid var(--docs-line);
-  }
-
-  .docs-drawer-site-links summary {
-    cursor: pointer;
-    padding-block: 0.75rem;
-    color: var(--docs-fg-dim);
-    font-size: 0.875rem;
-    font-weight: 500;
-  }
-
-  .docs-drawer-site-links .marketing-nav {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    max-height: 35dvh;
-    overflow-y: auto;
-    padding-bottom: 0.5rem;
-  }
-
-  .docs-drawer-site-links .marketing-nav-link {
-    min-height: 2.75rem;
-    border-radius: 0.625rem;
-  }
-
   .docs-layout {
     --docs-article-gutter: 0px;
     grid-template-areas: "outline" "main";
@@ -2515,6 +2494,42 @@ rsjs-island {
 
   .docs-article .proa-docs-pager {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 800px) and (prefers-reduced-motion: no-preference) {
+  .docs-mobile-drawer {
+    transform: translateX(-100%);
+    transition:
+      transform 160ms ease,
+      display 160ms allow-discrete,
+      overlay 160ms allow-discrete;
+  }
+
+  .docs-mobile-drawer:popover-open {
+    transform: translateX(0);
+  }
+
+  .docs-mobile-drawer::backdrop {
+    opacity: 0;
+    transition:
+      opacity 140ms ease,
+      display 140ms allow-discrete,
+      overlay 140ms allow-discrete;
+  }
+
+  .docs-mobile-drawer:popover-open::backdrop {
+    opacity: 1;
+  }
+
+  @starting-style {
+    .docs-mobile-drawer:popover-open {
+      transform: translateX(-100%);
+    }
+
+    .docs-mobile-drawer:popover-open::backdrop {
+      opacity: 0;
+    }
   }
 }
 
@@ -3114,13 +3129,10 @@ rsjs-island {
 
 @media (max-width: 1080px) {
   .blog-reading-layout {
+    --docs-article-gutter: 0px;
     grid-template-columns: minmax(0, var(--blog-article-width));
     grid-template-areas: "outline" "main";
     gap: 1.5rem;
-  }
-
-  .blog-reading-layout .docs-mobile-outline summary {
-    padding-inline: 0;
   }
 }
 

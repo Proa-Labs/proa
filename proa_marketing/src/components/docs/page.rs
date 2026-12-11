@@ -5,7 +5,7 @@ use proa_core::{ClassList, DataLoader, WebContext, WebRenderSync, WriteBuf, Writ
 use proa_docs::{DocPage, Docs, DocsPager, DocsToc, NavItemKind, NavRoot, TocItem};
 use proa_macros::html_sync;
 
-use crate::components::{landing_shell::MarketingNav, theme_toggle::ThemeToggle};
+use crate::components::theme_toggle::ThemeToggle;
 
 use super::{
     article::{DocsArticleActions, DocsArticleContent, DocsPageDescription},
@@ -36,7 +36,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsPageView {
                 aria-label="Browse documentation"
             >
                 <div class="docs-drawer-header">
-                    {DocsBrand::new(self.label)}
+                    {DocsBrand::new()}
                     {ThemeToggle::new()}
                     <button
                         type="button"
@@ -48,10 +48,6 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsPageView {
                         "×"
                     </button>
                 </div>
-                <details class="docs-drawer-site-links">
-                    <summary>"Site navigation"</summary>
-                    {MarketingNav::docs_drawer()}
-                </details>
                 {sidebar}
             </aside>
             <main
