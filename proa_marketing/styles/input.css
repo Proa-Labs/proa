@@ -3029,8 +3029,9 @@ rsjs-island {
 }
 
 .blog-reading-layout {
+  --blog-article-width: 48rem;
   display: grid;
-  grid-template-columns: minmax(0, 42.5rem) 12.5rem;
+  grid-template-columns: minmax(0, var(--blog-article-width)) 12.5rem;
   grid-template-areas: "main toc";
   justify-content: center;
   align-items: start;
@@ -3071,7 +3072,7 @@ rsjs-island {
 
 @media (max-width: 1080px) {
   .blog-reading-layout {
-    grid-template-columns: minmax(0, 42.5rem);
+    grid-template-columns: minmax(0, var(--blog-article-width));
     grid-template-areas: "outline" "main";
     gap: 1.5rem;
   }

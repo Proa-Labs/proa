@@ -22,6 +22,7 @@
 
   onReady(initDocsTocActive);
   onReady(revealActiveSidebarItem);
+  onReady(initArticleVideoAutoplay);
 
   function copyDocsMarkdown(button) {
     var src = button.getAttribute('data-docs-markdown-src') || '';
@@ -163,6 +164,40 @@
     } catch (_) {
       return value;
     }
+  }
+
+  // RSJS observers hydrate islands. These video elements come from compiled Markdown.
+  function initArticleVideoAutoplay() {
+    var videos = document.querySelectorAll('video[data-autoplay="visible"]');
+    if (!videos.length || typeof IntersectionObserver !== 'function' || typeof window.matchMedia !== 'function') return;
+
+    var motion = window.matchMedia('(prefers-reduced-motion: no-preference)');
+    var pending = new Set(videos);
+    var autoplaying = new Set();
+    var observer = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        var video = entry.target;
+        if (!motion.matches || document.hidden || entry.intersectionRatio < 0.5) return;
+        observer.unobserve(video);
+        if (!pending.delete(video) || !video.paused || video.played.length) return;
+        autoplaying.add(video);
+        video.addEventListener('pause', function () { autoplaying.delete(video); }, { once: true });
+        // Native controls stay available when the browser declines autoplay.
+        video.play().catch(function () { autoplaying.delete(video); });
+      });
+    }, { threshold: 0.5 });
+
+    function update() {
+      observer.disconnect();
+      if (motion.matches && !document.hidden) {
+        pending.forEach(function (video) { observer.observe(video); });
+      } else {
+        autoplaying.forEach(function (video) { video.pause(); });
+      }
+    }
+    motion.addEventListener('change', update);
+    document.addEventListener('visibilitychange', update);
+    update();
   }
 
   // Every sidebar link is a full document navigation, so `.docs-sidebar-content`

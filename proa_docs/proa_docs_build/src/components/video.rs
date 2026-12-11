@@ -10,6 +10,7 @@ pub(super) struct Video {
     src: String,
     poster: Option<String>,
     label: String,
+    autoplay_when_visible: bool,
 }
 
 impl Video {
@@ -17,12 +18,23 @@ impl Video {
         let src = attr_value(attrs, "src").filter(|url| local_path(url))?;
         let label = attr_value(attrs, "aria-label").filter(|label| !label.trim().is_empty())?;
         let poster = attr_value(attrs, "poster").filter(|url| local_path(url));
-        Some(Self { src, poster, label })
+        let autoplay_when_visible =
+            attr_value(attrs, "data-autoplay").as_deref() == Some("visible");
+        Some(Self {
+            src,
+            poster,
+            label,
+            autoplay_when_visible,
+        })
     }
 
     // proa-perf-ok(scope): videos are lowered and their attributes escaped at build time
     pub(super) fn open(&self, html: &mut String) {
-        html.push_str("<video controls playsinline preload=\"none\" src=\"");
+        html.push_str("<video controls playsinline preload=\"none\"");
+        if self.autoplay_when_visible {
+            html.push_str(" muted data-autoplay=\"visible\"");
+        }
+        html.push_str(" src=\"");
         escape_attr(&self.src, html);
         html.push_str("\" aria-label=\"");
         escape_attr(&self.label, html);

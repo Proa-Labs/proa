@@ -661,6 +661,17 @@ After the video."#;
     }
 
     #[test]
+    fn visible_autoplay_emits_a_muted_player_without_starting_at_page_load() {
+        let rendered = render_markdown(
+            r#"<video src="/clip.mp4" aria-label="Clip" data-autoplay="visible" />"#,
+            Path::new("blog/post.mdx"),
+            &MarkdownPipeline::default(),
+        );
+        assert!(rendered.html.contains(r#" muted data-autoplay="visible""#));
+        assert!(!rendered.html.contains(" autoplay"));
+    }
+
+    #[test]
     fn self_closing_video_leaves_the_following_block_outside_the_player() {
         let rendered = render_markdown(
             "<video src=\"/clip.mp4\" aria-label=\"Clip\" />\n\n## Next",
