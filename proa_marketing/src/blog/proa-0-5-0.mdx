@@ -1,33 +1,279 @@
 ---
-title: Proa 0.5.0 preview
-description: Try the site, rendering, and deployment workflows ahead of Proa 0.5.0.
-category: Release preview
+title: Proa 0.5
+description: Page-level metadata, streaming by default, CDN-ready builds, and a faster development loop for Rust web apps. The entire Proa UI catalog is now free.
+category: Release
 cover: site-terminal
-cover_title: Proa 0.5.0
+cover_title: Proa 0.5
 author: Proa Labs
-date: 2026-11-27
+date: 2026-12-09
 ---
 
-We’re preparing Proa 0.5.0. Ahead of the release, you can try the workflows already available in Proa: go from a new Rust project to a running site, add server-rendered pages with interactive islands, and package the result for deployment.
+In October, Proa hit the front page of Hacker News and the launch video passed 62,000 views on [YouTube](https://www.youtube.com/watch?v=-CfCyvIKYyo). It’s been a joy to see what people have built since then and to hear from teams using Proa. Your feedback shaped what we worked on for 0.4, and now...
 
-## Start a site
+**Proa 0.5 is here!** Build and deploy fast Rust web apps with page-level metadata, streaming by default for async pages, and CDN-ready assets straight from the build. Plus, **every component and block in [Proa UI](https://ui.proa.so) is now free**.
 
-The CLI scaffolds a Rust project with Proa dependencies from crates.io. Create a project and start its development server with live reload:
+## What’s new
 
-```bash
-proa new site my-app --yes
-cd my-app
-proa run dev --open
+* **SSR performance.** Proa is the [fastest SSR engine we’ve benchmarked](https://frameworks.run/), with the lowest median render time on all eight workloads against 21 peers.
+* **Pages, layouts, and metadata.** Set your site’s defaults in a layout. A page can change just the title or social image, however deeply it’s nested.
+* **Production builds.** Run `proa build` and you get a server binary and fingerprinted assets you can put on a CDN.
+* **Faster development.** On our test starter, a Rust edit showed up in about 1.8 seconds. Changes to served stylesheets can show up while the server keeps running.
+* **Free Proa UI.** Calendar, Data Table, Emoji Picker, Color Palette, and everything else in the catalog are yours to install and customize.
+
+If you’re new to Proa, follow the [quickstart setup](/docs#1-install-proa) for Rust, the CLI, and Tailwind, then run these three commands. You can also pick a [different starter](/docs/cli/new-site).
+
+```sh
+proa new site my-site
+cd my-site
+proa dev
 ```
 
-For a smaller starting point, choose the `minimal` template. The `origin` template is a complete example with streamed sections, a request-scoped data loader, and interactive islands. See the [site templates](/docs/cli/new-site#templates) for the available options.
+<video controls playsinline preload="none" src="/static/blog/proa-0-5/quickstart.mp4" poster="/static/blog/proa-0-5/quickstart-poster.png" aria-label="VHS recording of the Proa quickstart. The real CLI scaffolds my-site and starts the local dev server.">
 
-## Render pages in Rust
+[Watch the Proa quickstart (MP4)](/static/blog/proa-0-5/quickstart.mp4)
 
-Proa compiles Rust-authored templates ahead of time. A page can declare metadata such as its title and description through a managed head hook. Use RSJS islands when part of that page needs browser-side state or event handlers. The [islands guide](/docs/guides/islands) walks through adding one to a page.
+</video>
 
-## Build for deployment
+[Open the interactive terminal replay](/static/blog/proa-0-5/quickstart-replay.html)
 
-Run `proa build --locked --artifact-out ./out/app` to produce the server executable and its adjacent asset bundle. Deploy `out/app` and `out/app.assets/` together so the server can serve the stylesheet, linked island modules, and other assets from the same build. The [deployment guide](/docs/framework/deployment) shows how to package both for Docker and other hosts.
+## SSR performance
 
-We’ll update this post with what’s new and how to upgrade when Proa 0.5.0 ships.
+### Render time
+
+We tested eight workloads in the [December 1 Frameworks.run benchmark](https://frameworks.run/data/captures/rendering.json), including recreations of GitHub, Airbnb, Nike, and Sentry pages. Proa led all eight. Here’s the [GitHub PR benchmark](https://frameworks.run/?section=performance&view=rendering&workload=github-pr&chart=bars&rate=1000&render=p50&http=throughput&framework=throughput&stream=completion) with 16 changed files.
+
+[![Median render time on the GitHub PR recreation across 22 implementations. Lower is better. Proa 0.096 ms, Sailfish 0.117 ms, Askama 0.220 ms, SvelteKit 0.838 ms, Next.js 3.95 ms, React 3.97 ms. Exact used an adapted fixture.](/static/blog/proa-0-5/github-pr-render.png)](/static/blog/proa-0-5/github-pr-render.png)
+
+Proa’s median was **96.45 µs**, **18% lower than Sailfish**, the next-fastest renderer. React’s `renderToString` took **41.1× as long**.
+
+[![Median render time in microseconds. Proa versus React renderToString: Airbnb 9.15 vs 662.31, Nike 11.48 vs 716.13, GitHub 96.45 vs 3,965.12, and Sentry 220.07 vs 11,882.01.](/static/blog/proa-0-5/render-workloads.png)](/static/blog/proa-0-5/render-workloads.png)
+
+### HTTP throughput
+
+[![Product grid HTTP capacity in responses per second: Proa 16,339, Marko 4,180, React 1,255, SvelteKit 1,083, and Go html/template 743.](/static/blog/proa-0-5/http-throughput.png)](/static/blog/proa-0-5/http-throughput.png)
+
+**Figure 2 ·** With 64 concurrent connections in our [local HTTP test](https://frameworks.run/data/captures/http.json), Proa on Axum served **13× as many** product-grid responses per second as React.
+
+### Streaming under load
+
+We also tested Streaming SSR throughput on a marketplace page with Proa and compared with a subset of frameworks. Each page had 8 Suspense sections.
+
+[![Marketplace streaming load sweep. Proa tracks offered load to about 3,000 completed responses per second. React completes around 250 per second across much of the sweep and its p99 rises sharply at 500 offered requests per second.](/static/blog/proa-0-5/streaming-load.png)](/static/blog/proa-0-5/streaming-load.png)
+
+**Figure 3 ·** In our [single-core streaming test](https://frameworks.run/data/captures/streaming.json), React started falling behind past **250 requests/s**, and its completion p99 climbed past **20 seconds** by **1,000 requests/s**. Proa scaled to **3,000 requests/s** and p99 stayed right around **100 ms**.
+
+When a launch sends a rush of traffic your way, more capacity per core helps keep pages fast on the servers you already pay for. If rendering is your bottleneck, it can also mean serving the same traffic with fewer cores.
+
+## Pages, layouts, and streaming by default
+
+Async pages now [stream by default](/docs/core/streaming-ssr) when you use `RouteResponse::ssr`. With `Suspense`, readers can see the rest of the page while a slow section loads. An [`ErrorBoundary`](/docs/guides/error-handling#stream-a-section-with-a-fallback) can show a message if it fails. Call [`.buffered().await`](/docs/framework/responses) when middleware needs the finished page or a body render error should produce an HTTP 500. For managed pages, set status and headers in the handler or `render_head`.
+
+### Decoupling page body and head execution
+
+Say your root layout sets a title, description, and social image. A page several layouts deep can change just the title and inherit everything else. We liked how the [Next.js App Router’s Metadata API](https://nextjs.org/docs/app/api-reference/functions/generate-metadata#merging) handles this, so we Rustified it with a twist. Pages and layouts are ordinary Rust components, and metadata lives in their `render_head` trait method.
+
+Here’s a [product page nested in a shop layout](/docs/framework/layouts-and-pages) and a root document. [Axum defines the routes](/docs/framework/routing). Rust modules like `layouts/mod.rs` and `pages/mod.rs` keep the components organized. The handler passes a request-scoped loader, and the app enables [managed head rendering](/docs/framework/metadata#enable-managed-metadata) on its `FrameworkBuilder`.
+
+```rust
+// src/routes.rs, inside the product handler
+RouteResponse::ssr_with_loader(
+    RootDocument {
+        children: ShopLayout {
+            children: ProductPage { slug },
+        },
+    },
+    loader,
+)
+```
+
+The root document puts `{cx.head()}` where the tags go. The shop sets a generic title and description. The page’s async [`render_head`](/docs/framework/metadata) can use the [`DataLoader`](/docs/framework/data-loading#why-keyed-loading) to fetch the product and change just the title.
+
+```rust
+// In ShopLayout's WebRender implementation
+const ROLE: ComponentRole = ComponentRole::LAYOUT;
+
+async fn render_head(&self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+    cx.head_mut().title("Shop")?;
+    cx.head_mut().title_template("%s | Acme")?;
+    cx.head_mut().description("Browse our products.")?;
+    Ok(())
+}
+```
+
+```rust
+// In ProductPage's WebRender implementation
+const ROLE: ComponentRole = ComponentRole::PAGE;
+
+async fn render_head(&self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+    let slug = self.slug.as_str();
+    let key = LoadKey::named("product", slug);
+    let product: Product = cx.load_json(key).await?;
+
+    cx.head_mut().title(product.name)?;
+    Ok(())
+}
+```
+
+The shop would normally show `Shop | Acme`. On this page, you’ll see `Trail Jacket | Acme`. The shop description stays as it was.
+
+```html
+<title>Trail Jacket | Acme</title>
+<meta name="description" content="Browse our products.">
+```
+
+You can do the same thing with social previews. Give a page [its own Open Graph images](/docs/framework/metadata-reference#replace-inherited-images) and it still inherits fields like the site name and description.
+
+Proa [finishes the head before running the Page’s body render](/docs/framework/metadata#metadata-and-streaming). The browser gets the final title and the product page while reviews load.
+
+<video controls playsinline preload="none" src="/static/blog/proa-0-5/page-metadata.mp4" poster="/static/blog/proa-0-5/page-metadata-poster.png" aria-label="Proa Metadata API — Decoupling body from head rendering">
+
+[Watch the page metadata walkthrough (MP4)](/static/blog/proa-0-5/page-metadata.mp4)
+
+</video>
+
+### Stream the reviews after the shell
+
+`Suspense` shows “Loading reviews…” while the reviews load. If the lookup fails, `ErrorBoundary` shows a message and the page stays usable.
+
+```rust
+{ErrorBoundary {
+    child: Suspense::new(
+        Reviews { slug: self.slug },
+        html_sync! { <p>"Loading reviews…"</p> },
+    ),
+    fallback: html_sync! { <p>"Reviews are temporarily unavailable."</p> },
+}}
+```
+
+## CDN-ready production builds
+
+### Project source
+
+[`proa build`](/docs/cli#commands) gives you a server binary and a CDN-ready asset bundle. Here, a CSS command in [`proa.config.rs`](/docs/framework/project-config) writes `public/styles.css`. Proa fingerprints it, and [`cx.url("public/styles.css")`](/docs/framework/static-assets) resolves to the new URL.
+
+```proa-filetree
+shop/
+  proa.config.rs
+  src/
+    routes.rs
+    layouts/
+      root.rs
+    pages/
+      home.rs
+  styles/
+    input.css
+  public/
+    favicon.svg
+    styles.css
+    data.json
+```
+
+```rust
+let favicon = cx.url("public/favicon.svg");
+let stylesheet = cx.url("public/styles.css");
+
+html_sync! {
+    <link rel="icon" href={favicon} />
+    <link rel="stylesheet" href={stylesheet} />
+}
+```
+
+```sh
+proa build --locked --artifact-out ./out/shop
+proa start --bin ./out/shop
+```
+
+### Exported files
+
+[![Earlier export stored assets under shop.assets/objects. The new export keeps manifest.json beside a public tree that mirrors browser URLs. Hashed CSS and RSJS runtime files appear under public/_proa/immutable, and data.json under public/_proa/mutable.](/static/blog/proa-0-5/cdn-export.png)](/static/blog/proa-0-5/cdn-export.png)
+
+**Figure 4 ·** The [old build](https://github.com/Proa-Labs/proa/pull/101) put files in `objects/` at paths a CDN couldn’t serve directly. Now `/_proa/immutable/styles.<hash>.css` is right where you’d expect it under [`public/`](/docs/framework/deployment#what-every-target-needs). Mutable assets like `data.json` go in `_proa/mutable/`. You can [upload the `_proa/` tree as-is](/docs/framework/deployment#serving-assets-from-a-static-host).
+
+[Download the build output examples (MDX)](/static/blog/proa-0-5/file-trees.mdx)
+
+## Faster rebuilds and simpler project config
+
+One earlier profile put Rust edits at nearly **6 seconds** on a starter with extra UI components. In [the paired run below](https://github.com/Proa-Labs/proa/pull/114) on the standard starter, the server picked up the edit in **1.79 seconds**, and the RSJS build directory used about a third of its previous disk space.
+
+[![Paired starter measurements. Save to HTTP 200: 3.513 to 1.787 seconds. Cold boot: 54.60 to 24.39 seconds. RSJS target storage: 5,723 to 1,793 MB. Dev executable: 67.61 to 56.79 MiB.](/static/blog/proa-0-5/rebuilds.png)](/static/blog/proa-0-5/rebuilds.png)
+
+**Figure 5 ·** On the same Apple Silicon starter, cold boot was **2.24× faster** and the wait from a Rust edit to HTTP 200 was **roughly halved**. We used release CLI builds with the same framework dependencies and took the median of three edits.
+
+With [live reload](/docs/cli/new-site#live-reload), the browser can swap in your latest CSS while the server keeps running. And if your project doesn’t use RSJS macros, it can [build in one Cargo pass](https://github.com/Proa-Labs/proa/pull/145).
+
+Think `package.json` scripts, in Rust. Use [`proa.config.rs`](/docs/framework/project-config) to set up `proa run dev`, `proa run build`, or your own [commands and hooks](/docs/framework/project-config#build-commands-and-hooks). The typed config also covers the public directory, CSS build, and component registries.
+
+```rust
+// proa.config.rs
+use proa::config::{Config, Result, ScriptsConfig};
+
+pub async fn config() -> Result<Config> {
+    Ok(Config {
+        scripts: ScriptsConfig {
+            dev: "proa dev --open",
+            build: "proa build --locked --artifact-out ./out/shop",
+            css: "tailwindcss -i styles/input.css -o public/styles.css",
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+}
+```
+
+## Simpler Markdown templates
+
+We wanted Markdown to compose like HTML. Now `{ ... }` is where you write Rust inside `md_sync!`. Drop in a component or loop through a list. Here’s `ProductFeatures` using the same data as the HTML page.
+
+```rust
+struct ProductFeatures<'a> {
+    items: &'a [String],
+}
+
+impl<L: DataLoader> MdRenderSync<L> for ProductFeatures<'_> {
+    fn render_md(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        md_sync! { r###"
+            {for item in self.items {
+                md_sync! { "- {item}\n" }
+            }}
+            "###
+        }
+        .render_md(cx)
+    }
+}
+```
+
+Use it in the parent template the way you’d use any other Proa component.
+
+```rust
+md_sync! { r###"
+    # {title}
+
+    {description}
+
+    {ProductFeatures { items: &features }}
+    "###
+}
+.render_md(cx)
+```
+
+With [content negotiation](/docs/framework/content-negotiation), you can serve the page’s [Markdown version](/docs/core/markdown) when a tool asks for it. Try it on the starter’s home page with curl.
+
+```sh
+curl -H 'Accept: text/markdown' http://127.0.0.1:3000/
+```
+
+## The whole Proa UI catalog is free
+
+We heard you on Proa UI pricing. One [Hacker News reader](https://news.ycombinator.com/item?id=50117614) said the paid Pro tier was enough to make them look elsewhere, even though the free tier had plenty to offer. They also wondered how long it would stay that way.
+
+**The entire [Proa UI catalog](https://ui.proa.so/) is [now free under Apache 2.0](https://ui.proa.so/docs).** Calendar, Data Table, Emoji Picker, Color Palette, Chart, Code Block, all of it. Like shadcn/ui, the CLI copies the source into your project so you can make it your own. Calendar has both HTML and Markdown renderers. Give it the same selected date and it can show it to a person in the browser or to an agent in Markdown. With the updated CLI, run this from your project:
+
+```sh
+proa ui add calendar
+```
+
+## What’s next
+
+For 0.6, we’re working on server-side localization for HTML and Markdown and support for more browser APIs in RSJS, including `Intl`.
+
+Thanks for the patches, the bug reports, and the apps you’ve shown us. If you’re building with 0.5, [come show us on Discord](https://proa.so/discord) or [find us on GitHub](https://github.com/Proa-Labs/proa).
