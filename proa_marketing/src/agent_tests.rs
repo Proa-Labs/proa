@@ -94,6 +94,47 @@ async fn public_page_layouts_render_their_expected_header_and_footer() {
 }
 
 #[tokio::test]
+async fn docs_drawer_keeps_site_destinations_and_actions_use_the_pages_markdown() {
+    use crate::data::{routes, site};
+
+    let app = super::app();
+    let page = crate::pages::docs::docs()
+        .page_for_path("/docs/guides/tutorial")
+        .unwrap();
+    let (status, _, html) = fetch(&app, page.route_path, "text/html").await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, drawer) = html.split_once(r#"id="docs-mobile-navigation""#).unwrap();
+    let (drawer, _) = drawer.split_once("</aside>").unwrap();
+    let (_, site_links) = drawer
+        .split_once(r#"class="docs-drawer-site-links""#)
+        .unwrap();
+    let (site_links, _) = site_links.split_once("</details>").unwrap();
+    for href in [
+        routes::DOCS,
+        routes::BLOG,
+        routes::APPS,
+        routes::DEVELOPER_TOOLS,
+        site::UI_URL,
+    ] {
+        assert!(site_links.contains(&format!(r#"href="{href}""#)), "{href}");
+    }
+    assert!(drawer.contains("data-theme-toggle"));
+    assert_eq!(html.matches("data-search-open").count(), 1);
+
+    let (_, actions) = html
+        .split_once(r#"data-component="docs-article-actions""#)
+        .unwrap();
+    let (actions, _) = actions.split_once("</div>").unwrap();
+    assert_eq!(actions.matches("<a ").count(), 1);
+    assert!(actions.contains(&format!(r#"href="{}""#, page.markdown_path)));
+    assert!(actions.contains(&format!(
+        r#"data-docs-markdown-src="{}""#,
+        page.markdown_path
+    )));
+}
+
+#[tokio::test]
 async fn blog_links_compiled_posts_and_negotiates_their_representations() {
     let app = super::app();
     let collection = crate::pages::blog::docs();

@@ -169,7 +169,7 @@ impl Shell {
                 "flex min-h-screen flex-col bg-[#f7f4ee] text-zinc-950 antialiased dark:bg-[#0b0b0d] dark:text-zinc-100"
             }
             Self::Blog => "docs-body flex min-h-screen flex-col antialiased",
-            Self::Docs => "docs-body min-h-screen antialiased",
+            Self::Docs => "docs-body docs-shell min-h-screen antialiased",
         }
     }
 }

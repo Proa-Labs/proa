@@ -8,10 +8,7 @@ use proa_core::{DataLoader, StaticRaw, WebContext, WebRenderSync, WriteBuf, Writ
 use proa_docs::DocPage;
 use proa_macros::html_sync;
 
-use crate::{
-    components::icons::{CopyIcon, ExternalLinkIcon},
-    data::routes,
-};
+use crate::components::icons::{CopyIcon, ExternalLinkIcon};
 
 pub(super) struct DocsPageDescription {
     pub(super) description: Option<&'static str>,
@@ -54,7 +51,6 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsArticleContent {
 
 pub(crate) struct DocsArticleActions {
     pub(crate) page: &'static DocPage,
-    pub(crate) link_to_mcp: bool,
 }
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsArticleActions {
@@ -74,13 +70,6 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsArticleActions {
                     {ExternalLinkIcon::new(14)}
                     <span>"Open .md"</span>
                 </a>
-                {if self.link_to_mcp {
-                    html_sync! {
-                        <a class="docs-article-action" href={const_format::concatcp!(routes::API_GUIDE, "#connect-through-mcp")}>
-                            "Connect via MCP"
-                        </a>
-                    }
-                }}
             </div>
         }
         .render(cx)
