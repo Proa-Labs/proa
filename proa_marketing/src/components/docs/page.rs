@@ -5,7 +5,7 @@ use proa_core::{ClassList, DataLoader, WebContext, WebRenderSync, WriteBuf, Writ
 use proa_docs::{DocPage, Docs, DocsPager, DocsToc, NavItemKind, NavRoot, TocItem};
 use proa_macros::html_sync;
 
-use crate::components::search_trigger::SearchTrigger;
+use crate::components::theme_toggle::ThemeToggle;
 
 use super::{
     article::{DocsArticleActions, DocsArticleContent, DocsPageDescription},
@@ -36,7 +36,8 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsPageView {
                 aria-label="Browse documentation"
             >
                 <div class="docs-drawer-header">
-                    {DocsBrand::new(self.label)}
+                    {DocsBrand::new()}
+                    {ThemeToggle::new()}
                     <button
                         type="button"
                         class="docs-drawer-close"
@@ -46,7 +47,6 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsPageView {
                     >
                         "×"
                     </button>
-                    {SearchTrigger { class: Some("docs-sidebar-search") }}
                 </div>
                 {sidebar}
             </aside>
@@ -63,7 +63,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsPageView {
                     <p class="docs-kicker">{section}</p>
                     <h1 class="docs-page-title">{self.page.title}</h1>
                     {DocsPageDescription { description: self.page.description }}
-                    {DocsArticleActions { page: self.page, link_to_mcp: true }}
+                    {DocsArticleActions { page: self.page }}
                     {DocsArticleContent { page: self.page }}
                     <div class="not-prose">{DocsPager { page: self.page }}</div>
                 </article>

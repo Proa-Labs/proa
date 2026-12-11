@@ -270,7 +270,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Article {
                             <span aria-hidden="true">"·"</span>
                             <time datetime={self.post.date}>{self.post.display_date.as_str()}</time>
                         </p>
-                        {DocsArticleActions { page, link_to_mcp: false }}
+                        {DocsArticleActions { page }}
                     </div>
                 </header>
                 <div class="blog-reading-layout">

@@ -445,12 +445,6 @@ html.dark .theme-toggle-sun {
   }
 }
 
-.docs-sidebar-search {
-  max-width: none;
-  min-height: 2.45rem;
-  margin-left: 0;
-}
-
 /* rsjs wraps every island root in an `<rsjs-island>` custom element, which is
    inline by default. None of this site's islands want a box of their own: the
    theme toggle is a direct flex child of the header actions, and the benchmark
@@ -494,6 +488,7 @@ rsjs-island {
   --docs-accent-soft: var(--docs-bg-3);
   --docs-sidebar-width: clamp(15.5rem, 20vw, 18.125rem);
   --docs-toc-width: clamp(12rem, 17vw, 16rem);
+  --docs-article-gutter: 2.5rem;
   --docs-rail-bg: #fafafa;
   --docs-rail-border: var(--docs-line);
   --docs-wash: radial-gradient(ellipse at top left, #ffe1c7, transparent 60%),
@@ -907,10 +902,6 @@ rsjs-island {
   font-weight: 600;
 }
 
-.docs-sidebar-brand span {
-  color: var(--docs-fg-muted);
-}
-
 .docs-sidebar-logo-svg {
   width: 1.75rem;
   height: 1.75rem;
@@ -1200,7 +1191,7 @@ rsjs-island {
   max-width: none;
   min-width: 0;
   margin: 0;
-  padding: 3.5rem clamp(1.5rem, 4vw, 4.5rem) 6rem;
+  padding: 3.5rem var(--docs-article-gutter) 6rem;
   color: var(--docs-fg-dim);
   font-size: 1rem;
   line-height: 1.7;
@@ -1535,6 +1526,11 @@ rsjs-island {
 .docs-body .docs-article.prose .proa-docs-tabs-panel {
   display: none;
   padding: 0.85rem;
+  background: var(--docs-bg);
+}
+
+.docs-body .prose .proa-docs-tabs-panel [data-code-block] {
+  border: 1px solid var(--docs-line-strong);
 }
 
 .docs-body .docs-article.prose .proa-docs-tabs-panel > :first-child {
@@ -2356,10 +2352,6 @@ rsjs-island {
       "sidebar main";
   }
 
-  .docs-layout > .docs-article {
-    padding-inline-end: 0;
-  }
-
   .docs-toc {
     display: none;
   }
@@ -2368,6 +2360,7 @@ rsjs-island {
     display: block;
     grid-area: outline;
     min-width: 0;
+    padding-inline: var(--docs-article-gutter);
     border-bottom: 1px solid var(--docs-line);
     color: var(--docs-fg-muted);
     font-size: 0.825rem;
@@ -2375,13 +2368,13 @@ rsjs-island {
 
   .docs-mobile-outline summary {
     cursor: pointer;
-    padding: 0.85rem clamp(1.5rem, 4vw, 4.5rem);
+    padding-block: 0.85rem;
   }
 
   .docs-mobile-outline .docs-toc-nav {
     max-height: 45vh;
     overflow: auto;
-    padding: 0 1.5rem 0.75rem;
+    padding-bottom: 0.75rem;
   }
 
   .docs-mobile-outline .proa-docs-toc-title {
@@ -2389,13 +2382,46 @@ rsjs-island {
   }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 1023px) {
+  .docs-layout {
+    --docs-article-gutter: 1.5rem;
+  }
+}
+
+@media (max-width: 800px) {
+  .docs-shell {
+    --site-header-height: 3.5rem;
+  }
+
+  .docs-shell .site-header-inner {
+    display: flex;
+    padding-block: 0;
+  }
+
+  .docs-shell .site-header .marketing-nav,
+  .docs-shell .site-header .theme-toggle-button {
+    display: none;
+  }
+
   .site-header-docs-menu {
     display: inline-flex;
   }
 
-  .docs-mobile-drawer:popover-open {
-    display: flex;
+  .docs-shell .site-header-actions {
+    gap: 0.25rem;
+  }
+
+  .docs-shell .site-header-actions :is(.search-trigger, .site-header-docs-menu) {
+    border-color: transparent;
+    background: transparent;
+    color: var(--docs-fg);
+  }
+
+  .docs-shell .site-header-actions :is(.search-trigger, .site-header-docs-menu):hover {
+    background: var(--docs-bg-2);
+  }
+
+  .docs-mobile-drawer {
     flex-direction: column;
     position: fixed;
     inset: 0 auto 0 0;
@@ -2410,6 +2436,10 @@ rsjs-island {
     color: var(--docs-fg);
   }
 
+  .docs-mobile-drawer:popover-open {
+    display: flex;
+  }
+
   .docs-mobile-drawer::backdrop {
     background: rgb(0 0 0 / 0.32);
   }
@@ -2420,40 +2450,35 @@ rsjs-island {
     min-height: 0;
   }
 
-  .docs-mobile-drawer .docs-sidebar-search {
-    width: 100%;
-    padding-inline: 0.85rem;
-  }
-
-  .docs-mobile-drawer .search-trigger-label {
-    display: inline;
-  }
-
   .docs-drawer-header {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) auto auto;
     align-items: center;
-    gap: 0.5rem;
-    padding: 0.75rem 1rem 0;
+    gap: 0.25rem;
+    padding: 0.375rem 1rem;
   }
 
-  .docs-drawer-header .search-trigger {
-    grid-column: 1 / -1;
-  }
-
+  .docs-drawer-header .theme-toggle-button,
   .docs-drawer-close {
     width: 2.75rem;
     height: 2.75rem;
+    border: 0;
     border-radius: 50%;
+    background: transparent;
     color: var(--docs-fg);
+  }
+
+  .docs-drawer-close {
     font-size: 1.35rem;
   }
 
+  .docs-drawer-header .theme-toggle-button:hover,
   .docs-drawer-close:hover {
     background: var(--docs-bg-2);
   }
 
   .docs-layout {
+    --docs-article-gutter: 0px;
     grid-template-areas: "outline" "main";
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto 1fr;
@@ -2464,15 +2489,47 @@ rsjs-island {
   }
 
   .docs-article.prose {
-    padding: 2rem 0 4rem;
-  }
-
-  .docs-layout > .docs-mobile-outline summary {
-    padding-inline: 0;
+    padding-block: 2rem 4rem;
   }
 
   .docs-article .proa-docs-pager {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 800px) and (prefers-reduced-motion: no-preference) {
+  .docs-mobile-drawer {
+    transform: translateX(-100%);
+    transition:
+      transform 160ms ease,
+      display 160ms allow-discrete,
+      overlay 160ms allow-discrete;
+  }
+
+  .docs-mobile-drawer:popover-open {
+    transform: translateX(0);
+  }
+
+  .docs-mobile-drawer::backdrop {
+    opacity: 0;
+    transition:
+      opacity 140ms ease,
+      display 140ms allow-discrete,
+      overlay 140ms allow-discrete;
+  }
+
+  .docs-mobile-drawer:popover-open::backdrop {
+    opacity: 1;
+  }
+
+  @starting-style {
+    .docs-mobile-drawer:popover-open {
+      transform: translateX(-100%);
+    }
+
+    .docs-mobile-drawer:popover-open::backdrop {
+      opacity: 0;
+    }
   }
 }
 
@@ -3072,13 +3129,10 @@ rsjs-island {
 
 @media (max-width: 1080px) {
   .blog-reading-layout {
+    --docs-article-gutter: 0px;
     grid-template-columns: minmax(0, var(--blog-article-width));
     grid-template-areas: "outline" "main";
     gap: 1.5rem;
-  }
-
-  .blog-reading-layout .docs-mobile-outline summary {
-    padding-inline: 0;
   }
 }
 

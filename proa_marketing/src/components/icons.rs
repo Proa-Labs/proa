@@ -42,22 +42,22 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for SearchIcon {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct PanelLeftIcon {
+pub struct MenuIcon {
     pub size: u8,
     pub class: Option<&'static str>,
 }
 
-impl PanelLeftIcon {
+impl MenuIcon {
     pub const fn new(size: u8) -> Self {
         Self { size, class: None }
     }
 }
 
-impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for PanelLeftIcon {
+impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for MenuIcon {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         html_sync! {
             <svg
-                data-component="panel-left-icon"
+                data-component="menu-icon"
                 xmlns="http://www.w3.org/2000/svg"
                 viewBox="0 0 24 24"
                 width={self.size}
@@ -70,8 +70,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for PanelLeftIcon {
                 class={self.class}
                 aria-hidden="true"
             >
-                <rect width="18" height="18" x="3" y="3" rx="2" />
-                <path d="M9 3v18" />
+                <path d="M3 6h18M3 12h18M3 18h18" />
             </svg>
         }
         .render(cx)

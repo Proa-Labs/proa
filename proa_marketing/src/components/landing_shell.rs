@@ -11,7 +11,7 @@ use proa_macros::{html_sync, md_sync};
 use crate::utils::document::Url;
 
 use super::brand::ProaBrand;
-use super::icons::PanelLeftIcon;
+use super::icons::MenuIcon;
 use super::search_trigger::SearchTrigger;
 use super::social_link::SocialLink;
 use super::theme_toggle::ThemeToggle;
@@ -269,6 +269,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for SiteHeader {
                     </a>
                     {MarketingNav { active: self.active }}
                     <div data-marketing-header-actions class="site-header-actions">
+                        {SearchTrigger::new()}
                         {if self.active == MarketingNavActive::Docs {
                             html_sync! {
                                 <button
@@ -277,11 +278,10 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for SiteHeader {
                                     popovertarget="docs-mobile-navigation"
                                     aria-label="Browse documentation"
                                 >
-                                    {PanelLeftIcon::new(19)}
+                                    {MenuIcon::new(20)}
                                 </button>
                             }
                         }}
-                        {SearchTrigger::new()}
                         {ThemeToggle::new()}
                         {SocialLink::GitHub}
                         {SocialLink::Discord}

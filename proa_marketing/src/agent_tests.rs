@@ -94,6 +94,43 @@ async fn public_page_layouts_render_their_expected_header_and_footer() {
 }
 
 #[tokio::test]
+async fn docs_drawer_links_to_documentation_and_actions_use_the_pages_markdown() {
+    use crate::data::routes;
+
+    let app = super::app();
+    let page = crate::pages::docs::docs()
+        .page_for_path("/docs/guides/tutorial")
+        .unwrap();
+    let (status, _, html) = fetch(&app, page.route_path, "text/html").await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, drawer) = html.split_once(r#"id="docs-mobile-navigation""#).unwrap();
+    let (drawer, _) = drawer.split_once("</aside>").unwrap();
+    assert!(drawer.contains(r#"aria-label="Documentation""#));
+    assert!(drawer.contains(&format!(r#"href="{}""#, page.route_path)));
+    for link in drawer.split(r#"href=""#).skip(1) {
+        let (href, _) = link.split_once('"').unwrap();
+        assert!(
+            href == routes::DOCS || href.starts_with(routes::DOCS_PREFIX),
+            "{href}"
+        );
+    }
+    assert!(drawer.contains("data-theme-toggle"));
+    assert_eq!(html.matches("data-search-open").count(), 1);
+
+    let (_, actions) = html
+        .split_once(r#"data-component="docs-article-actions""#)
+        .unwrap();
+    let (actions, _) = actions.split_once("</div>").unwrap();
+    assert_eq!(actions.matches("<a ").count(), 1);
+    assert!(actions.contains(&format!(r#"href="{}""#, page.markdown_path)));
+    assert!(actions.contains(&format!(
+        r#"data-docs-markdown-src="{}""#,
+        page.markdown_path
+    )));
+}
+
+#[tokio::test]
 async fn blog_links_compiled_posts_and_negotiates_their_representations() {
     let app = super::app();
     let collection = crate::pages::blog::docs();
