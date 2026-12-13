@@ -217,7 +217,7 @@ def save(path: Path, data) -> None:
 
 
 def benchmark(output: Path, threads: list[int], rounds: int) -> None:
-    output.mkdir(parents=True)
+    output.mkdir(parents=True, mode=0o700)
     meta = json.loads(
         capture(
             "cargo",
@@ -241,14 +241,24 @@ def benchmark(output: Path, threads: list[int], rounds: int) -> None:
             "cargo": capture("cargo", "-V"),
             "node": capture("node", "-v"),
             "nextest": capture("cargo", "nextest", "--version"),
+            # Cargo can resolve these from configuration even with no overrides.
+            "target_directory": meta["target_directory"],
+            "build_directory": meta["build_directory"],
             "env": {
                 key: os.getenv(key)
                 for key in (
+                    "CARGO_TARGET_DIR",
+                    "CARGO_BUILD_BUILD_DIR",
                     "CARGO_BUILD_JOBS",
                     "CARGO_INCREMENTAL",
                     "CARGO_NET_OFFLINE",
                     "CARGO_PROFILE_DEV_DEBUG",
                     "CARGO_PROFILE_TEST_DEBUG",
+                    "RUSTC",
+                    "RUSTC_WRAPPER",
+                    "RUSTC_WORKSPACE_WRAPPER",
+                    "RUSTFLAGS",
+                    "CARGO_ENCODED_RUSTFLAGS",
                 )
             },
             "plan": plan,

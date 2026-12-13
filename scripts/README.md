@@ -404,8 +404,9 @@ warmup, parsing and unrelated CI steps such as the separate CLI content check
 are outside the timer. This measures a warm checkout on one machine. It
 doesn't measure a cache restore or the time from push to a completed job.
 
-Keep the output directory local. It contains the environment, reference
-inventory, raw logs, nextest XML and per-phase times in `samples.json`.
+Keep the output directory local. It contains the resolved Cargo directories,
+compiler flags and wrapper settings, reference inventory, raw logs, nextest
+XML and per-phase times in `samples.json`.
 A failed command or a change in the binary, test name, outcome or multiplicity
 stops the comparison before that sample is recorded. Compare only completed
 rounds. The normal CI jobs continue to use Cargo.

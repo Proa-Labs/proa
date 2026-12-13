@@ -34,6 +34,8 @@ def package(name, folder, dependencies=(), kinds=("lib", "test")):
 def metadata():
     return {
         "workspace_root": "/repo",
+        "target_directory": "/repo/target",
+        "build_directory": "/build",
         "packages": [
             package("proa_core", "proa_core"),
             package(
@@ -293,6 +295,29 @@ test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out;
             first, [(r, n) for n in (4, 8, 12) for r in ("cargo", "nextest")]
         )
         self.assertEqual(first[::-1], [(r, n) for i, r, n in matrix if i == 2])
+
+    def test_records_resolved_paths_and_only_selected_build_settings(self):
+        settings = {
+            "RUSTC_WRAPPER": "sccache",
+            "RUSTFLAGS": "-C opt-level=1",
+            "CARGO_TARGET_DIR": "target",
+            "RUSTC_WORKSPACE_WRAPPER": "/bin/example",
+        }
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.dict(os.environ, settings | {"UNRELATED": "private"}, clear=True),
+            patch.object(bench, "capture", return_value=json.dumps(metadata())),
+            patch.object(bench, "discover", return_value={}),
+            patch.object(
+                bench, "run_phase", return_value=(Counter({("a", "case", "ok"): 1}), 1)
+            ),
+        ):
+            output = Path(temp) / "results"
+            bench.benchmark(output, [4], 1)
+            data = json.loads((output / "environment.json").read_text())
+            self.assertEqual(data["target_directory"], "/repo/target")
+            self.assertEqual(data["build_directory"], "/build")
+            self.assertEqual({k: v for k, v in data["env"].items() if v}, settings)
 
 
 class CargoFreshnessTests(unittest.TestCase):
