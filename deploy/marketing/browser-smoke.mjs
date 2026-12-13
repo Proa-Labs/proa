@@ -11,6 +11,8 @@ try {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(base, { waitUntil: "networkidle" });
+  assert.ok(await page.locator("[data-marketing-header-nav]").isVisible());
+  assert.equal(await page.locator('[data-site-header] [popovertarget="site-mobile-navigation"]').isVisible(), false);
   await page.locator("#benchmark-tab-http").click();
   await page.locator("#benchmark-panel-http").waitFor({ state: "visible" });
   assert.equal(await page.locator("#benchmark-tab-http").getAttribute("aria-selected"), "true");
@@ -82,10 +84,34 @@ try {
   assert.equal((await mobile.locator("[data-booking-total-value]").innerText()).replaceAll(",", ""), "$3004");
   await mobilePopover.locator("[data-booking-close]").tap();
   await mobilePopover.waitFor({ state: "hidden" });
+
+  await mobile.goto(base, { waitUntil: "networkidle" });
+  const header = mobile.locator("[data-site-header]");
+  const marketingHeight = (await header.boundingBox()).height;
+  assert.ok(await header.locator("[data-search-open]").isVisible());
+  assert.equal(await header.locator("[data-marketing-header-nav]").isVisible(), false);
+  assert.equal(await header.locator("[data-theme-toggle]").isVisible(), false);
+  await header.locator('[popovertarget="site-mobile-navigation"]').tap();
+  const drawer = mobile.locator("#site-mobile-navigation");
+  await drawer.waitFor({ state: "visible" });
+  assert.ok(await drawer.locator('a[href="/blog"]').isVisible());
+  assert.ok(await drawer.locator('[data-component="social-link"]').first().isVisible());
+  const isDark = () => mobile.evaluate(() => document.documentElement.classList.contains("dark"));
+  const wasDark = await isDark();
+  await drawer.locator("[data-theme-toggle]").tap();
+  await mobile.waitForFunction((dark) => document.documentElement.classList.contains("dark") !== dark, wasDark);
+  await drawer.locator('a[href="/docs"]').tap();
+  await mobile.waitForURL("**/docs");
+  assert.equal((await header.boundingBox()).height, marketingHeight);
+  assert.equal(await isDark(), !wasDark, "The drawer theme should persist across navigation");
+  await header.locator('[popovertarget="docs-mobile-navigation"]').tap();
+  await mobile.locator('#docs-mobile-navigation [data-component="docs-sidebar"]').waitFor({ state: "visible" });
+  await mobile.keyboard.press("Escape");
+  await mobile.locator("#docs-mobile-navigation").waitFor({ state: "hidden" });
   await mobile.close();
 
   assert.deepEqual(errors, [], "packaged RSJS assets must hydrate without runtime errors");
-  console.log("Browser smoke passed: homepage navigation, ESPN panels, and Airbnb booking controls hydrate correctly.");
+  console.log("Desktop and mobile navigation, ESPN panels, and Airbnb booking controls passed the browser smoke test.");
 } finally {
   await browser.close();
 }
