@@ -1049,6 +1049,80 @@ fn dev_finalizes_before_launch_and_no_assets_skips_publication() {
     assert!(dev.contains("final cache: 1/1 reused"), "{dev}");
 }
 
+fn config_stamp_files(target: &Path) -> Vec<PathBuf> {
+    walkdir::WalkDir::new(target.join("proa-config"))
+        .max_depth(4)
+        .into_iter()
+        .map(|entry| entry.unwrap().into_path())
+        .filter(|path| path.ends_with("stamp-cache.json"))
+        .collect()
+}
+
+#[test]
+fn config_runners_share_dependencies_but_build_and_evaluate_independently() {
+    use std::process::Stdio;
+
+    let first = fixture();
+    let second = fixture();
+    let artifacts = tempfile::tempdir().unwrap();
+    let target = artifacts.path().join("shared target");
+    for (app, name) in [(&first, "first"), (&second, "second")] {
+        fs::write(app.path().join("name.txt"), name).unwrap();
+        fs::write(
+            app.path().join("proa.config.rs"),
+            PUBLIC_CONFIG.replace(r#"dev: "cargo run""#, r#"dev: include_str!("name.txt")"#),
+        )
+        .unwrap();
+    }
+    let show = |app: &tempfile::TempDir| {
+        Command::new(env!("CARGO_BIN_EXE_proa"))
+            .current_dir(app.path())
+            .env("CARGO_TARGET_DIR", &target)
+            .env("CARGO_NET_OFFLINE", "true")
+            .args(["config", "show", "--json"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let check = |child: std::process::Child, name: &str, public: &str| {
+        let stdout = success(&child.wait_with_output().unwrap());
+        let config: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(config["scripts"]["dev"], name);
+        assert_eq!(config["paths"]["public"], public);
+    };
+
+    // Race initial setup with identical source and different compile-time inputs.
+    let a = show(&first);
+    let b = show(&second);
+    check(a, "first", "public");
+    check(b, "second", "public");
+    let packages: Vec<_> = fs::read_dir(target.join("proa-config"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.join("Cargo.toml").is_file())
+        .collect();
+    assert_eq!(packages.len(), 1);
+    let stamps = config_stamp_files(&target);
+    assert_eq!(stamps.len(), 2);
+    let executable = |stamp: &Path| {
+        let data: serde_json::Value = serde_json::from_slice(&fs::read(stamp).unwrap()).unwrap();
+        PathBuf::from(data["executable"].as_str().unwrap())
+    };
+    let a = executable(&stamps[0]);
+    let b = executable(&stamps[1]);
+    assert_ne!(a, b);
+    assert_eq!(a.parent(), b.parent());
+
+    // A broken sibling must never be compiled when rebuilding just this app.
+    fs::write(first.path().join("proa.config.rs"), "broken config").unwrap();
+    fs::write(second.path().join("name.txt"), "updated").unwrap();
+    check(show(&second), "updated", "public");
+    assert!(!show(&first).wait_with_output().unwrap().status.success());
+    fs::write(second.path().join("asset-root.txt"), "runtime").unwrap();
+    check(show(&second), "updated", "runtime");
+}
+
 #[cfg(unix)]
 #[test]
 fn config_runner_persists_stamp_cache_across_cli_invocations() {
@@ -1144,12 +1218,7 @@ exec "$REAL_CARGO" "$@"
     assert_eq!(fs::read_to_string(&cargo_trace).unwrap().lines().count(), 1);
 
     // Persisted stamp-cache.json must never store compile-time env values in plaintext.
-    let cache_files: Vec<_> = fs::read_dir(target.join("proa-config"))
-        .unwrap()
-        .filter_map(|entry| entry.ok())
-        .map(|entry| entry.path().join("stamp-cache.json"))
-        .filter(|path| path.is_file())
-        .collect();
+    let cache_files = config_stamp_files(&target);
     assert_eq!(cache_files.len(), 1);
     let persisted = fs::read_to_string(&cache_files[0]).unwrap();
     assert!(persisted.contains("PROA_TEST_DEV_CMD"), "{persisted}");

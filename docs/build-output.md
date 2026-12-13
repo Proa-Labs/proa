@@ -36,14 +36,24 @@ pub async fn config() -> Result<Config> {
 }
 ```
 
-Proa generates a host Cargo runner under `<cargo-target>/proa-config/<key>/`.
-Its `src/main.rs` imports `proa.config.rs` using `#[path = "..."]`, exports
-the types through `proa::config`, and awaits `config()` on Tokio. The CLI uses the
-result before starting the application build. Author-side Rust can use the
-standard library, `proa::config::tokio`, and local modules declared with
-`#[path = "..."]`. Add `--watch PATH` to the linked dev command in the wrapper
-to reload the config when an additional input changes. The first build uses Cargo's registry cache
-or fetches the runner's pinned dependencies.
+Proa evaluates `proa.config.rs` on the host before building the application.
+Configs that share a Cargo target directory and Rust toolchain use one generated
+Cargo package under `<cargo-target>/proa-config/<key>/`. The key covers the
+host, compiler version, and embedded runner sources, manifest, and lockfile.
+The first build uses Cargo's registry cache or fetches the pinned dependencies.
+Cargo can reuse the compiled dependencies and the `proa::config` library for
+other apps in the workspace. Separate workspaces can opt into sharing by
+setting `CARGO_TARGET_DIR` to the same absolute path.
+
+Each config path selects its own binary in `src/bin/`, with a separate lock
+and input stamps. Proa builds only that binary with `cargo build --bin`, so a
+missing or broken config in another app doesn't block this one. The binary
+imports the authored file using `#[path = "..."]` and awaits `config()` on
+Tokio from the project directory. It can use the standard library,
+`proa::config::tokio`, and local modules declared with `#[path = "..."]`.
+Add `--watch PATH` to the linked dev command in the wrapper to reload the
+config when an additional input changes. Before a project has a `Cargo.toml`,
+config inspection uses a temporary package.
 
 The linked watcher evaluates `config().await` after each batch of edits.
 It runs the same host executable directly while rustc's recorded inputs,

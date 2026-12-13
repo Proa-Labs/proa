@@ -117,12 +117,15 @@ names or additional commands, configure `build.assets`.
 ## How Proa builds the config
 
 `proa init` and `proa new site` write the config beside the app manifest.
-When Proa loads it, the CLI generates a small Cargo package under
-`<cargo-target>/proa-config/<key>/`. Its `src/main.rs` declares the authored
-file as a module using `#[path = ".../proa.config.rs"]`. That runner builds
-for the host, awaits `config()` on Tokio, and passes the successful config
-back to the CLI. The app's `src/main.rs` and `Cargo.toml` stay focused on
-the app.
+The CLI builds a small executable for each config and runs it from the
+project directory. It awaits `config()` on Tokio every time Proa loads your
+settings, so a file read inside the function sees the latest contents.
+
+Apps using the same Cargo target directory and Rust toolchain share a
+generated package under `<cargo-target>/proa-config/<key>/`. After the first
+build, Cargo can reuse the config library, Tokio, and Serde across those
+apps. Each app builds just its own config binary. Proa leaves the app's
+`Cargo.toml` and `src/main.rs` unchanged.
 
 ## Build commands and hooks
 

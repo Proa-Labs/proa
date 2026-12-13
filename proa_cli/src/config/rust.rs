@@ -24,9 +24,7 @@ static STAMP_CACHE_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 const MODEL: &str = include_str!("model.rs");
 const MANIFEST: &str = include_str!("runner/Cargo.toml.in");
 const LOCKFILE: &str = include_str!("runner/Cargo.lock.in");
-const ENTRY: &str = r#"
-extern crate self as proa;
-
+const LIB: &str = r#"
 mod model;
 
 pub mod config {
@@ -36,23 +34,97 @@ pub mod config {
     pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 }
 
+pub fn run<T, P>(future: impl Future<Output = config::Result<config::Config<T, P>>>) -> config::Result<()>
+where
+    T: config::ConfigText + serde::Serialize,
+    P: config::ConfigPath + serde::Serialize,
+{
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let config = runtime.block_on(future)?;
+    let output = std::env::args_os().nth(1).expect("missing config output path");
+    serde_json::to_writer(std::fs::File::create(output)?, &config)?;
+    Ok(())
+}
+"#;
+const ENTRY: &str = r#"
+pub use proa::config;
+
 #[path = __CONFIG_PATH__]
 mod authored;
 
 fn main() -> config::Result<()> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let config: config::Config<_, _> = runtime.block_on(authored::config())?;
-    let output = std::env::args_os().nth(1).expect("missing config output path");
-    serde_json::to_writer(std::fs::File::create(output)?, &config)?;
-    Ok(())
+    proa::run(async { Ok(authored::config().await?) })
 }
 "#;
 
 #[derive(Default)]
 pub(crate) struct DevConfigRunner {
     cached: Option<CachedRunner>,
+}
+
+/// Cargo owns one package and dependency graph per compatible target directory.
+/// Each config gets its own Cargo binary, executable lock and dependency stamps.
+struct Runner {
+    package: PathBuf,
+    bin: String,
+    state: PathBuf,
+    executable: PathBuf,
+}
+
+impl Runner {
+    fn new(package: PathBuf, host: &str, config_path: &str) -> Self {
+        // Keep generated filenames short, valid Rust identifiers on every host.
+        let bin = format!("cfg_{:.32}", fingerprint(&[config_path]));
+        let state = package.join("configs").join(&bin);
+        let executable = package
+            .join("target")
+            .join(host)
+            .join("debug")
+            .join(format!("{bin}{}", env::consts::EXE_SUFFIX));
+        Self {
+            package,
+            bin,
+            state,
+            executable,
+        }
+    }
+
+    fn prepare(&self, entry: &str) -> Result<()> {
+        // Serialize first-time setup across different configs, then let Cargo
+        // coordinate builds. Never hold the package lock while running user code.
+        let _setup = exclusive_lock(&self.package.join(".lock"))?;
+        fs::create_dir_all(self.package.join("src/bin"))?;
+        write_changed(&self.package.join("Cargo.toml"), MANIFEST)?;
+        write_changed(&self.package.join("Cargo.lock"), LOCKFILE)?;
+        write_changed(&self.package.join("src/model.rs"), MODEL)?;
+        write_changed(&self.package.join("src/lib.rs"), LIB)?;
+        write_changed(
+            &self.package.join(format!("src/bin/{}.rs", self.bin)),
+            entry,
+        )
+    }
+}
+
+fn fingerprint(inputs: &[&str]) -> String {
+    let mut key = Sha256::new();
+    for input in inputs {
+        key.update((input.len() as u64).to_le_bytes());
+        key.update(input.as_bytes());
+    }
+    format!("{:x}", base16ct::HexDisplay(&key.finalize()))
+}
+
+fn exclusive_lock(path: &Path) -> Result<fs::File> {
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(path)?;
+    lock.lock()?;
+    Ok(lock)
 }
 
 type InputStamps = BTreeMap<PathBuf, Option<(SystemTime, u64)>>;
@@ -143,28 +215,28 @@ fn stamp(path: &Path) -> io::Result<Option<(SystemTime, u64)>> {
 impl CachedRunner {
     fn capture(
         mut inputs: InputStamps,
-        runner: &Path,
-        executable: &Path,
+        runner: &Runner,
         build_started: SystemTime,
     ) -> Option<Self> {
         // Use rustc's dependency list: even an SVG can be an include_bytes!
         // input. Cargo retains one variant per profile or flag set, and the
         // executable is a hard link to the current one, so they share a stamp.
-        let profile = executable.parent()?;
+        let profile = runner.executable.parent()?;
         let units = profile.join("build/proa-config-runner");
         let directory = if units.is_dir() {
             units
         } else {
             profile.join("deps")
         };
-        let current = stamp(executable).ok()??;
+        let current = stamp(&runner.executable).ok()??;
+        let prefix = format!("{}-", runner.bin);
         let mut listings = walkdir::WalkDir::new(directory)
             .max_depth(3)
             .into_iter()
             .filter_map(|entry| {
                 let path = entry.ok()?.into_path();
                 let variant = path.file_name()?.to_str()?.strip_suffix(".d")?;
-                if variant != "proa_config_runner" && !variant.starts_with("proa_config_runner-") {
+                if variant != runner.bin && !variant.starts_with(&prefix) {
                     return None;
                 }
                 let binary = path.with_file_name(format!("{variant}{}", env::consts::EXE_SUFFIX));
@@ -175,8 +247,14 @@ impl CachedRunner {
             return None;
         }
         let deps = proa_build::build::rustc_dependencies(&fs::read(&listing).ok()?).ok()?;
-        for input in deps.source_paths {
-            let path = runner.join(input);
+        // rustc lists the authored binary's inputs. The shared library's sources
+        // live in a separate compilation unit, so include those explicitly.
+        for input in deps
+            .source_paths
+            .into_iter()
+            .chain([PathBuf::from("src/lib.rs"), PathBuf::from("src/model.rs")])
+        {
+            let path = runner.package.join(input);
             let state = stamp(&path).ok()??;
             if state.0 > build_started {
                 return None;
@@ -191,16 +269,16 @@ impl CachedRunner {
         }
         for file in [
             listing,
-            executable.to_owned(),
-            runner.join("Cargo.toml"),
-            runner.join("Cargo.lock"),
+            runner.executable.clone(),
+            runner.package.join("Cargo.toml"),
+            runner.package.join("Cargo.lock"),
         ] {
             let state = stamp(&file).ok()??;
             inputs.insert(file, Some(state));
         }
         Some(Self {
-            executable: executable.to_owned(),
-            lock: runner.join(".lock"),
+            executable: runner.executable.clone(),
+            lock: runner.state.join(".lock"),
             inputs,
             env_deps,
         })
@@ -298,7 +376,7 @@ impl CachedRunner {
         Some(evaluate(root, path, &self.executable))
     }
 
-    fn save(&self, runner: &Path) {
+    fn save(&self, state: &Path) {
         let Some(inputs) = self
             .inputs
             .iter()
@@ -341,11 +419,11 @@ impl CachedRunner {
             return;
         };
         let seq = STAMP_CACHE_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tmp = runner.join(format!(
+        let tmp = state.join(format!(
             ".{STAMP_CACHE_FILE}.proa-{}-{seq}.tmp",
             std::process::id()
         ));
-        let dest = runner.join(STAMP_CACHE_FILE);
+        let dest = state.join(STAMP_CACHE_FILE);
         if fs::write(&tmp, bytes).is_ok() {
             #[cfg(windows)]
             let _ = fs::remove_file(&dest);
@@ -355,14 +433,14 @@ impl CachedRunner {
         }
     }
 
-    fn load_persisted(root: &Path, runner: &Path, expected_executable: &Path) -> Option<Self> {
+    fn load_persisted(root: &Path, runner: &Runner) -> Option<Self> {
         // Re-check Cargo config safety rules (e.g., `patch`/`paths`/`source`/`include`)
         // before trusting any persisted stamp set.
         let current_settings = Self::settings(root)?;
-        let bytes = fs::read(runner.join(STAMP_CACHE_FILE)).ok()?;
+        let bytes = fs::read(runner.state.join(STAMP_CACHE_FILE)).ok()?;
         let persisted: PersistedStampCache = serde_json::from_slice(&bytes).ok()?;
         if persisted.schema_version != STAMP_CACHE_SCHEMA_VERSION
-            || persisted.executable != expected_executable
+            || persisted.executable != runner.executable
         {
             return None;
         }
@@ -389,7 +467,7 @@ impl CachedRunner {
         }
         let cached = Self {
             executable: persisted.executable,
-            lock: runner.join(".lock"),
+            lock: runner.state.join(".lock"),
             inputs,
             env_deps,
         };
@@ -412,36 +490,26 @@ pub(super) fn load(
     let root = root.canonicalize()?;
     let path = root.join(path.file_name().context("missing config filename")?);
     let config_path = path.to_str().context("Rust config path must be UTF-8")?;
-    let entry = ENTRY.replace("__CONFIG_PATH__", &format!("{config_path:?}"));
     let (host, rustc_version) = host_target_and_version(&root)?;
-    let mut key = Sha256::new();
-    for input in [MODEL, MANIFEST, LOCKFILE, &entry, &host, &rustc_version] {
-        key.update((input.len() as u64).to_le_bytes());
-        key.update(input.as_bytes());
-    }
-    let key = format!("{:x}", base16ct::HexDisplay(&key.finalize()));
     // Put persistent helper artifacts in Cargo's resolved target directory.
     // Config inspection also works in a standalone directory before Cargo init.
     let scratch;
     let persistent = root.join("Cargo.toml").is_file();
-    let runner = if persistent {
+    let package = if persistent {
+        let key = fingerprint(&[MODEL, MANIFEST, LOCKFILE, LIB, ENTRY, &host, &rustc_version]);
         cargo_target_directory(&root)?.join("proa-config").join(key)
     } else {
         scratch = tempfile::tempdir()?;
         scratch.path().to_owned()
     };
-    let executable = runner
-        .join("target")
-        .join(&host)
-        .join("debug")
-        .join(format!("proa-config-runner{}", env::consts::EXE_SUFFIX));
+    let runner = Runner::new(package, &host, config_path);
 
     // Fast path across fresh CLI processes: validate persisted rustc dep-info +
     // Cargo settings under a shared lock and skip invoking `cargo build`.
     if persistent {
-        if let Ok(shared_lock) = fs::File::open(runner.join(".lock")) {
+        if let Ok(shared_lock) = fs::File::open(runner.state.join(".lock")) {
             if shared_lock.lock_shared().is_ok() {
-                if let Some(persisted) = CachedRunner::load_persisted(&root, &runner, &executable) {
+                if let Some(persisted) = CachedRunner::load_persisted(&root, &runner) {
                     let result = evaluate(&root, &path, &persisted.executable);
                     if let Some(cache) = cache.as_deref_mut() {
                         cache.cached = Some(persisted);
@@ -453,16 +521,10 @@ pub(super) fn load(
     }
 
     let settings = CachedRunner::settings(&root);
-    fs::create_dir_all(runner.join("src"))?;
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(runner.join(".lock"))?;
-    lock.lock()?;
+    fs::create_dir_all(&runner.state)?;
+    let _lock = exclusive_lock(&runner.state.join(".lock"))?;
     if persistent {
-        if let Some(persisted) = CachedRunner::load_persisted(&root, &runner, &executable) {
+        if let Some(persisted) = CachedRunner::load_persisted(&root, &runner) {
             let result = evaluate(&root, &path, &persisted.executable);
             if let Some(cache) = cache.as_deref_mut() {
                 cache.cached = Some(persisted);
@@ -471,12 +533,10 @@ pub(super) fn load(
         }
     }
 
-    write_changed(&runner.join("Cargo.toml"), MANIFEST)?;
-    write_changed(&runner.join("Cargo.lock"), LOCKFILE)?;
-    write_changed(&runner.join("src/model.rs"), MODEL)?;
-    write_changed(&runner.join("src/main.rs"), &entry)?;
+    let entry = ENTRY.replace("__CONFIG_PATH__", &format!("{config_path:?}"));
+    runner.prepare(&entry)?;
 
-    if !executable.is_file() {
+    if !runner.executable.is_file() {
         eprintln!(
             "compiling {}...",
             path.file_name()
@@ -484,14 +544,16 @@ pub(super) fn load(
                 .unwrap_or("proa.config.rs")
         );
     }
-    let _ = fs::remove_file(runner.join(STAMP_CACHE_FILE));
+    let _ = fs::remove_file(runner.state.join(STAMP_CACHE_FILE));
     let mut build = cargo(&root);
     build
         .args(["build", "--quiet", "--locked", "--target", &host])
+        .arg("--bin")
+        .arg(&runner.bin)
         .arg("--manifest-path")
-        .arg(runner.join("Cargo.toml"))
+        .arg(runner.package.join("Cargo.toml"))
         .arg("--target-dir")
-        .arg(runner.join("target"))
+        .arg(runner.package.join("target"))
         .env("CARGO_ENCODED_RUSTFLAGS", "")
         .stdout(Stdio::null());
     if requested_offline() {
@@ -505,17 +567,17 @@ pub(super) fn load(
     {
         bail!("could not compile {}", path.display());
     }
-    if let Some(captured) = settings
-        .and_then(|inputs| CachedRunner::capture(inputs, &runner, &executable, build_started))
+    if let Some(captured) =
+        settings.and_then(|inputs| CachedRunner::capture(inputs, &runner, build_started))
     {
         if persistent {
-            captured.save(&runner);
+            captured.save(&runner.state);
         }
         if let Some(cache) = cache {
             cache.cached = Some(captured);
         }
     }
-    evaluate(&root, &path, &executable)
+    evaluate(&root, &path, &runner.executable)
 }
 
 fn evaluate(root: &Path, path: &Path, executable: &Path) -> Result<ProjectConfig> {
