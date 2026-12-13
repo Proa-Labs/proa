@@ -1,0 +1,173 @@
+# Copyright Proa Labs, Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+# Adapted from Proa's Linux Rust validation job at eb8a475.
+# Leave TINIAN_PROA_TRIAL_RUNNER unset until a dedicated worker is ready.
+
+name: Tinian Proa trial
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: Tinian Rust lint and tests
+    if: github.repository == 'Proa-Labs/proa' && vars.TINIAN_PROA_TRIAL_RUNNER == 'adze-proa-qualification-v1'
+    runs-on: ${{ vars.TINIAN_PROA_TRIAL_RUNNER || 'adze-proa-qualification-v1' }}
+    concurrency:
+      group: tinian-proa-trial
+      cancel-in-progress: false
+    timeout-minutes: 45
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          clean: true
+          fetch-depth: 1
+
+      - name: Verify checkout
+        shell: bash
+        run: /usr/local/bin/adze-guest verify
+
+      - name: Invalidate RSJS readers after checkout
+        shell: bash
+        run: |
+          python3 -I -S - <<'PY'
+          import os, stat, time
+          # The guest clock check puts new timestamps after the retained build.
+          # Touch only existing, unlinked files under the verified checkout.
+          flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+          for crate, name in (("rsjs", "conformance_snapshots.rs"),
+                              ("rsjs_macros", "parser_counter.rs")):
+              package = os.open(crate, flags)
+              tests = os.open("tests", flags, dir_fd=package)
+              reader = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=tests)
+              before = os.fstat(reader)
+              if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+                  raise SystemExit("expected a single regular RSJS reader")
+              os.utime(reader, ns=(before.st_atime_ns, time.time_ns()))
+              if os.fstat(reader).st_mtime_ns <= before.st_mtime_ns:
+                  raise SystemExit("RSJS reader timestamp did not advance")
+          PY
+
+      - name: Select affected Rust packages
+        id: plan
+        shell: bash
+        run: python3 scripts/rust_ci.py plan --plan "$RUNNER_TEMP/rust-ci-plan.json"
+
+      - name: lint (rustfmt)
+        shell: bash
+        run: cargo fmt --all -- --check
+
+      - name: clippy
+        shell: bash
+        run: python3 scripts/rust_ci.py clippy --plan "$RUNNER_TEMP/rust-ci-plan.json"
+
+      - name: Check independent library feature sets
+        shell: bash
+        run: python3 scripts/rust_ci.py features --plan "$RUNNER_TEMP/rust-ci-plan.json"
+
+      - name: Check quickstart examples against the workspace CLI
+        if: steps.plan.outputs.cli == 'true'
+        shell: bash
+        run: |
+          cargo build --locked --timings -p proa-cli --bin proa
+          python3 scripts/check_quickstart.py \
+            --cli "${CARGO_TARGET_DIR:-target}/debug/proa" \
+            --source-only --work-dir "$RUNNER_TEMP/quickstart-workspace"
+
+      - name: Lint workspace sources with the proa source linter
+        if: steps.plan.outputs.cli == 'true'
+        shell: bash
+        run: |
+          "${CARGO_TARGET_DIR:-target}/debug/proa" lint \
+            proa_core/src \
+            proa_stream/src \
+            proa_framework/proa_framework_core/src \
+            proa_framework/proa_framework_axum/src \
+            proa_marketing/src \
+            proa_cli/src/site_scaffold/templates \
+            examples/webmcp-pizza
+
+      - name: Check generated RSJS web bindings
+        if: steps.plan.outputs.bindings == 'true'
+        shell: bash
+        run: cargo run --locked -p rsjs_web --bin rsjs-web-codegen -- --check
+
+      - name: Test mounted RSJS query and mutation requests
+        if: steps.plan.outputs.rsjs == 'true'
+        shell: bash
+        run: node rsjs/runtime/rsjs-runtime.base-path.test.mjs
+
+      - name: Test Proa editor adapters and LSP transport
+        if: steps.plan.outputs.cli-tests == 'true'
+        shell: bash
+        run: |
+          corepack enable
+          pnpm -C editors/lsp install --frozen-lockfile --ignore-scripts
+          pnpm -C editors/vscode install --frozen-lockfile --ignore-scripts
+          pnpm run editor:test
+          PROA_TEST_LINT="$(realpath "${CARGO_TARGET_DIR:-target}/debug/proa")" pnpm -C editors/lsp test:lint
+
+      - name: test (libraries)
+        shell: bash
+        run: python3 scripts/rust_ci.py libraries --plan "$RUNNER_TEMP/rust-ci-plan.json"
+
+      - name: test (integration)
+        shell: bash
+        run: python3 scripts/rust_ci.py integration --plan "$RUNNER_TEMP/rust-ci-plan.json"
+
+      - name: Check the reviewed HTML and Markdown content pair
+        if: steps.plan.outputs.cli-tests == 'true'
+        shell: bash
+        run: |
+          cargo test --locked -p proa-cli --test content_coverage
+          cargo run --locked -p proa-cli --bin proa -- lint proa_macros/tests/content_coverage.rs --include-tests \
+            --deny render/content-coverage --deny render/content-coverage-unchecked \
+            --deny render/content-omit-stale --deny render/content-omit-redundant \
+            --deny render/content-omit-ambiguous --deny render/content-omit-unresolved --deny render/content-policy-invalid
+
+      - name: Check RSJS conformance manifest and snapshots
+        if: steps.plan.outputs.rsjs == 'true'
+        shell: bash
+        run: node rsjs_conformance/report.mjs --check
+
+      - name: Check package publication policy
+        shell: bash
+        run: |
+          python3 scripts/check_publish_policy.py
+
+      - name: Remove disposable editor outputs before sealing
+        if: steps.plan.outputs.cli-tests == 'true'
+        shell: bash
+        run: git --literal-pathspecs clean -fdX -- editors/lsp/node_modules editors/vscode/node_modules editors/vscode/src/core
+
+      - name: Remove disposable RSJS output before sealing
+        if: steps.plan.outputs.rsjs == 'true'
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, shutil, subprocess
+          flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+          crate = os.open("rsjs_macros", flags)
+          try:
+              target = os.open("target", flags, dir_fd=crate)
+          except FileNotFoundError:
+              raise SystemExit(0)
+          path = "rsjs_macros/target/rsjs"
+          tracked = subprocess.check_output(["git", "ls-files", "--", path])
+          ignored = subprocess.run(["git", "check-ignore", "-q", "--", path]).returncode
+          if ignored == 0 and not tracked and os.listdir(target) == ["rsjs"]:
+              shutil.rmtree("rsjs", dir_fd=target)
+              os.rmdir("target", dir_fd=crate)
+          PY
