@@ -1136,8 +1136,21 @@ fn config_runners_in_one_target_build_and_evaluate_independently() {
 #[cfg(unix)]
 #[test]
 fn config_runtime_is_reused_across_private_cargo_targets() {
+    use std::time::{Duration, SystemTime};
+
     let artifacts = tempfile::tempdir().unwrap();
     let home = artifacts.path().join("proa home");
+    // Runtimes for an older compiler or CLI expire after 30 idle days.
+    let runtimes = home.join("cache/config");
+    let stale = runtimes.join("0".repeat(64));
+    let recent = runtimes.join("1".repeat(64));
+    for (dir, days) in [(&stale, 31), (&recent, 29)] {
+        fs::create_dir_all(dir).unwrap();
+        fs::File::create(dir.join(".lock"))
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60))
+            .unwrap();
+    }
     let cargo = trace_config_builds(artifacts.path());
     let log = artifacts.path().join("builds");
     let runtime = artifacts.path().join("builds.runtime");
@@ -1187,6 +1200,7 @@ fn config_runtime_is_reused_across_private_cargo_targets() {
         assert!(Path::new(stamp["executable"].as_str().unwrap()).starts_with(&target));
     }
     assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 2);
+    assert!(!stale.exists() && recent.join(".lock").is_file());
     fs::remove_file(&runtime).unwrap();
     fs::remove_file(&log).unwrap();
 

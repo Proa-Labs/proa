@@ -9,6 +9,7 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Stdio,
+    time::{Duration, SystemTime},
 };
 
 use anyhow::{bail, Context, Result};
@@ -20,6 +21,10 @@ const MANIFEST: &str = include_str!("../runner/Cargo.toml.in");
 const LOCKFILE: &str = include_str!("../runner/Cargo.lock.in");
 const LIB: &str = include_str!("../runner/lib.rs");
 const MODEL: &str = include_str!("../runner/model.rs");
+
+/// Each compiler or CLI release selects a new key, so old runtimes would
+/// otherwise accumulate. Config executables stay usable after removal.
+const IDLE_RUNTIME: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 pub(super) fn key(host: &str, rustc_version: &str) -> String {
     fingerprint(&[MANIFEST, LOCKFILE, LIB, MODEL, host, rustc_version])
@@ -40,12 +45,47 @@ fn prepare(package: PathBuf) -> Result<PathBuf> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut dirs, 0o700);
     dirs.create(package.join("src"))?;
-    let _setup = exclusive_lock(&package.join(".lock"))?;
+    let setup = exclusive_lock(&package.join(".lock"))?;
+    // Record the use under the lock, so `prune` never removes a runtime that
+    // a concurrent build has just selected.
+    setup.set_modified(SystemTime::now())?;
     write_changed(&package.join("Cargo.toml"), MANIFEST)?;
     write_changed(&package.join("Cargo.lock"), LOCKFILE)?;
     write_changed(&package.join("src/lib.rs"), LIB)?;
     write_changed(&package.join("src/model.rs"), MODEL)?;
     Ok(package)
+}
+
+/// Remove sibling runtimes that no build has prepared for `IDLE_RUNTIME`.
+/// Only key-named directories are candidates, and a locked one is skipped.
+fn prune(cache: &Path, current: &str) {
+    let Some(cutoff) = SystemTime::now().checked_sub(IDLE_RUNTIME) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(cache) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let is_key = name
+            .to_str()
+            .is_some_and(|name| name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit()));
+        if !is_key || name == current {
+            continue;
+        }
+        let dir = entry.path();
+        let Ok(lock) = fs::File::open(dir.join(".lock")) else {
+            continue;
+        };
+        let idle = lock.try_lock().is_ok()
+            && lock
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .is_ok_and(|used| used < cutoff);
+        if idle {
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
 }
 
 pub(super) struct Runtime {
@@ -62,10 +102,12 @@ pub(super) fn build(
 ) -> Result<Runtime> {
     // Source replacements and path overrides may introduce project-local code.
     // Also keep working when the user has no writable home directory.
-    let package = cache_root()
-        .filter(|_| share)
-        .and_then(|cache| prepare(cache.join(key)).ok())
-        .map_or_else(|| prepare(state.join("local-runtime")), Ok)?;
+    let shared = cache_root().filter(|_| share).and_then(|cache| {
+        let package = prepare(cache.join(key)).ok()?;
+        prune(&cache, key);
+        Some(package)
+    });
+    let package = shared.map_or_else(|| prepare(state.join("local-runtime")), Ok)?;
 
     // Cargo fingerprints the intermediate artifacts by profile and build
     // settings. Keep its unversioned final libproa_config.rlib private so

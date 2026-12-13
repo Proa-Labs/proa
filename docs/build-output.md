@@ -45,9 +45,10 @@ The CLI separates the runtime from each project's executable.
   fetches the pinned dependencies. The runtime sources, manifest, lockfile,
   host, and compiler version select the cache. Cargo tracks profile and build
   settings within it. Compatible projects reuse those artifacts even when
-  their target directories differ. If the cache cannot be initialized or
-  Cargo overrides such as `[patch]` or `[source]` can change the dependencies,
-  Proa builds the runtime locally.
+  their target directories differ. Proa removes a runtime that no build has
+  used for 30 days, such as one for an older toolchain. If the cache cannot be
+  initialized or Cargo overrides such as `[patch]` or `[source]` can change the
+  dependencies, Proa builds the runtime locally.
 - **Project executable.** The dependency-free package under
   `<cargo-target>/proa-config/<key>/` links the libraries Cargo selected.
   Each config path gets its own binary, lock, and compiler input records.
