@@ -95,10 +95,14 @@ try {
   const drawer = mobile.locator("#site-mobile-navigation");
   await drawer.waitFor({ state: "visible" });
   assert.ok(await drawer.locator('a[href="/blog"]').isVisible());
-  assert.ok(await drawer.locator('[data-component="social-link"]').first().isVisible());
+  const theme = drawer.locator("[data-theme-toggle]");
+  const social = drawer.locator('[data-component="social-link"]').first();
+  assert.ok(await social.isVisible());
+  assert.equal((await theme.boundingBox()).y, (await social.boundingBox()).y,
+    "The theme toggle and social links should share a row");
   const isDark = () => mobile.evaluate(() => document.documentElement.classList.contains("dark"));
   const wasDark = await isDark();
-  await drawer.locator("[data-theme-toggle]").tap();
+  await theme.tap();
   await mobile.waitForFunction((dark) => document.documentElement.classList.contains("dark") !== dark, wasDark);
   await drawer.locator('a[href="/docs"]').tap();
   await mobile.waitForURL("**/docs");

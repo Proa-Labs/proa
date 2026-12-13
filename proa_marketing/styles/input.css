@@ -637,7 +637,7 @@ rsjs-island {
 }
 
 .site-header .site-header-actions > a,
-.site-drawer-socials a,
+.site-drawer-actions :is(a, .theme-toggle-button),
 .site-footer [data-footer-socials] a,
 .site-header .theme-toggle-button,
 .site-header-menu {
@@ -653,7 +653,7 @@ rsjs-island {
 }
 
 .site-header .site-header-actions > a:hover,
-.site-drawer-socials a:hover,
+.site-drawer-actions :is(a, .theme-toggle-button):hover,
 .site-header .theme-toggle-button:hover,
 .site-header-menu:hover {
   background: var(--docs-bg-2);
@@ -2403,11 +2403,14 @@ rsjs-island {
   }
 
   .site-drawer-header {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    display: flex;
     align-items: center;
     gap: 0.25rem;
     padding: 0.375rem 1rem;
+  }
+
+  .site-drawer-brand {
+    margin-inline-end: auto;
   }
 
   .site-drawer-header .theme-toggle-button,
@@ -2464,9 +2467,14 @@ rsjs-island {
     color: var(--docs-fg-muted);
   }
 
+  .site-drawer-actions,
   .site-drawer-socials {
     display: flex;
+    align-items: center;
     gap: 0.5rem;
+  }
+
+  .site-drawer-actions {
     margin-top: 0.75rem;
     padding: 1rem 0.5rem;
     border-top: 1px solid var(--docs-line);

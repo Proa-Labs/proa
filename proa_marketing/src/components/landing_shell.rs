@@ -320,9 +320,12 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for SiteHeader {
                     children: html_sync! {
                         <div class="site-drawer-content">
                             {MarketingNav { active: self.active, mobile: true }}
-                            <nav class="site-drawer-socials" aria-label="Social links">
-                                {for link in HEADER_SOCIALS { link }}
-                            </nav>
+                            <div class="site-drawer-actions">
+                                {ThemeToggle::new()}
+                                <nav class="site-drawer-socials" aria-label="Social links">
+                                    {for link in HEADER_SOCIALS { link }}
+                                </nav>
+                            </div>
                         </div>
                     },
                 }

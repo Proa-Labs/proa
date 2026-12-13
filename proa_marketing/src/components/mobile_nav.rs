@@ -38,7 +38,8 @@ pub(super) struct MobileDrawer<C> {
 impl<L: DataLoader, B: WriteBuf, C: WebRenderSync<L, B>> WebRenderSync<L, B> for MobileDrawer<C> {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         let classes = ClassList::<2>::new().add("site-drawer").add_opt(self.class);
-        let docs_brand = (self.menu.home == routes::DOCS).then_some("");
+        let docs = self.menu.home == routes::DOCS;
+        let docs_brand = docs.then_some("");
         html_sync! {
             <aside
                 id={self.menu.id}
@@ -57,7 +58,7 @@ impl<L: DataLoader, B: WriteBuf, C: WebRenderSync<L, B>> WebRenderSync<L, B> for
                         {ProaLogoMark { class: "site-drawer-logo" }}
                         <strong>{site::NAME}</strong>
                     </a>
-                    {ThemeToggle::new()}
+                    {if docs { ThemeToggle::new() }}
                     <button
                         type="button"
                         class="site-drawer-close"
