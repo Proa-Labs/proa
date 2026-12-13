@@ -4,6 +4,8 @@
 //! End-to-end tests for the `proa` binary: exit codes, output formats, and
 //! the fmt/lint/check/config command surface.
 
+mod support;
+
 use std::fs;
 use std::path::Path;
 #[cfg(unix)]
@@ -11,7 +13,7 @@ use std::process::Stdio;
 use std::process::{Command, Output};
 
 fn proa(args: &[&str], dir: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_proa"))
+    support::cli(env!("CARGO_BIN_EXE_proa"))
         .args(args)
         .current_dir(dir)
         .output()
@@ -25,7 +27,7 @@ fn proa_without_tailwind(args: &[&str], dir: &Path) -> Output {
 
 #[cfg(unix)]
 fn proa_with_path(args: &[&str], dir: &Path, path: &str) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_proa"))
+    support::cli(env!("CARGO_BIN_EXE_proa"))
         .args(args)
         .current_dir(dir)
         .env("PATH", path)

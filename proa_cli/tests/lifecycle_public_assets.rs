@@ -1,6 +1,8 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+mod support;
+
 use proa_assets::{AssetCatalog, AssetManifest, OUTPUT_ENV};
 use std::{
     fs,
@@ -54,7 +56,7 @@ fn main() {
 }
 
 fn cli(root: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_cargo-proa"))
+    support::cli(env!("CARGO_BIN_EXE_cargo-proa"))
         .current_dir(root)
         .env("CARGO_TARGET_DIR", root.join("custom-target"))
         .env_remove(OUTPUT_ENV)
@@ -278,7 +280,7 @@ fn page_inputs() {
     let log = root.join("test-watch.log");
     let output = fs::File::create(&log).unwrap();
     let mut watch = Watcher(
-        Command::new(env!("CARGO_BIN_EXE_proa"))
+        support::cli(env!("CARGO_BIN_EXE_proa"))
             .current_dir(root)
             .env("CARGO_TARGET_DIR", root.join("custom-target"))
             .env_remove(OUTPUT_ENV)
@@ -383,7 +385,7 @@ fn failed_build_retries_on_edits_that_normally_skip_cargo() {
     let log = root.join("dev.log");
     let output = fs::File::create(&log).unwrap();
     let mut watch = Watcher(
-        Command::new(env!("CARGO_BIN_EXE_proa"))
+        support::cli(env!("CARGO_BIN_EXE_proa"))
             .current_dir(root)
             .env("CARGO_TARGET_DIR", root.join("target"))
             .args([
@@ -465,7 +467,7 @@ fn main() {
         .unwrap()
         .port();
     let mut watch = Watcher(
-        Command::new(env!("CARGO_BIN_EXE_proa"))
+        support::cli(env!("CARGO_BIN_EXE_proa"))
             .current_dir(root)
             .env("CARGO_TARGET_DIR", &target)
             .env("CARGO", cargo)
@@ -655,7 +657,7 @@ fn main() {
         .unwrap()
         .port();
     let mut watch = Watcher(
-        Command::new(env!("CARGO_BIN_EXE_proa"))
+        support::cli(env!("CARGO_BIN_EXE_proa"))
             .current_dir(root)
             .env("CARGO_TARGET_DIR", artifacts.path().join("target"))
             // The port comes from the environment here, the way a process
@@ -743,7 +745,7 @@ fn run_dispatches_configured_scripts_and_builtins_bypass_them() {
         .unwrap();
     }
     let cli = |arguments: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_cargo-proa"))
+        support::cli(env!("CARGO_BIN_EXE_cargo-proa"))
             .current_dir(root.parent().unwrap())
             .env("CARGO_TARGET_DIR", root.join("custom-target"))
             .env_remove(OUTPUT_ENV)
@@ -1084,7 +1086,7 @@ fn config_runners_in_one_target_build_and_evaluate_independently() {
         .unwrap();
     }
     let show = |app: &tempfile::TempDir| {
-        Command::new(env!("CARGO_BIN_EXE_proa"))
+        support::cli(env!("CARGO_BIN_EXE_proa"))
             .current_dir(app.path())
             .env("CARGO_TARGET_DIR", &target)
             .env("PROA_HOME", artifacts.path().join("proa home"))
@@ -1144,18 +1146,22 @@ fn config_runtime_is_reused_across_private_cargo_targets() {
     let runtimes = home.join("cache/config");
     let stale = runtimes.join("0".repeat(64));
     let recent = runtimes.join("1".repeat(64));
-    for (dir, days) in [(&stale, 31), (&recent, 29)] {
+    let busy = runtimes.join("2".repeat(64));
+    let unrelated = runtimes.join("other");
+    for (dir, days) in [(&stale, 31), (&recent, 29), (&busy, 31), (&unrelated, 31)] {
         fs::create_dir_all(dir).unwrap();
         fs::File::create(dir.join(".lock"))
             .unwrap()
             .set_modified(SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60))
             .unwrap();
     }
+    let active = fs::File::open(busy.join(".lock")).unwrap();
+    active.lock().unwrap();
     let cargo = trace_config_builds(artifacts.path());
     let log = artifacts.path().join("builds");
     let runtime = artifacts.path().join("builds.runtime");
     let show = |app: &Path, value: &str| {
-        let output = Command::new(env!("CARGO_BIN_EXE_proa"))
+        let output = support::cli(env!("CARGO_BIN_EXE_proa"))
             .current_dir(app)
             .env_remove("CARGO_TARGET_DIR")
             .env("PROA_HOME", &home)
@@ -1201,6 +1207,8 @@ fn config_runtime_is_reused_across_private_cargo_targets() {
     }
     assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 2);
     assert!(!stale.exists() && recent.join(".lock").is_file());
+    assert!(busy.join(".lock").is_file() && unrelated.join(".lock").is_file());
+    drop(active);
     fs::remove_file(&runtime).unwrap();
     fs::remove_file(&log).unwrap();
 
@@ -1254,7 +1262,7 @@ pub async fn config() -> Result<Config<&'static str, String>> {
     let profile = std::cell::Cell::new(None::<&str>);
     let quiet = std::cell::Cell::new(false);
     let run_validate = |compile_env: Option<&str>| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_proa"));
+        let mut command = support::cli(env!("CARGO_BIN_EXE_proa"));
         if let Some(value) = profile.get() {
             command.env("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", value);
         }

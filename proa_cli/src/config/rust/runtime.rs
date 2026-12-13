@@ -6,7 +6,7 @@
 
 use std::{
     collections::BTreeSet,
-    env, fs,
+    fs,
     path::{Path, PathBuf},
     process::Stdio,
     time::{Duration, SystemTime},
@@ -31,10 +31,14 @@ pub(super) fn key(host: &str, rustc_version: &str) -> String {
 }
 
 fn cache_root() -> Option<PathBuf> {
-    let home = env::var_os("PROA_HOME")
+    // Unit tests share a disposable cache under Cargo's build directory.
+    #[cfg(test)]
+    let home = PathBuf::from(env!("OUT_DIR"));
+    #[cfg(not(test))]
+    let home = std::env::var_os("PROA_HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .or_else(|| env::home_dir().map(|home| home.join(".proa")))?;
+        .or_else(|| std::env::home_dir().map(|home| home.join(".proa")))?;
     // Cargo runs from the project root, which may differ from the CLI's cwd.
     std::path::absolute(home.join("cache/config")).ok()
 }
@@ -90,7 +94,7 @@ fn prune(cache: &Path, current: &str) {
 
 pub(super) struct Runtime {
     pub rustflags: String,
-    pub rebuilt: bool,
+    pub relink: bool,
 }
 
 pub(super) fn build(
@@ -122,13 +126,23 @@ pub(super) fn build(
     if !output.status.success() {
         bail!("could not build the Proa config runtime");
     }
+    link_inputs(&output.stdout, !share)
+}
 
+fn link_inputs(messages: &[u8], has_overrides: bool) -> Result<Runtime> {
     // Use exactly the dependency paths selected by this build. In particular,
     // Cargo 1.98 and 1.100 place intermediate libraries in different layouts.
     let mut collector = CargoArtifactCollector::default();
-    collector.ingest_reader(output.stdout.as_slice())?;
+    collector.ingest_reader(messages)?;
+    // Native import libraries can live outside the reported rlib directories.
+    // Preserve Cargo's search order, path kinds and spaces within each path.
+    let mut rustflags: Vec<_> = collector
+        .linked_paths()
+        .iter()
+        .map(|path| format!("-L{path}"))
+        .collect();
     let artifacts = collector.finish()?;
-    let rebuilt = artifacts.iter().any(|artifact| !artifact.fresh);
+    let relink = has_overrides && artifacts.iter().any(|artifact| !artifact.fresh);
     let mut flags = BTreeSet::new();
     for artifact in artifacts {
         for path in artifact.filenames {
@@ -148,11 +162,44 @@ pub(super) fn build(
             }
         }
     }
-    if flags.iter().any(|flag| flag.contains('\x1f')) {
+    rustflags.extend(flags);
+    if rustflags.iter().any(|flag| flag.contains('\x1f')) {
         bail!("config runtime path contains the Cargo flag separator");
     }
     Ok(Runtime {
-        rustflags: flags.into_iter().collect::<Vec<_>>().join("\x1f"),
-        rebuilt,
+        rustflags: rustflags.join("\x1f"),
+        relink,
     })
+}
+
+#[test]
+fn config_link_preserves_native_search_paths_and_relinks_changed_overrides() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let script = serde_json::json!({
+        "reason": "build-script-executed",
+        "package_id": "native-dep",
+        "out_dir": root,
+        "linked_paths": [r"native=C:\Program Files\sdk", "native=/another/lib"],
+        "linked_libs": [], "cfgs": [], "env": [],
+    });
+    let library = serde_json::json!({
+        "reason": "compiler-artifact",
+        "package_id": "native-dep",
+        "manifest_path": root.join("Cargo.toml"),
+        "target": {
+            "name": "native_dep", "kind": ["lib"], "crate_types": ["lib"],
+            "src_path": root.join("src/lib.rs"), "edition": "2024",
+        },
+        "profile": {}, "features": [], "filenames": [root.join("libnative_dep.rlib")],
+        "executable": null, "fresh": false,
+    });
+    let messages =
+        format!("{script}\n{library}\n{{\"reason\":\"build-finished\",\"success\":true}}\n");
+    let shared = link_inputs(messages.as_bytes(), false).unwrap();
+    assert!(!shared.relink);
+    assert_eq!(
+        shared.rustflags.split('\x1f').take(2).collect::<Vec<_>>(),
+        [r"-Lnative=C:\Program Files\sdk", "-Lnative=/another/lib"]
+    );
+    assert!(link_inputs(messages.as_bytes(), true).unwrap().relink);
 }

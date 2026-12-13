@@ -124,8 +124,9 @@ settings, so a file read inside the function sees the latest contents.
 The first project builds a small runtime with Tokio and Serde. Other
 projects with compatible Rust toolchains and build settings reuse it from
 `~/.proa/cache/config/` (or `$PROA_HOME/cache/config/`). Each project keeps
-its config executable in its own Cargo target directory. Proa removes a
-cached runtime after 30 days without use, such as one for an older toolchain.
+its config executable in its own Cargo target directory. Proa can remove a
+runtime after 30 days without a build that uses it. Your existing config
+executable keeps working, and the next config edit can rebuild the runtime.
 Proa leaves the app's `Cargo.toml` and `src/main.rs` unchanged.
 
 Editing application code alone reuses the config executable. Editing

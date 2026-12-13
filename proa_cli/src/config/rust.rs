@@ -546,7 +546,7 @@ pub(super) fn load(
     // Cargo sees --extern paths, but the packages have independent graphs.
     // If an override rebuilt a library in place, the path alone cannot tell
     // the binary build to relink. Touch only our generated entry in that case.
-    if runtime.rebuilt && runner.executable.is_file() {
+    if runtime.relink && runner.executable.is_file() {
         fs::OpenOptions::new()
             .write(true)
             .open(runner.entry_path())?
