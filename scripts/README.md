@@ -375,3 +375,37 @@ Cargo timing reports are uploaded as `rust-validation-timings`. Phase durations
 include compilation performed inside tests; the first Cargo `Finished` line is
 not a measurement of all compilation in that phase. A first cache fill is cold;
 measure subsequent restores before reporting a CI speedup.
+
+### Compare warm Rust test runners
+
+Run this opt-in benchmark in a dedicated checkout with the pinned Rust
+toolchain, Node 22 and the usual CI dependencies. Use a fresh output path and
+leave the checkout and build directory idle during measurement.
+
+```sh
+cargo install --locked cargo-nextest --version 0.9.152
+CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
+  python3 scripts/benchmark_rust_ci.py --output target/runner-comparison \
+  --threads 4 8 12 --rounds 2
+```
+
+The script builds the full workspace test plan from `rust_ci.py` and warms the
+target directory with a Cargo run. Each round compares both runners at each
+thread count, reversing the order on alternate rounds. Cargo uses the thread
+count inside each test binary. Nextest runs that many tests across binaries
+and serializes trybuild fixtures sharing a generated project. Both runners
+use Cargo for doctests and the two standalone WebKit programs. Those programs
+can exit successfully when the native backend is unavailable.
+
+Each sample sums wall time for the library, integration and doctest commands,
+including builds, discovery during execution, nested fixtures, result writing
+and the extra Cargo invocation for standalone programs under nextest. Setup,
+warmup, parsing and unrelated CI steps such as the separate CLI content check
+are outside the timer. This measures a warm checkout on one machine. It
+doesn't measure a cache restore or the time from push to a completed job.
+
+Keep the output directory local. It contains the environment, reference
+inventory, raw logs, nextest XML and per-phase times in `samples.json`.
+A failed command or a change in the binary, test name, outcome or multiplicity
+stops the comparison before that sample is recorded. Compare only completed
+rounds. The normal CI jobs continue to use Cargo.
