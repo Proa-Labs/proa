@@ -674,14 +674,18 @@ async fn concurrent_requests_during_publication_all_land_on_a_complete_catalog()
     live.f.write("logo.svg", b"0");
     live.publish();
     let assets = live.load_live("");
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // Keep readers running until publication finishes, including on a slow
+    // scheduler. Dropping the owner also stops them if the publisher panics.
+    let running = Arc::new(());
+    let (ready, started) = std::sync::mpsc::channel();
     let readers: Vec<_> = (0..8)
         .map(|_| {
             let assets = assets.clone();
-            let stop = stop.clone();
+            let running = Arc::downgrade(&running);
+            let ready = ready.clone();
             std::thread::spawn(move || {
                 let mut seen = 0_usize;
-                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                while running.strong_count() != 0 {
                     let current = assets.current();
                     // Every handle is internally consistent: its URL exists in
                     // its own route table.
@@ -689,16 +693,25 @@ async fn concurrent_requests_during_publication_all_land_on_a_complete_catalog()
                     let route = url.strip_prefix("/_proa/").unwrap();
                     assert!(current.catalog.routes.contains_key(route));
                     seen += 1;
+                    if seen == 1 {
+                        ready.send(()).unwrap();
+                    }
                 }
                 seen
             })
         })
         .collect();
+    drop(ready);
+    for _ in &readers {
+        started
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("reader did not observe the initial catalog");
+    }
     for generation in 1..=5 {
         live.f.write("logo.svg", generation.to_string().as_bytes());
         live.publish();
     }
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    drop(running);
     for reader in readers {
         assert!(reader.join().unwrap() > 0);
     }
