@@ -131,6 +131,60 @@ async fn docs_drawer_links_to_documentation_and_actions_use_the_pages_markdown()
 }
 
 #[tokio::test]
+async fn blog_videos_keep_the_same_bytes_for_cdn_fills_and_safari_range_requests() {
+    let app = super::app();
+    let (_, _, article) = fetch(&app, "/blog/proa-0-5-0", "text/html").await;
+    for file in ["quickstart.mp4", "page-metadata.mp4"] {
+        let source = format!("/static/blog/proa-0-5/videos/{file}");
+        assert!(article.contains(&format!(r#"src="{source}""#)));
+        let (status, headers, _) = fetch(&app, &source, "video/mp4").await;
+        assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
+        let url = headers[header::LOCATION].to_str().unwrap();
+        let old = format!("/static/blog/proa-0-5/{file}");
+        let (_, legacy, _) = fetch(&app, &old, "video/mp4").await;
+        assert_eq!(legacy[header::LOCATION], url);
+
+        // A CDN can fetch the full file with compression enabled even when
+        // the browser requested just the first two bytes.
+        let request = || Request::get(url).header(header::ACCEPT_ENCODING, "br, gzip");
+        let full = app
+            .clone()
+            .oneshot(request().body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(full.status(), StatusCode::OK);
+        let headers = full.headers();
+        assert_eq!(headers[header::CONTENT_TYPE], "video/mp4");
+        assert_eq!(headers[header::ACCEPT_RANGES], "bytes");
+        assert!(!headers.contains_key(header::CONTENT_ENCODING));
+        assert!(headers
+            .get_all(header::CACHE_CONTROL)
+            .iter()
+            .any(|h| h == "no-transform"));
+        let size = headers[header::CONTENT_LENGTH]
+            .to_str()
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        let bytes = to_bytes(full.into_body(), size).await.unwrap();
+        assert_eq!(bytes.len(), size);
+
+        let probe = request()
+            .header(header::RANGE, "bytes=0-1")
+            .body(Body::empty())
+            .unwrap();
+        let partial = app.clone().oneshot(probe).await.unwrap();
+        assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            partial.headers()[header::CONTENT_RANGE],
+            format!("bytes 0-1/{size}")
+        );
+        assert_eq!(partial.headers()[header::CONTENT_LENGTH], "2");
+        assert_eq!(to_bytes(partial.into_body(), 2).await.unwrap(), &bytes[..2]);
+    }
+}
+
+#[tokio::test]
 async fn blog_links_compiled_posts_and_negotiates_their_representations() {
     let app = super::app();
     let collection = crate::pages::blog::docs();
