@@ -17,36 +17,32 @@ use sha2::{Digest, Sha256};
 
 use super::ProjectConfig;
 
+mod runtime;
+
 const STAMP_CACHE_SCHEMA_VERSION: u16 = 1;
 const STAMP_CACHE_FILE: &str = "stamp-cache.json";
 static STAMP_CACHE_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-const MODEL: &str = include_str!("model.rs");
-const MANIFEST: &str = include_str!("runner/Cargo.toml.in");
-const LOCKFILE: &str = include_str!("runner/Cargo.lock.in");
-const LIB: &str = r#"
-mod model;
+// This target-local package contains only the authored binaries. Cargo still
+// applies the project's environment, host linker and profile to each one.
+const MANIFEST: &str = r#"
+[package]
+name = "proa-config-runner"
+version = "0.0.0"
+edition = "2024"
+publish = false
 
-pub mod config {
-    pub use crate::model::*;
-    pub use tokio;
+[workspace]
 
-    pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
-}
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+"#;
+const LOCKFILE: &str = r#"version = 4
 
-pub fn run<T, P>(future: impl Future<Output = config::Result<config::Config<T, P>>>) -> config::Result<()>
-where
-    T: config::ConfigText + serde::Serialize,
-    P: config::ConfigPath + serde::Serialize,
-{
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let config = runtime.block_on(future)?;
-    let output = std::env::args_os().nth(1).expect("missing config output path");
-    serde_json::to_writer(std::fs::File::create(output)?, &config)?;
-    Ok(())
-}
+[[package]]
+name = "proa-config-runner"
+version = "0.0.0"
 "#;
 const ENTRY: &str = r#"
 pub use proa::config;
@@ -64,8 +60,7 @@ pub(crate) struct DevConfigRunner {
     cached: Option<CachedRunner>,
 }
 
-/// Cargo owns one package and dependency graph per compatible target directory.
-/// Each config gets its own Cargo binary, executable lock and dependency stamps.
+/// All paths here are local to the project's Cargo target directory.
 struct Runner {
     package: PathBuf,
     bin: String,
@@ -98,12 +93,11 @@ impl Runner {
         fs::create_dir_all(self.package.join("src/bin"))?;
         write_changed(&self.package.join("Cargo.toml"), MANIFEST)?;
         write_changed(&self.package.join("Cargo.lock"), LOCKFILE)?;
-        write_changed(&self.package.join("src/model.rs"), MODEL)?;
-        write_changed(&self.package.join("src/lib.rs"), LIB)?;
-        write_changed(
-            &self.package.join(format!("src/bin/{}.rs", self.bin)),
-            entry,
-        )
+        write_changed(&self.entry_path(), entry)
+    }
+
+    fn entry_path(&self) -> PathBuf {
+        self.package.join(format!("src/bin/{}.rs", self.bin))
     }
 }
 
@@ -247,13 +241,9 @@ impl CachedRunner {
             return None;
         }
         let deps = proa_build::build::rustc_dependencies(&fs::read(&listing).ok()?).ok()?;
-        // rustc lists the authored binary's inputs. The shared library's sources
-        // live in a separate compilation unit, so include those explicitly.
-        for input in deps
-            .source_paths
-            .into_iter()
-            .chain([PathBuf::from("src/lib.rs"), PathBuf::from("src/model.rs")])
-        {
+        // The runtime is linked into the executable. Its source is part of
+        // the package key, so evicting the runtime cache cannot stale this bin.
+        for input in deps.source_paths {
             let path = runner.package.join(input);
             let state = stamp(&path).ok()??;
             if state.0 > build_started {
@@ -491,12 +481,13 @@ pub(super) fn load(
     let path = root.join(path.file_name().context("missing config filename")?);
     let config_path = path.to_str().context("Rust config path must be UTF-8")?;
     let (host, rustc_version) = host_target_and_version(&root)?;
+    let runtime_key = runtime::key(&host, &rustc_version);
     // Put persistent helper artifacts in Cargo's resolved target directory.
     // Config inspection also works in a standalone directory before Cargo init.
     let scratch;
     let persistent = root.join("Cargo.toml").is_file();
     let package = if persistent {
-        let key = fingerprint(&[MODEL, MANIFEST, LOCKFILE, LIB, ENTRY, &host, &rustc_version]);
+        let key = fingerprint(&[&runtime_key, MANIFEST, LOCKFILE, ENTRY]);
         cargo_target_directory(&root)?.join("proa-config").join(key)
     } else {
         scratch = tempfile::tempdir()?;
@@ -545,20 +536,30 @@ pub(super) fn load(
         );
     }
     let _ = fs::remove_file(runner.state.join(STAMP_CACHE_FILE));
-    let mut build = cargo(&root);
+    let runtime = runtime::build(
+        &root,
+        &host,
+        &runtime_key,
+        &runner.state,
+        settings.is_some(),
+    )?;
+    // Cargo sees --extern paths, but the packages have independent graphs.
+    // If an override rebuilt a library in place, the path alone cannot tell
+    // the binary build to relink. Touch only our generated entry in that case.
+    if runtime.rebuilt && runner.executable.is_file() {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(runner.entry_path())?
+            .set_modified(SystemTime::now())?;
+    }
+    let mut build = host_build(&root, &host, &runner.package);
     build
-        .args(["build", "--quiet", "--locked", "--target", &host])
         .arg("--bin")
         .arg(&runner.bin)
-        .arg("--manifest-path")
-        .arg(runner.package.join("Cargo.toml"))
         .arg("--target-dir")
         .arg(runner.package.join("target"))
-        .env("CARGO_ENCODED_RUSTFLAGS", "")
+        .env("CARGO_ENCODED_RUSTFLAGS", runtime.rustflags)
         .stdout(Stdio::null());
-    if requested_offline() {
-        build.arg("--offline");
-    }
     let build_started = SystemTime::now();
     if !build
         .status()
@@ -612,6 +613,20 @@ fn cargo(root: &Path) -> Command {
         .env("RUSTC_WRAPPER", "")
         .env("RUSTC_WORKSPACE_WRAPPER", "");
     command
+}
+
+fn host_build(root: &Path, host: &str, package: &Path) -> Command {
+    let mut build = cargo(root);
+    build
+        .args(["build", "--quiet", "--locked", "--target", host])
+        .arg("--manifest-path")
+        .arg(package.join("Cargo.toml"))
+        .env("CARGO_BUILD_BUILD_DIR", package.join("target"))
+        .env("CARGO_ENCODED_RUSTFLAGS", "");
+    if requested_offline() {
+        build.arg("--offline");
+    }
+    build
 }
 
 fn cargo_target_directory(root: &Path) -> Result<PathBuf> {

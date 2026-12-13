@@ -426,26 +426,13 @@ fn failed_build_retries_on_edits_that_normally_skip_cargo() {
 #[cfg(unix)]
 #[test]
 fn watcher_recovers_output_and_rechecks_only_config_compile_inputs_on_asset_edits() {
-    use std::{
-        net::TcpListener,
-        os::unix::{fs::PermissionsExt, process::CommandExt},
-        time::Duration,
-    };
+    use std::{net::TcpListener, os::unix::process::CommandExt, time::Duration};
     let temp = fixture();
     let root = temp.path();
     let artifacts = tempfile::tempdir().unwrap();
     let target = artifacts.path().join("cargo target");
     let cargo_trace = artifacts.path().join("config-cargo.log");
-    let cargo = artifacts.path().join("cargo-trace");
-    fs::write(
-        &cargo,
-        r#"#!/bin/sh
-case "$1:$*" in build:*proa-config/*) echo build >> "$CONFIG_CARGO_LOG";; esac
-exec "$REAL_CARGO" "$@"
-"#,
-    )
-    .unwrap();
-    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    let cargo = trace_config_builds(artifacts.path());
     fs::write(
         root.join("src/main.rs"),
         r#"
@@ -1049,6 +1036,28 @@ fn dev_finalizes_before_launch_and_no_assets_skips_publication() {
     assert!(dev.contains("final cache: 1/1 reused"), "{dev}");
 }
 
+#[cfg(unix)]
+fn trace_config_builds(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let cargo = dir.join("cargo-trace");
+    fs::write(
+        &cargo,
+        r#"#!/bin/sh
+case "$1:$*" in
+  build:*" --lib "*proa-config/*)
+    "$REAL_CARGO" "$@" > "$CONFIG_CARGO_LOG.runtime" || exit $?
+    exec cat "$CONFIG_CARGO_LOG.runtime";;
+  build:*" --bin "*proa-config/*) echo build >> "$CONFIG_CARGO_LOG";;
+esac
+exec "$REAL_CARGO" "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    cargo
+}
+
 fn config_stamp_files(target: &Path) -> Vec<PathBuf> {
     walkdir::WalkDir::new(target.join("proa-config"))
         .max_depth(4)
@@ -1059,7 +1068,7 @@ fn config_stamp_files(target: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
-fn config_runners_share_dependencies_but_build_and_evaluate_independently() {
+fn config_runners_in_one_target_build_and_evaluate_independently() {
     use std::process::Stdio;
 
     let first = fixture();
@@ -1078,6 +1087,7 @@ fn config_runners_share_dependencies_but_build_and_evaluate_independently() {
         Command::new(env!("CARGO_BIN_EXE_proa"))
             .current_dir(app.path())
             .env("CARGO_TARGET_DIR", &target)
+            .env("PROA_HOME", artifacts.path().join("proa home"))
             .env("CARGO_NET_OFFLINE", "true")
             .args(["config", "show", "--json"])
             .stdout(Stdio::piped())
@@ -1125,9 +1135,72 @@ fn config_runners_share_dependencies_but_build_and_evaluate_independently() {
 
 #[cfg(unix)]
 #[test]
-fn config_runner_persists_stamp_cache_across_cli_invocations() {
-    use std::os::unix::fs::PermissionsExt;
+fn config_runtime_is_reused_across_private_cargo_targets() {
+    let artifacts = tempfile::tempdir().unwrap();
+    let home = artifacts.path().join("proa home");
+    let cargo = trace_config_builds(artifacts.path());
+    let log = artifacts.path().join("builds");
+    let runtime = artifacts.path().join("builds.runtime");
+    let show = |app: &Path, value: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_proa"))
+            .current_dir(app)
+            .env_remove("CARGO_TARGET_DIR")
+            .env("PROA_HOME", &home)
+            .env("CARGO", &cargo)
+            .env("REAL_CARGO", env!("CARGO"))
+            .env("CARGO_NET_OFFLINE", "true")
+            .env("CONFIG_CARGO_LOG", &log)
+            .env("PROA_TEST_PUBLIC", value)
+            .args(["config", "show", "--json"])
+            .output()
+            .unwrap();
+        let config: serde_json::Value = serde_json::from_str(&success(&output)).unwrap();
+        assert_eq!(config["paths"]["public"], value);
+    };
 
+    let first = fixture();
+    let second = fixture();
+    for (app, fresh) in [(first.path(), false), (second.path(), true)] {
+        fs::write(
+            app.join("proa.config.rs"),
+            PUBLIC_CONFIG.replace(
+                "Some(public)",
+                r#"Some(std::env::var("PROA_TEST_PUBLIC").unwrap_or(public))"#,
+            ),
+        )
+        .unwrap();
+        show(app, "initial");
+        let mut collector = proa_build::build::CargoArtifactCollector::default();
+        collector
+            .ingest_reader(fs::read(&runtime).unwrap().as_slice())
+            .unwrap();
+        let crates = collector.finish().unwrap();
+        for name in ["proa_config", "tokio", "serde", "serde_json"] {
+            let artifact = crates.iter().find(|a| a.target.name == name).unwrap();
+            assert_eq!(artifact.fresh, fresh, "{name} in {}", app.display());
+        }
+        let target = app.join("target").canonicalize().unwrap();
+        let stamps = config_stamp_files(&target);
+        assert_eq!(stamps.len(), 1);
+        let stamp: serde_json::Value =
+            serde_json::from_slice(&fs::read(&stamps[0]).unwrap()).unwrap();
+        assert!(Path::new(stamp["executable"].as_str().unwrap()).starts_with(&target));
+    }
+    assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 2);
+    fs::remove_file(&runtime).unwrap();
+    fs::remove_file(&log).unwrap();
+
+    // The linked executable is self-contained. Even eviction of the shared
+    // cache must not force Cargo back into the app-only edit path.
+    fs::remove_dir_all(&home).unwrap();
+    fs::write(second.path().join("src/main.rs"), "fn main() {}").unwrap();
+    show(second.path(), "changed");
+    assert!(!log.exists() && !runtime.exists() && !home.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn config_runner_persists_stamp_cache_across_cli_invocations() {
     let temp = fixture();
     let root = temp.path();
     fs::write(
@@ -1162,16 +1235,7 @@ pub async fn config() -> Result<Config<&'static str, String>> {
     let artifacts = tempfile::tempdir().unwrap();
     let target = artifacts.path().join("cargo-target");
     let cargo_trace = artifacts.path().join("config-cargo.log");
-    let cargo = artifacts.path().join("cargo-trace");
-    fs::write(
-        &cargo,
-        r#"#!/bin/sh
-case "$1:$*" in build:*proa-config/*) echo build >> "$CONFIG_CARGO_LOG";; esac
-exec "$REAL_CARGO" "$@"
-"#,
-    )
-    .unwrap();
-    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    let cargo = trace_config_builds(artifacts.path());
 
     let profile = std::cell::Cell::new(None::<&str>);
     let quiet = std::cell::Cell::new(false);

@@ -1,22 +1,14 @@
 [package]
-name = "proa-config-runner"
+name = "proa-config"
 version = "0.0.0"
 edition = "2024"
 publish = false
 
 [workspace]
 
-[lib]
-name = "proa"
-
-# Keep line numbers in config backtraces without a separate incremental
-# compilation cache and full debug information for each small binary.
 [profile.dev]
-debug = "line-tables-only"
-incremental = false
-
-[profile.dev.package."*"]
 debug = false
+incremental = false
 
 [dependencies]
 serde = { version = "=1.0.229", features = ["derive"] }

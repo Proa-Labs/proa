@@ -121,11 +121,17 @@ The CLI builds a small executable for each config and runs it from the
 project directory. It awaits `config()` on Tokio every time Proa loads your
 settings, so a file read inside the function sees the latest contents.
 
-Apps using the same Cargo target directory and Rust toolchain share a
-generated package under `<cargo-target>/proa-config/<key>/`. After the first
-build, Cargo can reuse the config library, Tokio, and Serde across those
-apps. Each app builds just its own config binary. Proa leaves the app's
-`Cargo.toml` and `src/main.rs` unchanged.
+The first project builds a small runtime with Tokio and Serde. Other
+projects with compatible Rust toolchains and build settings reuse it from
+`~/.proa/cache/config/` (or `$PROA_HOME/cache/config/`). Each project keeps
+its config executable in its own Cargo target directory. Proa leaves the
+app's `Cargo.toml` and `src/main.rs` unchanged.
+
+Editing application code alone reuses the config executable. Editing
+`proa.config.rs` or a file it includes at compile time rebuilds it.
+Use `std::env::var` inside `config()` to pick up a new value on the next
+evaluation. With `env!` or `option_env!`, changing the value requires a
+rebuild.
 
 ## Build commands and hooks
 

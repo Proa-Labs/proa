@@ -37,30 +37,38 @@ pub async fn config() -> Result<Config> {
 ```
 
 Proa evaluates `proa.config.rs` on the host before building the application.
-Configs that share a Cargo target directory and Rust toolchain use one generated
-Cargo package under `<cargo-target>/proa-config/<key>/`. The key covers the
-host, compiler version, and embedded runner sources, manifest, and lockfile.
-The first build uses Cargo's registry cache or fetches the pinned dependencies.
-Cargo can reuse the compiled dependencies and the `proa::config` library for
-other apps in the workspace. Separate workspaces can opt into sharing by
-setting `CARGO_TARGET_DIR` to the same absolute path.
+The CLI separates the runtime from each project's executable.
 
-Each config path selects its own binary in `src/bin/`, with a separate lock
-and input stamps. Proa builds only that binary with `cargo build --bin`, so a
-missing or broken config in another app doesn't block this one. The binary
-imports the authored file using `#[path = "..."]` and awaits `config()` on
-Tokio from the project directory. It can use the standard library,
+- **Shared runtime.** Cargo builds the private `proa_config` library, Tokio,
+  and Serde under `$PROA_HOME/cache/config/` (by default
+  `~/.proa/cache/config/`). The first build uses Cargo's registry cache or
+  fetches the pinned dependencies. The runtime sources, manifest, lockfile,
+  host, and compiler version select the cache. Cargo tracks profile and build
+  settings within it. Compatible projects reuse those artifacts even when
+  their target directories differ. If the cache cannot be initialized or
+  Cargo overrides such as `[patch]` or `[source]` can change the dependencies,
+  Proa builds the runtime locally.
+- **Project executable.** The dependency-free package under
+  `<cargo-target>/proa-config/<key>/` links the libraries Cargo selected.
+  Each config path gets its own binary, lock, and compiler input records.
+  Proa builds only the requested binary, so a missing or broken config in
+  another app doesn't block this one. Removing the shared runtime cache
+  leaves already compiled config executables usable.
+
+The binary imports the authored file using `#[path = "..."]` and awaits
+`config()` on Tokio from the project directory. It can use the standard library,
 `proa::config::tokio`, and local modules declared with `#[path = "..."]`.
 Add `--watch PATH` to the linked dev command in the wrapper to reload the
 config when an additional input changes. Before a project has a `Cargo.toml`,
 config inspection uses a temporary package.
 
 The linked watcher evaluates `config().await` after each batch of edits.
-It runs the same host executable directly while rustc's recorded inputs,
-including files used by `include_str!` and `include_bytes!`, and the Cargo
-settings it depends on are unchanged. A changed input or an uncertain
-dependency list sends the runner back through Cargo. Files read inside the
-async function are read afresh either way.
+Editing only application code reuses the config executable. Changes to
+`proa.config.rs`, local modules, `include_str!` or `include_bytes!` inputs,
+and compile-time variables read by `env!` or `option_env!` send the config
+back through Cargo. Proa also rechecks the build when Cargo settings change
+or it can't establish the input list. Files and environment variables read
+at runtime inside `config()` are read afresh on every evaluation.
 
 `proa init` and `proa new site` generate the Rust file.
 Use `proa config validate` to check the authored settings.
