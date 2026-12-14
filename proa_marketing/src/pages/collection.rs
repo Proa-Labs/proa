@@ -1,7 +1,7 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{borrow::Cow, sync::OnceLock};
+use std::{borrow::Cow, collections::BTreeMap, sync::OnceLock};
 
 use axum::{
     http::{header::CONTENT_TYPE, header::LINK, header::VARY, HeaderMap, HeaderValue, StatusCode},
@@ -9,6 +9,7 @@ use axum::{
 };
 use proa_core::{shared::attr_value::AttrValue, StaticRaw, WebContext, WebRenderSync, WriteError};
 use proa_docs::{DocPage, Docs, DocsResponse};
+use pulldown_cmark::{Event, Options, Parser, Tag};
 
 use crate::{
     components::docs::DocsPageView,
@@ -90,7 +91,7 @@ impl Article {
                     return None;
                 }
                 let (logical, _) = html[start..].split_once('"')?;
-                Some((start, logical))
+                Some((start, asset_path(logical)))
             })
             .collect();
         if assets.is_empty() {
@@ -106,13 +107,14 @@ impl Article {
         let mut offset = 0;
         for &(start, logical) in &assets {
             StaticRaw(&html[offset..start]).render(&mut cx)?;
-            cx.url(logical).render_attr_value(&mut cx)?;
+            let path = decode_attribute(logical);
+            cx.url(&path).render_attr_value(&mut cx)?;
             offset = start + logical.len();
         }
         StaticRaw(&html[offset..]).render(&mut cx)?;
         Ok(Self {
             html: cx.into_output().into_string().into(),
-            markdown: published_markdown(page.markdown, &assets)?.into(),
+            markdown: published_markdown(page.markdown)?.into(),
         })
     }
 }
@@ -124,33 +126,85 @@ fn video_attribute(before: &str) -> bool {
             .is_some_and(|(_, tag)| tag.starts_with("video ") && !tag.contains('>'))
 }
 
-// MDX keeps native video attributes alongside Markdown links and images.
-// Only resolve destinations that also occur in the compiled article, leaving
-// prose and code samples about public/ files alone.
-fn published_markdown(md: &'static str, assets: &[(usize, &str)]) -> Result<String, WriteError> {
+// Replace only the file path. Query strings and fragments are already escaped
+// for their respective formats, so keep those source bytes exactly as authored.
+fn asset_path(url: &str) -> &str {
+    url.split(['?', '#']).next().unwrap_or(url)
+}
+
+// Reverse the four escapes emitted by proa_docs_build::markdown::escape_attr.
+fn decode_attribute(path: &str) -> Cow<'_, str> {
+    if !path.contains('&') {
+        return Cow::Borrowed(path);
+    }
+    path.replace("&quot;", "\"")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+        .into()
+}
+
+fn published_markdown(md: &'static str) -> Result<String, WriteError> {
+    // Borrowed destinations point into the original Markdown, including for
+    // reference definitions. Put nested images in source order and replace a
+    // shared definition only once. Code blocks and spans never yield links.
+    let mut paths = BTreeMap::new();
+    let options =
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let mut parser = Parser::new_ext(md, options).into_offset_iter();
+    while let Some((event, span)) = parser.next() {
+        match event {
+            Event::Start(Tag::Image { dest_url, id, .. } | Tag::Link { dest_url, id, .. })
+                if dest_url.starts_with("public/") =>
+            {
+                let path = asset_path(&dest_url);
+                if let Some(range) = md.substr_range(path) {
+                    paths.insert(range.start, (range.end, false));
+                    continue;
+                }
+                // Entity decoding can make the parser own the URL. Locate
+                // the original path inside this link or its definition.
+                let span = parser
+                    .reference_definitions()
+                    .get(&id)
+                    .map_or(span, |definition| definition.span.clone());
+                let source = &md[span.clone()];
+                if let Some((index, _)) = source.rmatch_indices(path).find(|(i, _)| {
+                    let prefix = source[..*i].trim_end_matches('<').trim_end();
+                    prefix.ends_with("](") || prefix.ends_with("]:")
+                }) {
+                    let start = span.start + index;
+                    paths.insert(start, (start + path.len(), false));
+                }
+            }
+            Event::Html(_) | Event::InlineHtml(_) => {
+                let tag = &md[span.clone()];
+                for (i, _) in tag.match_indices("public/") {
+                    if !video_attribute(&tag[..i]) {
+                        continue;
+                    }
+                    if let Some((url, _)) = tag[i..].split_once('"') {
+                        let start = span.start + i;
+                        paths.insert(start, (start + asset_path(url).len(), true));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     let mut cx = WebContext::new();
     cx.set_request(static_assets::request());
     let mut offset = 0;
-    for (start, _) in md.match_indices("public/") {
-        let before = &md[..start];
-        let attr = video_attribute(before);
-        if !attr && !before.ends_with("](") {
-            continue;
-        }
-        let Some((logical, _)) = md[start..].split_once(if attr { '"' } else { ')' }) else {
-            continue;
-        };
-        if !assets.iter().any(|&(_, path)| path == logical) {
-            continue;
-        }
+    for (start, (end, attr)) in paths {
         cx.write_md_prepared_static_str(&md[offset..start])?;
-        let url = cx.url(logical);
+        let url = cx.url(&md[start..end]);
         if attr {
             url.render_attr_value(&mut cx)?;
         } else {
             cx.write_md_url(&url.try_to_string()?)?;
         }
-        offset = start + logical.len();
+        offset = end;
     }
     cx.write_md_prepared_static_str(&md[offset..])?;
     Ok(cx.into_output().into_string())
@@ -255,9 +309,44 @@ fn insert_page_token_headers(response: &mut Response, page: &DocPage) {
 
 #[cfg(test)]
 mod tests {
-    use super::response_for_collection_path;
+    use super::{response_for_collection_path, Article};
     use crate::pages::docs::docs;
     use axum::http::{header::ACCEPT, header::CONTENT_TYPE, HeaderMap, HeaderValue};
+
+    #[test]
+    fn article_assets_preserve_link_syntax_and_escape_queries_once() {
+        let mut page = *docs().first_page().unwrap();
+        page.article_html = r#"<a href="public/favicon.svg?a=1&amp;b=2#icon" title="Icon"><img src="public/favicon.svg" alt="Icon" /></a>"#;
+        page.markdown = r##"[![Icon](<public/favicon.svg> "Icon")](public/favicon.svg?a=1&b=2#icon "View")
+[First][logo] and [second][logo] and [query][with-query]
+
+[logo]: <public/favicon.svg> "Brand"
+[with-query]: <public/favicon.svg?a=1&amp;b=2> "public/favicon.svg"
+
+`[Sample](public/favicon.svg)`
+
+```md
+![Sample](public/favicon.svg)
+```
+"##;
+        let url = crate::static_assets::get().url("favicon.svg").unwrap();
+        let article = Article::publish(&page).unwrap();
+        assert!(article
+            .html
+            .contains(&format!(r#"href="{url}?a=1&amp;b=2#icon""#)));
+        assert!(article.markdown.contains(&format!(
+            r#"[![Icon](<{url}> "Icon")]({url}?a=1&b=2#icon "View")"#
+        )));
+        assert!(article
+            .markdown
+            .contains(&format!(r#"[logo]: <{url}> "Brand""#)));
+        assert!(article.markdown.contains(&format!(
+            r#"[with-query]: <{url}?a=1&amp;b=2> "public/favicon.svg""#
+        )));
+        assert_eq!(article.markdown.matches("public/favicon.svg").count(), 3);
+        assert!(article.markdown.contains("`[Sample](public/favicon.svg)`"));
+        assert!(article.markdown.contains("![Sample](public/favicon.svg)"));
+    }
 
     #[test]
     fn page_representations_include_negotiation_and_token_metadata() {
