@@ -471,6 +471,8 @@ rsjs-island {
   --docs-bg-2: #f6f6f6;
   --docs-bg-3: #ededed;
   --docs-line: #e8e8e8;
+  --docs-rail-bg: #fafafa;
+  --docs-rail-border: var(--docs-line);
   --docs-border: #dedede;
   --docs-line-soft: #ededed;
   --docs-line-strong: #bdbdbd;
@@ -489,13 +491,12 @@ rsjs-island {
   --docs-sidebar-width: clamp(15.5rem, 20vw, 18.125rem);
   --docs-toc-width: clamp(12rem, 17vw, 16rem);
   --docs-article-gutter: 2.5rem;
-  --docs-rail-bg: #fafafa;
-  --docs-rail-border: var(--docs-line);
   --docs-wash: radial-gradient(ellipse at top left, #ffe1c7, transparent 60%),
     radial-gradient(ellipse at bottom right, #e1dcff, transparent 65%), #f8f4f0;
 }
 
 .docs-body,
+.site-drawer,
 .site-header {
   --font-sans: var(--font-geist, var(--font-system-sans));
   --font-display: var(--font-sans);
@@ -521,6 +522,7 @@ rsjs-island {
   --docs-bg-2: #202020;
   --docs-bg-3: #303030;
   --docs-line: #303030;
+  --docs-rail-bg: #171717;
   --docs-border: #424242;
   --docs-line-soft: #292929;
   --docs-line-strong: #606060;
@@ -533,19 +535,19 @@ rsjs-island {
 }
 
 .dark .docs-body {
-  --docs-rail-bg: #171717;
   --docs-wash: radial-gradient(ellipse at top left, #413127, transparent 65%),
     radial-gradient(ellipse at bottom right, #343046, transparent 65%), #242225;
 }
 
 .docs-body :focus-visible,
+.site-drawer :focus-visible,
 .site-header :focus-visible,
 .site-footer :focus-visible {
   outline: 2px solid var(--docs-fg);
   outline-offset: 3px;
 }
 
-.docs-mobile-drawer,
+.site-drawer,
 .docs-mobile-outline {
   display: none;
 }
@@ -635,9 +637,10 @@ rsjs-island {
 }
 
 .site-header .site-header-actions > a,
+.site-drawer-actions :is(a, .theme-toggle-button),
 .site-footer [data-footer-socials] a,
 .site-header .theme-toggle-button,
-.site-header-docs-menu {
+.site-header-menu {
   width: 2.5rem;
   height: 2.5rem;
   flex: none;
@@ -650,12 +653,13 @@ rsjs-island {
 }
 
 .site-header .site-header-actions > a:hover,
+.site-drawer-actions :is(a, .theme-toggle-button):hover,
 .site-header .theme-toggle-button:hover,
-.site-header-docs-menu:hover {
+.site-header-menu:hover {
   background: var(--docs-bg-2);
 }
 
-.site-header-docs-menu {
+.site-header-menu {
   display: none;
 }
 
@@ -817,57 +821,37 @@ rsjs-island {
 
 @media (max-width: 800px) {
   :root {
-    --site-header-height: 6.25rem;
+    --site-header-height: 3.5rem;
   }
 
-  .site-header-inner {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas: "brand actions" "nav nav";
-    gap: 0 1rem;
-    padding-block: 0.25rem;
-  }
-
-  .site-header-brand {
-    grid-area: brand;
-    justify-self: start;
-  }
-
-  .site-header-actions {
-    grid-area: actions;
-  }
-
-  .site-header .site-header-actions > a {
-    display: none;
-  }
-
-  .site-header-actions .search-trigger,
+  .site-header .marketing-nav,
+  .site-header .site-header-actions > a,
   .site-header .theme-toggle-button,
-  .site-header-docs-menu {
-    width: 2.75rem;
-    height: 2.75rem;
-    justify-content: center;
-    padding: 0;
-  }
-
   .site-header .search-trigger-label,
   .site-header .search-trigger-kbds {
     display: none;
   }
 
-  .marketing-nav {
-    grid-area: nav;
-    flex-wrap: wrap;
+  .site-header-actions {
+    gap: 0.25rem;
   }
 
-  .marketing-nav-link {
-    min-height: 2.625rem;
-    padding-inline: clamp(0.5rem, 2vw, 0.875rem);
+  .site-header-menu {
+    display: inline-flex;
   }
 
-  .marketing-nav-dropdown-content {
-    inset: var(--site-header-height) auto auto var(--site-gutter);
-    width: min(calc(100% - 2 * var(--site-gutter)), 20rem);
+  .site-header-actions :is(.search-trigger, .site-header-menu) {
+    width: 2.75rem;
+    height: 2.75rem;
+    justify-content: center;
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+    color: var(--docs-fg);
+  }
+
+  .site-header-actions :is(.search-trigger, .site-header-menu):hover {
+    background: var(--docs-bg-2);
   }
 }
 
@@ -887,7 +871,7 @@ rsjs-island {
   padding: 1rem;
 }
 
-.docs-sidebar-brand {
+.site-drawer-brand {
   display: inline-flex;
   width: fit-content;
   align-items: center;
@@ -898,11 +882,11 @@ rsjs-island {
   text-decoration: none;
 }
 
-.docs-sidebar-brand strong {
+.site-drawer-brand strong {
   font-weight: 600;
 }
 
-.docs-sidebar-logo-svg {
+.site-drawer-logo {
   width: 1.75rem;
   height: 1.75rem;
   margin-right: 0.15rem;
@@ -2389,39 +2373,7 @@ rsjs-island {
 }
 
 @media (max-width: 800px) {
-  .docs-shell {
-    --site-header-height: 3.5rem;
-  }
-
-  .docs-shell .site-header-inner {
-    display: flex;
-    padding-block: 0;
-  }
-
-  .docs-shell .site-header .marketing-nav,
-  .docs-shell .site-header .theme-toggle-button {
-    display: none;
-  }
-
-  .site-header-docs-menu {
-    display: inline-flex;
-  }
-
-  .docs-shell .site-header-actions {
-    gap: 0.25rem;
-  }
-
-  .docs-shell .site-header-actions :is(.search-trigger, .site-header-docs-menu) {
-    border-color: transparent;
-    background: transparent;
-    color: var(--docs-fg);
-  }
-
-  .docs-shell .site-header-actions :is(.search-trigger, .site-header-docs-menu):hover {
-    background: var(--docs-bg-2);
-  }
-
-  .docs-mobile-drawer {
+  .site-drawer {
     flex-direction: column;
     position: fixed;
     inset: 0 auto 0 0;
@@ -2436,30 +2388,33 @@ rsjs-island {
     color: var(--docs-fg);
   }
 
-  .docs-mobile-drawer:popover-open {
+  .site-drawer:popover-open {
     display: flex;
   }
 
-  .docs-mobile-drawer::backdrop {
+  .site-drawer::backdrop {
     background: rgb(0 0 0 / 0.32);
   }
 
-  .docs-mobile-drawer .docs-sidebar-inner {
+  .site-drawer .docs-sidebar-inner {
     flex: 1;
     height: auto;
     min-height: 0;
   }
 
-  .docs-drawer-header {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
+  .site-drawer-header {
+    display: flex;
     align-items: center;
     gap: 0.25rem;
     padding: 0.375rem 1rem;
   }
 
-  .docs-drawer-header .theme-toggle-button,
-  .docs-drawer-close {
+  .site-drawer-brand {
+    margin-inline-end: auto;
+  }
+
+  .site-drawer-header .theme-toggle-button,
+  .site-drawer-close {
     width: 2.75rem;
     height: 2.75rem;
     border: 0;
@@ -2468,13 +2423,61 @@ rsjs-island {
     color: var(--docs-fg);
   }
 
-  .docs-drawer-close {
+  .site-drawer-close {
     font-size: 1.35rem;
   }
 
-  .docs-drawer-header .theme-toggle-button:hover,
-  .docs-drawer-close:hover {
+  .site-drawer-header .theme-toggle-button:hover,
+  .site-drawer-close:hover {
     background: var(--docs-bg-2);
+  }
+
+  .site-drawer-content {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 1rem;
+  }
+
+  .site-drawer-links {
+    display: grid;
+    gap: 0.125rem;
+  }
+
+  .site-drawer-links .marketing-nav-link {
+    min-height: 2.75rem;
+    border-radius: 0.625rem;
+    padding-inline: 0.75rem;
+    font-size: 0.9375rem;
+    color: var(--docs-fg-dim);
+  }
+
+  .site-drawer-links .marketing-nav-link:is(:hover, [data-active="true"]) {
+    background: var(--docs-surface);
+    color: var(--docs-fg);
+    box-shadow: inset 0 0 0 1px var(--docs-line);
+  }
+
+  .site-drawer-section {
+    margin-top: 0.75rem;
+    padding: 1rem 0.75rem 0.25rem;
+    border-top: 1px solid var(--docs-line);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    color: var(--docs-fg-muted);
+  }
+
+  .site-drawer-actions,
+  .site-drawer-socials {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .site-drawer-actions {
+    margin-top: 0.75rem;
+    padding: 1rem 0.5rem;
+    border-top: 1px solid var(--docs-line);
   }
 
   .docs-layout {
@@ -2498,7 +2501,7 @@ rsjs-island {
 }
 
 @media (max-width: 800px) and (prefers-reduced-motion: no-preference) {
-  .docs-mobile-drawer {
+  .site-drawer {
     transform: translateX(-100%);
     transition:
       transform 160ms ease,
@@ -2506,11 +2509,11 @@ rsjs-island {
       overlay 160ms allow-discrete;
   }
 
-  .docs-mobile-drawer:popover-open {
+  .site-drawer:popover-open {
     transform: translateX(0);
   }
 
-  .docs-mobile-drawer::backdrop {
+  .site-drawer::backdrop {
     opacity: 0;
     transition:
       opacity 140ms ease,
@@ -2518,16 +2521,16 @@ rsjs-island {
       overlay 140ms allow-discrete;
   }
 
-  .docs-mobile-drawer:popover-open::backdrop {
+  .site-drawer:popover-open::backdrop {
     opacity: 1;
   }
 
   @starting-style {
-    .docs-mobile-drawer:popover-open {
+    .site-drawer:popover-open {
       transform: translateX(-100%);
     }
 
-    .docs-mobile-drawer:popover-open::backdrop {
+    .site-drawer:popover-open::backdrop {
       opacity: 0;
     }
   }

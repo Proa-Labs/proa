@@ -80,16 +80,86 @@ async fn public_page_layouts_render_their_expected_header_and_footer() {
                 "{path}"
             );
         }
-        assert_eq!(
-            header.contains(r#"popovertarget="docs-mobile-navigation""#),
-            docs
-        );
-        assert_eq!(html.contains(r#"id="docs-mobile-navigation""#), docs);
+        let drawer_id = if docs {
+            "docs-mobile-navigation"
+        } else {
+            "site-mobile-navigation"
+        };
+        let target = format!(r#"popovertarget="{drawer_id}""#);
+        let id = format!(r#"id="{drawer_id}""#);
+        assert_eq!(header.matches(&target).count(), 1, "{path}");
+        assert_eq!(html.matches("data-site-drawer").count(), 1, "{path}");
+        assert_eq!(after_header.matches(&id).count(), 1, "{path}");
+        let (_, drawer) = after_header.split_once(&id).unwrap();
+        let (drawer, _) = drawer.split_once("</aside>").unwrap();
+        assert!(drawer.contains(r#"popover="auto""#), "{path}");
+        assert!(drawer.contains(&target), "{path}");
+        assert!(drawer.contains(r#"popovertargetaction="hide""#), "{path}");
+        assert_eq!(drawer.matches("data-theme-toggle").count(), 1, "{path}");
+        assert!(!drawer.contains("data-search-open"), "{path}");
         assert_eq!(
             html.matches(&format!(r#"src="{search}""#)).count(),
             1,
             "{path}"
         );
+    }
+}
+
+#[tokio::test]
+async fn marketing_drawer_exposes_site_and_social_links_without_nested_menus() {
+    use crate::data::{routes, site};
+
+    let app = super::app();
+    let post = crate::pages::blog::docs()
+        .pages
+        .iter()
+        .find(|page| !page.frontmatter.hidden)
+        .unwrap();
+    for (path, current) in [
+        (routes::HOME, None),
+        (post.route_path, Some(routes::BLOG)),
+        (routes::ECOSYSTEM, Some(routes::APPS)),
+        (routes::DEVELOPER_TOOLS, Some(routes::DEVELOPER_TOOLS)),
+    ] {
+        let (_, _, html) = fetch(&app, path, "text/html").await;
+        let (_, drawer) = html.split_once(r#"id="site-mobile-navigation""#).unwrap();
+        let (drawer, _) = drawer.split_once("</aside>").unwrap();
+        assert!(
+            !drawer.contains(r#"data-component="docs-sidebar""#),
+            "{path}"
+        );
+        assert!(!drawer.contains("data-dropdown-trigger"), "{path}");
+        assert_eq!(
+            html.matches(r#"id="site-ecosystem-links""#).count(),
+            1,
+            "{path}"
+        );
+        for destination in [
+            routes::HOME,
+            routes::DOCS,
+            routes::BLOG,
+            site::UI_URL,
+            routes::APPS,
+            routes::DEVELOPER_TOOLS,
+            site::GITHUB_URL,
+            site::DISCORD_URL,
+            site::REDDIT_URL,
+        ] {
+            let href = format!(r#"href="{destination}""#);
+            assert_eq!(drawer.matches(&href).count(), 1, "{path} → {destination}");
+            let link = drawer
+                .split_once(&href)
+                .unwrap()
+                .1
+                .split_once('>')
+                .unwrap()
+                .0;
+            assert_eq!(
+                link.contains(r#"aria-current="location""#),
+                current == Some(destination),
+                "{path} → {destination}"
+            );
+        }
     }
 }
 
