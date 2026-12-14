@@ -39,25 +39,39 @@ jobs:
         shell: bash
         run: /usr/local/bin/adze-guest verify
 
-      - name: Invalidate RSJS readers after checkout
+      - name: Rebuild reviewed workspace packages
         shell: bash
         run: |
+          # Only retained jobs have a checkout record and ancestor Cargo config.
+          # A disposable job can have an empty registry and nothing to invalidate.
+          if [[ ! -e /run/adze/checkout.json && ! -e ../.cargo/config.toml && -z ${CARGO_HOME:-} ]]; then
+              exit 0
+          fi
+          [[ -f /run/adze/checkout.json && -f ../.cargo/config.toml && ${CARGO_HOME:-} == /cache/cargo ]] ||
+              { echo 'inconsistent Adze checkout state' >&2; exit 1; }
           python3 -I -S - <<'PY'
-          import os, stat, time
-          # The guest clock check puts new timestamps after the retained build.
-          # Touch only existing, unlinked files under the verified checkout.
-          flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-          for crate, name in (("rsjs", "conformance_snapshots.rs"),
-                              ("rsjs_macros", "parser_counter.rs")):
-              package = os.open(crate, flags)
-              tests = os.open("tests", flags, dir_fd=package)
-              reader = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=tests)
-              before = os.fstat(reader)
-              if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
-                  raise SystemExit("expected a single regular RSJS reader")
-              os.utime(reader, ns=(before.st_atime_ns, time.time_ns()))
-              if os.fstat(reader).st_mtime_ns <= before.st_mtime_ns:
-                  raise SystemExit("RSJS reader timestamp did not advance")
+          import json, subprocess, tomllib
+          from pathlib import Path
+
+          metadata = json.loads(subprocess.check_output([
+              "cargo", "metadata", "--locked", "--offline", "--format-version=1", "--no-deps",
+          ]))
+          root = Path.cwd()
+          members = sorted((Path(p["manifest_path"]).relative_to(root).as_posix(), p["name"])
+                           for p in metadata["packages"] if p["id"] in metadata["workspace_members"])
+          # Proa eb8a475, reviewed root member paths and package names only.
+          stamp = subprocess.check_output(
+              ["/usr/local/bin/adze-sha256"], input=json.dumps(members, separators=(",", ":")).encode(), env={}
+          )
+          if stamp != b"e243cf87c5bf52ec6dc157780a4d5fb79875f99f38ddbf731a321090206e0ca4\n":
+              raise SystemExit("unexpected root workspace membership")
+          # Cargo clean ignores version and URL qualifiers. Reject colliding names.
+          names = {name.replace("-", "_") for _, name in members}
+          packages = tomllib.loads(Path("Cargo.lock").read_text())["package"]
+          if any("source" in p and p["name"].replace("-", "_") in names for p in packages):
+              raise SystemExit("workspace package collides with an external dependency")
+          subprocess.run(["cargo", "clean", "--locked", "--offline",
+                          *(arg for _, name in members for arg in ("-p", name))], check=True)
           PY
 
       - name: Select affected Rust packages
