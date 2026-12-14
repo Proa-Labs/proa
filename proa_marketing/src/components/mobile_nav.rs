@@ -29,7 +29,7 @@ pub(super) const DOCS_MENU: MobileMenu = MobileMenu {
     home_label: "Proa documentation home",
 };
 
-pub(super) struct MobileDrawer<C> {
+pub(super) struct MobileDrawer<C = ()> {
     pub(super) menu: MobileMenu,
     pub(super) children: C,
     pub(super) class: Option<&'static str>,
