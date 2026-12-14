@@ -649,7 +649,19 @@ After the video."#;
         assert!(!rendered.html.contains("autoplay"));
         assert_eq!(rendered.links[0].href, "/demo.mp4");
 
-        for src in ["//other.example/demo.mp4", "https://other.example/demo.mp4"] {
+        let managed = render_markdown(
+            &source.replace("=\"/", "=\"public/"),
+            Path::new("docs/demos.mdx"),
+            &MarkdownPipeline::default(),
+        );
+        assert!(managed.html.contains(r#"src="public/demo.mp4""#));
+        assert!(managed.html.contains(r#"poster="public/poster.png""#));
+
+        for src in [
+            "//other.example/demo.mp4",
+            "https://other.example/demo.mp4",
+            "relative.mp4",
+        ] {
             let rendered = render_markdown(
                 &source.replace("src=\"/demo.mp4\"", &format!("src=\"{src}\"")),
                 Path::new("docs/demos.mdx"),
