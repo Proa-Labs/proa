@@ -16,6 +16,8 @@ build does not publish this directory.
   including Neovim setup.
 - [`compile-times.md`](compile-times.md): Cargo timings and a reproducible
   experiment for CLI crate boundaries.
+- [Reproduce a Rust CI failure](rust-ci.md) using the same phase and package
+  selection as a push to `main`.
 - [`build-output.md`](build-output.md): Rust project configuration and managed
   public asset catalogs.
 - [`../proa_stream/`](../proa_stream/README.md): streaming rendering and
