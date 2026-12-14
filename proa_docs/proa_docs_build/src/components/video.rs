@@ -47,7 +47,8 @@ impl Video {
 }
 
 fn local_path(url: &str) -> bool {
-    url.starts_with('/')
-        && !url.starts_with("//")
+    // Like Markdown images, a video may name a logical public asset that
+    // the host resolves against its catalog when it serves the article.
+    ((url.starts_with('/') && !url.starts_with("//")) || url.starts_with("public/"))
         && !url.contains(|ch: char| ch == '\\' || ch.is_ascii_control())
 }

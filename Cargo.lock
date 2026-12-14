@@ -3711,6 +3711,7 @@ dependencies = [
  "proa_macros",
  "proa_showcase_web",
  "proa_third_party",
+ "pulldown-cmark",
  "reqwest",
  "rmcp",
  "rsjs",
