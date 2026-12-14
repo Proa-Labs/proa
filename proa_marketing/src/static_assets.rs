@@ -6,12 +6,17 @@ use std::{env, path::PathBuf, sync::LazyLock};
 use anyhow::Context;
 use axum::{
     extract::Path,
-    http::{header::CACHE_CONTROL, StatusCode},
+    http::{
+        header::{CACHE_CONTROL, CONTENT_TYPE},
+        HeaderValue, StatusCode,
+    },
     response::{IntoResponse, Redirect, Response},
+    Router,
 };
 use proa_assets::build::OutputStore;
 use proa_core::{BasePath, RequestContext};
 use proa_framework_axum::PublicAssets;
+use tower_http::set_header::SetResponseHeaderLayer;
 
 static ASSETS: LazyLock<anyhow::Result<PublicAssets>> = LazyLock::new(|| {
     let base_path = BasePath::default();
@@ -45,6 +50,21 @@ pub(super) fn get() -> &'static PublicAssets {
     load().expect("the marketing public asset catalog must be available")
 }
 
+pub(super) fn router() -> Router {
+    // Preserve the catalog's cache lifetime while asking intermediaries to
+    // keep the same byte offsets as the uncompressed origin response.
+    get().router().layer(SetResponseHeaderLayer::appending(
+        CACHE_CONTROL,
+        |response: &Response| {
+            response
+                .headers()
+                .get(CONTENT_TYPE)
+                .filter(|mime| mime.as_bytes().starts_with(b"video/"))
+                .map(|_| HeaderValue::from_static("no-transform"))
+        },
+    ))
+}
+
 pub(super) fn request() -> RequestContext {
     let mut request = RequestContext::new();
     request.set_public_asset_urls(Some(get().render_urls()));
@@ -52,7 +72,14 @@ pub(super) fn request() -> RequestContext {
 }
 
 pub(super) async fn legacy_url(Path(path): Path<String>) -> Response {
-    let Some(url) = get().url(&path) else {
+    // Keep the original article links working. Both MP4s moved to fresh CDN
+    // paths because the previous immutable URLs cached compressed responses.
+    let logical = match path.as_str() {
+        "blog/proa-0-5/quickstart.mp4" => "blog/proa-0-5/videos/quickstart.mp4",
+        "blog/proa-0-5/page-metadata.mp4" => "blog/proa-0-5/videos/page-metadata.mp4",
+        other => other,
+    };
+    let Some(url) = get().url(logical) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     ([(CACHE_CONTROL, "no-cache")], Redirect::temporary(url)).into_response()

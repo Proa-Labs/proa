@@ -138,7 +138,7 @@ pub async fn product_handler() -> impl axum::response::IntoResponse {
 
 ## Why Keyed Loading
 
-![Three components that read the same product:42 key share one origin load through a request-scoped DataResolver instead of making three.](/static/images/docs/data-loader-request-dedupe.svg)
+![Three components that read the same product:42 key share one origin load through a request-scoped DataResolver instead of making three.](public/images/docs/data-loader-request-dedupe.svg)
 
 Data loading is simple when a route owns one query. It becomes an architectural problem when a page grows into a tree of independent components: several components may need the same record, parent components start plumbing data they do not use, and uncoordinated fetches create duplicate database work or request waterfalls.
 

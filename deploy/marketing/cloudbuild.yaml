@@ -39,8 +39,8 @@ steps:
         set -euo pipefail
         if generation=$$(gcloud storage objects describe '${_CACHE}/cache.tar.zst' \
             --format='value(generation)' 2>/tmp/cache-error); then
+          bash deploy/marketing/restore-cache.sh '${_CACHE}/cache.tar.zst#'"$$generation" /cache
           printf '%s\n' "$$generation" > /cache/cache-generation
-          gcloud storage cat '${_CACHE}/cache.tar.zst#'"$$generation" | zstd -dc | tar -xf - -C /cache
         else
           error=$$(cat /tmp/cache-error)
           if [[ "$$error" != *'404'* && "$$error" != *'not found'* && "$$error" != *'matched no objects'* ]]; then
