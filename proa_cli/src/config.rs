@@ -11,6 +11,7 @@ use anyhow::{Context, Result};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
+#[path = "config/runner/model.rs"]
 mod model;
 mod rust;
 pub(crate) use rust::DevConfigRunner;
