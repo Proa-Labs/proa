@@ -675,10 +675,12 @@ async fn concurrent_requests_during_publication_all_land_on_a_complete_catalog()
     live.publish();
     let assets = live.load_live("");
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (ready, started) = std::sync::mpsc::channel();
     let readers: Vec<_> = (0..8)
         .map(|_| {
             let assets = assets.clone();
             let stop = stop.clone();
+            let mut ready = Some(ready.clone());
             std::thread::spawn(move || {
                 let mut seen = 0_usize;
                 while !stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -689,16 +691,24 @@ async fn concurrent_requests_during_publication_all_land_on_a_complete_catalog()
                     let route = url.strip_prefix("/_proa/").unwrap();
                     assert!(current.catalog.routes.contains_key(route));
                     seen += 1;
+                    if let Some(ready) = ready.take() {
+                        ready.send(()).unwrap();
+                    }
                 }
                 seen
             })
         })
         .collect();
+    // A fast publisher can finish before a reader is scheduled. Each reader
+    // sends once after its first complete catalog check, then keeps reading.
+    drop(ready);
+    let started = started.into_iter().count();
     for generation in 1..=5 {
         live.f.write("logo.svg", generation.to_string().as_bytes());
         live.publish();
     }
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(started, readers.len());
     for reader in readers {
         assert!(reader.join().unwrap() > 0);
     }

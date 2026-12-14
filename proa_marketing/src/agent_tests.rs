@@ -201,6 +201,99 @@ async fn docs_drawer_links_to_documentation_and_actions_use_the_pages_markdown()
 }
 
 #[tokio::test]
+async fn articles_link_directly_to_catalog_assets_in_html_and_markdown() {
+    let app = super::app();
+    let assets = crate::static_assets::get();
+    let post = "/blog/proa-0-5-0";
+    let (_, _, html) = fetch(&app, post, "text/html").await;
+    let (_, _, md) = fetch(&app, post, "text/markdown").await;
+    for body in [&html, &md] {
+        assert!(!body.contains("/static/blog/"));
+        assert!(!body.contains("public/blog/"));
+    }
+    for file in ["quickstart", "page-metadata"] {
+        let poster = assets
+            .url(&format!("blog/proa-0-5/{file}-poster.png"))
+            .unwrap();
+        let video = assets
+            .url(&format!("blog/proa-0-5/videos/{file}.mp4"))
+            .unwrap();
+        for body in [&html, &md] {
+            assert!(body.contains(&format!(r#"poster="{poster}""#)));
+            assert!(body.contains(&format!(r#"src="{video}""#)));
+        }
+        assert!(html.contains(&format!(r#"href="{video}""#)));
+        assert!(md.contains(&format!("]({video})")));
+    }
+    for file in [
+        "github-pr-render.png",
+        "quickstart-replay.html",
+        "file-trees.mdx",
+    ] {
+        let url = assets.url(&format!("blog/proa-0-5/{file}")).unwrap();
+        assert!(html.contains(&format!(r#"href="{url}""#)));
+        assert!(md.contains(&format!("]({url})")));
+    }
+    let diagram = assets.url("images/docs/nested-layouts.svg").unwrap();
+    let route = "/docs/framework/routing";
+    let (_, _, html) = fetch(&app, route, "text/html").await;
+    let (_, _, md) = fetch(&app, &format!("{route}.md"), "*/*").await;
+    assert!(html.contains(&format!(r#"<img src="{diagram}""#)));
+    assert!(md.contains(&format!("]({diagram})")));
+}
+
+#[tokio::test]
+async fn blog_videos_keep_the_same_bytes_for_cdn_fills_and_safari_range_requests() {
+    let app = super::app();
+    for file in ["quickstart.mp4", "page-metadata.mp4"] {
+        let source = format!("blog/proa-0-5/videos/{file}");
+        let url = crate::static_assets::get().url(&source).unwrap();
+        let old = format!("/static/blog/proa-0-5/{file}");
+        let (status, legacy, _) = fetch(&app, &old, "video/mp4").await;
+        assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(legacy[header::LOCATION], url);
+
+        // A CDN can fetch the full file with compression enabled even when
+        // the browser requested just the first two bytes.
+        let request = || Request::get(url).header(header::ACCEPT_ENCODING, "br, gzip");
+        let full = app
+            .clone()
+            .oneshot(request().body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(full.status(), StatusCode::OK);
+        let headers = full.headers();
+        assert_eq!(headers[header::CONTENT_TYPE], "video/mp4");
+        assert_eq!(headers[header::ACCEPT_RANGES], "bytes");
+        assert!(!headers.contains_key(header::CONTENT_ENCODING));
+        assert!(headers
+            .get_all(header::CACHE_CONTROL)
+            .iter()
+            .any(|h| h == "no-transform"));
+        let size = headers[header::CONTENT_LENGTH]
+            .to_str()
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        let bytes = to_bytes(full.into_body(), size).await.unwrap();
+        assert_eq!(bytes.len(), size);
+
+        let probe = request()
+            .header(header::RANGE, "bytes=0-1")
+            .body(Body::empty())
+            .unwrap();
+        let partial = app.clone().oneshot(probe).await.unwrap();
+        assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            partial.headers()[header::CONTENT_RANGE],
+            format!("bytes 0-1/{size}")
+        );
+        assert_eq!(partial.headers()[header::CONTENT_LENGTH], "2");
+        assert_eq!(to_bytes(partial.into_body(), 2).await.unwrap(), &bytes[..2]);
+    }
+}
+
+#[tokio::test]
 async fn blog_links_compiled_posts_and_negotiates_their_representations() {
     let app = super::app();
     let collection = crate::pages::blog::docs();

@@ -148,19 +148,20 @@ fn app() -> Router {
             proa_showcase_web::ShowcaseWebConfig::default()
                 .with_managed_images(static_assets::get().render_urls()),
         ))
-        .merge(static_assets::get().router())
+        .merge(static_assets::router())
         .route("/static/{*path}", get(static_assets::legacy_url))
         .fallback(endpoints::not_found::handler)
         .layer(CompressionLayer::new().compress_when(compression_predicate()))
         .layer(TraceLayer::new_for_http())
 }
 
-/// The default predicate compresses `application/octet-stream`, which for this
-/// site means re-compressing the already-compressed CLI archives the download
-/// bridge streams. That costs real CPU per request on an unauthenticated route
-/// and makes the payload larger, so those are excluded by content type.
+/// CLI archives are already compressed. Compression also strips Content-Length
+/// and Accept-Ranges from full videos, so a CDN cannot reliably serve Safari's
+/// initial `bytes=0-1` request from its cached copy.
 fn compression_predicate() -> impl Predicate {
-    DefaultPredicate::new().and(NotForContentType::const_new("application/octet-stream"))
+    DefaultPredicate::new()
+        .and(NotForContentType::const_new("application/octet-stream"))
+        .and(NotForContentType::const_new("video/"))
 }
 
 #[cfg(test)]
