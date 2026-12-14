@@ -131,17 +131,56 @@ async fn docs_drawer_links_to_documentation_and_actions_use_the_pages_markdown()
 }
 
 #[tokio::test]
+async fn articles_link_directly_to_catalog_assets_in_html_and_markdown() {
+    let app = super::app();
+    let assets = crate::static_assets::get();
+    let post = "/blog/proa-0-5-0";
+    let (_, _, html) = fetch(&app, post, "text/html").await;
+    let (_, _, md) = fetch(&app, post, "text/markdown").await;
+    for body in [&html, &md] {
+        assert!(!body.contains("/static/blog/"));
+        assert!(!body.contains("public/blog/"));
+    }
+    for file in ["quickstart", "page-metadata"] {
+        let poster = assets
+            .url(&format!("blog/proa-0-5/{file}-poster.png"))
+            .unwrap();
+        let video = assets
+            .url(&format!("blog/proa-0-5/videos/{file}.mp4"))
+            .unwrap();
+        for body in [&html, &md] {
+            assert!(body.contains(&format!(r#"poster="{poster}""#)));
+            assert!(body.contains(&format!(r#"src="{video}""#)));
+        }
+        assert!(html.contains(&format!(r#"href="{video}""#)));
+        assert!(md.contains(&format!("]({video})")));
+    }
+    for file in [
+        "github-pr-render.png",
+        "quickstart-replay.html",
+        "file-trees.mdx",
+    ] {
+        let url = assets.url(&format!("blog/proa-0-5/{file}")).unwrap();
+        assert!(html.contains(&format!(r#"href="{url}""#)));
+        assert!(md.contains(&format!("]({url})")));
+    }
+    let diagram = assets.url("images/docs/nested-layouts.svg").unwrap();
+    let route = "/docs/framework/routing";
+    let (_, _, html) = fetch(&app, route, "text/html").await;
+    let (_, _, md) = fetch(&app, &format!("{route}.md"), "*/*").await;
+    assert!(html.contains(&format!(r#"<img src="{diagram}""#)));
+    assert!(md.contains(&format!("]({diagram})")));
+}
+
+#[tokio::test]
 async fn blog_videos_keep_the_same_bytes_for_cdn_fills_and_safari_range_requests() {
     let app = super::app();
-    let (_, _, article) = fetch(&app, "/blog/proa-0-5-0", "text/html").await;
     for file in ["quickstart.mp4", "page-metadata.mp4"] {
-        let source = format!("/static/blog/proa-0-5/videos/{file}");
-        assert!(article.contains(&format!(r#"src="{source}""#)));
-        let (status, headers, _) = fetch(&app, &source, "video/mp4").await;
-        assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
-        let url = headers[header::LOCATION].to_str().unwrap();
+        let source = format!("blog/proa-0-5/videos/{file}");
+        let url = crate::static_assets::get().url(&source).unwrap();
         let old = format!("/static/blog/proa-0-5/{file}");
-        let (_, legacy, _) = fetch(&app, &old, "video/mp4").await;
+        let (status, legacy, _) = fetch(&app, &old, "video/mp4").await;
+        assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
         assert_eq!(legacy[header::LOCATION], url);
 
         // A CDN can fetch the full file with compression enabled even when

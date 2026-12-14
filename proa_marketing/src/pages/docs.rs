@@ -13,13 +13,13 @@ use proa_core::{DataLoader, MdRenderSync, WebContext, WriteBuf, WriteError};
 use proa_docs::Docs;
 use proa_macros::md_sync;
 
-use super::collection::response_for_collection_path;
+use super::collection::{response_for_collection_path, Collection};
 use crate::utils::routes::collection_route_path;
 
-static DOCS: Docs = proa_docs::include_docs!("docs");
+static DOCS: Collection = Collection::new(proa_docs::include_docs!("docs"));
 
 pub(crate) fn docs() -> &'static Docs {
-    &DOCS
+    DOCS.published()
 }
 
 pub async fn handler(headers: HeaderMap) -> Response {
@@ -36,7 +36,7 @@ fn response_for_path(path: &str, headers: &HeaderMap) -> Response {
         return Redirect::permanent(&destination).into_response();
     }
 
-    response_for_collection_path(&DOCS, path, "Docs", headers)
+    response_for_collection_path(docs(), path, "Docs", headers)
 }
 
 fn proa_ui_redirect_url(path: &str) -> Option<String> {

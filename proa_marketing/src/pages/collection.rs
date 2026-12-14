@@ -1,17 +1,160 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+use std::{borrow::Cow, sync::OnceLock};
+
 use axum::{
     http::{header::CONTENT_TYPE, header::LINK, header::VARY, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
+use proa_core::{shared::attr_value::AttrValue, StaticRaw, WebContext, WebRenderSync, WriteError};
 use proa_docs::{DocPage, Docs, DocsResponse};
 
 use crate::{
     components::docs::DocsPageView,
     layout::{render_docs_page, PageMeta},
+    static_assets,
     utils::http::{accepts_markdown, insert_estimated_token_headers},
 };
+
+/// The marketing server holds one catalog for its lifetime. Bind compiled
+/// articles to that catalog once, so HTML, Markdown, the API and MCP all see
+/// the same URLs. Pages without assets keep their original static slices.
+pub(super) struct Collection {
+    source: Docs,
+    articles: OnceLock<Vec<Article>>,
+    pages: OnceLock<Vec<DocPage>>,
+    published: OnceLock<Docs>,
+}
+
+struct Article {
+    html: Cow<'static, str>,
+    markdown: Cow<'static, str>,
+}
+
+impl Collection {
+    pub(super) const fn new(source: Docs) -> Self {
+        Self {
+            source,
+            articles: OnceLock::new(),
+            pages: OnceLock::new(),
+            published: OnceLock::new(),
+        }
+    }
+
+    pub(super) fn published(&'static self) -> &'static Docs {
+        self.published.get_or_init(|| {
+            // DocPage borrows both representations and Docs borrows the pages.
+            let articles = self.articles.get_or_init(|| {
+                self.source
+                    .pages
+                    .iter()
+                    .map(|page| {
+                        Article::publish(page).unwrap_or_else(|err| {
+                            panic!("publish assets for {}: {err}", page.route_path)
+                        })
+                    })
+                    .collect()
+            });
+            let pages = self.pages.get_or_init(|| {
+                self.source
+                    .pages
+                    .iter()
+                    .zip(articles)
+                    .map(|(page, article)| DocPage {
+                        article_html: &article.html,
+                        markdown: &article.markdown,
+                        ..*page
+                    })
+                    .collect()
+            });
+            Docs {
+                pages,
+                ..self.source
+            }
+        })
+    }
+}
+
+impl Article {
+    fn publish(page: &DocPage) -> Result<Self, WriteError> {
+        let html = page.article_html;
+        let assets: Vec<_> = html
+            .match_indices("public/")
+            .filter_map(|(start, _)| {
+                let before = &html[..start];
+                if !before.ends_with(r#"<a href=""#)
+                    && !before.ends_with(r#"<img src=""#)
+                    && !video_attribute(before)
+                {
+                    return None;
+                }
+                let (logical, _) = html[start..].split_once('"')?;
+                Some((start, logical))
+            })
+            .collect();
+        if assets.is_empty() {
+            return Ok(Self {
+                html: html.into(),
+                markdown: page.markdown.into(),
+            });
+        }
+
+        // Only the catalog URLs vary within the trusted, compiled HTML.
+        let mut cx = WebContext::new();
+        cx.set_request(static_assets::request());
+        let mut offset = 0;
+        for &(start, logical) in &assets {
+            StaticRaw(&html[offset..start]).render(&mut cx)?;
+            cx.url(logical).render_attr_value(&mut cx)?;
+            offset = start + logical.len();
+        }
+        StaticRaw(&html[offset..]).render(&mut cx)?;
+        Ok(Self {
+            html: cx.into_output().into_string().into(),
+            markdown: published_markdown(page.markdown, &assets)?.into(),
+        })
+    }
+}
+
+fn video_attribute(before: &str) -> bool {
+    (before.ends_with(r#" src=""#) || before.ends_with(r#" poster=""#))
+        && before
+            .rsplit_once('<')
+            .is_some_and(|(_, tag)| tag.starts_with("video ") && !tag.contains('>'))
+}
+
+// MDX keeps native video attributes alongside Markdown links and images.
+// Only resolve destinations that also occur in the compiled article, leaving
+// prose and code samples about public/ files alone.
+fn published_markdown(md: &'static str, assets: &[(usize, &str)]) -> Result<String, WriteError> {
+    let mut cx = WebContext::new();
+    cx.set_request(static_assets::request());
+    let mut offset = 0;
+    for (start, _) in md.match_indices("public/") {
+        let before = &md[..start];
+        let attr = video_attribute(before);
+        if !attr && !before.ends_with("](") {
+            continue;
+        }
+        let Some((logical, _)) = md[start..].split_once(if attr { '"' } else { ')' }) else {
+            continue;
+        };
+        if !assets.iter().any(|&(_, path)| path == logical) {
+            continue;
+        }
+        cx.write_md_prepared_static_str(&md[offset..start])?;
+        let url = cx.url(logical);
+        if attr {
+            url.render_attr_value(&mut cx)?;
+        } else {
+            cx.write_md_url(&url.try_to_string()?)?;
+        }
+        offset = start + logical.len();
+    }
+    cx.write_md_prepared_static_str(&md[offset..])?;
+    Ok(cx.into_output().into_string())
+}
 
 pub(crate) fn response_for_collection_path(
     docs: &'static Docs,
