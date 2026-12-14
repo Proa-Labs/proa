@@ -337,7 +337,9 @@ inspect the same state before any dashboard deployment or CI retry.
 The cache archive includes the content-stable source tree, Cargo registry, CLI,
 descriptor artifacts, and final artifacts. It is restored into the same paths
 on fresh workers; this preserves Cargo's timestamp and Proa's identity checks.
-Restore streams from GCS through zstd and tar. Save streams to a per-build object
+Restore streams from GCS through zstd and tar. An interrupted download retries
+the same object generation up to twice. Each attempt unpacks in a fresh directory
+on the cache volume. Save streams to a per-build object
 and promotes it only after tar, compression and upload all succeed. Promotion
 uses the generation observed at restore; a competing publisher leaves its
 completed cache intact. The staging object is removed on normal exit or failure.

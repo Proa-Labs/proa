@@ -12,6 +12,7 @@ use crate::utils::document::Url;
 
 use super::brand::ProaBrand;
 use super::icons::MenuIcon;
+use super::mobile_nav::{MobileDrawer, DOCS_MENU, SITE_MENU};
 use super::search_trigger::SearchTrigger;
 use super::social_link::SocialLink;
 use super::theme_toggle::ThemeToggle;
@@ -21,17 +22,19 @@ enum MarketingNavActive {
     None,
     Docs,
     Blog,
-    Ecosystem,
+    Ecosystem(&'static str),
 }
 
 impl MarketingNavActive {
-    fn for_path(path: &str) -> Self {
+    fn for_path(path: &'static str) -> Self {
         if path == routes::DOCS || path.starts_with(routes::DOCS_PREFIX) {
             Self::Docs
         } else if path == routes::BLOG || path.starts_with(routes::BLOG_PREFIX) {
             Self::Blog
-        } else if path == routes::ECOSYSTEM || path.starts_with(routes::ECOSYSTEM_PREFIX) {
-            Self::Ecosystem
+        } else if path == routes::ECOSYSTEM {
+            Self::Ecosystem(routes::APPS)
+        } else if path.starts_with(routes::ECOSYSTEM_PREFIX) {
+            Self::Ecosystem(path)
         } else {
             Self::None
         }
@@ -40,7 +43,12 @@ impl MarketingNavActive {
 
 struct MarketingNav {
     active: MarketingNavActive,
+    mobile: bool,
 }
+
+const ECOSYSTEM_LABEL: &str = "Ecosystem";
+const HEADER_SOCIALS: [SocialLink; 3] =
+    [SocialLink::GitHub, SocialLink::Discord, SocialLink::Reddit];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EcosystemNavKind {
@@ -74,8 +82,14 @@ const ECOSYSTEM_NAV_ITEMS: &[EcosystemNavEntry] = &[
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for MarketingNav {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+        let header_nav = (!self.mobile).then_some("");
+        let class = if self.mobile {
+            "site-drawer-links"
+        } else {
+            "marketing-nav"
+        };
         html_sync! {
-            <nav data-marketing-header-nav class="marketing-nav" aria-label="Main navigation">
+            <nav data-marketing-header-nav={header_nav} class={class} aria-label="Main navigation">
                 {MarketingNavLink {
                     href: routes::DOCS,
                     label: "Docs",
@@ -86,13 +100,27 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for MarketingNav {
                     label: crate::pages::blog::LABEL,
                     active: self.active == MarketingNavActive::Blog,
                 }}
-                {MarketingEcosystemNav {
-                    active: self.active == MarketingNavActive::Ecosystem,
+                {if !self.mobile {
+                    MarketingEcosystemNav {
+                        active: matches!(self.active, MarketingNavActive::Ecosystem(_)),
+                    }
                 }}
                 {MarketingNavLink {
                     href: site::UI_URL,
                     label: "Proa UI",
                     active: false,
+                }}
+                {if self.mobile {
+                    html_sync! {
+                        <div class="site-drawer-section">{ECOSYSTEM_LABEL}</div>
+                        {for item in ECOSYSTEM_NAV_ITEMS {
+                            MarketingNavLink {
+                                href: item.href,
+                                label: item.title,
+                                active: self.active == MarketingNavActive::Ecosystem(item.href),
+                            }
+                        }}
+                    }
                 }}
             </nav>
         }
@@ -146,7 +174,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for MarketingEcosystemNav {
                     data-active={active}
                     aria-current={current}
                 >
-                    <span>"Ecosystem"</span>
+                    <span>{ECOSYSTEM_LABEL}</span>
                     <svg
                         viewBox="0 0 20 20"
                         class="marketing-nav-chevron"
@@ -250,7 +278,7 @@ pub(crate) struct SiteHeader {
 }
 
 impl SiteHeader {
-    pub(crate) fn for_path(path: &str) -> Self {
+    pub(crate) fn for_path(path: &'static str) -> Self {
         Self {
             active: MarketingNavActive::for_path(path),
             class: None,
@@ -261,34 +289,47 @@ impl SiteHeader {
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for SiteHeader {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         let classes = ClassList::<2>::new().add("site-header").add_opt(self.class);
+        let docs = self.active == MarketingNavActive::Docs;
+        let menu = if docs { DOCS_MENU } else { SITE_MENU };
         html_sync! {
             <header data-site-header data-marketing-header class={classes}>
                 <div data-marketing-header-inner class="site-container site-header-inner">
                     <a href={routes::HOME} class="site-header-brand" aria-label="Proa home">
                         {ProaBrand}
                     </a>
-                    {MarketingNav { active: self.active }}
+                    {MarketingNav { active: self.active, mobile: false }}
                     <div data-marketing-header-actions class="site-header-actions">
                         {SearchTrigger::new()}
-                        {if self.active == MarketingNavActive::Docs {
-                            html_sync! {
-                                <button
-                                    type="button"
-                                    class="site-header-docs-menu"
-                                    popovertarget="docs-mobile-navigation"
-                                    aria-label="Browse documentation"
-                                >
-                                    {MenuIcon::new(20)}
-                                </button>
-                            }
-                        }}
+                        <button
+                            type="button"
+                            class="site-header-menu"
+                            popovertarget={menu.id}
+                            aria-label={menu.label}
+                        >
+                            {MenuIcon::new(20)}
+                        </button>
                         {ThemeToggle::new()}
-                        {SocialLink::GitHub}
-                        {SocialLink::Discord}
-                        {SocialLink::Reddit}
+                        {for link in HEADER_SOCIALS { link }}
                     </div>
                 </div>
             </header>
+            {if !docs {
+                MobileDrawer {
+                    menu,
+                    class: None,
+                    children: html_sync! {
+                        <div class="site-drawer-content">
+                            {MarketingNav { active: self.active, mobile: true }}
+                            <div class="site-drawer-actions">
+                                {ThemeToggle::new()}
+                                <nav class="site-drawer-socials" aria-label="Social links">
+                                    {for link in HEADER_SOCIALS { link }}
+                                </nav>
+                            </div>
+                        </div>
+                    },
+                }
+            }}
         }
         .render(cx)
     }
