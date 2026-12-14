@@ -5203,6 +5203,7 @@ pub struct CargoArtifactCollector {
     artifacts: Vec<CargoCompilerArtifact>,
     seen_artifacts: BTreeSet<Vec<u8>>,
     local_script_runs: BTreeMap<String, BTreeSet<PathBuf>>,
+    linked_paths: Vec<String>,
     build_finished: Option<bool>,
     line: usize,
 }
@@ -5332,6 +5333,15 @@ impl CargoArtifactCollector {
                         ("out_dir", JsonFieldKind::NonemptyString),
                     ],
                 )?;
+                for path in value["linked_paths"].as_array().expect("validated array") {
+                    let Some(path) = path.as_str().filter(|path| !path.is_empty()) else {
+                        return Err(CargoMessageError::MalformedAuxiliaryMessage {
+                            line: self.line,
+                            reason: reason.to_owned(),
+                        });
+                    };
+                    self.linked_paths.push(path.to_owned());
+                }
                 if let (Some(package), Some(out_dir)) =
                     (value["package_id"].as_str(), value["out_dir"].as_str())
                 {
@@ -5359,6 +5369,12 @@ impl CargoArtifactCollector {
             }
         }
         Ok(())
+    }
+
+    /// Build-script library search paths in Cargo message order, including
+    /// any rustc search kind such as `native=` or `framework=`.
+    pub fn linked_paths(&self) -> &[String] {
+        &self.linked_paths
     }
 
     /// An untracked local build script makes Cargo's final dep-info incomplete.

@@ -1,6 +1,8 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+mod support;
+
 use std::{env, fs, process::Command};
 
 #[test]
@@ -48,7 +50,7 @@ pub async fn config() -> Result<Config> {
     paths.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
     let path = env::join_paths(paths).unwrap();
     let cli = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_proa"))
+        support::cli(env!("CARGO_BIN_EXE_proa"))
             .current_dir(root)
             .env("PATH", &path)
             .args(args)
@@ -167,7 +169,7 @@ pub async fn config() -> Result<Config> {
     let ready = root.join("ready");
     let stopped = root.join("stopped");
     for interactive in [false, true] {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_proa"));
+        let mut command = support::cli(env!("CARGO_BIN_EXE_proa"));
         command.current_dir(root).args(["run", "dev"]);
         let mut terminal = if interactive {
             Some(attach_test_terminal(&mut command))
@@ -362,7 +364,7 @@ pub async fn config() -> Result<Config> {{
             fs::write(temp.path().join("proa.config.rs"), "invalid build config").unwrap();
             fs::rename(&executable, &explicit).unwrap();
         }
-        let mut command = Command::new(env!("CARGO_BIN_EXE_proa"));
+        let mut command = support::cli(env!("CARGO_BIN_EXE_proa"));
         command
             .current_dir(temp.path())
             .env_remove("CARGO_TARGET_DIR")
@@ -497,7 +499,7 @@ pub async fn config() -> Result<Config> {
 
     // Bare `proa start` honors `.cargo/config.toml`'s `build.target-dir`, runs the
     // host `demo` binary (ignoring the cross-target entry), and injects `demo`'s assets.
-    let output = Command::new(env!("CARGO_BIN_EXE_proa"))
+    let output = support::cli(env!("CARGO_BIN_EXE_proa"))
         .current_dir(temp.path())
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("PROA_PUBLIC_ASSETS")
@@ -517,7 +519,7 @@ pub async fn config() -> Result<Config> {
     );
 
     // Starting the second binary keeps its own asset catalog from the same manifest.
-    let admin_output = Command::new(env!("CARGO_BIN_EXE_proa"))
+    let admin_output = support::cli(env!("CARGO_BIN_EXE_proa"))
         .current_dir(temp.path())
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("PROA_PUBLIC_ASSETS")
