@@ -5,11 +5,11 @@ use proa_core::{ClassList, DataLoader, WebContext, WebRenderSync, WriteBuf, Writ
 use proa_docs::{DocPage, Docs, DocsPager, DocsToc, NavItemKind, NavRoot, TocItem};
 use proa_macros::html_sync;
 
-use crate::components::theme_toggle::ThemeToggle;
+use crate::components::mobile_nav::{MobileDrawer, DOCS_MENU};
 
 use super::{
     article::{DocsArticleActions, DocsArticleContent, DocsPageDescription},
-    sidebar::{DocsBrand, DocsSidebar},
+    sidebar::DocsSidebar,
 };
 
 pub(crate) struct DocsPageView {
@@ -29,27 +29,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsPageView {
             active_path,
         };
         html_sync! {
-            <aside
-                id="docs-mobile-navigation"
-                popover="auto"
-                class="docs-mobile-drawer"
-                aria-label="Browse documentation"
-            >
-                <div class="docs-drawer-header">
-                    {DocsBrand::new()}
-                    {ThemeToggle::new()}
-                    <button
-                        type="button"
-                        class="docs-drawer-close"
-                        popovertarget="docs-mobile-navigation"
-                        popovertargetaction="hide"
-                        aria-label="Close navigation"
-                    >
-                        "×"
-                    </button>
-                </div>
-                {sidebar}
-            </aside>
+            {MobileDrawer { menu: DOCS_MENU, children: sidebar, class: None }}
             <main
                 id="main"
                 class="site-container docs-layout"
