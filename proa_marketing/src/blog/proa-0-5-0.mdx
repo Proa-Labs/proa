@@ -28,13 +28,13 @@ cd my-site
 proa dev
 ```
 
-<video controls playsinline muted preload="none" data-autoplay="visible" src="/static/blog/proa-0-5/quickstart.mp4" poster="/static/blog/proa-0-5/quickstart-poster.png" aria-label="VHS recording of the Proa quickstart. The real CLI scaffolds my-site and starts the local dev server.">
+<video controls playsinline muted preload="none" data-autoplay="visible" src="public/blog/proa-0-5/videos/quickstart.mp4" poster="public/blog/proa-0-5/quickstart-poster.png" aria-label="VHS recording of the Proa quickstart. The real CLI scaffolds my-site and starts the local dev server.">
 
-[Watch the Proa quickstart (MP4)](/static/blog/proa-0-5/quickstart.mp4)
+[Watch the Proa quickstart (MP4)](public/blog/proa-0-5/videos/quickstart.mp4)
 
 </video>
 
-[Open the interactive terminal replay](/static/blog/proa-0-5/quickstart-replay.html)
+[Open the interactive terminal replay](public/blog/proa-0-5/quickstart-replay.html)
 
 ## SSR performance
 
@@ -42,15 +42,15 @@ proa dev
 
 We tested eight workloads in the [December 1 Frameworks.run benchmark](https://frameworks.run/data/captures/rendering.json), including recreations of GitHub, Airbnb, Nike, and Sentry pages. Proa led all eight. Here’s the [GitHub PR benchmark](https://frameworks.run/?section=performance&view=rendering&workload=github-pr&chart=bars&rate=1000&render=p50&http=throughput&framework=throughput&stream=completion) with 16 changed files.
 
-[![Median render time on the GitHub PR recreation across 22 implementations. Lower is better. Proa 0.096 ms, Sailfish 0.117 ms, Askama 0.220 ms, SvelteKit 0.838 ms, Next.js 3.95 ms, React 3.97 ms. Exact used an adapted fixture.](/static/blog/proa-0-5/github-pr-render.png)](/static/blog/proa-0-5/github-pr-render.png)
+[![Median render time on the GitHub PR recreation across 22 implementations. Lower is better. Proa 0.096 ms, Sailfish 0.117 ms, Askama 0.220 ms, SvelteKit 0.838 ms, Next.js 3.95 ms, React 3.97 ms. Exact used an adapted fixture.](public/blog/proa-0-5/github-pr-render.png)](public/blog/proa-0-5/github-pr-render.png)
 
 Proa’s median was **96.45 µs**, **18% lower than Sailfish**, the next-fastest renderer. React’s `renderToString` took **41.1× as long**.
 
-[![Median render time in microseconds. Proa versus React renderToString: Airbnb 9.15 vs 662.31, Nike 11.48 vs 716.13, GitHub 96.45 vs 3,965.12, and Sentry 220.07 vs 11,882.01.](/static/blog/proa-0-5/render-workloads.png)](/static/blog/proa-0-5/render-workloads.png)
+[![Median render time in microseconds. Proa versus React renderToString: Airbnb 9.15 vs 662.31, Nike 11.48 vs 716.13, GitHub 96.45 vs 3,965.12, and Sentry 220.07 vs 11,882.01.](public/blog/proa-0-5/render-workloads.png)](public/blog/proa-0-5/render-workloads.png)
 
 ### HTTP throughput
 
-[![Product grid HTTP capacity in responses per second: Proa 16,339, Marko 4,180, React 1,255, SvelteKit 1,083, and Go html/template 743.](/static/blog/proa-0-5/http-throughput.png)](/static/blog/proa-0-5/http-throughput.png)
+[![Product grid HTTP capacity in responses per second: Proa 16,339, Marko 4,180, React 1,255, SvelteKit 1,083, and Go html/template 743.](public/blog/proa-0-5/http-throughput.png)](public/blog/proa-0-5/http-throughput.png)
 
 **Figure 2 ·** With 64 concurrent connections in our [local HTTP test](https://frameworks.run/data/captures/http.json), Proa on Axum served **13× as many** product-grid responses per second as React.
 
@@ -58,7 +58,7 @@ Proa’s median was **96.45 µs**, **18% lower than Sailfish**, the next-fastest
 
 We also tested Streaming SSR throughput on a marketplace page with Proa and compared with a subset of frameworks. Each page had 8 Suspense sections.
 
-[![Marketplace streaming load sweep. Proa tracks offered load to about 3,000 completed responses per second. React completes around 250 per second across much of the sweep and its p99 rises sharply at 500 offered requests per second.](/static/blog/proa-0-5/streaming-load.png)](/static/blog/proa-0-5/streaming-load.png)
+[![Marketplace streaming load sweep. Proa tracks offered load to about 3,000 completed responses per second. React completes around 250 per second across much of the sweep and its p99 rises sharply at 500 offered requests per second.](public/blog/proa-0-5/streaming-load.png)](public/blog/proa-0-5/streaming-load.png)
 
 **Figure 3 ·** In our [single-core streaming test](https://frameworks.run/data/captures/streaming.json), React started falling behind past **250 requests/s**, and its completion p99 climbed past **20 seconds** by **1,000 requests/s**. Proa scaled to **3,000 requests/s** and p99 stayed right around **100 ms**.
 
@@ -125,9 +125,9 @@ You can do the same thing with social previews. Give a page [its own Open Graph 
 
 Proa [finishes the head before running the Page’s body render](/docs/framework/metadata#metadata-and-streaming). The browser gets the final title and the product page while reviews load.
 
-<video controls playsinline muted preload="none" data-autoplay="visible" src="/static/blog/proa-0-5/page-metadata.mp4" poster="/static/blog/proa-0-5/page-metadata-poster.png" aria-label="How the Proa Metadata API renders the head before the page body">
+<video controls playsinline muted preload="none" data-autoplay="visible" src="public/blog/proa-0-5/videos/page-metadata.mp4" poster="public/blog/proa-0-5/page-metadata-poster.png" aria-label="How the Proa Metadata API renders the head before the page body">
 
-[Watch the page metadata walkthrough (MP4)](/static/blog/proa-0-5/page-metadata.mp4)
+[Watch the page metadata walkthrough (MP4)](public/blog/proa-0-5/videos/page-metadata.mp4)
 
 </video>
 
@@ -185,17 +185,17 @@ proa start --bin ./out/shop
 
 ### Exported files
 
-[![Earlier export stored assets under shop.assets/objects. The new export keeps manifest.json beside a public tree that mirrors browser URLs. Hashed CSS and RSJS runtime files appear under public/_proa/immutable, and data.json under public/_proa/mutable.](/static/blog/proa-0-5/cdn-export.png)](/static/blog/proa-0-5/cdn-export.png)
+[![Earlier export stored assets under shop.assets/objects. The new export keeps manifest.json beside a public tree that mirrors browser URLs. Hashed CSS and RSJS runtime files appear under public/_proa/immutable, and data.json under public/_proa/mutable.](public/blog/proa-0-5/cdn-export.png)](public/blog/proa-0-5/cdn-export.png)
 
 **Figure 4 ·** The [old build](https://github.com/Proa-Labs/proa/pull/101) put files in `objects/` at paths a CDN couldn’t serve directly. Now `/_proa/immutable/styles.<hash>.css` is right where you’d expect it under [`public/`](/docs/framework/deployment#what-every-target-needs). Mutable assets like `data.json` go in `_proa/mutable/`. You can [upload the `_proa/` tree as-is](/docs/framework/deployment#serving-assets-from-a-static-host).
 
-[Download the build output examples (MDX)](/static/blog/proa-0-5/file-trees.mdx)
+[Download the build output examples (MDX)](public/blog/proa-0-5/file-trees.mdx)
 
 ## Faster rebuilds and simpler project config
 
 One earlier profile put Rust edits at nearly **6 seconds** on a starter with extra UI components. In [the paired run below](https://github.com/Proa-Labs/proa/pull/114) on the standard starter, the server picked up the edit in **1.79 seconds**, and the RSJS build directory used about a third of its previous disk space.
 
-[![Paired starter measurements. Save to HTTP 200: 3.513 to 1.787 seconds. Cold boot: 54.60 to 24.39 seconds. RSJS target storage: 5,723 to 1,793 MB. Dev executable: 67.61 to 56.79 MiB.](/static/blog/proa-0-5/rebuilds.png)](/static/blog/proa-0-5/rebuilds.png)
+[![Paired starter measurements. Save to HTTP 200: 3.513 to 1.787 seconds. Cold boot: 54.60 to 24.39 seconds. RSJS target storage: 5,723 to 1,793 MB. Dev executable: 67.61 to 56.79 MiB.](public/blog/proa-0-5/rebuilds.png)](public/blog/proa-0-5/rebuilds.png)
 
 **Figure 5 ·** On the same Apple Silicon starter, cold boot was **2.24× faster** and the wait from a Rust edit to HTTP 200 was **roughly halved**. We used release CLI builds with the same framework dependencies and took the median of three edits.
 

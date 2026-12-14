@@ -1,0 +1,187 @@
+# Copyright Proa Labs, Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+# Adapted from Proa's Linux Rust validation job at eb8a475.
+# Leave TINIAN_PROA_TRIAL_RUNNER unset until a dedicated worker is ready.
+
+name: Tinian Proa trial
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: Tinian Rust lint and tests
+    if: github.repository == 'Proa-Labs/proa' && vars.TINIAN_PROA_TRIAL_RUNNER == 'adze-proa-qualification-v1'
+    runs-on: ${{ vars.TINIAN_PROA_TRIAL_RUNNER || 'adze-proa-qualification-v1' }}
+    concurrency:
+      group: tinian-proa-trial
+      cancel-in-progress: false
+    timeout-minutes: 45
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          clean: true
+          fetch-depth: 1
+
+      - name: Verify checkout
+        shell: bash
+        run: /usr/local/bin/adze-guest verify
+
+      - name: Rebuild reviewed workspace packages
+        shell: bash
+        run: |
+          # Only retained jobs have a checkout record and ancestor Cargo config.
+          # A disposable job can have an empty registry and nothing to invalidate.
+          if [[ ! -e /run/adze/checkout.json && ! -e ../.cargo/config.toml && -z ${CARGO_HOME:-} ]]; then
+              exit 0
+          fi
+          [[ -f /run/adze/checkout.json && -f ../.cargo/config.toml && ${CARGO_HOME:-} == /cache/cargo ]] ||
+              { echo 'inconsistent Adze checkout state' >&2; exit 1; }
+          python3 -I -S - <<'PY'
+          import json, subprocess, tomllib
+          from pathlib import Path
+
+          metadata = json.loads(subprocess.check_output([
+              "cargo", "metadata", "--locked", "--offline", "--format-version=1", "--no-deps",
+          ]))
+          root = Path.cwd()
+          members = sorted((Path(p["manifest_path"]).relative_to(root).as_posix(), p["name"])
+                           for p in metadata["packages"] if p["id"] in metadata["workspace_members"])
+          # Proa eb8a475, reviewed root member paths and package names only.
+          stamp = subprocess.check_output(
+              ["/usr/local/bin/adze-sha256"], input=json.dumps(members, separators=(",", ":")).encode(), env={}
+          )
+          if stamp != b"e243cf87c5bf52ec6dc157780a4d5fb79875f99f38ddbf731a321090206e0ca4\n":
+              raise SystemExit("unexpected root workspace membership")
+          # Cargo clean ignores version and URL qualifiers. Reject colliding names.
+          names = {name.replace("-", "_") for _, name in members}
+          packages = tomllib.loads(Path("Cargo.lock").read_text())["package"]
+          if any("source" in p and p["name"].replace("-", "_") in names for p in packages):
+              raise SystemExit("workspace package collides with an external dependency")
+          subprocess.run(["cargo", "clean", "--locked", "--offline",
+                          *(arg for _, name in members for arg in ("-p", name))], check=True)
+          PY
+
+      - name: Select affected Rust packages
+        id: plan
+        shell: bash
+        run: python3 scripts/rust_ci.py plan --plan "$RUNNER_TEMP/rust-ci-plan.json"
+
+      - name: lint (rustfmt)
+        shell: bash
+        run: cargo fmt --all -- --check
+
+      - name: clippy
+        shell: bash
+        run: python3 scripts/rust_ci.py clippy --plan "$RUNNER_TEMP/rust-ci-plan.json"
+
+      - name: Check independent library feature sets
+        shell: bash
+        run: python3 scripts/rust_ci.py features --plan "$RUNNER_TEMP/rust-ci-plan.json"
+
+      - name: Check quickstart examples against the workspace CLI
+        if: steps.plan.outputs.cli == 'true'
+        shell: bash
+        run: |
+          cargo build --locked --timings -p proa-cli --bin proa
+          python3 scripts/check_quickstart.py \
+            --cli "${CARGO_TARGET_DIR:-target}/debug/proa" \
+            --source-only --work-dir "$RUNNER_TEMP/quickstart-workspace"
+
+      - name: Lint workspace sources with the proa source linter
+        if: steps.plan.outputs.cli == 'true'
+        shell: bash
+        run: |
+          "${CARGO_TARGET_DIR:-target}/debug/proa" lint \
+            proa_core/src \
+            proa_stream/src \
+            proa_framework/proa_framework_core/src \
+            proa_framework/proa_framework_axum/src \
+            proa_marketing/src \
+            proa_cli/src/site_scaffold/templates \
+            examples/webmcp-pizza
+
+      - name: Check generated RSJS web bindings
+        if: steps.plan.outputs.bindings == 'true'
+        shell: bash
+        run: cargo run --locked -p rsjs_web --bin rsjs-web-codegen -- --check
+
+      - name: Test mounted RSJS query and mutation requests
+        if: steps.plan.outputs.rsjs == 'true'
+        shell: bash
+        run: node rsjs/runtime/rsjs-runtime.base-path.test.mjs
+
+      - name: Test Proa editor adapters and LSP transport
+        if: steps.plan.outputs.cli-tests == 'true'
+        shell: bash
+        run: |
+          corepack enable
+          pnpm -C editors/lsp install --frozen-lockfile --ignore-scripts
+          pnpm -C editors/vscode install --frozen-lockfile --ignore-scripts
+          pnpm run editor:test
+          PROA_TEST_LINT="$(realpath "${CARGO_TARGET_DIR:-target}/debug/proa")" pnpm -C editors/lsp test:lint
+
+      - name: test (libraries)
+        shell: bash
+        run: python3 scripts/rust_ci.py libraries --plan "$RUNNER_TEMP/rust-ci-plan.json"
+
+      - name: test (integration)
+        shell: bash
+        run: python3 scripts/rust_ci.py integration --plan "$RUNNER_TEMP/rust-ci-plan.json"
+
+      - name: Check the reviewed HTML and Markdown content pair
+        if: steps.plan.outputs.cli-tests == 'true'
+        shell: bash
+        run: |
+          cargo test --locked -p proa-cli --test content_coverage
+          cargo run --locked -p proa-cli --bin proa -- lint proa_macros/tests/content_coverage.rs --include-tests \
+            --deny render/content-coverage --deny render/content-coverage-unchecked \
+            --deny render/content-omit-stale --deny render/content-omit-redundant \
+            --deny render/content-omit-ambiguous --deny render/content-omit-unresolved --deny render/content-policy-invalid
+
+      - name: Check RSJS conformance manifest and snapshots
+        if: steps.plan.outputs.rsjs == 'true'
+        shell: bash
+        run: node rsjs_conformance/report.mjs --check
+
+      - name: Check package publication policy
+        shell: bash
+        run: |
+          python3 scripts/check_publish_policy.py
+
+      - name: Remove disposable editor outputs before sealing
+        if: steps.plan.outputs.cli-tests == 'true'
+        shell: bash
+        run: git --literal-pathspecs clean -fdX -- editors/lsp/node_modules editors/vscode/node_modules editors/vscode/src/core
+
+      - name: Remove disposable RSJS output before sealing
+        if: steps.plan.outputs.rsjs == 'true'
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, shutil, subprocess
+          flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+          crate = os.open("rsjs_macros", flags)
+          try:
+              target = os.open("target", flags, dir_fd=crate)
+          except FileNotFoundError:
+              raise SystemExit(0)
+          path = "rsjs_macros/target/rsjs"
+          tracked = subprocess.check_output(["git", "ls-files", "--", path])
+          ignored = subprocess.run(["git", "check-ignore", "-q", "--", path]).returncode
+          if ignored == 0 and not tracked and os.listdir(target) == ["rsjs"]:
+              shutil.rmtree("rsjs", dir_fd=target)
+              os.rmdir("target", dir_fd=crate)
+          PY

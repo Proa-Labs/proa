@@ -30,7 +30,7 @@ use crate::{
     },
 };
 
-use super::collection::{collection_response, insert_alternate_markdown_link};
+use super::collection::{collection_response, insert_alternate_markdown_link, Collection};
 
 pub(crate) const LABEL: &str = "Blog";
 const TITLE: &str = const_format::concatcp!(site::NAME, " ", LABEL);
@@ -41,10 +41,10 @@ const INDEX: PageMeta = PageMeta {
     description: INTRO,
     path: routes::BLOG,
 };
-static BLOG: Docs = proa_docs::include_docs!("blog");
+static BLOG: Collection = Collection::new(proa_docs::include_docs!("blog"));
 
 pub(crate) fn docs() -> &'static Docs {
-    &BLOG
+    BLOG.published()
 }
 
 struct Post {
@@ -60,7 +60,7 @@ struct Post {
 // The compiler checks the required fields and retains the authored frontmatter
 // in the Markdown export. Prepare post metadata once for both HTML views.
 static POSTS: LazyLock<Vec<Post>> = LazyLock::new(|| {
-    let mut posts: Vec<_> = BLOG
+    let mut posts: Vec<_> = docs()
         .pages
         .iter()
         .map(|page| {
