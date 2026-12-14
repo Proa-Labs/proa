@@ -11,10 +11,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import benchmark_rust_ci as bench
 from rust_ci import ROOT, affected, commands, main, make_plan, source_timestamps
 
 
@@ -32,6 +34,8 @@ def package(name, folder, dependencies=(), kinds=("lib", "test")):
 def metadata():
     return {
         "workspace_root": "/repo",
+        "target_directory": "/repo/target",
+        "build_directory": "/build",
         "packages": [
             package("proa_core", "proa_core"),
             package(
@@ -182,6 +186,138 @@ class RustSelectionTests(unittest.TestCase):
         self.assertNotIn("--doc", commands("integration", plan)[0])
         self.assertNotIn("--features", commands("integration", plan)[0])
         self.assertEqual(commands("clippy", plan)[0].count("-p"), 1)
+
+
+class RunnerBenchmarkTests(unittest.TestCase):
+    def test_inventory_includes_binary_and_ignored_status_but_not_trybuild_output(self):
+        binaries = {ROOT / "one": "a", ROOT / "two": "b"}
+        log = """     Running unittests src/lib.rs (one)
+test tests/ui/pass.rs ... ok
+test shared - should panic ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;
+     Running unittests src/lib.rs (two)
+test shared ... ignored, needs a fixture
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out;
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            report = Path(temp) / "results.xml"
+            report.write_text(
+                '<testsuites tests="2" failures="0" errors="0">'
+                '<testsuite name="b"><testcase name="shared"><skipped/></testcase></testsuite>'
+                '<testsuite name="a"><testcase name="shared"/></testsuite></testsuites>'
+            )
+            expected = Counter(
+                {("a", "shared", "ok"): 1, ("b", "shared", "ignored"): 1}
+            )
+            self.assertEqual(bench.cargo_cases(log, binaries), expected)
+            self.assertEqual(bench.nextest_cases(report), expected)
+            with self.assertRaises(ValueError):
+                bench.cargo_cases(log.replace("1 passed", "2 passed"), binaries)
+            with self.assertRaises(ValueError):
+                bench.cargo_cases(log.rsplit("test result:", 1)[0], binaries)
+            report.write_text(report.read_text().replace('tests="2"', 'tests="3"'))
+            with self.assertRaises(ValueError):
+                bench.nextest_cases(report)
+
+    def test_nextest_preserves_ci_graph_and_times_standalone_and_doc_commands(self):
+        plan = make_plan(metadata(), None)
+        phases = bench.phases(plan)
+        integration, docs = commands("integration", plan)
+        binaries = {
+            ROOT / "latency": "proa_og::bench_latency",
+            ROOT / "render": "proa_og::render_test",
+        }
+
+        def timed(command, log, threads):
+            self.assertEqual(threads, 8)
+            if command[:3] == ["cargo", "nextest", "run"]:
+                start = command.index("--locked")
+                self.assertEqual(
+                    command[start : command.index("--filterset")], integration[2:]
+                )
+                self.assertEqual(command[command.index("--test-threads") + 1], "8")
+                self.assertEqual(command[command.index("--retries") + 1], "0")
+                for name in binaries.values():
+                    self.assertIn(name, command[-1])
+                log.with_suffix(".xml").write_text(
+                    '<testsuites tests="1" failures="0" errors="0">'
+                    '<testsuite name="a::b"><testcase name="c"/></testsuite></testsuites>'
+                )
+                return 7
+            if command == docs:
+                log.write_text(
+                    "   Doc-tests proa_core\ntest src/lib.rs (line 1) ... ok\n"
+                    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;\n"
+                )
+                return 2
+            self.assertEqual(
+                command,
+                integration[:-2] + ["--test", "bench_latency", "--test", "render_test"],
+            )
+            log.write_text(
+                "Running tests/bench_latency.rs (latency)\nRunning tests/render_test.rs (render)\n"
+            )
+            return 3
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(bench, "timed", timed):
+            cases, seconds = bench.run_phase(
+                Path(temp), "integration", phases["integration"], binaries, "nextest", 8
+            )
+            self.assertEqual(seconds, 10)
+            self.assertEqual(cases.total(), 3)
+            for name in binaries.values():
+                self.assertEqual(cases[name, "main", "exit-0"], 1)
+            _, seconds = bench.run_phase(
+                Path(temp), "doctests", phases["doctests"], {}, "nextest", 8
+            )
+            self.assertEqual(seconds, 2)
+
+    def test_different_test_with_same_count_rejects_the_sample(self):
+        def phase(folder, *args):
+            name = "original" if folder.name == "warmup" else "replacement"
+            return Counter({("a", name, "ok"): 1}), 1
+
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.object(bench, "capture", return_value=json.dumps(metadata())),
+            patch.object(bench, "discover", return_value={}),
+            patch.object(bench, "run_phase", phase),
+        ):
+            output = Path(temp) / "benchmark"
+            with self.assertRaisesRegex(ValueError, "coverage mismatch"):
+                bench.benchmark(output, [4], 1)
+            self.assertFalse((output / "samples.json").exists())
+
+    def test_every_thread_count_gets_a_paired_reversed_second_round(self):
+        matrix = list(bench.schedule([4, 8, 12], 2))
+        first = [(r, n) for i, r, n in matrix if i == 1]
+        self.assertCountEqual(
+            first, [(r, n) for n in (4, 8, 12) for r in ("cargo", "nextest")]
+        )
+        self.assertEqual(first[::-1], [(r, n) for i, r, n in matrix if i == 2])
+
+    def test_records_resolved_paths_and_only_selected_build_settings(self):
+        settings = {
+            "RUSTC_WRAPPER": "sccache",
+            "RUSTFLAGS": "-C opt-level=1",
+            "CARGO_TARGET_DIR": "target",
+            "RUSTC_WORKSPACE_WRAPPER": "/bin/example",
+        }
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.dict(os.environ, settings | {"UNRELATED": "private"}, clear=True),
+            patch.object(bench, "capture", return_value=json.dumps(metadata())),
+            patch.object(bench, "discover", return_value={}),
+            patch.object(
+                bench, "run_phase", return_value=(Counter({("a", "case", "ok"): 1}), 1)
+            ),
+        ):
+            output = Path(temp) / "results"
+            bench.benchmark(output, [4], 1)
+            data = json.loads((output / "environment.json").read_text())
+            self.assertEqual(data["target_directory"], "/repo/target")
+            self.assertEqual(data["build_directory"], "/build")
+            self.assertEqual({k: v for k, v in data["env"].items() if v}, settings)
 
 
 class CargoFreshnessTests(unittest.TestCase):
