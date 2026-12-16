@@ -264,7 +264,8 @@ fn page_inputs() {
             },
             named: std::collections::BTreeMap::from([
                 ("prepare-public", proa::config::ScriptConfig {
-                    command: vec!["sh", "-c", "if [ \"$(cat public/logo.svg)\" = bad ]; then echo HOOK-READ-BAD-FIXTURE; while [ ! -e release-hook ]; do sleep 0.05; done; exit 1; fi; echo fixture > public/prepared.svg"],
+                    // A normal exit 143 must let the watcher retry, unlike a real SIGTERM.
+                    shell: Some("if [ \"$(cat public/logo.svg)\" = bad ]; then echo HOOK-READ-BAD-FIXTURE; while [ ! -e release-hook ]; do sleep 0.05; done; exit 143; fi; echo fixture > public/prepared.svg"),
                     ..Default::default()
                 }),
                 ("prepare-fixture", proa::config::ScriptConfig {

@@ -234,6 +234,92 @@ pub async fn config() -> Result<Config> {
 }
 
 #[cfg(unix)]
+#[test]
+fn interrupting_a_shell_test_hook_stops_the_watcher() {
+    use std::{
+        io::Write,
+        process::Stdio,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
+    fs::write(
+        root.join("proa.config.rs"),
+        r#"use proa::config::{commands, Config, Result, ScriptHooks, ScriptsConfig};
+pub async fn config() -> Result<Config> {
+    Ok(Config {
+        scripts: ScriptsConfig {
+            before: ScriptHooks { test: vec!["prepare"], ..Default::default() },
+            named: commands! {
+                "prepare": "if [ -t 0 ]; then read start; fi; echo hook-ready; exec sleep 20",
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+}
+"#,
+    )
+    .unwrap();
+
+    for interactive in [false, true] {
+        let log = root.join("watch.log");
+        let output = fs::File::create(&log).unwrap();
+        let mut command = support::cli(env!("CARGO_BIN_EXE_proa"));
+        command
+            .current_dir(root)
+            .args([
+                "test",
+                "--root",
+                ".",
+                "--bin",
+                "demo",
+                "--offline",
+                "--watch",
+            ])
+            .stdin(Stdio::null())
+            .stdout(output.try_clone().unwrap())
+            .stderr(output);
+        let mut terminal = interactive.then(|| attach_test_terminal(&mut command));
+        let mut cli = command.spawn().unwrap();
+        drop(command);
+        if let Some(tty) = &mut terminal {
+            // Wait for the shell to own the terminal before sending Ctrl-C.
+            tty.write_all(b"start\n").unwrap();
+        }
+        let mut deadline = Instant::now() + Duration::from_secs(60);
+        let mut interrupted = false;
+        loop {
+            let status = cli.try_wait().unwrap();
+            let text = fs::read_to_string(&log).unwrap();
+            if let Some(status) = status {
+                assert!(interrupted && status.success(), "{status}: {text}");
+                assert!(!text.contains("test run failed"), "{text}");
+                break;
+            }
+            if !interrupted && text.contains("hook-ready") {
+                if let Some(tty) = &mut terminal {
+                    tty.write_all(b"\x03").unwrap();
+                } else {
+                    assert_eq!(unsafe { libc::kill(cli.id() as i32, libc::SIGTERM) }, 0);
+                }
+                interrupted = true;
+                deadline = Instant::now() + Duration::from_secs(5);
+            }
+            if Instant::now() >= deadline {
+                let _ = cli.kill();
+                let _ = cli.wait();
+                panic!("watcher timed out (terminal: {interactive}): {text}");
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+}
+
+#[cfg(unix)]
 fn attach_test_terminal(command: &mut Command) -> fs::File {
     use std::{
         io,
