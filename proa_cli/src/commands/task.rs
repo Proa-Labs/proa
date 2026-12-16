@@ -272,9 +272,17 @@ fn execute(
         .with_context(|| format!("task `{name}` has an empty command"))?;
     let cwd = root.join(&task.cwd);
     let key = task_cache_key(root, task, arguments)?;
-    let cache = root
-        .join("target/proa/tasks")
-        .join(format!("{name}.sha256"));
+    let cache = root.join("target/proa/tasks");
+    // A colon in a task name is a stream separator on Windows. Keep these
+    // keys outside the namespace of existing simple task filenames.
+    let cache = if name.contains([':', '/', '\\']) {
+        cache.join("by-name").join(format!(
+            "{}.sha256",
+            HexDisplay(&Sha256::digest(name.as_bytes()))
+        ))
+    } else {
+        cache.join(format!("{name}.sha256"))
+    };
     let outputs_ready =
         !task.outputs.is_empty() && task.outputs.iter().all(|output| root.join(output).exists());
     if !force && outputs_ready && fs::read_to_string(&cache).ok().as_deref() == Some(&key) {

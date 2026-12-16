@@ -724,6 +724,62 @@ fn main() {
     );
 }
 
+#[test]
+fn task_shortcut_builds_the_same_export_and_shares_the_run_cache() {
+    let temp = fixture();
+    let root = temp.path();
+    fs::write(
+        root.join("proa.config.rs"),
+        PUBLIC_CONFIG.replace(
+            "scripts: ScriptsConfig {",
+            r#"scripts: ScriptsConfig {
+            named: [("build:prod", proa::config::ScriptConfig {
+                command: vec!["proa", "build", "--offline", "--no-check"],
+                inputs: vec!["public/logo.svg"],
+                outputs: vec!["custom-target/prod app.exe".to_owned()],
+                ..Default::default()
+            })].into(),"#,
+        ),
+    )
+    .unwrap();
+
+    let path = "custom-target/prod app.exe";
+    let direct = support::cli(env!("CARGO_BIN_EXE_proa"))
+        .current_dir(root)
+        .env("CARGO_TARGET_DIR", root.join("custom-target"))
+        .env_remove(OUTPUT_ENV)
+        .args(["build:prod", "--artifact-out", path])
+        .output()
+        .unwrap();
+    success(&direct);
+    assert!(root.join(path).is_file());
+    let assets = proa_assets::bundled_output(&root.join(path)).unwrap();
+    let logo = || {
+        let catalog = AssetCatalog::load(&assets).unwrap();
+        fs::read(catalog.object_path("logo.svg").unwrap()).unwrap()
+    };
+    assert_eq!(logo(), b"first");
+
+    let explicit = success(&cli(
+        root,
+        &["run", "build:prod", "--", "--artifact-out", path],
+    ));
+    assert!(explicit.contains("build:prod · cached"), "{explicit}");
+
+    // Cargo inserts "proa" before the command in cargo-proa's argv.
+    fs::write(root.join("public/logo.svg"), b"second").unwrap();
+    success(&cli(root, &["proa", "build:prod", "--artifact-out", path]));
+    assert_eq!(logo(), b"second");
+
+    let typo = cli(root, &["build:prdo"]);
+    assert!(!typo.status.success());
+    let message = String::from_utf8_lossy(&typo.stderr);
+    assert!(
+        message.contains("build:prod") && message.contains("proa run --list"),
+        "{message}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn run_dispatches_configured_scripts_and_builtins_bypass_them() {

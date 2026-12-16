@@ -237,8 +237,48 @@ pub async fn config() -> Result<Config> {
 }
 ```
 
-Run a named task directly with `proa run generate-assets`, or list scripts
+Run this task with `proa run generate-assets`. List project scripts and tasks
 with `proa run --list`. Bare `proa run` builds and runs the application binary.
+
+### Custom commands
+
+Give a task a name such as `build:prod` to run it directly. For example, this
+entry in `proa.config.rs` makes production builds require an up-to-date
+`Cargo.lock`.
+
+```rust
+use proa::config::{Config, Result, ScriptConfig, ScriptsConfig};
+
+pub async fn config() -> Result<Config> {
+    Ok(Config {
+        scripts: ScriptsConfig {
+            named: [("build:prod", ScriptConfig {
+                description: "Build with Cargo.lock",
+                command: vec!["proa", "build", "--locked"],
+                ..Default::default()
+            })].into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+}
+```
+
+```bash
+proa build:prod
+proa start
+```
+
+`proa build:prod` is shorthand for `proa run build:prod`. Both use the same
+dependencies and cache, and forward additional arguments to the task.
+For example, `proa build:prod --offline` runs `proa build --locked --offline`.
+The task name belongs to the project. Plain `proa build` always runs the
+built-in command, and `proa start` still finds the default release.
+
+Use colons to separate nonempty parts made of letters, digits, dots,
+underscores, or hyphens. The name cannot begin with a hyphen.
+For names without a colon, use `proa run <name>`.
+Put runner options before the name, as in `proa run --force build:prod`.
 
 Package names come from `Cargo.toml`. Proa records starter choices and
 Markdown scaffolding in `proa.lock.json`. Use
