@@ -17,6 +17,9 @@ use crate::{config, lifecycle, util::resolve_config_root};
 
 #[derive(Debug, Args)]
 pub(crate) struct StartArgs {
+    /// Local build saved with `proa build --name <NAME>`. Omit to start the default release.
+    #[arg(conflicts_with = "bin")]
+    name: Option<lifecycle::BuildName>,
     #[arg(long)]
     root: Option<PathBuf>,
     /// Exact release executable path. Relative paths resolve from the project root.
@@ -94,7 +97,9 @@ pub(crate) fn run(args: StartArgs) -> Result<()> {
         .context("resolve the release project root")?;
     let target_dir = resolve_target_dir(&root);
     let recorded = lifecycle::load_start_manifest(&target_dir);
-    let selected = if let Some(path) = args.bin {
+    let selected = if let Some(name) = &args.name {
+        name.executable(&target_dir)
+    } else if let Some(path) = args.bin {
         path
     } else {
         let project = config::load_project_config(&root)?;
@@ -123,6 +128,12 @@ pub(crate) fn run(args: StartArgs) -> Result<()> {
         root.join(selected)
     };
     if !executable.is_file() {
+        if let Some(name) = args.name {
+            bail!(
+                "no build named `{name}` in {}\nRun `proa build --name {name}` first.",
+                target_dir.display()
+            );
+        }
         bail!(
             "release executable not found at {}\nRun `proa run build` (or `proa build --artifact-out \"{}\"`) first, or select an exported executable with `proa start --bin <path>`",
             executable.display(),
@@ -158,6 +169,8 @@ pub(crate) fn run(args: StartArgs) -> Result<()> {
     if let Some(port) = args.port {
         command.env("PORT", port.to_string());
     }
+    let label = executable.file_name().unwrap_or_default().to_string_lossy();
+    eprintln!("Starting {label}…");
     let status = command
         .status()
         .with_context(|| format!("start {}", executable.display()))?;

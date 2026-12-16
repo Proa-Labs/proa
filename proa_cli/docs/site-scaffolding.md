@@ -71,8 +71,11 @@ proa db migrate
 proa run dev
 ```
 
-Use `proa run build` for a linked release build. Use `proa start --bin <path>`
-to run an exported executable without loading the build config.
+Use `proa run build` for a linked release build, then `proa start` to run it
+with its public assets. To keep a separate local build, run
+`proa build --name demo` and then `proa start demo`. Reusing a name replaces
+that build in Cargo's target directory. Use `proa start --bin <path>` to run
+an exported executable without loading the build config.
 
 `proa test` creates a unique migrated SQLite database under
 `target/proa-tests/`, runs binary and integration-test targets through the

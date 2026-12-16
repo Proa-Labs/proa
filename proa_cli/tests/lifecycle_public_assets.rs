@@ -56,8 +56,12 @@ fn main() {
 }
 
 fn cli(root: &Path, args: &[&str]) -> Output {
+    cli_from(root, root, args)
+}
+
+fn cli_from(root: &Path, cwd: &Path, args: &[&str]) -> Output {
     support::cli(env!("CARGO_BIN_EXE_cargo-proa"))
-        .current_dir(root)
+        .current_dir(cwd)
         .env("CARGO_TARGET_DIR", root.join("custom-target"))
         .env_remove(OUTPUT_ENV)
         .args(args)
@@ -1409,6 +1413,64 @@ pub async fn config() -> Result<Config<&'static str, String>> {
 }
 
 #[test]
+fn named_builds_run_the_printed_command_with_their_own_assets() {
+    let temp = fixture();
+    let root = temp.path();
+    let builds = root.join("custom-target/proa-builds");
+    let build = |name: &str, cwd: &Path| {
+        let output = success(&cli_from(
+            root,
+            cwd,
+            &["build", "--offline", "--no-check", "--name", name],
+        ));
+        let executable = builds.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        assert!(executable.is_file());
+        let bundle = proa_assets::bundled_output(&executable).unwrap();
+        let catalog = AssetCatalog::load(bundle).unwrap();
+        let url = catalog.manifest().assets["logo.svg"].public_path.clone();
+        let command = output
+            .lines()
+            .last()
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>();
+        assert_eq!(command, ["Run", "proa", "start", name]);
+        let result = cli_from(root, cwd, &command[2..]);
+        assert!(String::from_utf8_lossy(&result.stderr).contains(name));
+        assert_eq!(started_logo(&result), url);
+        url
+    };
+
+    let original = build("demo", root);
+    fs::write(root.join("public/logo.svg"), b"changed").unwrap();
+    let nested = root.join("custom-target/release");
+    fs::create_dir_all(&nested).unwrap();
+    let other = build("preview-2", &nested);
+    assert_ne!(original, other);
+    assert_eq!(started_logo(&cli(root, &["start", "demo"])), original);
+
+    // The same name updates in place without touching the other build.
+    fs::write(root.join("public/logo.svg"), b"third").unwrap();
+    assert_ne!(build("demo", root), original);
+    assert_eq!(started_logo(&cli(root, &["start", "preview-2"])), other);
+
+    let unknown = cli(root, &["start", "missing"]);
+    assert!(!unknown.status.success());
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("proa build --name missing"));
+    assert!(unknown.stdout.is_empty());
+}
+
+fn started_logo(output: &Output) -> String {
+    let stdout = success(output);
+    let json = stdout
+        .trim()
+        .strip_prefix("MAIN||")
+        .expect("started executable");
+    let manifest: AssetManifest = serde_json::from_str(json).unwrap();
+    manifest.assets["logo.svg"].public_path.clone()
+}
+
+#[test]
 fn release_summary_points_to_the_executable_and_assets_used_by_start() {
     let temp = fixture();
     let root = temp.path();
@@ -1508,18 +1570,8 @@ fn build_bundles_the_public_catalog_beside_the_exported_executable() {
     drop(updated);
 
     // `proa start` hands the bundled catalog to the executable it starts.
-    let started = success(&cli(
-        root,
-        &["start", "--bin", exported_bin.to_str().unwrap()],
-    ));
-    let manifest: AssetManifest = serde_json::from_str(
-        started
-            .lines()
-            .find_map(|line| line.strip_prefix("MAIN||"))
-            .expect("started executable"),
-    )
-    .unwrap();
-    assert_eq!(manifest.assets["logo.svg"].public_path, second_url);
+    let started = cli(root, &["start", "--bin", exported_bin.to_str().unwrap()]);
+    assert_eq!(started_logo(&started), second_url);
 
     // A directory that belongs to something else is refused and left untouched.
     let blocked_bin = temp.path().join("blocked/app");
