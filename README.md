@@ -304,4 +304,4 @@ separate agreement. See [`LICENSING.md`](LICENSING.md) for details or contact
 `legal@proa.so`. Third-party attributions are collected in
 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
-<!-- Controlled Tinian CI rehearsal. This change will be closed without merging. -->
+<!-- Tinian CI event-to-runner timing rehearsal. This change will be closed without merging. -->
