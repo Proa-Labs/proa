@@ -29,6 +29,17 @@ impl FileSelectionArgs {
     }
 }
 
+/// Expand directories once so the command reports the files it actually checked.
+pub(crate) fn selected_files(args: &FileSelectionArgs) -> Result<Vec<PathBuf>> {
+    let paths = selected_paths(args)?;
+    if args.uses_git_selection() {
+        // Git already supplied the file list. An empty diff must stay empty.
+        Ok(paths)
+    } else {
+        crate::source::find_rust_files(&paths)
+    }
+}
+
 pub(crate) fn selected_paths(args: &FileSelectionArgs) -> Result<Vec<PathBuf>> {
     let changed = args.changed || args.base.is_some();
     if args.staged && changed {

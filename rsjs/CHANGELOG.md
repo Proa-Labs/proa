@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.4](https://github.com/Proa-Labs/proa/compare/rsjs-v0.3.3...rsjs-v0.3.4) - 2026-12-15
+
+### Other
+
+- updated the following local packages: proa_core, proa_macros, rsjs_macros
+
 ## [0.3.3](https://github.com/Proa-Labs/proa/compare/rsjs-v0.3.2...rsjs-v0.3.3) - 2026-11-29
 
 ### Other

@@ -1823,21 +1823,57 @@ mod dev_preparation_tests {
 
     #[test]
     fn build_summary_names_what_to_run_and_what_to_deploy() {
-        let executable = Path::new("/app/target/release/web");
-        let assets = Path::new("/app/target/proa-output/web/aaa");
-        assert_eq!(
-            build_output_summary(executable, Some(assets), false),
-            "built /app/target/release/web\n  public assets /app/target/proa-output/web/aaa (`proa start` serves them with it)\n  to deploy, rerun with `--artifact-out <path>`: it writes <path> and <path>.assets, copied together\n"
-        );
-        let exported = Path::new("/out/web");
-        assert_eq!(
-            build_output_summary(exported, Some(Path::new("/out/web.assets")), true),
-            "deployable output, copy together:\n  /out/web\n  /out/web.assets\n"
-        );
-        assert_eq!(
-            build_output_summary(exported, None, true),
-            "deployable output: /out/web\n"
-        );
+        let root = Path::new("/work/app");
+        let build = BuildSummary {
+            root,
+            cwd: Some(root),
+            executable: Path::new("/work/app/target/release/web"),
+            assets: Some(Path::new("/work/app/target/proa-output/web/aaa")),
+            deployable: false,
+            target: None,
+            default_binary: true,
+        };
+        let local = build.to_string();
+        assert!(local.contains("target/release/web"));
+        assert!(local.contains("target/proa-output/web/aaa"));
+        assert!(!local.contains("/app/"));
+        assert!(local.lines().any(|line| line.ends_with("proa start")));
+        assert!(local.contains(&format!(
+            "--artifact-out {}",
+            crate::util::quote_cli_path(&Path::new("target/dist").join("web"))
+        )));
+
+        let exported = BuildSummary {
+            cwd: Some(Path::new("/work")),
+            executable: Path::new("/work/app/dist/web server"),
+            assets: Some(Path::new("/work/app/dist/web server.assets")),
+            deployable: true,
+            default_binary: false,
+            ..build
+        }
+        .to_string();
+        assert!(exported.contains("app/dist/web server.assets"));
+        assert!(exported.contains(&format!(
+            "proa start --root app --bin {}",
+            crate::util::quote_cli_path(Path::new("dist/web server"))
+        )));
+        assert!(!exported.contains("--artifact-out"));
+
+        let named = BuildSummary {
+            assets: None,
+            default_binary: false,
+            ..build
+        }
+        .to_string();
+        assert!(named.contains("proa start --bin target/release/web"));
+        assert!(!named.contains("assets"));
+        let cross = BuildSummary {
+            target: Some("aarch64-unknown-linux-gnu"),
+            ..build
+        }
+        .to_string();
+        assert!(cross.contains("aarch64-unknown-linux-gnu"));
+        assert!(!cross.contains("proa start"));
     }
 
     #[test]

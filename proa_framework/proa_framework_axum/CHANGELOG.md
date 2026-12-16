@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.4](https://github.com/Proa-Labs/proa/compare/proa_framework_axum-v0.4.3...proa_framework_axum-v0.4.4) - 2026-12-15
+
+### Other
+
+- Compare warm Rust CI runs with Cargo and nextest ([#159](https://github.com/Proa-Labs/proa/pull/159))
+- Wait for every asset reader before publishing test generations ([#167](https://github.com/Proa-Labs/proa/pull/167))
+- Stream async pages by default with RouteResponse::ssr ([#151](https://github.com/Proa-Labs/proa/pull/151))
+
 ## [0.4.3](https://github.com/Proa-Labs/proa/compare/proa_framework_axum-v0.4.2...proa_framework_axum-v0.4.3) - 2026-11-29
 
 ### Other

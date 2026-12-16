@@ -103,12 +103,7 @@ pub(crate) fn run(args: StartArgs) -> Result<()> {
         path
     } else {
         let project = config::load_project_config(&root)?;
-        let configured_binary = project
-            .application
-            .map(|application| application.binary)
-            .filter(|name| !name.is_empty())
-            .or_else(|| crate::util::cargo_package_name(&root))
-            .unwrap_or_else(|| "app".into());
+        let configured_binary = lifecycle::start_binary(&root, &project);
         let mut filename = std::ffi::OsString::from(&configured_binary);
         let suffix = std::env::consts::EXE_SUFFIX;
         if !suffix.is_empty() && !configured_binary.to_ascii_lowercase().ends_with(suffix) {

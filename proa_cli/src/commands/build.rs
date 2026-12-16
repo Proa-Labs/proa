@@ -46,6 +46,9 @@ pub(crate) struct BuildArgs {
     /// Disable Cargo network access.
     #[arg(long)]
     offline: bool,
+    /// Show the Cargo command, RSJS cache reuse, link plan and internal artifact paths.
+    #[arg(short, long)]
+    verbose: bool,
     /// Skip Proa format/lint/site checks.
     #[arg(long)]
     no_check: bool,
@@ -91,7 +94,7 @@ pub(crate) fn run(args: BuildArgs) -> Result<()> {
         artifact_out: args.artifact_out,
         command: args.command,
     };
-    lifecycle::build_with_name(options, args.name.as_ref())
+    lifecycle::build_with(options, args.name.as_ref(), args.verbose)
 }
 
 #[cfg(test)]

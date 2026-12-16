@@ -208,6 +208,19 @@ proa build -- cargo build --release --bin my_app
 
 ## Output Modes
 
+On a clean run, `proa fmt --check` and `proa lint` report how many Rust
+files they checked. These summaries go to stderr. Machine-readable lint
+output stays separate.
+
+After a release build, `proa build` lists the executable, any public assets,
+and the command to run them together. Use `proa start` for the default build.
+For a custom export such as `proa build --artifact-out target/dist/server`,
+run `proa start --bin target/dist/server`. Copy the executable and its
+`.assets` directory together when deploying.
+
+Use `proa build --verbose` to see the Cargo command, RSJS cache reuse,
+link plan ID, and internal artifact paths.
+
 Several commands support machine-readable output:
 
 | Command | Machine Output |
