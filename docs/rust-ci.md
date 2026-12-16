@@ -1,10 +1,15 @@
 # Reproduce a Rust CI failure
 
-Open **Rust lint and tests** or **Tinian Rust lint and tests** on the failing
-commit. Find **Select affected Rust packages** and the first failing step.
-The [regular job](../.github/actions/rust-ci/action.yml) and the
-[optional trial](../.github/workflows/adze-proa-host.yml) use the same
-[Rust planner](../scripts/rust_ci.py).
+For **Build Proa library** in the [Tinian build](../.github/workflows/adze-proa-host.yml),
+check out the failing commit and run this command from the repository root.
+
+```sh
+CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked --package proa --lib
+```
+
+For **Rust lint and tests** in [regular CI](../.github/actions/rust-ci/action.yml),
+find **Select affected Rust packages** and the first failing step. The
+[Rust planner](../scripts/rust_ci.py) can repeat that phase.
 
 ## Repeat one phase
 
