@@ -177,10 +177,38 @@ pub(super) fn publish(
     directory: Option<&Path>,
     output: &Path,
 ) -> Result<Option<PathBuf>> {
+    publish_with_output(root, directory, output, true)
+}
+
+pub(super) fn publish_with_output(
+    root: &Path,
+    directory: Option<&Path>,
+    output: &Path,
+    verbose: bool,
+) -> Result<Option<PathBuf>> {
     let Some(source) = public_source(root, directory) else {
         return Ok(None);
     };
-    publish_with(&mut OutputStore::open(output)?, &source, "published", "to").map(Some)
+    let report = OutputStore::open(output)?
+        .publish(&source)
+        .with_context(|| format!("publish configured public directory `{}`", source.display()))?;
+    if let Err(error) = report.cleanup {
+        eprintln!("warning: public asset cleanup deferred: {error}");
+    }
+    if let Some(error) = report.durability_error {
+        eprintln!("warning: public manifest activated, but directory sync failed: {error}");
+    }
+    for diagnostic in &report.diagnostics {
+        eprintln!("warning: {diagnostic}");
+    }
+    if verbose {
+        super::dev_ui::detail!(
+            "published {} public assets to {}",
+            report.manifest.assets.len(),
+            report.output_directory.display()
+        );
+    }
+    Ok(Some(report.output_directory))
 }
 
 /// The catalog side of an export, prepared before the executable is replaced.
@@ -219,6 +247,7 @@ pub(super) fn bundle(
     directory: Option<&Path>,
     executable: &Path,
     framework: Option<&FrameworkExport>,
+    verbose: bool,
 ) -> Result<Bundle> {
     // Asset commands ran since the first check and may have changed the paths.
     check_bundle_destination(root, directory, executable)?;
@@ -245,15 +274,17 @@ pub(super) fn bundle(
     for diagnostic in &report.diagnostics {
         eprintln!("warning: {diagnostic}");
     }
-    let modules = match report.manifest.framework.len() {
-        0 => String::new(),
-        count => format!(" and {count} RSJS modules"),
-    };
-    super::dev_ui::detail!(
-        "bundled {} public assets{modules} in {}",
-        report.manifest.assets.len(),
-        report.directory.display()
-    );
+    if verbose {
+        let modules = match report.manifest.framework.len() {
+            0 => String::new(),
+            count => format!(" and {count} RSJS modules"),
+        };
+        super::dev_ui::detail!(
+            "bundled {} public assets{modules} in {}",
+            report.manifest.assets.len(),
+            report.directory.display()
+        );
+    }
     Ok(Bundle {
         directory: Some(report.directory),
         stale: None,
@@ -521,32 +552,6 @@ fn public_source(root: &Path, directory: Option<&Path>) -> Option<PathBuf> {
         && fs::symlink_metadata(&source)
             .is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
     (!absent_default).then_some(source)
-}
-
-fn publish_with(
-    store: &mut OutputStore,
-    source: &Path,
-    verb: &str,
-    preposition: &str,
-) -> Result<PathBuf> {
-    let report = store
-        .publish(source)
-        .with_context(|| format!("publish configured public directory `{}`", source.display()))?;
-    if let Err(error) = report.cleanup {
-        eprintln!("warning: public asset cleanup deferred: {error}");
-    }
-    if let Some(error) = report.durability_error {
-        eprintln!("warning: public manifest activated, but directory sync failed: {error}");
-    }
-    for diagnostic in &report.diagnostics {
-        eprintln!("warning: {diagnostic}");
-    }
-    super::dev_ui::detail!(
-        "{verb} {} public assets {preposition} {}",
-        report.manifest.assets.len(),
-        report.output_directory.display()
-    );
-    Ok(report.output_directory)
 }
 
 /// Whether the running server follows the catalog just published in place.

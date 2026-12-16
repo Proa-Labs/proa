@@ -820,6 +820,7 @@ fn main() {
             root,
             &[
                 "build",
+                "--verbose",
                 "--profile",
                 "dev",
                 "--offline",
@@ -877,7 +878,14 @@ fn build_then_run_refreshes_assets_without_rebinding_the_binary_and_keeps_failur
     let root = temp.path();
     let built = success(&cli(
         root,
-        &["build", "--profile", "dev", "--offline", "--no-check"],
+        &[
+            "build",
+            "--verbose",
+            "--profile",
+            "dev",
+            "--offline",
+            "--no-check",
+        ],
     ));
     assert!(!built.contains("MAIN|"));
     let output = published(&built);
@@ -1401,6 +1409,38 @@ pub async fn config() -> Result<Config<&'static str, String>> {
 }
 
 #[test]
+fn release_summary_points_to_the_executable_and_assets_used_by_start() {
+    let temp = fixture();
+    let root = temp.path();
+    fs::remove_file(root.join("proa.config.rs")).unwrap();
+    let build = success(&cli(root, &["build", "--offline", "--no-check"]));
+    assert!(!build.contains("linked RSJS"), "{build}");
+    assert!(!build.contains("final Cargo artifacts"), "{build}");
+    assert!(
+        build.lines().any(|line| line.ends_with("proa start")),
+        "{build}"
+    );
+    let artifact = |label| {
+        let path = build
+            .lines()
+            .find_map(|line| line.trim_start().strip_prefix(label))
+            .unwrap_or_else(|| panic!("missing {label} in {build}"));
+        root.join(path.trim())
+    };
+    assert!(artifact("Executable").is_file());
+    let catalog = AssetCatalog::load(artifact("Public assets")).unwrap();
+    let started = success(&cli(root, &["start"]));
+    let manifest: AssetManifest = serde_json::from_str(
+        started
+            .lines()
+            .find_map(|line| line.strip_prefix("MAIN||"))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(&manifest, catalog.manifest());
+}
+
+#[test]
 fn build_bundles_the_public_catalog_beside_the_exported_executable() {
     let temp = fixture();
     let root = temp.path();
@@ -1415,7 +1455,18 @@ fn build_bundles_the_public_catalog_beside_the_exported_executable() {
 
     // No flag and no environment variable: the catalog follows the executable.
     let first = success(&build(&[]));
-    assert!(first.contains(" public assets in "), "{first}");
+    assert!(!first.contains("linked RSJS"), "{first}");
+    assert!(!first.contains("final Cargo artifacts"), "{first}");
+    assert!(first.contains("proa start --bin"), "{first}");
+    for output in [&exported_bin, &bundled] {
+        let relative = output.strip_prefix(root).unwrap();
+        assert!(
+            first
+                .lines()
+                .any(|line| line.ends_with(&*relative.to_string_lossy())),
+            "{first}"
+        );
+    }
     let catalog = AssetCatalog::load(&bundled).unwrap();
     let first_url = catalog.manifest().assets["logo.svg"].public_path.clone();
     assert_eq!(

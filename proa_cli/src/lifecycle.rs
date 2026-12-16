@@ -1315,7 +1315,11 @@ fn default_release_export_path(
     }
 }
 
-pub fn build(mut options: BuildOptions) -> Result<()> {
+pub fn build(options: BuildOptions) -> Result<()> {
+    build_with_verbosity(options, false)
+}
+
+pub(crate) fn build_with_verbosity(mut options: BuildOptions, verbose: bool) -> Result<()> {
     let root = absolute_project_root(scaffold::resolve_root(options.root.clone())?)?;
     let config = load_project_config(&root)?;
     script::hint("build", &config.scripts.build, DEFAULT_BUILD_COMMAND);
@@ -1363,17 +1367,26 @@ pub fn build(mut options: BuildOptions) -> Result<()> {
         build_assets(&root, &config)?;
     }
 
-    println!("running linked RSJS Cargo build: {}", shellish(&command));
+    if verbose {
+        println!("running linked RSJS Cargo build: {}", shellish(&command));
+    }
     let output = run_linked_build(&prepared).context("linked RSJS build failed")?;
-    print_linked_cache_reuse(LinkedCargoAction::Build, &output);
-    print_linked_cargo_output(LinkedCargoAction::Build, &prepared.request, &output);
+    if verbose {
+        print_linked_cache_reuse(LinkedCargoAction::Build, &output);
+        print_linked_cargo_output(LinkedCargoAction::Build, &prepared.request, &output);
+    }
     // An explicit export carries its own catalog beside the executable, so
     // only a build without one publishes into the target directory. Cargo's
     // own output directory never gets a bundle: a plain `cargo run` would
     // pick it up after the public files had moved on.
     let published_public_assets = match artifact_destination {
         Some(_) => None,
-        None => public_assets::publish(&root, public_source, &prepared.public_output_directory)?,
+        None => public_assets::publish_with_output(
+            &root,
+            public_source,
+            &prepared.public_output_directory,
+            verbose,
+        )?,
     };
     let target_dir = &prepared.request.descriptor.source_exclusion_directory;
     let target_triple = prepared.target_triple.as_deref();
@@ -1407,7 +1420,13 @@ pub fn build(mut options: BuildOptions) -> Result<()> {
                         );
                         None
                     });
-            public_assets::bundle(&root, public_source, destination, framework.as_ref())?
+            public_assets::bundle(
+                &root,
+                public_source,
+                destination,
+                framework.as_ref(),
+                verbose,
+            )?
         } else {
             public_assets::clear_bundle(destination)?
         };
@@ -1421,10 +1440,15 @@ pub fn build(mut options: BuildOptions) -> Result<()> {
         let bundled_public_assets = bundle.directory.clone();
         // Before anything else can fail: the new executable is in place.
         bundle.finish()?;
-        println!(
-            "exported linked RSJS executable to {}",
-            destination.display()
-        );
+        if verbose {
+            println!(
+                "exported linked RSJS executable to {}",
+                destination.display()
+            );
+        }
+        let assets = bundled_public_assets
+            .as_deref()
+            .or(published_public_assets.as_deref());
         public_assets::record_start_manifest(
             target_dir,
             &prepared.request.root.package_id,
@@ -1432,50 +1456,116 @@ pub fn build(mut options: BuildOptions) -> Result<()> {
             &prepared.profile,
             target_triple,
             destination,
-            bundled_public_assets
-                .as_deref()
-                .or(published_public_assets.as_deref()),
+            assets,
         )?;
-        print!(
-            "{}",
-            build_output_summary(
-                destination,
-                bundled_public_assets
-                    .as_deref()
-                    .or(published_public_assets.as_deref()),
-                artifact_destination.is_some(),
-            )
+        let cwd = env::current_dir().and_then(fs::canonicalize).ok();
+        let summary = BuildSummary {
+            cwd: cwd.as_deref(),
+            root: &root,
+            executable: destination,
+            assets,
+            target: target_triple,
+            deployable: artifact_destination.is_some(),
+            default_binary: artifact_destination.is_none()
+                && start_binary(&root, &config) == prepared.request.root.target_name,
+        };
+        print!("{summary}");
+    } else {
+        println!(
+            "✓ Built {} ({})",
+            prepared.request.root.target_name, prepared.profile
         );
+        println!("  Use --artifact-out PATH to export the executable.");
     }
     Ok(())
 }
 
-/// The closing lines of a build: what to run, and what to copy to deploy.
-/// Without `--artifact-out` the executable and its catalog live in separate
-/// target directories that only `proa start` joins.
-// proa-perf-ok(scope): terminal text printed once per build, not HTML.
-fn build_output_summary(executable: &Path, assets: Option<&Path>, deployable: bool) -> String {
-    if deployable {
-        return match assets {
-            Some(assets) => format!(
-                "deployable output, copy together:\n  {}\n  {}\n",
-                executable.display(),
-                assets.display()
-            ),
-            None => format!("deployable output: {}\n", executable.display()),
-        };
+/// Keep the default launch hint in sync with the binary selected by proa start.
+pub(crate) fn start_binary(root: &Path, config: &ProjectConfig) -> String {
+    configured_binary(config)
+        .or_else(|| crate::util::cargo_package_name(root))
+        .unwrap_or_else(|| "app".into())
+}
+
+struct BuildSummary<'a> {
+    cwd: Option<&'a Path>,
+    root: &'a Path,
+    executable: &'a Path,
+    assets: Option<&'a Path>,
+    target: Option<&'a str>,
+    deployable: bool,
+    default_binary: bool,
+}
+
+impl BuildSummary<'_> {
+    fn display_path<'a>(&self, path: &'a Path) -> &'a Path {
+        self.cwd
+            .and_then(|cwd| path.strip_prefix(cwd).ok())
+            .unwrap_or(path)
     }
-    let mut summary = format!("built {}\n", executable.display());
-    if let Some(assets) = assets {
-        summary.push_str(&format!(
-            "  public assets {} (`proa start` serves them with it)\n",
-            assets.display()
-        ));
+}
+
+impl std::fmt::Display for BuildSummary<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::util::quote_cli_path;
+
+        writeln!(f, "\n✓ Build complete")?;
+        writeln!(
+            f,
+            "  Executable       {}",
+            self.display_path(self.executable).display()
+        )?;
+        if let Some(assets) = self.assets {
+            writeln!(
+                f,
+                "  Public assets    {}",
+                self.display_path(assets).display()
+            )?;
+        }
+        if let Some(target) = self.target {
+            writeln!(f, "  Target           {target}")?;
+        } else {
+            let label = if self.assets.is_some() {
+                "Run with assets"
+            } else {
+                "Run"
+            };
+            write!(f, "  {label:<17}proa start")?;
+            if self.cwd != Some(self.root) {
+                write!(
+                    f,
+                    " --root {}",
+                    quote_cli_path(self.display_path(self.root))
+                )?;
+            }
+            // An older default release may still exist. Select custom exports
+            // explicitly, relative to the project root that start uses.
+            if !self.default_binary {
+                let bin = self
+                    .executable
+                    .strip_prefix(self.root)
+                    .unwrap_or(self.executable);
+                write!(f, " --bin {}", quote_cli_path(bin))?;
+            }
+            writeln!(f)?;
+        }
+        if self.assets.is_some() {
+            if self.deployable {
+                writeln!(
+                    f,
+                    "  Deploy           Copy the executable and its .assets directory together."
+                )?;
+            } else if let Some(name) = self.executable.file_name() {
+                let export = Path::new("target/dist").join(name);
+                writeln!(
+                    f,
+                    "  Export bundle    Rebuild with --artifact-out {}",
+                    quote_cli_path(&export)
+                )?;
+            }
+        }
+        Ok(())
     }
-    summary.push_str(
-        "  to deploy, rerun with `--artifact-out <path>`: it writes <path> and <path>.assets, copied together\n",
-    );
-    summary
 }
 
 pub fn check(mut options: CheckOptions) -> Result<()> {
