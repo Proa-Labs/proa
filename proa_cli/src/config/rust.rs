@@ -869,7 +869,7 @@ config_sections! {
     DeployConfig { provider, cdn },
     ScriptsConfig [dev, build] { css, before, named },
     ScriptHooks { dev, build, test },
-    ScriptConfig { description, command, cwd, depends_on, inputs, outputs, env },
+    ScriptConfig { description, command, shell, cwd, depends_on, inputs, outputs, env },
     ProjectPaths { components, assets, public },
     BuildConfig { minify_rsjs, assets },
     AssetConfig { kind, command, input, output, config },

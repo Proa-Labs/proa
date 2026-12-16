@@ -209,16 +209,24 @@ computed commands, return
 
 ### Custom commands
 
-Use `.command()` to give a project task a name. Here, `proa build:prod`
-requires an up-to-date `Cargo.lock` and `proa lint:ci` fails on warnings.
+Import `commands` from `proa::config` and add `named` to your `ScriptsConfig`.
+Here, `proa build:prod` requires an up-to-date `Cargo.lock` and `proa lint:ci`
+fails on warnings.
 
 ```rust filename="proa.config.rs"
-use proa::config::{Config, Result};
+use proa::config::{commands, Config, Result, ScriptsConfig};
 
 pub async fn config() -> Result<Config> {
-    Ok(Config::default()
-        .command("build:prod", ["proa", "build", "--locked"])
-        .command("lint:ci", ["proa", "lint", "src", "--deny", "warnings"]))
+    Ok(Config {
+        scripts: ScriptsConfig {
+            named: commands! {
+                "build:prod": "proa build --locked",
+                "lint:ci": "proa lint src --deny warnings",
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    })
 }
 ```
 
@@ -229,12 +237,12 @@ proa build:prod
 proa start
 ```
 
-In an existing config, chain `.command()` onto the `Config` you already return.
-The first array item is the executable. Each remaining item is one argument,
-even when it contains spaces. Proa runs the command without a shell.
+Strings use the same shell as `scripts.dev` and `scripts.build`.
+Quote paths with spaces and use `&&` to chain commands. Extra arguments go
+to the last command.
 
-`proa build:prod` is shorthand for `proa run build:prod`. Both forward extra
-arguments, so `proa build:prod --offline` runs `proa build --locked --offline`.
+`proa build:prod` is shorthand for `proa run build:prod`. For example,
+`proa build:prod --offline` runs `proa build --locked --offline`.
 Plain `proa build` still runs the built-in command.
 
 Use colons to separate nonempty parts made of letters, digits, dots,
@@ -244,25 +252,43 @@ Put runner options before the name, as in `proa run --force build:prod`.
 
 ### Run a task before dev, build, or test
 
+You can mix strings and full `ScriptConfig` entries in `commands!`.
+A `ScriptConfig` can specify a description, dependencies, and cache inputs
+and outputs. Choose `shell: Some("...")` for a shell script or
+`command: vec![...]` for literal arguments. For existing direct commands,
+`..Default::default()` sets `shell` to `None`. If you list every field
+explicitly, add `shell: None`.
+
 List a command in `scripts.before.dev`, `scripts.before.build`, or
 `scripts.before.test` to run it automatically. This example also lets you run
 the generator on its own with `proa run generate-assets`.
 
 ```rust
-use proa::config::{Config, Result};
+use proa::config::{commands, Config, Result, ScriptConfig, ScriptHooks, ScriptsConfig};
 
 pub async fn config() -> Result<Config> {
-    let mut config = Config::default()
-        .command("generate-assets", ["python3", "scripts/generate_assets.py"]);
-    config.scripts.before.dev.push("generate-assets");
-    config.scripts.before.build.push("generate-assets");
-    Ok(config)
+    Ok(Config {
+        scripts: ScriptsConfig {
+            named: commands! {
+                "generate-assets": ScriptConfig {
+                    description: "Generate public assets",
+                    command: vec!["python3", "scripts/generate_assets.py"],
+                    ..Default::default()
+                },
+            },
+            before: ScriptHooks {
+                dev: vec!["generate-assets"],
+                build: vec!["generate-assets"],
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    })
 }
 ```
 
-`.command()` adds or replaces one entry in `scripts.named`. For a description,
-dependencies, or cache inputs and outputs, pass a `proa::config::ScriptConfig`
-in place of the array. Both command forms use the same dependencies and cache.
+Both command forms use the same dependencies and cache.
 Bare `proa run` builds and runs the application binary.
 
 ### Project defaults

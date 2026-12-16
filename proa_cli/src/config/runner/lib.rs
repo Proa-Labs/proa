@@ -4,7 +4,18 @@
 //! The CLI builds this private crate once for compatible project configs.
 mod model;
 
+/// Build `ScriptsConfig::named` from shell strings or full `ScriptConfig` values.
+#[macro_export]
+macro_rules! commands {
+    ($($name:tt : $task:expr),* $(,)?) => {
+        ::std::collections::BTreeMap::from([
+            $(($name.into(), $crate::config::ScriptConfig::from($task))),*
+        ])
+    };
+}
+
 pub mod config {
+    pub use crate::commands;
     pub use crate::model::*;
     pub use tokio;
 

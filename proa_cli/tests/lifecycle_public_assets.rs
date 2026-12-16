@@ -730,18 +730,25 @@ fn task_shortcut_builds_the_same_export_and_shares_the_run_cache() {
     let root = temp.path();
     fs::write(
         root.join("proa.config.rs"),
-        r#"use proa::config::{Config, Result, ScriptConfig};
+        r#"use proa::config::{commands, Config, Result, ScriptConfig, ScriptsConfig};
 
 pub async fn config() -> Result<Config> {
     let path = "custom-target/prod app.exe";
-    Ok(Config::default()
-        .command("build:prod", ScriptConfig {
-            command: vec!["proa", "build", "--offline", "--no-check"],
-            inputs: vec!["public/logo.svg"],
-            outputs: vec![path],
+    Ok(Config {
+        scripts: ScriptsConfig {
+            named: commands! {
+                "build:prod": ScriptConfig {
+                    command: vec!["proa", "build", "--offline", "--no-check"],
+                    inputs: vec!["public/logo.svg"],
+                    outputs: vec![path],
+                    ..Default::default()
+                },
+                "preview:prod": "proa start --bin \"custom-target/prod app.exe\"",
+            },
             ..Default::default()
-        })
-        .command("preview:prod", ["proa", "start", "--bin", path]))
+        },
+        ..Default::default()
+    })
 }
 "#,
     )
@@ -775,7 +782,7 @@ pub async fn config() -> Result<Config> {
     success(&cli(root, &["proa", "build:prod", "--artifact-out", path]));
     assert_eq!(logo(), b"second");
 
-    // Each array element is one argument, including the path with a space.
+    // The shell keeps the quoted export path together as one argument.
     let preview = success(&cli(root, &["preview:prod"]));
     assert!(preview.lines().any(|line| line.starts_with("MAIN||")));
 

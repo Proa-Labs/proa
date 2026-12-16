@@ -16,10 +16,13 @@ pub async fn config() -> Result<Config> {
         scripts: ScriptsConfig {
             dev: DEV_SCRIPT,
             build: "echo configured-build",
-            named: std::collections::BTreeMap::from([("report", proa::config::ScriptConfig {
-                command: vec!["proa", "--version"],
-                ..Default::default()
-            })]),
+            named: proa::config::commands! {
+                "report": proa::config::ScriptConfig {
+                    command: vec!["proa", "--version"],
+                    ..Default::default()
+                },
+                "report:ci": DEV_SCRIPT,
+            },
             ..Default::default()
         },
         ..Config::default()
@@ -57,22 +60,28 @@ pub async fn config() -> Result<Config> {
             .output()
             .unwrap()
     };
-    let output = cli(&["run", "dev", "--port", "A & B"]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success(),
-        "{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(stdout.contains(env!("CARGO_PKG_VERSION")), "{stdout}");
-    assert!(
-        stdout.contains("shell-arguments") && stdout.contains("A & B"),
-        "{stdout}"
-    );
-    if cfg!(windows) {
-        assert!(stdout.contains("!content!"), "{stdout}");
+    for args in [
+        &["run", "dev", "--port", "A & B"][..],
+        &["report:ci", "--port", "A & B"],
+        &["run", "report:ci", "--", "--port", "A & B"],
+    ] {
+        let output = cli(args);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(stdout.contains(env!("CARGO_PKG_VERSION")), "{stdout}");
+        assert!(
+            stdout.contains("shell-arguments") && stdout.contains("A & B"),
+            "{stdout}"
+        );
+        if cfg!(windows) {
+            assert!(stdout.contains("!content!"), "{stdout}");
+        }
+        assert!(!stdout.contains("wrong-cli"), "{stdout}");
     }
-    assert!(!stdout.contains("wrong-cli"), "{stdout}");
 
     let forwarded = cli(&["run", "dev", "--", "cargo", "run", "--bin", "app"]);
     assert!(
@@ -128,7 +137,11 @@ pub async fn config() -> Result<Config> {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(String::from_utf8_lossy(&output.stdout).contains("report"));
+    let listing = String::from_utf8_lossy(&output.stdout);
+    assert!(listing.lines().any(|line| line.starts_with("report ")));
+    assert!(listing
+        .lines()
+        .any(|line| line.starts_with("report:ci ") && line.contains(script)));
 }
 
 #[cfg(unix)]

@@ -38,21 +38,6 @@ pub struct Config<Text: ConfigText = &'static str, Path: ConfigPath = Text> {
     pub build: BuildConfig<Text, Path>,
 }
 
-impl<Text: ConfigText, Path: ConfigPath> Config<Text, Path> {
-    /// Add or replace a project task. Pass the executable and its arguments as
-    /// an array, or a `ScriptConfig` for dependencies, caching, and other options.
-    /// A name like `build:prod` can be invoked with `proa build:prod`.
-    #[must_use]
-    pub fn command(
-        mut self,
-        name: impl Into<Text>,
-        task: impl Into<ScriptConfig<Text, Path>>,
-    ) -> Self {
-        self.scripts.named.insert(name.into(), task.into());
-        self
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RegistriesConfig<Text: ConfigText = &'static str> {
@@ -189,7 +174,11 @@ impl<Text: ConfigText> ScriptHooks<Text> {
 #[serde(default, rename_all = "camelCase")]
 pub struct ScriptConfig<Text: ConfigText = &'static str, Path: ConfigPath = Text> {
     pub description: Text,
+    /// Executable and literal arguments. Mutually exclusive with `shell`.
     pub command: Vec<Text>,
+    /// Shell script using the same quoting and forwarding as `scripts.dev`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shell: Option<Text>,
     pub cwd: Path,
     #[serde(alias = "dependencies")]
     pub depends_on: Vec<Text>,
@@ -198,14 +187,18 @@ pub struct ScriptConfig<Text: ConfigText = &'static str, Path: ConfigPath = Text
     pub env: BTreeMap<Text, Text>,
 }
 
-impl<Text: ConfigText, Path: ConfigPath, Arg: Into<Text>, const N: usize> From<[Arg; N]>
-    for ScriptConfig<Text, Path>
-{
-    fn from(command: [Arg; N]) -> Self {
+impl<Text: ConfigText, Path: ConfigPath> From<Text> for ScriptConfig<Text, Path> {
+    fn from(source: Text) -> Self {
         Self {
-            command: command.into_iter().map(Into::into).collect(),
+            shell: Some(source),
             ..Self::default()
         }
+    }
+}
+
+impl<Path: ConfigPath> From<&str> for ScriptConfig<String, Path> {
+    fn from(source: &str) -> Self {
+        Self::from(source.to_owned())
     }
 }
 
@@ -279,6 +272,7 @@ impl<Text: ConfigText, Path: ConfigPath> Default for ScriptConfig<Text, Path> {
         Self {
             description: Text::default(),
             command: Vec::new(),
+            shell: None,
             cwd: ".".into(),
             depends_on: Vec::new(),
             inputs: Vec::new(),
