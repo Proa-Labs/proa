@@ -1,7 +1,7 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Structured project tasks executed without a shell.
+//! Named project tasks, their dependencies, and their output cache.
 
 use base16ct::HexDisplay;
 use std::{
@@ -27,7 +27,12 @@ pub(super) fn list(project: &config::ProjectConfig) {
             continue;
         }
         let lifecycle = lifecycle_usage(project, name);
-        println!("{name:<24} {:<28} {}", task.description, lifecycle);
+        let description = if task.description.is_empty() {
+            task.shell.as_deref().unwrap_or_default()
+        } else {
+            &task.description
+        };
+        println!("{name:<24} {description:<28} {lifecycle}");
     }
 }
 
@@ -258,6 +263,27 @@ fn unknown_dependency(
     )
 }
 
+enum TaskCommand<'a> {
+    Shell(&'a str),
+    Direct(&'a str, &'a [String]),
+}
+
+fn task_command<'a>(name: &str, task: &'a ScriptConfig) -> Result<TaskCommand<'a>> {
+    match (task.shell.as_deref(), task.command.split_first()) {
+        (Some(_), Some(_)) => bail!("task `{name}` cannot specify both shell and command"),
+        (Some(source), None) if !source.trim().is_empty() => Ok(TaskCommand::Shell(source)),
+        (None, Some((program, args))) => Ok(TaskCommand::Direct(program, args)),
+        _ => bail!("task `{name}` has an empty command"),
+    }
+}
+
+pub(crate) fn validate_command(name: &str, task: &ScriptConfig) -> Result<()> {
+    if let TaskCommand::Shell(source) = task_command(name, task)? {
+        super::script::validate(&format!("named.{name}"), source)?;
+    }
+    Ok(())
+}
+
 fn execute(
     root: &Path,
     name: &str,
@@ -266,15 +292,20 @@ fn execute(
     arguments: &[OsString],
     environment: &BTreeMap<OsString, OsString>,
 ) -> Result<()> {
-    let executable = task
-        .command
-        .first()
-        .with_context(|| format!("task `{name}` has an empty command"))?;
+    let invocation = task_command(name, task)?;
     let cwd = root.join(&task.cwd);
     let key = task_cache_key(root, task, arguments)?;
-    let cache = root
-        .join("target/proa/tasks")
-        .join(format!("{name}.sha256"));
+    let cache = root.join("target/proa/tasks");
+    // A colon in a task name is a stream separator on Windows. Keep these
+    // keys outside the namespace of existing simple task filenames.
+    let cache = if name.contains([':', '/', '\\']) {
+        cache.join("by-name").join(format!(
+            "{}.sha256",
+            HexDisplay(&Sha256::digest(name.as_bytes()))
+        ))
+    } else {
+        cache.join(format!("{name}.sha256"))
+    };
     let outputs_ready =
         !task.outputs.is_empty() && task.outputs.iter().all(|output| root.join(output).exists());
     if !force && outputs_ready && fs::read_to_string(&cache).ok().as_deref() == Some(&key) {
@@ -282,26 +313,39 @@ fn execute(
         return Ok(());
     }
     println!("Task {name}");
-    let current = crate::util::current_executable()?;
-    let program = if executable == "proa" {
-        current.as_os_str()
-    } else {
-        std::ffi::OsStr::new(executable)
-    };
-    let status = Command::new(program)
-        .args(&task.command[1..])
-        .args(arguments)
-        .current_dir(&cwd)
-        .env(
-            "PROA_SCRIPT_EXECUTABLE",
-            crate::util::external_path(&current),
-        )
-        .envs(environment)
-        .envs(&task.env)
-        .status()
-        .with_context(|| format!("run task `{name}`"))?;
-    if !status.success() {
-        bail!("task `{name}` failed with {status}");
+    let context = || format!("run task `{name}`");
+    match invocation {
+        TaskCommand::Shell(source) => {
+            let mut process = super::script::command(&cwd, name, source, arguments)?;
+            process.envs(environment).envs(&task.env);
+            let code = super::script::status(&mut process).with_context(context)?;
+            if code != 0 {
+                bail!("task `{name}` failed with exit status: {code}");
+            }
+        }
+        TaskCommand::Direct(executable, args) => {
+            let current = crate::util::current_executable()?;
+            let program = if executable == "proa" {
+                current.as_os_str()
+            } else {
+                std::ffi::OsStr::new(executable)
+            };
+            let status = Command::new(program)
+                .args(args)
+                .args(arguments)
+                .current_dir(&cwd)
+                .env(
+                    "PROA_SCRIPT_EXECUTABLE",
+                    crate::util::external_path(&current),
+                )
+                .envs(environment)
+                .envs(&task.env)
+                .status()
+                .with_context(context)?;
+            if !status.success() {
+                bail!("task `{name}` failed with {status}");
+            }
+        }
     }
     if !task.outputs.is_empty() {
         if let Some(parent) = cache.parent() {
@@ -315,6 +359,12 @@ fn execute(
 fn task_cache_key(root: &Path, task: &ScriptConfig, arguments: &[OsString]) -> Result<String> {
     let mut digest = Sha256::new();
     digest.update(env!("CARGO_PKG_VERSION"));
+    if let Some(source) = &task.shell {
+        // Keep shell strings distinct from a single literal executable path.
+        digest.update(b"\0shell\0");
+        digest.update(source.as_bytes());
+        digest.update([0]);
+    }
     for argument in &task.command {
         digest.update(argument.as_bytes());
         digest.update([0]);
@@ -348,6 +398,18 @@ mod tests {
             depends_on: dependencies.iter().map(|value| (*value).into()).collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn tasks_require_one_command_and_cache_shell_source_separately() {
+        let mut shell = ScriptConfig::from("true");
+        let direct = task(&[]);
+        let key = |task: &ScriptConfig| task_cache_key(Path::new("."), task, &[]).unwrap();
+        assert_ne!(key(&shell), key(&direct));
+        assert_ne!(key(&shell), key(&ScriptConfig::from("false")));
+        shell.command = direct.command;
+        assert!(validate_command("build:prod", &shell).is_err());
+        assert!(validate_command("build:prod", &ScriptConfig::from("  ")).is_err());
     }
 
     #[test]

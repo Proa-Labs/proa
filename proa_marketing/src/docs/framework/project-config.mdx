@@ -207,24 +207,75 @@ uses the defaults. Proa honors quoted arguments in command strings. For
 computed commands, return
 `Result<Config<String, &'static str>>` to own text and keep path literals.
 
-Define reusable commands in `scripts.named`. List their names in
-`scripts.before.build`, `scripts.before.dev`, or `scripts.before.test`. This
-example runs an existing Python script in both workflows.
+### Custom commands
 
-```rust
-use std::collections::BTreeMap;
-use proa::config::{Config, Result, ScriptConfig, ScriptHooks, ScriptsConfig};
+Import `commands` from `proa::config` and add `named` to your `ScriptsConfig`.
+Here, `proa build:prod` requires an up-to-date `Cargo.lock` and `proa lint:ci`
+fails on warnings.
+
+```rust filename="proa.config.rs"
+use proa::config::{commands, Config, Result, ScriptsConfig};
 
 pub async fn config() -> Result<Config> {
     Ok(Config {
         scripts: ScriptsConfig {
-            named: BTreeMap::from([(
-                "generate-assets",
-                ScriptConfig {
+            named: commands! {
+                "build:prod": "proa build --locked",
+                "lint:ci": "proa lint src --deny warnings",
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+}
+```
+
+```bash
+proa run --list
+proa lint:ci
+proa build:prod
+proa start
+```
+
+Strings use the same shell as `scripts.dev` and `scripts.build`.
+Quote paths with spaces and use `&&` to chain commands. Extra arguments go
+to the last command.
+
+`proa build:prod` is shorthand for `proa run build:prod`. For example,
+`proa build:prod --offline` runs `proa build --locked --offline`.
+Plain `proa build` still runs the built-in command.
+
+Use colons to separate nonempty parts made of letters, digits, dots,
+underscores, or hyphens. The name cannot begin with a hyphen.
+For names without a colon, use `proa run <name>`.
+Put runner options before the name, as in `proa run --force build:prod`.
+
+### Run a task before dev, build, or test
+
+You can mix strings and full `ScriptConfig` entries in `commands!`.
+A `ScriptConfig` can specify a description, dependencies, and cache inputs
+and outputs. Choose `shell: Some("...")` for a shell script or
+`command: vec![...]` for literal arguments. For existing direct commands,
+`..Default::default()` sets `shell` to `None`. If you list every field
+explicitly, add `shell: None`.
+
+List a command in `scripts.before.dev`, `scripts.before.build`, or
+`scripts.before.test` to run it automatically. This example also lets you run
+the generator on its own with `proa run generate-assets`.
+
+```rust
+use proa::config::{commands, Config, Result, ScriptConfig, ScriptHooks, ScriptsConfig};
+
+pub async fn config() -> Result<Config> {
+    Ok(Config {
+        scripts: ScriptsConfig {
+            named: commands! {
+                "generate-assets": ScriptConfig {
+                    description: "Generate public assets",
                     command: vec!["python3", "scripts/generate_assets.py"],
                     ..Default::default()
                 },
-            )]),
+            },
             before: ScriptHooks {
                 dev: vec!["generate-assets"],
                 build: vec!["generate-assets"],
@@ -232,13 +283,15 @@ pub async fn config() -> Result<Config> {
             },
             ..Default::default()
         },
-        ..Config::default()
+        ..Default::default()
     })
 }
 ```
 
-Run a named task directly with `proa run generate-assets`, or list scripts
-with `proa run --list`. Bare `proa run` builds and runs the application binary.
+Both command forms use the same dependencies and cache.
+Bare `proa run` builds and runs the application binary.
+
+### Project defaults
 
 Package names come from `Cargo.toml`. Proa records starter choices and
 Markdown scaffolding in `proa.lock.json`. Use

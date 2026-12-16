@@ -16,10 +16,13 @@ pub async fn config() -> Result<Config> {
         scripts: ScriptsConfig {
             dev: DEV_SCRIPT,
             build: "echo configured-build",
-            named: std::collections::BTreeMap::from([("report", proa::config::ScriptConfig {
-                command: vec!["proa", "--version"],
-                ..Default::default()
-            })]),
+            named: proa::config::commands! {
+                "report": proa::config::ScriptConfig {
+                    command: vec!["proa", "--version"],
+                    ..Default::default()
+                },
+                "report:ci": DEV_SCRIPT,
+            },
             ..Default::default()
         },
         ..Config::default()
@@ -57,22 +60,28 @@ pub async fn config() -> Result<Config> {
             .output()
             .unwrap()
     };
-    let output = cli(&["run", "dev", "--port", "A & B"]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success(),
-        "{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(stdout.contains(env!("CARGO_PKG_VERSION")), "{stdout}");
-    assert!(
-        stdout.contains("shell-arguments") && stdout.contains("A & B"),
-        "{stdout}"
-    );
-    if cfg!(windows) {
-        assert!(stdout.contains("!content!"), "{stdout}");
+    for args in [
+        &["run", "dev", "--port", "A & B"][..],
+        &["report:ci", "--port", "A & B"],
+        &["run", "report:ci", "--", "--port", "A & B"],
+    ] {
+        let output = cli(args);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(stdout.contains(env!("CARGO_PKG_VERSION")), "{stdout}");
+        assert!(
+            stdout.contains("shell-arguments") && stdout.contains("A & B"),
+            "{stdout}"
+        );
+        if cfg!(windows) {
+            assert!(stdout.contains("!content!"), "{stdout}");
+        }
+        assert!(!stdout.contains("wrong-cli"), "{stdout}");
     }
-    assert!(!stdout.contains("wrong-cli"), "{stdout}");
 
     let forwarded = cli(&["run", "dev", "--", "cargo", "run", "--bin", "app"]);
     assert!(
@@ -128,7 +137,11 @@ pub async fn config() -> Result<Config> {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(String::from_utf8_lossy(&output.stdout).contains("report"));
+    let listing = String::from_utf8_lossy(&output.stdout);
+    assert!(listing.lines().any(|line| line.starts_with("report ")));
+    assert!(listing
+        .lines()
+        .any(|line| line.starts_with("report:ci ") && line.contains(script)));
 }
 
 #[cfg(unix)]
@@ -217,6 +230,92 @@ pub async fn config() -> Result<Config> {
         assert_eq!(status.code(), Some(128 + libc::SIGTERM));
         fs::remove_file(&ready).unwrap();
         fs::remove_file(&stopped).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn interrupting_a_shell_test_hook_stops_the_watcher() {
+    use std::{
+        io::Write,
+        process::Stdio,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
+    fs::write(
+        root.join("proa.config.rs"),
+        r#"use proa::config::{commands, Config, Result, ScriptHooks, ScriptsConfig};
+pub async fn config() -> Result<Config> {
+    Ok(Config {
+        scripts: ScriptsConfig {
+            before: ScriptHooks { test: vec!["prepare"], ..Default::default() },
+            named: commands! {
+                "prepare": "if [ -t 0 ]; then read start; fi; echo hook-ready; exec sleep 20",
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+}
+"#,
+    )
+    .unwrap();
+
+    for interactive in [false, true] {
+        let log = root.join("watch.log");
+        let output = fs::File::create(&log).unwrap();
+        let mut command = support::cli(env!("CARGO_BIN_EXE_proa"));
+        command
+            .current_dir(root)
+            .args([
+                "test",
+                "--root",
+                ".",
+                "--bin",
+                "demo",
+                "--offline",
+                "--watch",
+            ])
+            .stdin(Stdio::null())
+            .stdout(output.try_clone().unwrap())
+            .stderr(output);
+        let mut terminal = interactive.then(|| attach_test_terminal(&mut command));
+        let mut cli = command.spawn().unwrap();
+        drop(command);
+        if let Some(tty) = &mut terminal {
+            // Wait for the shell to own the terminal before sending Ctrl-C.
+            tty.write_all(b"start\n").unwrap();
+        }
+        let mut deadline = Instant::now() + Duration::from_secs(60);
+        let mut interrupted = false;
+        loop {
+            let status = cli.try_wait().unwrap();
+            let text = fs::read_to_string(&log).unwrap();
+            if let Some(status) = status {
+                assert!(interrupted && status.success(), "{status}: {text}");
+                assert!(!text.contains("test run failed"), "{text}");
+                break;
+            }
+            if !interrupted && text.contains("hook-ready") {
+                if let Some(tty) = &mut terminal {
+                    tty.write_all(b"\x03").unwrap();
+                } else {
+                    assert_eq!(unsafe { libc::kill(cli.id() as i32, libc::SIGTERM) }, 0);
+                }
+                interrupted = true;
+                deadline = Instant::now() + Duration::from_secs(5);
+            }
+            if Instant::now() >= deadline {
+                let _ = cli.kill();
+                let _ = cli.wait();
+                panic!("watcher timed out (terminal: {interactive}): {text}");
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
     }
 }
 

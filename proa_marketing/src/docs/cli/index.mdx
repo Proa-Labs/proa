@@ -129,6 +129,7 @@ cargo proa fmt --check --verify src
 | `proa db` | Manage the configured SQLite database: `create`, `migrate`, `rollback`, `reset`, `drop`, and `status`. |
 | `proa run dev` | Run the configured development script. Defaults to `proa dev`. Arguments after the script name are forwarded, with or without a separator: `proa run dev --port 4137` and `proa run dev -- --port 4137` are the same. |
 | `proa run build` | Run the configured build script. Defaults to `proa build`. |
+| `proa run --list` | List the project's scripts and [custom commands](/docs/framework/project-config#custom-commands). Run a task such as `build:prod` with `proa build:prod` or `proa run build:prod`. |
 | `proa dev` | Build configured assets, run the app, restart on project changes, and reload open browser tabs. See [Live reload](/docs/cli/new-site#live-reload). |
 | `proa build` | Run Proa checks, build configured assets, and compile the app. Use `--name <name>` to keep a [named build](#start-a-build). |
 | `proa start [name]` | Run the default release or a named build with its public assets. |

@@ -21,18 +21,22 @@ pub(crate) fn shell_entries(scripts: &ScriptsConfig) -> impl Iterator<Item = (&'
 
 pub(super) fn run(root: &Path, name: &str, source: &str, args: &[OsString]) -> Result<()> {
     let mut process = command(root, name, source, args)?;
-    #[cfg(unix)]
-    let code = unix::run(&mut process).with_context(|| format!("run script `{name}`"))?;
-    #[cfg(not(unix))]
-    let code = process
-        .status()
-        .with_context(|| format!("run script `{name}`"))?
-        .code()
-        .unwrap_or(1);
+    let code = status(&mut process).with_context(|| format!("run script `{name}`"))?;
     if code != 0 {
         std::process::exit(code);
     }
     Ok(())
+}
+
+pub(super) fn status(process: &mut Command) -> std::io::Result<i32> {
+    #[cfg(unix)]
+    {
+        unix::run(process)
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(process.status()?.code().unwrap_or(1))
+    }
 }
 
 pub(crate) fn command(root: &Path, name: &str, source: &str, args: &[OsString]) -> Result<Command> {

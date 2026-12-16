@@ -210,6 +210,11 @@ pub fn validate_project_config(root: &Path) -> Result<ConfigValidation> {
             validation.errors.push(error.to_string());
         }
     }
+    for (name, task) in &config.scripts.named {
+        if let Err(error) = crate::commands::task::validate_command(name, task) {
+            validation.errors.push(error.to_string());
+        }
+    }
     Ok(validation)
 }
 

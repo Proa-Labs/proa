@@ -1839,11 +1839,14 @@ fn watched_test_loop(
         })
         .collect();
     let mut baseline = watch_snapshot(root, &paths)?;
-    let mut last_failed;
+    let mut last_failed = false;
 
     loop {
         let environment = test_environment(root, database)?;
         let mut prepared = run_test_hooks(root, config, &environment);
+        if TEST_INTERRUPTED.load(Ordering::SeqCst) {
+            break;
+        }
         let hook_outputs = if prepared.is_ok() {
             // Asset publication and tests will see the prepared public inputs.
             &successful_hook_outputs

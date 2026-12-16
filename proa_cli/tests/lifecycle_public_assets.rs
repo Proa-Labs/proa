@@ -264,7 +264,8 @@ fn page_inputs() {
             },
             named: std::collections::BTreeMap::from([
                 ("prepare-public", proa::config::ScriptConfig {
-                    command: vec!["sh", "-c", "if [ \"$(cat public/logo.svg)\" = bad ]; then echo HOOK-READ-BAD-FIXTURE; while [ ! -e release-hook ]; do sleep 0.05; done; exit 1; fi; echo fixture > public/prepared.svg"],
+                    // A normal exit 143 must let the watcher retry, unlike a real SIGTERM.
+                    shell: Some("if [ \"$(cat public/logo.svg)\" = bad ]; then echo HOOK-READ-BAD-FIXTURE; while [ ! -e release-hook ]; do sleep 0.05; done; exit 143; fi; echo fixture > public/prepared.svg"),
                     ..Default::default()
                 }),
                 ("prepare-fixture", proa::config::ScriptConfig {
@@ -725,6 +726,77 @@ fn main() {
             .count(),
         1,
         "{after_second_swap}"
+    );
+}
+
+#[test]
+fn task_shortcut_builds_the_same_export_and_shares_the_run_cache() {
+    let temp = fixture();
+    let root = temp.path();
+    fs::write(
+        root.join("proa.config.rs"),
+        r#"use proa::config::{commands, Config, Result, ScriptConfig, ScriptsConfig};
+
+pub async fn config() -> Result<Config> {
+    let path = "custom-target/prod app.exe";
+    Ok(Config {
+        scripts: ScriptsConfig {
+            named: commands! {
+                "build:prod": ScriptConfig {
+                    command: vec!["proa", "build", "--offline", "--no-check"],
+                    inputs: vec!["public/logo.svg"],
+                    outputs: vec![path],
+                    ..Default::default()
+                },
+                "preview:prod": "proa start --bin \"custom-target/prod app.exe\"",
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+}
+"#,
+    )
+    .unwrap();
+
+    let path = "custom-target/prod app.exe";
+    let direct = support::cli(env!("CARGO_BIN_EXE_proa"))
+        .current_dir(root)
+        .env("CARGO_TARGET_DIR", root.join("custom-target"))
+        .env_remove(OUTPUT_ENV)
+        .args(["build:prod", "--artifact-out", path])
+        .output()
+        .unwrap();
+    success(&direct);
+    assert!(root.join(path).is_file());
+    let assets = proa_assets::bundled_output(&root.join(path)).unwrap();
+    let logo = || {
+        let catalog = AssetCatalog::load(&assets).unwrap();
+        fs::read(catalog.object_path("logo.svg").unwrap()).unwrap()
+    };
+    assert_eq!(logo(), b"first");
+
+    let explicit = success(&cli(
+        root,
+        &["run", "build:prod", "--", "--artifact-out", path],
+    ));
+    assert!(explicit.contains("build:prod · cached"), "{explicit}");
+
+    // Cargo inserts "proa" before the command in cargo-proa's argv.
+    fs::write(root.join("public/logo.svg"), b"second").unwrap();
+    success(&cli(root, &["proa", "build:prod", "--artifact-out", path]));
+    assert_eq!(logo(), b"second");
+
+    // The shell keeps the quoted export path together as one argument.
+    let preview = success(&cli(root, &["preview:prod"]));
+    assert!(preview.lines().any(|line| line.starts_with("MAIN||")));
+
+    let typo = cli(root, &["build:prdo"]);
+    assert!(!typo.status.success());
+    let message = String::from_utf8_lossy(&typo.stderr);
+    assert!(
+        message.contains("build:prod") && message.contains("proa run --list"),
+        "{message}"
     );
 }
 
