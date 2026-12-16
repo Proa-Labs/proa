@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.4](https://github.com/Proa-Labs/proa/compare/proa_fonts_build-v0.2.3...proa_fonts_build-v0.2.4) - 2026-12-15
+
+### Other
+
+- updated the following local packages: proa_fonts, proa_fonts_parse
+
 ## [0.2.3](https://github.com/Proa-Labs/proa/compare/proa_fonts_build-v0.2.2...proa_fonts_build-v0.2.3) - 2026-11-29
 
 ### Other

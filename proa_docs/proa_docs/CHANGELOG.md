@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.4](https://github.com/Proa-Labs/proa/compare/proa_docs-v0.3.3...proa_docs-v0.3.4) - 2026-12-15
+
+### Other
+
+- Apply the Calm reading design to the docs and blog ([#153](https://github.com/Proa-Labs/proa/pull/153))
+
 ## [0.3.3](https://github.com/Proa-Labs/proa/compare/proa_docs-v0.3.2...proa_docs-v0.3.3) - 2026-11-29
 
 ### Other
