@@ -303,3 +303,5 @@ Commercial use, including inside closed-source products, is permitted with no
 separate agreement. See [`LICENSING.md`](LICENSING.md) for details or contact
 `legal@proa.so`. Third-party attributions are collected in
 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
+<!-- Controlled Tinian CI rehearsal. This change will be closed without merging. -->
