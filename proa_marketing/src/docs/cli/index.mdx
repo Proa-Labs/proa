@@ -131,8 +131,8 @@ cargo proa fmt --check --verify src
 | `proa run build` | Run the configured build script. Defaults to `proa build`. |
 | `proa run --list` | List the project's scripts and [custom commands](/docs/framework/project-config#custom-commands). Run a task such as `build:prod` with `proa build:prod` or `proa run build:prod`. |
 | `proa dev` | Build configured assets, run the app, restart on project changes, and reload open browser tabs. See [Live reload](/docs/cli/new-site#live-reload). |
-| `proa build` | Run Proa checks, build configured assets, and compile the app. Use `--name <name>` to keep a [named build](#start-a-build). |
-| `proa start [name]` | Run the default release or a named build with its public assets. |
+| `proa build` | Run Proa checks, build configured assets, and compile the app for deployment. |
+| `proa start` | [Start a build](#start-a-build) with its public assets. |
 | `proa run` | Compile and run one exact Proa binary through the linked RSJS pipeline. |
 | `proa test` | Compile and execute one exact test target through the linked RSJS pipeline. |
 | `proa deploy` | `deploy railway` uploads through the Railway CLI, `deploy coolify` checks the Coolify contract, and `deploy run -- <command>` runs a deployment command, then the configured CDN invalidation. |
@@ -163,18 +163,28 @@ cargo proa fmt --check --verify src
 
 ## Start a build
 
-After `proa build`, run `proa start` from the project. Proa finds the release executable and its public assets together. You can skip copying paths from the build log.
-
-To keep multiple builds, give each one a name. The build prints the command to run it.
+Build and start the app from the project directory.
 
 ```bash
-proa build --name demo
-proa start demo
+proa build
+proa start
 ```
 
-By default, the executable is `target/proa-builds/demo` and its assets are in `target/proa-builds/demo.assets`. On Windows the paths end in `demo.exe` and `demo.exe.assets`. Names are local to the Cargo target directory. Rebuilding the same name replaces that build.
+The build shows the executable path, any public assets, and the launch command.
+`proa start` finds the assets automatically. It prints the executable name to
+stderr so your application can use stdout.
 
-For a custom output path or a build with `--target`, use `proa build --artifact-out <path>`. Run an exported executable with `proa start --bin <path>`. Add `--public-assets <dir>` only if you keep its asset catalog separately.
+For a Docker image or a separate local build, choose an output path.
+
+```bash
+proa build --artifact-out target/dist/server
+proa start --bin target/dist/server
+```
+
+Copy `server` and its `server.assets` directory together when deploying.
+Use `--public-assets <dir>` only if you store the catalog separately.
+For shortcuts such as `proa build:prod`, define a
+[custom command](/docs/framework/project-config#custom-commands) in `proa.config.rs`.
 
 ## Project Config
 
@@ -212,12 +222,6 @@ proa build -- cargo build --release --bin my_app
 On a clean run, `proa fmt --check` and `proa lint` report how many Rust
 files they checked. These summaries go to stderr. Machine-readable lint
 output stays separate.
-
-After a release build, `proa build` lists the executable, any public assets,
-and the command to run them together. Use `proa start` for the default build.
-For a custom export such as `proa build --artifact-out target/dist/server`,
-run `proa start --bin target/dist/server`. Copy the executable and its
-`.assets` directory together when deploying.
 
 Use `proa build --verbose` to see the Cargo command, RSJS cache reuse,
 link plan ID, and internal artifact paths.
