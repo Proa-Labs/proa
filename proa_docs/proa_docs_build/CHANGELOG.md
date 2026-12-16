@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.3](https://github.com/Proa-Labs/proa/compare/proa_docs_build-v0.3.2...proa_docs_build-v0.3.3) - 2026-12-15
+
+### Other
+
+- Fix Safari playback and publish article links through the asset catalog ([#163](https://github.com/Proa-Labs/proa/pull/163))
+- Publish the Proa 0.5 engineering blog post ([#155](https://github.com/Proa-Labs/proa/pull/155))
+- Apply the Calm reading design to the docs and blog ([#153](https://github.com/Proa-Labs/proa/pull/153))
+
 ## [0.3.2](https://github.com/Proa-Labs/proa/compare/proa_docs_build-v0.3.1...proa_docs_build-v0.3.2) - 2026-11-29
 
 ### Other

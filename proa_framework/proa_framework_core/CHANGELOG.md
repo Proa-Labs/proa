@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.4](https://github.com/Proa-Labs/proa/compare/proa_framework_core-v0.4.3...proa_framework_core-v0.4.4) - 2026-12-15
+
+### Other
+
+- Stream async pages by default with RouteResponse::ssr ([#151](https://github.com/Proa-Labs/proa/pull/151))
+
 ## [0.4.2](https://github.com/Proa-Labs/proa/compare/proa_framework_core-v0.4.1...proa_framework_core-v0.4.2) - 2026-11-27
 
 ### Fixed
