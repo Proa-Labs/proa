@@ -272,6 +272,11 @@ never await. Once those focused checks are clean, `proa build` validates the
 complete linked application. `proa test` also checks both page representations
 and that the two database components share one origin query.
 
+To run the release you just built, stop the development server and run
+`proa start` from the project directory. It finds the executable and serves
+its matching public assets automatically. To move the app to another machine,
+[export a deployment bundle](/docs/framework/deployment).
+
 ## Next steps
 
 - [Tutorial](/docs/guides/tutorial)

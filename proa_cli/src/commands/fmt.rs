@@ -6,9 +6,9 @@
 use anyhow::{bail, Result};
 use clap::Args;
 
-use super::selection::{selected_paths, FileSelectionArgs};
+use super::selection::{selected_files, FileSelectionArgs};
 use crate::fmt;
-use crate::output::{has_errors, print_diagnostics};
+use crate::output::{file_count, has_errors, print_diagnostics};
 
 #[derive(Debug, Args)]
 pub(crate) struct FmtArgs {
@@ -29,19 +29,13 @@ pub(crate) struct FmtArgs {
 }
 
 pub(crate) fn run(args: FmtArgs) -> Result<()> {
-    let paths = selected_paths(&args.files)?;
-    let summary = if args.files.uses_git_selection() && paths.is_empty() {
-        fmt::FormatSummary::default()
+    let files = selected_files(&args.files)?;
+    let verify = if args.check {
+        args.verify
     } else {
-        // Writes always verify render preservation unless explicitly opted
-        // out; check mode only pays for the pass when asked.
-        let verify = if args.check {
-            args.verify
-        } else {
-            !args.no_verify
-        };
-        fmt::format_paths_with_options(&paths, args.check, verify)?
+        !args.no_verify
     };
+    let summary = fmt::format_files_with_options(&files, args.check, verify)?;
     print_diagnostics(&summary.diagnostics, false, false)?;
 
     if args.check && !summary.changed.is_empty() {
@@ -59,5 +53,18 @@ pub(crate) fn run(args: FmtArgs) -> Result<()> {
         bail!("Proa formatting failed");
     }
 
+    let total = file_count(files.len());
+    if files.is_empty() {
+        eprintln!("No Rust files to format");
+    } else if args.check {
+        let action = if verify { "Verified" } else { "Checked" };
+        eprintln!("✓ {action} formatting in {total}");
+    } else if summary.changed.is_empty() {
+        eprintln!("✓ {total} already formatted");
+    } else if summary.changed.len() == files.len() {
+        eprintln!("✓ Formatted {total}");
+    } else {
+        eprintln!("✓ Formatted {} of {total}", summary.changed.len());
+    }
     Ok(())
 }

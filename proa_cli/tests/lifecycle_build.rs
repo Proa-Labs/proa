@@ -11,6 +11,7 @@ fn run_build(root: &Path, target: &Path, host: &str, exported: &Path) -> Output 
         .env("CARGO_TARGET_DIR", target)
         .args([
             "build",
+            "--verbose",
             "--root",
             root.to_str().unwrap(),
             "--profile",
