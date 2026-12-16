@@ -55,19 +55,12 @@ pub(crate) struct BuildArgs {
     /// Skip asset commands and public catalog publication.
     #[arg(long)]
     no_assets: bool,
-    /// Save a local build and its assets under a short name. Run it with `proa start <NAME>`.
-    /// Reusing a name replaces that build. For --target, use --artifact-out instead.
-    #[arg(short = 'n', long, conflicts_with = "artifact_out")]
-    name: Option<lifecycle::BuildName>,
-    /// Copy the attested final executable to this path after a successful linked build.
-    /// Without --artifact-out or --name, a release build of an executable is copied to
-    /// `<target-dir>/release/<bin>` (`<target-dir>/<triple>/release/<bin>` with
-    /// `--target`), where `proa start` finds it.
-    /// With this flag the public asset catalog is written beside the executable as
-    /// `<PATH>.assets`, and the server loads it from there: the two together are the
-    /// deployable output.
-    /// Relative paths are resolved from the Proa project root. For warm rebuilds, prefer
-    /// the Cargo target directory or a path outside the selected package source tree.
+    /// Export the executable to PATH and any public assets to PATH.assets.
+    /// Run the export with `proa start --bin <PATH>`.
+    ///
+    /// Relative paths start at the project root. Prefer a path under Cargo's
+    /// target directory to keep build outputs out of the source tree.
+    /// Omit this option to use `proa start` after a default release build.
     #[arg(long, value_name = "PATH")]
     artifact_out: Option<PathBuf>,
     /// Enter the linked build with an exact Cargo build command.
@@ -94,7 +87,7 @@ pub(crate) fn run(args: BuildArgs) -> Result<()> {
         artifact_out: args.artifact_out,
         command: args.command,
     };
-    lifecycle::build_with(options, args.name.as_ref(), args.verbose)
+    lifecycle::build_with_verbosity(options, args.verbose)
 }
 
 #[cfg(test)]
@@ -105,27 +98,6 @@ mod tests {
 
     use crate::cli::Cli;
     use crate::commands::Command;
-
-    #[test]
-    fn build_and_start_share_a_name_and_reject_ambiguous_paths() {
-        Cli::try_parse_from(["proa", "build", "-n", "demo-2_a", "--bin", "server"]).unwrap();
-        Cli::try_parse_from(["proa", "start", "demo-2_a", "--port", "8080"]).unwrap();
-        for name in [
-            "", "..", "../other", "/tmp/app", "a\\b", "x.assets", "a b", "a$HOME",
-        ] {
-            assert!(Cli::try_parse_from(["proa", "build", "--name", name]).is_err());
-            assert!(Cli::try_parse_from(["proa", "start", name]).is_err());
-        }
-        for args in [
-            &["proa", "build", "--name", "demo", "--artifact-out", "out"][..],
-            &["proa", "start", "demo", "--bin", "other"],
-        ] {
-            assert_eq!(
-                Cli::try_parse_from(args).unwrap_err().kind(),
-                clap::error::ErrorKind::ArgumentConflict
-            );
-        }
-    }
 
     #[test]
     fn build_accepts_an_explicit_artifact_output() {

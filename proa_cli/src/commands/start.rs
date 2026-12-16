@@ -17,17 +17,14 @@ use crate::{config, lifecycle, util::resolve_config_root};
 
 #[derive(Debug, Args)]
 pub(crate) struct StartArgs {
-    /// Local build saved with `proa build --name <NAME>`. Omit to start the default release.
-    #[arg(conflicts_with = "bin")]
-    name: Option<lifecycle::BuildName>,
+    /// Project root. Defaults to the nearest project.
     #[arg(long)]
     root: Option<PathBuf>,
-    /// Exact release executable path. Relative paths resolve from the project root.
-    #[arg(long)]
+    /// Run an executable exported with `proa build --artifact-out <PATH>`.
+    /// Omit to run the default release. Relative paths resolve from the project root.
+    #[arg(long, value_name = "PATH")]
     bin: Option<PathBuf>,
-    /// Published public catalog directory. Relative paths resolve from the project root.
-    /// Only needed for a catalog kept apart from the executable: by default the
-    /// server loads the one `proa build` wrote beside it (`<bin>.assets`).
+    /// Use a separate public asset catalog. By default Proa finds the build's assets.
     #[arg(long, value_name = "DIR")]
     public_assets: Option<PathBuf>,
     #[arg(long)]
@@ -97,10 +94,8 @@ pub(crate) fn run(args: StartArgs) -> Result<()> {
         .context("resolve the release project root")?;
     let target_dir = resolve_target_dir(&root);
     let recorded = lifecycle::load_start_manifest(&target_dir);
-    let selected = if let Some(name) = &args.name {
-        name.executable(&target_dir)
-    } else if let Some(path) = args.bin {
-        path
+    let executable = if let Some(path) = &args.bin {
+        root.join(path)
     } else {
         let project = config::load_project_config(&root)?;
         let configured_binary = lifecycle::start_binary(&root, &project);
@@ -117,26 +112,21 @@ pub(crate) fn run(args: StartArgs) -> Result<()> {
                 && entry.binary == configured_binary
                 && entry.executable.is_file()
         }) {
-            entry.executable.clone()
+            root.join(&entry.executable)
         } else {
             default_release
         }
     };
-    let executable = if selected.is_absolute() {
-        selected
-    } else {
-        root.join(selected)
-    };
     if !executable.is_file() {
-        if let Some(name) = args.name {
+        if let Some(path) = args.bin {
             bail!(
-                "no build named `{name}` in {}\nRun `proa build --name {name}` first.",
-                target_dir.display()
+                "release executable not found at {}\nRun `proa build --artifact-out {}` first.",
+                executable.display(),
+                crate::util::quote_cli_path(&path)
             );
         }
         bail!(
-            "release executable not found at {}\nRun `proa run build` (or `proa build --artifact-out \"{}\"`) first, or select an exported executable with `proa start --bin <path>`",
-            executable.display(),
+            "release executable not found at {}\nRun `proa build` first.",
             executable.display()
         );
     }

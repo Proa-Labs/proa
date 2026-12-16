@@ -28,12 +28,10 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 mod dev_ui;
-mod named_build;
 mod public_assets;
 mod readiness;
 mod reload;
 
-pub(crate) use named_build::BuildName;
 pub(crate) use public_assets::load_start_manifest;
 
 use reload::{ReloadEvent, ReloadServer};
@@ -1318,14 +1316,10 @@ fn default_release_export_path(
 }
 
 pub fn build(options: BuildOptions) -> Result<()> {
-    build_with(options, None, false)
+    build_with_verbosity(options, false)
 }
 
-pub(crate) fn build_with(
-    mut options: BuildOptions,
-    name: Option<&BuildName>,
-    verbose: bool,
-) -> Result<()> {
+pub(crate) fn build_with_verbosity(mut options: BuildOptions, verbose: bool) -> Result<()> {
     let root = absolute_project_root(scaffold::resolve_root(options.root.clone())?)?;
     let config = load_project_config(&root)?;
     script::hint("build", &config.scripts.build, DEFAULT_BUILD_COMMAND);
@@ -1347,19 +1341,10 @@ pub(crate) fn build_with(
         &rsjs_minify_environment(config.build.minify_rsjs),
     )?;
     let public_source = public_assets::configured_path(&config, !options.no_assets)?;
-    let target_dir = &prepared.request.descriptor.source_exclusion_directory;
-    let target_triple = prepared.target_triple.as_deref();
-    let artifact_destination = if let Some(name) = name {
-        if target_triple.is_some() {
-            bail!("--name saves a local build. Use --artifact-out <path> with --target.");
-        }
-        Some(name.executable(target_dir))
-    } else {
-        options
-            .artifact_out
-            .as_deref()
-            .map(|destination| resolve_artifact_output(&root, destination))
-    };
+    let artifact_destination = options
+        .artifact_out
+        .as_deref()
+        .map(|destination| resolve_artifact_output(&root, destination));
     if let Some(destination) = artifact_destination.as_deref() {
         public_assets::check_bundle_destination(&root, public_source, destination)?;
         warn_if_artifact_output_enters_source_closure(
@@ -1403,6 +1388,8 @@ pub(crate) fn build_with(
             verbose,
         )?,
     };
+    let target_dir = &prepared.request.descriptor.source_exclusion_directory;
+    let target_triple = prepared.target_triple.as_deref();
     let default_release_destination = (artifact_destination.is_none()
         && prepared.profile == "release"
         && prepared.request.root.role == ArtifactRole::RootExecutable)
@@ -1471,28 +1458,24 @@ pub(crate) fn build_with(
             destination,
             assets,
         )?;
-        if let Some(name) = name {
-            name.print_summary(&root, destination, assets);
-        } else {
-            let cwd = env::current_dir().and_then(fs::canonicalize).ok();
-            let summary = BuildSummary {
-                cwd: cwd.as_deref(),
-                root: &root,
-                executable: destination,
-                assets,
-                target: target_triple,
-                deployable: artifact_destination.is_some(),
-                default_binary: artifact_destination.is_none()
-                    && start_binary(&root, &config) == prepared.request.root.target_name,
-            };
-            print!("{summary}");
-        }
+        let cwd = env::current_dir().and_then(fs::canonicalize).ok();
+        let summary = BuildSummary {
+            cwd: cwd.as_deref(),
+            root: &root,
+            executable: destination,
+            assets,
+            target: target_triple,
+            deployable: artifact_destination.is_some(),
+            default_binary: artifact_destination.is_none()
+                && start_binary(&root, &config) == prepared.request.root.target_name,
+        };
+        print!("{summary}");
     } else {
         println!(
             "✓ Built {} ({})",
             prepared.request.root.target_name, prepared.profile
         );
-        println!("  Use --name NAME to keep this build, or --artifact-out PATH to export it.");
+        println!("  Use --artifact-out PATH to export the executable.");
     }
     Ok(())
 }
