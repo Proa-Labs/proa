@@ -1,0 +1,51 @@
+# Copyright Proa Labs, Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+name: Tinian PR runner
+run-name: Tinian PR ${{ github.event.pull_request.number }}
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, closed, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tinian-pr-${{ github.event.pull_request.number }}-${{ github.event.action == 'edited' && !github.event.changes.base && 'metadata' || 'build' }}
+  cancel-in-progress: true
+
+jobs:
+  library:
+    name: Build Proa PR ${{ github.event.pull_request.number }}
+    if: >-
+      github.event.pull_request.state == 'open' &&
+      !github.event.pull_request.draft &&
+      (github.event.action != 'edited' || github.event.changes.base) &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      github.event.pull_request.user.id == 31301117 &&
+      github.actor_id == '31301117' &&
+      (vars.TINIAN_PR_BUILDS == 'enabled' ||
+       (vars.TINIAN_PR_BUILDS == 'rehearsal' && github.head_ref == 'ci/tinian-pr-rehearsal'))
+    runs-on: tinian-4vcpu
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          clean: true
+          fetch-depth: 1
+      - name: Verify the exact PR head in the Tinian guest
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          /usr/local/bin/adze-guest verify
+      - name: Build the library with the pinned Rust toolchain
+        run: cargo build --locked --package proa --lib
