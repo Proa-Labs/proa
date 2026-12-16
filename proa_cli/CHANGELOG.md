@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.4](https://github.com/Proa-Labs/proa/compare/proa-cli-v0.2.3...proa-cli-v0.2.4) - 2026-12-15
+
+### Other
+
+- Reuse the Rust config runtime across independent Proa projects ([#162](https://github.com/Proa-Labs/proa/pull/162))
+- Apply the Calm reading design to the docs and blog ([#153](https://github.com/Proa-Labs/proa/pull/153))
+- Stream async pages by default with RouteResponse::ssr ([#151](https://github.com/Proa-Labs/proa/pull/151))
+- Support the free Apache-2.0 UI catalog in the Proa CLI ([#149](https://github.com/Proa-Labs/proa/pull/149))
+
 ## [0.2.3](https://github.com/Proa-Labs/proa/compare/proa-cli-v0.2.2...proa-cli-v0.2.3) - 2026-11-29
 
 ### Other
