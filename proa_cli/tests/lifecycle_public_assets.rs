@@ -730,16 +730,20 @@ fn task_shortcut_builds_the_same_export_and_shares_the_run_cache() {
     let root = temp.path();
     fs::write(
         root.join("proa.config.rs"),
-        PUBLIC_CONFIG.replace(
-            "scripts: ScriptsConfig {",
-            r#"scripts: ScriptsConfig {
-            named: [("build:prod", proa::config::ScriptConfig {
-                command: vec!["proa", "build", "--offline", "--no-check"],
-                inputs: vec!["public/logo.svg"],
-                outputs: vec!["custom-target/prod app.exe".to_owned()],
-                ..Default::default()
-            })].into(),"#,
-        ),
+        r#"use proa::config::{Config, Result, ScriptConfig};
+
+pub async fn config() -> Result<Config> {
+    let path = "custom-target/prod app.exe";
+    Ok(Config::default()
+        .command("build:prod", ScriptConfig {
+            command: vec!["proa", "build", "--offline", "--no-check"],
+            inputs: vec!["public/logo.svg"],
+            outputs: vec![path],
+            ..Default::default()
+        })
+        .command("preview:prod", ["proa", "start", "--bin", path]))
+}
+"#,
     )
     .unwrap();
 
@@ -770,6 +774,10 @@ fn task_shortcut_builds_the_same_export_and_shares_the_run_cache() {
     fs::write(root.join("public/logo.svg"), b"second").unwrap();
     success(&cli(root, &["proa", "build:prod", "--artifact-out", path]));
     assert_eq!(logo(), b"second");
+
+    // Each array element is one argument, including the path with a space.
+    let preview = success(&cli(root, &["preview:prod"]));
+    assert!(preview.lines().any(|line| line.starts_with("MAIN||")));
 
     let typo = cli(root, &["build:prdo"]);
     assert!(!typo.status.success());

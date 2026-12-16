@@ -38,6 +38,21 @@ pub struct Config<Text: ConfigText = &'static str, Path: ConfigPath = Text> {
     pub build: BuildConfig<Text, Path>,
 }
 
+impl<Text: ConfigText, Path: ConfigPath> Config<Text, Path> {
+    /// Add or replace a project task. Pass the executable and its arguments as
+    /// an array, or a `ScriptConfig` for dependencies, caching, and other options.
+    /// A name like `build:prod` can be invoked with `proa build:prod`.
+    #[must_use]
+    pub fn command(
+        mut self,
+        name: impl Into<Text>,
+        task: impl Into<ScriptConfig<Text, Path>>,
+    ) -> Self {
+        self.scripts.named.insert(name.into(), task.into());
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RegistriesConfig<Text: ConfigText = &'static str> {
@@ -181,6 +196,17 @@ pub struct ScriptConfig<Text: ConfigText = &'static str, Path: ConfigPath = Text
     pub inputs: Vec<Text>,
     pub outputs: Vec<Path>,
     pub env: BTreeMap<Text, Text>,
+}
+
+impl<Text: ConfigText, Path: ConfigPath, Arg: Into<Text>, const N: usize> From<[Arg; N]>
+    for ScriptConfig<Text, Path>
+{
+    fn from(command: [Arg; N]) -> Self {
+        Self {
+            command: command.into_iter().map(Into::into).collect(),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
