@@ -760,31 +760,12 @@ fn format_view_install_command(
         .is_some_and(|dir| dir == report.root);
     if !same_root {
         cmd.push_str(" --root ");
-        cmd.push_str(&quote_cli_path(&report.root));
+        cmd.push_str(&crate::util::quote_cli_path(&report.root));
     }
     if with_force {
         cmd.push_str(" --force");
     }
     cmd
-}
-
-fn quote_cli_path(path: &Path) -> String {
-    let text = path.to_string_lossy();
-    let is_plain = !text.is_empty()
-        && text.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'-' | b':')
-        });
-    if is_plain {
-        return text.into_owned();
-    }
-    #[cfg(windows)]
-    {
-        format!("\"{}\"", text.replace('"', "\\\""))
-    }
-    #[cfg(not(windows))]
-    {
-        format!("'{}'", text.replace('\'', "'\\''"))
-    }
 }
 
 pub fn add(options: AddOptions) -> Result<AddReport> {

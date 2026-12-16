@@ -28,10 +28,12 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 mod dev_ui;
+mod named_build;
 mod public_assets;
 mod readiness;
 mod reload;
 
+pub(crate) use named_build::BuildName;
 pub(crate) use public_assets::load_start_manifest;
 
 use reload::{ReloadEvent, ReloadServer};
@@ -1315,7 +1317,11 @@ fn default_release_export_path(
     }
 }
 
-pub fn build(mut options: BuildOptions) -> Result<()> {
+pub fn build(options: BuildOptions) -> Result<()> {
+    build_with_name(options, None)
+}
+
+pub(crate) fn build_with_name(mut options: BuildOptions, name: Option<&BuildName>) -> Result<()> {
     let root = absolute_project_root(scaffold::resolve_root(options.root.clone())?)?;
     let config = load_project_config(&root)?;
     script::hint("build", &config.scripts.build, DEFAULT_BUILD_COMMAND);
@@ -1337,10 +1343,19 @@ pub fn build(mut options: BuildOptions) -> Result<()> {
         &rsjs_minify_environment(config.build.minify_rsjs),
     )?;
     let public_source = public_assets::configured_path(&config, !options.no_assets)?;
-    let artifact_destination = options
-        .artifact_out
-        .as_deref()
-        .map(|destination| resolve_artifact_output(&root, destination));
+    let target_dir = &prepared.request.descriptor.source_exclusion_directory;
+    let target_triple = prepared.target_triple.as_deref();
+    let artifact_destination = if let Some(name) = name {
+        if target_triple.is_some() {
+            bail!("--name saves a local build. Use --artifact-out <path> with --target.");
+        }
+        Some(name.executable(target_dir))
+    } else {
+        options
+            .artifact_out
+            .as_deref()
+            .map(|destination| resolve_artifact_output(&root, destination))
+    };
     if let Some(destination) = artifact_destination.as_deref() {
         public_assets::check_bundle_destination(&root, public_source, destination)?;
         warn_if_artifact_output_enters_source_closure(
@@ -1375,8 +1390,6 @@ pub fn build(mut options: BuildOptions) -> Result<()> {
         Some(_) => None,
         None => public_assets::publish(&root, public_source, &prepared.public_output_directory)?,
     };
-    let target_dir = &prepared.request.descriptor.source_exclusion_directory;
-    let target_triple = prepared.target_triple.as_deref();
     let default_release_destination = (artifact_destination.is_none()
         && prepared.profile == "release"
         && prepared.request.root.role == ArtifactRole::RootExecutable)
@@ -1436,16 +1449,20 @@ pub fn build(mut options: BuildOptions) -> Result<()> {
                 .as_deref()
                 .or(published_public_assets.as_deref()),
         )?;
-        print!(
-            "{}",
-            build_output_summary(
-                destination,
-                bundled_public_assets
-                    .as_deref()
-                    .or(published_public_assets.as_deref()),
-                artifact_destination.is_some(),
-            )
-        );
+        if let Some(name) = name {
+            name.print_summary(&root, destination, bundled_public_assets.as_deref());
+        } else {
+            print!(
+                "{}",
+                build_output_summary(
+                    destination,
+                    bundled_public_assets
+                        .as_deref()
+                        .or(published_public_assets.as_deref()),
+                    artifact_destination.is_some(),
+                )
+            );
+        }
     }
     Ok(())
 }

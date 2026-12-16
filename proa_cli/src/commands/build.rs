@@ -52,8 +52,12 @@ pub(crate) struct BuildArgs {
     /// Skip asset commands and public catalog publication.
     #[arg(long)]
     no_assets: bool,
+    /// Save a local build and its assets under a short name. Run it with `proa start <NAME>`.
+    /// Reusing a name replaces that build. For --target, use --artifact-out instead.
+    #[arg(short = 'n', long, conflicts_with = "artifact_out")]
+    name: Option<lifecycle::BuildName>,
     /// Copy the attested final executable to this path after a successful linked build.
-    /// Without it, a release build of an executable is copied to
+    /// Without --artifact-out or --name, a release build of an executable is copied to
     /// `<target-dir>/release/<bin>` (`<target-dir>/<triple>/release/<bin>` with
     /// `--target`), where `proa start` finds it.
     /// With this flag the public asset catalog is written beside the executable as
@@ -87,7 +91,7 @@ pub(crate) fn run(args: BuildArgs) -> Result<()> {
         artifact_out: args.artifact_out,
         command: args.command,
     };
-    lifecycle::build(options)
+    lifecycle::build_with_name(options, args.name.as_ref())
 }
 
 #[cfg(test)]
@@ -98,6 +102,27 @@ mod tests {
 
     use crate::cli::Cli;
     use crate::commands::Command;
+
+    #[test]
+    fn build_and_start_share_a_name_and_reject_ambiguous_paths() {
+        Cli::try_parse_from(["proa", "build", "-n", "demo-2_a", "--bin", "server"]).unwrap();
+        Cli::try_parse_from(["proa", "start", "demo-2_a", "--port", "8080"]).unwrap();
+        for name in [
+            "", "..", "../other", "/tmp/app", "a\\b", "x.assets", "a b", "a$HOME",
+        ] {
+            assert!(Cli::try_parse_from(["proa", "build", "--name", name]).is_err());
+            assert!(Cli::try_parse_from(["proa", "start", name]).is_err());
+        }
+        for args in [
+            &["proa", "build", "--name", "demo", "--artifact-out", "out"][..],
+            &["proa", "start", "demo", "--bin", "other"],
+        ] {
+            assert_eq!(
+                Cli::try_parse_from(args).unwrap_err().kind(),
+                clap::error::ErrorKind::ArgumentConflict
+            );
+        }
+    }
 
     #[test]
     fn build_accepts_an_explicit_artifact_output() {

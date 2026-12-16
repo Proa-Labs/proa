@@ -130,8 +130,8 @@ cargo proa fmt --check --verify src
 | `proa run dev` | Run the configured development script. Defaults to `proa dev`. Arguments after the script name are forwarded, with or without a separator: `proa run dev --port 4137` and `proa run dev -- --port 4137` are the same. |
 | `proa run build` | Run the configured build script. Defaults to `proa build`. |
 | `proa dev` | Build configured assets, run the app, restart on project changes, and reload open browser tabs. See [Live reload](/docs/cli/new-site#live-reload). |
-| `proa build` | Run Proa checks, build configured assets, and compile the app for deployment. |
-| `proa start` | Start the release executable exported by `proa build` with its published public catalog. Pass `--bin <path>` and `--public-assets <dir>` to start another export. |
+| `proa build` | Run Proa checks, build configured assets, and compile the app. Use `--name <name>` to keep a [named build](#start-a-build). |
+| `proa start [name]` | Run the default release or a named build with its public assets. |
 | `proa run` | Compile and run one exact Proa binary through the linked RSJS pipeline. |
 | `proa test` | Compile and execute one exact test target through the linked RSJS pipeline. |
 | `proa deploy` | `deploy railway` uploads through the Railway CLI, `deploy coolify` checks the Coolify contract, and `deploy run -- <command>` runs a deployment command, then the configured CDN invalidation. |
@@ -159,6 +159,21 @@ cargo proa fmt --check --verify src
 | `proa font sync` | Vendor and lock every font declared in code, or verify with `--offline`. |
 | `proa font list` | List fonts recorded in `proa-fonts.lock`. |
 | `proa completions` | Generate shell completions for the `proa` binary. |
+
+## Start a build
+
+After `proa build`, run `proa start` from the project. Proa finds the release executable and its public assets together. You can skip copying paths from the build log.
+
+To keep multiple builds, give each one a name. The build prints the command to run it.
+
+```bash
+proa build --name demo
+proa start demo
+```
+
+By default, the executable is `target/proa-builds/demo` and its assets are in `target/proa-builds/demo.assets`. On Windows the paths end in `demo.exe` and `demo.exe.assets`. Names are local to the Cargo target directory. Rebuilding the same name replaces that build.
+
+For a custom output path or a build with `--target`, use `proa build --artifact-out <path>`. Run an exported executable with `proa start --bin <path>`. Add `--public-assets <dir>` only if you keep its asset catalog separately.
 
 ## Project Config
 
