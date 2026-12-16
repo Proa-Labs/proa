@@ -50,3 +50,5 @@ pub mod __private {
     #[cfg(feature = "actions")]
     pub use serde_json;
 }
+
+compile_error!("Intentional Tinian PR rehearsal failure. This branch will be closed without merging.");
