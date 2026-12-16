@@ -47,12 +47,11 @@ the [CI workflow](.github/workflows/ci.yml) can select affected
 packages from the changed files. If it cannot determine the affected set,
 it runs the full Rust plan.
 
-After a merge, the same commit may also have a
-[Tinian Proa trial](.github/workflows/adze-proa-host.yml) run. This optional
-job runs alongside CI on pushes to `main`. A skipped trial means the job
-didn't request a runner. Check the regular CI result for release readiness.
-When reporting a difference between the two runs, include the commit SHA,
-both run links and the first failing step.
+After a merge, the [Tinian build](.github/workflows/adze-proa-host.yml)
+compiles the Proa library with its default features on pushes to `main`.
+It runs alongside regular CI. Check the regular CI result for release
+readiness. When reporting a build failure, include the commit SHA, the
+run link and the first failing step.
 
 ## Before Sending Changes
 
