@@ -9,6 +9,10 @@ use serde::Serialize;
 
 use crate::diagnostic::{Diagnostic, Severity, SourceLabel, Suggestion};
 
+pub(crate) fn file_count(count: usize) -> String {
+    format!("{count} file{}", if count == 1 { "" } else { "s" })
+}
+
 pub(crate) fn print_diagnostics(
     diagnostics: &[Diagnostic],
     json: bool,

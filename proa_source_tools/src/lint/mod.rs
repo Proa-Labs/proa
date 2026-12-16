@@ -301,9 +301,16 @@ fn lint_file_with_cache(
 }
 
 pub fn lint_paths(paths: &[std::path::PathBuf], options: LintOptions) -> Result<Vec<Diagnostic>> {
+    lint_files(&crate::source::find_rust_files(paths)?, options)
+}
+
+/// Lint an already discovered file list. An empty list checks no files.
+pub fn lint_files(files: &[std::path::PathBuf], options: LintOptions) -> Result<Vec<Diagnostic>> {
     use rayon::prelude::*;
 
-    let files = crate::source::find_rust_files(paths)?;
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
     // The sidecar cache is loaded once and shared read-only across workers;
     // loading it per file would re-read and re-parse every sidecar JSON for
     // every source file.
@@ -332,7 +339,7 @@ pub fn lint_paths(paths: &[std::path::PathBuf], options: LintOptions) -> Result<
     for result in per_file {
         diagnostics.extend(result?);
     }
-    let sources = content::snapshot_sources(&files, &options.content)?;
+    let sources = content::snapshot_sources(files, &options.content)?;
     let reporting: std::collections::BTreeSet<_> =
         files.iter().map(|p| content::absolute(p)).collect();
     let parsed = parse_sources(&sources);

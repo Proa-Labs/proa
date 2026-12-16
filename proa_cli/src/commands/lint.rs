@@ -8,10 +8,10 @@ use std::path::PathBuf;
 use anyhow::{bail, Result};
 use clap::Args;
 
-use super::selection::{selected_paths, FileSelectionArgs};
+use super::selection::{selected_files, FileSelectionArgs};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::lint;
-use crate::output::{has_errors, has_warnings, print_diagnostics};
+use crate::output::{file_count, has_errors, has_warnings, print_diagnostics};
 use crate::util::resolve_config_root;
 
 #[derive(Debug, Args)]
@@ -60,7 +60,7 @@ pub(crate) fn run(args: LintArgs) -> Result<()> {
     if args.stdio {
         return serve_snapshots();
     }
-    let paths = selected_paths(&args.files)?;
+    let files = selected_files(&args.files)?;
     let rsjs_strategy_cache = if args.use_rsjs_strategy_cache {
         Some(lint::RsjsStrategyCacheOptions {
             root: resolve_config_root(args.root.clone())?,
@@ -69,22 +69,18 @@ pub(crate) fn run(args: LintArgs) -> Result<()> {
     } else {
         None
     };
-    let diagnostics = if args.files.uses_git_selection() && paths.is_empty() {
-        Vec::new()
-    } else {
-        lint::lint_paths(
-            &paths,
-            lint::LintOptions {
-                include_tests: args.include_tests,
-                rsjs_strategy_cache,
-                content: lint::content::ContentOptions {
-                    root: args.root.clone(),
-                    report_status: args.content_summary,
-                    ..Default::default()
-                },
+    let diagnostics = lint::lint_files(
+        &files,
+        lint::LintOptions {
+            include_tests: args.include_tests,
+            rsjs_strategy_cache,
+            content: lint::content::ContentOptions {
+                root: args.root.clone(),
+                report_status: args.content_summary,
+                ..Default::default()
             },
-        )?
-    };
+        },
+    )?;
 
     let min_severity = resolve_min_severity(&args)?;
     let shown: Vec<_> = diagnostics
@@ -108,6 +104,16 @@ pub(crate) fn run(args: LintArgs) -> Result<()> {
         bail!("Proa lint failed");
     }
 
+    if !args.json && !args.github && !has_warnings(&diagnostics) {
+        if files.is_empty() {
+            eprintln!("No Rust files to lint");
+        } else {
+            eprintln!(
+                "✓ No lint errors or warnings in {}",
+                file_count(files.len())
+            );
+        }
+    }
     Ok(())
 }
 
