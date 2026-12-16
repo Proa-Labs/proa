@@ -105,12 +105,17 @@ pub(crate) fn run(args: LintArgs) -> Result<()> {
     }
 
     if !args.json && !args.github && !has_warnings(&diagnostics) {
-        if files.is_empty() {
+        // Lint skips test code unless asked, so count only the files it read.
+        let checked = lint::checked_file_count(&files, args.include_tests);
+        if checked == 0 {
             eprintln!("No Rust files to lint");
         } else {
+            eprintln!("✓ No lint errors or warnings in {}", file_count(checked));
+        }
+        if checked < files.len() {
             eprintln!(
-                "✓ No lint errors or warnings in {}",
-                file_count(files.len())
+                "  Skipped {} of test code (pass --include-tests to lint it)",
+                file_count(files.len() - checked)
             );
         }
     }

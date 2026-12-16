@@ -304,6 +304,14 @@ pub fn lint_paths(paths: &[std::path::PathBuf], options: LintOptions) -> Result<
     lint_files(&crate::source::find_rust_files(paths)?, options)
 }
 
+/// How many of `files` lint checks. Test code counts only with `include_tests`.
+pub fn checked_file_count(files: &[std::path::PathBuf], include_tests: bool) -> usize {
+    files
+        .iter()
+        .filter(|path| include_tests || !is_test_path(path))
+        .count()
+}
+
 /// Lint an already discovered file list. An empty list checks no files.
 pub fn lint_files(files: &[std::path::PathBuf], options: LintOptions) -> Result<Vec<Diagnostic>> {
     use rayon::prelude::*;

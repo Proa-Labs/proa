@@ -558,6 +558,34 @@ fn human_checks_report_the_number_of_selected_rust_files() {
 }
 
 #[test]
+fn lint_counts_only_the_files_it_checks() {
+    let temp = tempfile::tempdir().unwrap();
+    for dir in ["src", "tests"] {
+        fs::create_dir(temp.path().join(dir)).unwrap();
+        fs::write(temp.path().join(dir).join("page.rs"), CANONICAL_SOURCE).unwrap();
+    }
+
+    let mixed = proa(&["lint", "src", "tests"], temp.path());
+    assert!(mixed.status.success(), "{}", stderr(&mixed));
+    assert_eq!(
+        stderr(&mixed).trim(),
+        "✓ No lint errors or warnings in 1 file\n  Skipped 1 file of test code (pass --include-tests to lint it)"
+    );
+
+    let tests_only = proa(&["lint", "tests"], temp.path());
+    assert!(tests_only.status.success(), "{}", stderr(&tests_only));
+    assert!(stderr(&tests_only).starts_with("No Rust files to lint\n"));
+    assert!(!stderr(&tests_only).contains('✓'));
+
+    let included = proa(&["lint", "tests", "--include-tests"], temp.path());
+    assert!(included.status.success(), "{}", stderr(&included));
+    assert_eq!(
+        stderr(&included).trim(),
+        "✓ No lint errors or warnings in 1 file"
+    );
+}
+
+#[test]
 fn empty_selection_never_reports_a_successful_scan() {
     let temp = tempfile::tempdir().unwrap();
     fs::create_dir(temp.path().join("src")).unwrap();
