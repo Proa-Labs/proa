@@ -46,8 +46,8 @@ jobs:
   check:
     name: Check shared release flow
     if: github.event_name == 'pull_request'
-    runs-on: gcp-pr-ci
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:

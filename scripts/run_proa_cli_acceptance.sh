@@ -247,11 +247,9 @@ unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
 unset SCCACHE_GHA_ENABLED SCCACHE_GHA_RW_MODE
 unset SCCACHE_GCS_BUCKET SCCACHE_GCS_RW_MODE
 
-# Pull requests run `pr`: the proa-cli pipeline acceptance suite as two
-# halves and one shard per example, concurrently in one job so the pull
-# request shows one check. Serially these took about 15 minutes on one runner. Main fans the proa-cli
-# targets out four ways and gives the examples a fifth shard; the
-# single-runner VPS rollback path runs everything in one job.
+# Hosted PR jobs run pr-1a, pr-1b, pr-2 and pr-3 independently. The local
+# `pr` mode runs those same groups together with a shared CLI prebuild.
+# Main uses four CLI shards and a fifth for both linked examples.
 tests=()
 examples=()
 case "$shard" in
