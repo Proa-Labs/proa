@@ -59,7 +59,7 @@ release_volume() {
   cd "$root"
   sudo umount "$data"
   if [[ "$backend" == dm-thin ]]; then
-    sudo dmsetup remove "proabench-$1"
+    sudo dmsetup remove --retry "proabench-$1"
   fi
 }
 if [[ "$phase" == prepare ]]; then
@@ -91,7 +91,7 @@ case "$phase" in
     tar --posix -I 'zstd -T0' -cf "$archive" proa/target cargo/registry cargo/git
     packed=$(clock_ms)
     echo "PARENT suite=$SUITE backend=$backend seal_ms=$((sealed-started)) pack_ms=$((packed-sealed)) bytes=$(stat -c %s "$archive")"
-    du -sh proa/target cargo .
+    du -sh proa/target cargo
     df -h "$root"
     exit
     ;;
