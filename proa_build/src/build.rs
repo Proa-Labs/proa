@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+pub(crate) mod handoff;
+
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -36,13 +38,13 @@ pub const WRAPPER_MODE_FINAL_V2: &str = "final-v2";
 ///
 /// This must change whenever wrapper behavior can affect rustc output without
 /// changing the exact plan or unit-map bytes.
-pub const FINAL_WRAPPER_POLICY_VERSION: u16 = 8;
+pub const FINAL_WRAPPER_POLICY_VERSION: u16 = 11;
 /// Filesystem/output policy for persistent descriptor Cargo targets.
 ///
 /// This is deliberately independent of sidecar schema: bump it whenever a
 /// previous target may contain wrapper/proc-macro artifacts that must never
 /// participate in current build identity.
-pub const DESCRIPTOR_TARGET_POLICY_VERSION: u16 = 8;
+pub const DESCRIPTOR_TARGET_POLICY_VERSION: u16 = 11;
 /// Explicit host-local staging directory for descriptor objects and sidecars.
 pub const DESCRIPTOR_STAGING_DIR_ENV: &str = "PROA_RSJS_DESCRIPTOR_STAGING_DIR";
 /// Exact runner-owned Cargo target directory for descriptor compilation.
@@ -80,7 +82,7 @@ pub const FINAL_CARGO_UNIT_STATUS_UNMAPPED: &str = "unmapped-v1";
 /// Marks rustc as running the descriptor phase rather than final compilation.
 pub const DESCRIPTOR_PHASE_ENV: &str = "RSJS_DESCRIPTOR_PHASE";
 /// Schema version of [`DescriptorUnitSidecar`].
-pub const DESCRIPTOR_UNIT_SIDECAR_SCHEMA_VERSION: u16 = 11;
+pub const DESCRIPTOR_UNIT_SIDECAR_SCHEMA_VERSION: u16 = 12;
 /// Schema version of [`FinalUnitMap`].
 pub const FINAL_UNIT_MAP_SCHEMA_VERSION: u16 = 7;
 pub(crate) const FINAL_UNIT_INPUT_ENV_PREFIX: &str = "PROA_RSJS_FINAL_UNIT_INPUT_";
@@ -225,7 +227,7 @@ where
         .clone();
     let rustc_args = args.get(2..).unwrap_or_default();
 
-    if is_rustc_probe(rustc_args) {
+    if is_wrapper_probe(rustc_args) {
         return wrapped_rustc_command(&rustc)
             .args(rustc_args)
             .status()
@@ -264,8 +266,6 @@ where
                     .unwrap_or_default(),
                 reason,
             })?;
-    let cargo_unit_id = input.cargo_unit_id();
-    let cargo_unit_id_hex = cargo_unit_id.to_string();
     let dep_info_path = rustc_dep_info_path(rustc_args, &input)?;
 
     let objects_dir = staging_dir.join("objects");
@@ -279,10 +279,22 @@ where
         source,
     })?;
 
+    let carrier = descriptor_carrier_mode(&input, &dep_info_path, rustc_args)?;
+    let library = if matches!(carrier, DescriptorCarrierMode::Rlib(_)) {
+        handoff::Library::candidate(&input, rustc_args, &dep_info_path, target_dir, &rustc)
+            .filter(|lib| lib.mark_outputs().is_some())
+    } else {
+        None
+    };
+    let cargo_unit_id = input.unit_id_with_codegen(library.is_some());
+    let cargo_unit_id_hex = cargo_unit_id.to_string();
     let object_file_name = format!("{cargo_unit_id_hex}.o");
     let object_path = objects_dir.join(&object_file_name);
-    let carrier = descriptor_carrier_mode(&input, &dep_info_path, rustc_args)?;
-    let forwarded_args = descriptor_rustc_args_with_carrier(rustc_args, &object_path, &carrier)?;
+    let forwarded_args = if library.is_some() {
+        rustc_args.to_vec()
+    } else {
+        descriptor_rustc_args_with_carrier(rustc_args, &object_path, &carrier)?
+    };
     validate_dep_info_output_path(target_dir, &dep_info_path)?;
     prepare_dep_info_output(&dep_info_path)?;
 
@@ -375,7 +387,7 @@ where
                 )
             })
             .collect(),
-        normalized_rustc_inputs_hash: hex_digest(&input.normalized_inputs_hash()),
+        normalized_rustc_inputs_hash: cargo_unit_id_hex.clone(),
         logical_environment_hash: hex_digest(&input.logical_environment_hash()),
         dep_info_path: dep_info_coordinate,
         dep_info_working_directory,
@@ -391,9 +403,9 @@ where
                 descriptor_codegen_units(rustc_args)?
             },
             incremental: rustc_codegen_value(rustc_args, "incremental")?.is_some(),
-            link_dead_code: true,
-            lto: "off".to_string(),
-            strip: "none".to_string(),
+            link_dead_code: library.is_none(),
+            lto: if library.is_some() { "cargo" } else { "off" }.to_string(),
+            strip: if library.is_some() { "cargo" } else { "none" }.to_string(),
         },
         descriptor_object: format!("objects/{object_file_name}"),
         descriptor_object_hash: hex_digest(&descriptor_object_hash),
@@ -402,6 +414,9 @@ where
         serde_json::to_vec_pretty(&sidecar).map_err(WrapperError::SerializeUnitSidecar)?;
     let sidecar_path = units_dir.join(format!("{cargo_unit_id_hex}.json"));
     atomic_write(&sidecar_path, &sidecar_bytes)?;
+    if let Some(library) = library {
+        library.publish(cargo_unit_id, &sidecar);
+    }
 
     Ok(status)
 }
@@ -417,7 +432,7 @@ where
         .clone();
     let rustc_args = args.get(2..).unwrap_or_default();
 
-    if is_rustc_probe(rustc_args) {
+    if is_wrapper_probe(rustc_args) {
         return wrapped_rustc_command(&rustc)
             .args(rustc_args)
             .status()
@@ -528,12 +543,24 @@ where
             FINAL_CARGO_UNIT_STATUS_UNMAPPED,
         );
     }
-    let status = command
-        .status()
-        .map_err(|source| WrapperError::SpawnRustc {
-            program: PathBuf::from(rustc),
-            source,
-        })?;
+    let reused = match (&invocation, mapped, dep_info_path.as_deref()) {
+        (Some(invocation), Some(mapped), Some(path)) => {
+            handoff::Library::candidate(&invocation.input, rustc_args, path, &final_target, &rustc)
+                .and_then(|lib| lib.restore(mapped.cargo_unit_id, &invocation.input, &rustc))
+                .is_some()
+        }
+        _ => false,
+    };
+    let status = if reused {
+        ExitStatus::default()
+    } else {
+        command
+            .status()
+            .map_err(|source| WrapperError::SpawnRustc {
+                program: PathBuf::from(&rustc),
+                source,
+            })?
+    };
     if status.success() {
         if let (Some(mapped), Some(dep_info_path)) = (mapped, dep_info_path.as_deref()) {
             let working_directory = canonical_plain_directory(
@@ -708,6 +735,96 @@ fn wrapped_rustc_command(rustc: &OsStr) -> Command {
     command
 }
 
+fn is_wrapper_probe(args: &[OsString]) -> bool {
+    is_rustc_probe(args)
+        || is_build_script_metadata_probe(args, env::var_os("OUT_DIR").as_deref().map(Path::new))
+}
+
+// These dev and linker settings can be forwarded to metadata-only probes
+// without selecting another output. Handoff keys still compare their values.
+// Cargo passes split-debuginfo=unpacked on macOS whenever debuginfo is on.
+// There a linked binary's debug map names the objects inside the rlib, so
+// the three handed-off files stay complete. Elsewhere it writes .dwo files.
+fn supported_dev_codegen(value: &str) -> bool {
+    matches!(
+        value,
+        "embed-bitcode=no"
+            | "strip=debuginfo"
+            | "strip=none"
+            | "opt-level=0"
+            | "debuginfo=0"
+            | "debuginfo=1"
+            | "debuginfo=2"
+            | "debuginfo=line-tables-only"
+            | "split-debuginfo=off"
+    ) || (cfg!(target_os = "macos") && value == "split-debuginfo=unpacked")
+        || matches!(value.split_once('='), Some(("linker" | "link-arg" | "link-args", arg)) if !arg.is_empty())
+}
+
+// Build scripts can invoke RUSTC_WRAPPER themselves to probe the compiler
+// (notably proc-macro2's span probes). These are not Cargo compilation units:
+// they write only metadata in a private subdirectory of the script's OUT_DIR.
+// Adding a carrier or final cfgs can change the probe result between phases.
+fn is_build_script_metadata_probe(args: &[OsString], out_dir: Option<&Path>) -> bool {
+    let Some(root) = out_dir.filter(|root| root.is_absolute()) else {
+        return false;
+    };
+    let mut iter = args.iter();
+    let mut emit = false;
+    let mut output = false;
+    let mut source = false;
+    let mut library = false;
+    while let Some(arg) = iter.next() {
+        match arg.to_str() {
+            Some("--emit=dep-info,metadata" | "--emit=metadata") if !emit => emit = true,
+            Some("--crate-type=lib") if !library => library = true,
+            Some("--out-dir") if !output => {
+                let Some(path) = iter.next().map(Path::new) else {
+                    return false;
+                };
+                let Ok(child) = path.strip_prefix(root) else {
+                    return false;
+                };
+                if child.as_os_str().is_empty()
+                    || child
+                        .components()
+                        .any(|c| !matches!(c, std::path::Component::Normal(_)))
+                    || !matches!((fs::canonicalize(path), fs::canonicalize(root)),
+                        (Ok(path), Ok(root)) if path != root && path.starts_with(&root))
+                {
+                    return false;
+                }
+                output = true;
+            }
+            Some("--target" | "--cfg")
+                if iter
+                    .next()
+                    .and_then(|arg| arg.to_str())
+                    .is_some_and(|s| !s.is_empty() && !s.starts_with(['-', '@'])) => {}
+            Some("-C") => {
+                if !iter
+                    .next()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(supported_dev_codegen)
+                {
+                    return false;
+                }
+            }
+            Some(value) if value.strip_prefix("-C").is_some_and(supported_dev_codegen) => {}
+            Some(value)
+                if value.starts_with("--cfg=")
+                    || value.starts_with("--edition=")
+                    || value.starts_with("--crate-name=")
+                    || value.starts_with("--cap-lints=") => {}
+            Some(value) if !source && !value.starts_with(['-', '@']) && value.ends_with(".rs") => {
+                source = true
+            }
+            _ => return false,
+        }
+    }
+    library && emit && output && source
+}
+
 fn is_rustc_probe(args: &[OsString]) -> bool {
     if args.len() == 1 {
         let argument = args[0].to_string_lossy();
@@ -841,7 +958,8 @@ fn rustc_visible_environment() -> Result<BTreeMap<String, String>, WrapperError>
     Ok(environment)
 }
 
-const WRAPPER_CONTROL_ENVIRONMENT: [&str; 19] = [
+const WRAPPER_CONTROL_ENVIRONMENT: [&str; 20] = [
+    handoff::DIRECTORY,
     super::descriptor_objects::LINKER_PROGRAM_ENV,
     super::descriptor_objects::LINKER_CARRIER_ENV,
     WRAPPER_MODE_ENV,
@@ -1098,6 +1216,10 @@ impl NormalizedRustcInvocation {
 
     /// Derive the stable Cargo-unit ID for this descriptor compilation.
     pub fn cargo_unit_id(&self) -> DescriptorCargoUnitId {
+        self.unit_id_with_codegen(false)
+    }
+
+    fn unit_id_with_codegen(&self, ordinary_library: bool) -> DescriptorCargoUnitId {
         DescriptorCargoUnitId(hash_canonical(UNIT_HASH_DOMAIN, |hash| {
             hash.field("crate_name", self.crate_name.as_bytes());
             hash.set("crate_types", self.crate_types.iter().map(String::as_bytes));
@@ -1121,18 +1243,18 @@ impl NormalizedRustcInvocation {
                 &self.package_source_closure_hash,
             );
             hash.digest_map("dependencies", &self.dependencies);
-            hash.set(
-                "descriptor_codegen",
-                DESCRIPTOR_CODEGEN_POLICY
-                    .iter()
-                    .map(|value| value.as_bytes()),
-            );
-            hash.field("descriptor_strip", DESCRIPTOR_STRIP_POLICY.as_bytes());
+            if ordinary_library {
+                hash.field("ordinary_library_codegen", b"cargo-dev-v1");
+            } else {
+                hash.set(
+                    "descriptor_codegen",
+                    DESCRIPTOR_CODEGEN_POLICY
+                        .iter()
+                        .map(|value| value.as_bytes()),
+                );
+                hash.field("descriptor_strip", DESCRIPTOR_STRIP_POLICY.as_bytes());
+            }
         }))
-    }
-
-    fn normalized_inputs_hash(&self) -> [u8; 32] {
-        self.cargo_unit_id().0
     }
 
     fn logical_environment_hash(&self) -> [u8; 32] {
@@ -3710,9 +3832,34 @@ pub struct DescriptorCodegenSidecar {
     pub strip: String,
 }
 
-impl DescriptorCodegenSidecar {
-    pub(crate) fn is_supported(&self) -> bool {
-        self.codegen_units > 0 && self.link_dead_code && self.lto == "off" && self.strip == "none"
+impl DescriptorUnitSidecar {
+    pub(crate) fn supported_codegen(&self) -> bool {
+        let policy = &self.descriptor_codegen;
+        if policy.codegen_units == 0 {
+            return false;
+        }
+        if policy.link_dead_code {
+            return policy.lto == "off" && policy.strip == "none";
+        }
+        !self.cargo_primary_package
+            && self.target.is_none()
+            && self.crate_types == ["lib"]
+            && !self.crate_name.contains("rsjs")
+            && self.cargo_extra_filename.is_some()
+            && self
+                .cargo_manifest_path
+                .as_deref()
+                .and_then(|path| path.ancestors().nth(3))
+                .is_some_and(|root| root.ends_with("registry/src"))
+            && self.dependency_artifacts.values().all(|artifact| {
+                matches!(
+                    artifact.path.extension().and_then(OsStr::to_str),
+                    Some("rlib" | "rmeta")
+                )
+            })
+            && !policy.incremental
+            && policy.lto == "cargo"
+            && policy.strip == "cargo"
     }
 }
 
@@ -4657,7 +4804,7 @@ fn load_descriptor_unit_sidecars_with_object_validation(
                 expected: expected_object,
             });
         }
-        if !sidecar.descriptor_codegen.is_supported() {
+        if !sidecar.supported_codegen() {
             return Err(DescriptorSidecarError::CodegenPolicyMismatch(unit));
         }
         validate_lower_sha256(&sidecar.descriptor_object_hash).map_err(|reason| {
@@ -5642,6 +5789,13 @@ pub fn finish_descriptor_run(run: impl DescriptorCargoRun) -> DescriptorCargoRep
 pub fn run_descriptor_cargo(
     request: &DescriptorCargoRequest,
 ) -> Result<DescriptorCargoLease, DescriptorCargoRunError> {
+    run_descriptor_cargo_for_link(request, None)
+}
+
+pub(crate) fn run_descriptor_cargo_for_link(
+    request: &DescriptorCargoRequest,
+    handoff: Option<&Path>,
+) -> Result<DescriptorCargoLease, DescriptorCargoRunError> {
     validate_descriptor_managed_paths(request)?;
     let target_lease = acquire_descriptor_target_lease(&request.target_directory)?;
     reject_cached_crash_journal(&request.target_directory)?;
@@ -5650,6 +5804,7 @@ pub fn run_descriptor_cargo(
         false,
         false,
         DescriptorStagingPreparation::Fresh,
+        handoff,
     )?;
     Ok(DescriptorCargoLease {
         output,
@@ -5710,12 +5865,19 @@ fn reject_cached_crash_journal(target_directory: &Path) -> Result<(), Descriptor
 
 pub(crate) fn run_descriptor_cargo_allow_empty(
     request: &DescriptorCargoRequest,
+    handoff: Option<&Path>,
 ) -> Result<DescriptorCargoOutput, DescriptorCargoRunError> {
     // This cache-only path consumes a unique staging directory written by the
     // wrapper child that just exited. The wrapper hashes each object before it
     // atomically publishes the sidecar; the cache then verifies the same hash
     // while materializing the object before exposing the merged output.
-    run_descriptor_cargo_with_empty_policy(request, true, true, DescriptorStagingPreparation::Fresh)
+    run_descriptor_cargo_with_empty_policy(
+        request,
+        true,
+        true,
+        DescriptorStagingPreparation::Fresh,
+        handoff,
+    )
 }
 
 /// Resume the exact marker-owned staging root recorded by an interrupted
@@ -5734,6 +5896,7 @@ pub(crate) fn run_descriptor_cargo_allow_empty_resuming(
         true,
         false,
         DescriptorStagingPreparation::ResumeOwned,
+        None,
     )
 }
 
@@ -5748,6 +5911,7 @@ fn run_descriptor_cargo_with_empty_policy(
     allow_empty_units: bool,
     trust_atomic_wrapper_hashes: bool,
     staging_preparation: DescriptorStagingPreparation,
+    handoff: Option<&Path>,
 ) -> Result<DescriptorCargoOutput, DescriptorCargoRunError> {
     if !request.wrapper.is_absolute() {
         return Err(DescriptorCargoRunError::RelativeWrapper(
@@ -5836,6 +6000,10 @@ fn run_descriptor_cargo_with_empty_policy(
         // Let this Cargo invocation assign OUT_DIR for each of its own units.
         .env_remove("OUT_DIR");
     scrub_wrapper_control_environment(&mut command);
+    if let Some(dir) = handoff {
+        command.env(handoff::DIRECTORY, dir);
+    }
+
     command
         .env("RUSTC_WRAPPER", &request.wrapper)
         .env_remove("RUSTC_WORKSPACE_WRAPPER")
