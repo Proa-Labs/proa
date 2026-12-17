@@ -3786,6 +3786,114 @@ pub mod window {
     pub fn print() {}
 }
 
+/// Built-in client-side `Intl` helpers recognised inside RSJS-analyzed
+/// island expressions and handler bodies.
+///
+/// During SSR, each function returns its unformatted input as a string.
+/// In the browser, activation re-evaluates the call with `Intl`; missing
+/// constructors or invalid arguments fall back to the same string.
+pub mod intl {
+    /// Format an ISO date (`YYYY-MM-DD` or date-time) for `lang` with
+    /// `Intl.DateTimeFormat` (`dateStyle: "medium"`), or return `iso`
+    /// unchanged.
+    pub fn format_date<L, I>(_lang: L, iso: I) -> String
+    where
+        L: AsRef<str>,
+        I: AsRef<str>,
+    {
+        iso.as_ref().to_owned()
+    }
+
+    /// Format an ISO date (`YYYY-MM-DD` or date-time) for `lang` with
+    /// `Intl.DateTimeFormat` using `dateStyle: style` (`"full"`, `"long"`,
+    /// `"medium"`, or `"short"`), or return `iso` unchanged.
+    pub fn format_date_with_style<L, I, S>(_lang: L, iso: I, _style: S) -> String
+    where
+        L: AsRef<str>,
+        I: AsRef<str>,
+        S: AsRef<str>,
+    {
+        iso.as_ref().to_owned()
+    }
+
+    /// Format an ISO date (`YYYY-MM-DD` or date-time) for `lang` as month
+    /// and year (`month: "short", year: "numeric"`), or return `iso`
+    /// unchanged.
+    pub fn format_month_year<L, I>(_lang: L, iso: I) -> String
+    where
+        L: AsRef<str>,
+        I: AsRef<str>,
+    {
+        iso.as_ref().to_owned()
+    }
+
+    /// Format an ISO date range for `lang` with
+    /// `Intl.DateTimeFormat.prototype.formatRange`, or return
+    /// `"{start} – {end}"`.
+    pub fn format_range<L, S, E>(_lang: L, start: S, end: E) -> String
+    where
+        L: AsRef<str>,
+        S: AsRef<str>,
+        E: AsRef<str>,
+    {
+        format!("{} – {}", start.as_ref(), end.as_ref())
+    }
+
+    /// Format a region, language, currency, or script code for `lang`
+    /// with `Intl.DisplayNames`, or return `code` unchanged.
+    pub fn display_name<L, K, C>(_lang: L, _kind: K, code: C) -> String
+    where
+        L: AsRef<str>,
+        K: AsRef<str>,
+        C: AsRef<str>,
+    {
+        code.as_ref().to_owned()
+    }
+
+    /// Format a relative offset (`value`, `unit` such as `"day"`,
+    /// `"hour"`, `"month"`) for `lang` with `Intl.RelativeTimeFormat`
+    /// (`numeric: "auto"`), or return `"{value} {unit}"`.
+    pub fn format_relative<L, V, U>(_lang: L, value: V, unit: U) -> String
+    where
+        L: AsRef<str>,
+        V: core::fmt::Display,
+        U: AsRef<str>,
+    {
+        format!("{value} {}", unit.as_ref())
+    }
+
+    /// Format `value` for `lang` with `Intl.NumberFormat`, or return its
+    /// decimal string.
+    pub fn format_number<L, V>(_lang: L, value: V) -> String
+    where
+        L: AsRef<str>,
+        V: core::fmt::Display,
+    {
+        format!("{value}")
+    }
+
+    /// Format `value` in compact notation (`1.2K`, `1,2 mil`) for `lang`
+    /// with `Intl.NumberFormat`, or return its decimal string.
+    pub fn format_compact<L, V>(_lang: L, value: V) -> String
+    where
+        L: AsRef<str>,
+        V: core::fmt::Display,
+    {
+        format!("{value}")
+    }
+
+    /// Format `amount` in ISO 4217 `currency` for `lang` with
+    /// `Intl.NumberFormat`, or return `"{currency} {amount}"`.
+    pub fn format_currency<L, V, C>(_lang: L, amount: V, currency: C) -> String
+    where
+        L: AsRef<str>,
+        V: core::fmt::Display,
+        C: AsRef<str>,
+    {
+        format!("{} {amount}", currency.as_ref())
+    }
+}
+
 /// Built-in client-side navigator helpers recognised inside RSJS-analyzed
 /// island expressions and handler bodies.
 pub mod navigator {
