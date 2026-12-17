@@ -221,11 +221,14 @@ exec rustc "$@"
             .to_string_lossy()
             .starts_with(".library-handoff-")));
 
-    // Embedded debuginfo travels with the library. Split debug files and
+    // Embedded debuginfo travels with the library. macOS keeps unpacked
+    // debuginfo in the rlib's objects; elsewhere split .dwo files and
     // optimized builds require the final compiler to run again.
+    let unpacked = if cfg!(target_os = "macos") { 1 } else { 2 };
     for (setting, value, count) in [
+        ("CARGO_PROFILE_DEV_DEBUG", "line-tables-only", 1),
         ("CARGO_PROFILE_DEV_DEBUG", "2", 1),
-        ("CARGO_PROFILE_DEV_SPLIT_DEBUGINFO", "unpacked", 2),
+        ("CARGO_PROFILE_DEV_SPLIT_DEBUGINFO", "unpacked", unpacked),
         ("CARGO_PROFILE_DEV_OPT_LEVEL", "1", 2),
     ] {
         for env in [

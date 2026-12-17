@@ -547,6 +547,15 @@ mod tests {
             with_flags(&["-Clinker=clang", "-Clink-arg=-fuse-ld=lld"]).unwrap(),
             linker
         );
+        // Cargo's macOS dev default. Linux would also need the .dwo files.
+        for (arg, accepted) in [
+            ("debuginfo=line-tables-only", true),
+            ("split-debuginfo=unpacked", cfg!(target_os = "macos")),
+        ] {
+            let changed = with_flags(&["-C", arg]);
+            assert_eq!(changed.is_some(), accepted, "{arg}");
+            assert_ne!(changed.as_ref(), Some(&initial), "{arg}");
+        }
         for flag in ["metadata=abc", "extra-filename=-a"] {
             let mut changed = arguments("final");
             changed.push("-C".into());

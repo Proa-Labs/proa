@@ -38,13 +38,13 @@ pub const WRAPPER_MODE_FINAL_V2: &str = "final-v2";
 ///
 /// This must change whenever wrapper behavior can affect rustc output without
 /// changing the exact plan or unit-map bytes.
-pub const FINAL_WRAPPER_POLICY_VERSION: u16 = 10;
+pub const FINAL_WRAPPER_POLICY_VERSION: u16 = 11;
 /// Filesystem/output policy for persistent descriptor Cargo targets.
 ///
 /// This is deliberately independent of sidecar schema: bump it whenever a
 /// previous target may contain wrapper/proc-macro artifacts that must never
 /// participate in current build identity.
-pub const DESCRIPTOR_TARGET_POLICY_VERSION: u16 = 10;
+pub const DESCRIPTOR_TARGET_POLICY_VERSION: u16 = 11;
 /// Explicit host-local staging directory for descriptor objects and sidecars.
 pub const DESCRIPTOR_STAGING_DIR_ENV: &str = "PROA_RSJS_DESCRIPTOR_STAGING_DIR";
 /// Exact runner-owned Cargo target directory for descriptor compilation.
@@ -742,6 +742,9 @@ fn is_wrapper_probe(args: &[OsString]) -> bool {
 
 // These dev and linker settings can be forwarded to metadata-only probes
 // without selecting another output. Handoff keys still compare their values.
+// Cargo passes split-debuginfo=unpacked on macOS whenever debuginfo is on.
+// There a linked binary's debug map names the objects inside the rlib, so
+// the three handed-off files stay complete. Elsewhere it writes .dwo files.
 fn supported_dev_codegen(value: &str) -> bool {
     matches!(
         value,
@@ -752,8 +755,10 @@ fn supported_dev_codegen(value: &str) -> bool {
             | "debuginfo=0"
             | "debuginfo=1"
             | "debuginfo=2"
+            | "debuginfo=line-tables-only"
             | "split-debuginfo=off"
-    ) || matches!(value.split_once('='), Some(("linker" | "link-arg" | "link-args", arg)) if !arg.is_empty())
+    ) || (cfg!(target_os = "macos") && value == "split-debuginfo=unpacked")
+        || matches!(value.split_once('='), Some(("linker" | "link-arg" | "link-args", arg)) if !arg.is_empty())
 }
 
 // Build scripts can invoke RUSTC_WRAPPER themselves to probe the compiler
