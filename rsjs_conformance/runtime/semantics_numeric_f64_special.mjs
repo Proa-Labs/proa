@@ -8,8 +8,8 @@
 // IEEE-754 binary64 arithmetic Rust uses, so the produced values
 // match Rust exactly: 0.0 / 0.0 is NaN, 1.0 / 0.0 is +Infinity, and
 // 0.1 + 0.2 is 0.30000000000000004. For expressions the compiler
-// proves are f32/f64, bind_text also preserves Rust's non-finite
-// Display spellings (`NaN`, `inf`, and `-inf`).
+// proves are f32/f64, bind_text also writes the server float writer's
+// spellings (`0.0`, `NaN`, `inf`, and `-inf`).
 
 import { assert, assetIdFromSnapshot, finish, importSnapshot, installDocument, makeElement } from "./harness.mjs";
 
@@ -35,7 +35,10 @@ await importSnapshot(
   "semantics-numeric-f64-special.mjs",
 );
 
-assert(ratio.textContent === "0", `initial ratio should be "0", got ${JSON.stringify(ratio.textContent)}`);
+assert(
+  ratio.textContent === "0.0",
+  `initial ratio should match the server float writer's "0.0", got ${JSON.stringify(ratio.textContent)}`,
+);
 
 nanButton.dispatchEvent({ type: "click", target: nanButton });
 await Promise.resolve();

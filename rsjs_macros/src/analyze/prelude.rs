@@ -330,6 +330,9 @@ impl Analyzer {
                 _ => None,
             };
             let id = self.builder.signal_typed(decl.fallback, ty);
+            if decl.unproven_float_width {
+                self.unproven_float_signals.insert(id);
+            }
             self.builder.set_signal_integer_domain(id, integer_domain);
             if let Some(IntegerSource::Unsupported(name)) = &decl.integer_source {
                 self.unsupported_integer_signals.insert(id, name.clone());
@@ -2636,6 +2639,9 @@ pub(super) fn signal_local_decl(local: &Local) -> syn::Result<Option<SignalLocal
     let runtime_expr = runtime_expr.or_else(|| {
         should_preserve_signal_initializer_expr(arg, explicit_ty.as_ref()).then(|| arg.clone())
     });
+    let unproven_float_width = explicit_ty.is_none()
+        && matches!(fallback, Value::Float(_))
+        && numeric_literal_suffix(arg) == Some("");
     Ok(Some(SignalLocal {
         name,
         source_anchor: super::rsjs_source_anchor(call.span()),
@@ -2643,6 +2649,7 @@ pub(super) fn signal_local_decl(local: &Local) -> syn::Result<Option<SignalLocal
         runtime_expr,
         explicit_ty,
         integer_source,
+        unproven_float_width,
     }))
 }
 

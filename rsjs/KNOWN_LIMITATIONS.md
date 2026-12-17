@@ -95,6 +95,22 @@ Filed for M11+.
 
 ---
 
+## 2. Formatted floats need a typed source
+
+Island-local `f32` signals use their Rust width at hydration and writes. The
+island emitter rounds arithmetic at each operation when an `f32` signal or a
+typed write supplies the width.
+
+Reactive float formatting requires a typed island signal, a memo over one, or
+an expression whose width such a signal establishes. A standalone float literal,
+a signal seeded by an unsuffixed float literal (`signal(0.1)`), block or handler
+local, query value, or browser read cannot prove the Rust width for formatting.
+Page-shared seeds use the general JSON codec, which represents
+non-finite floats as null. Use a typed island signal or format the value on the
+server for these cases.
+
+---
+
 ## Adding to this file
 
 When you hit a limitation that blocks a real use case, add a section

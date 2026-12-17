@@ -155,10 +155,12 @@ runs:
         node-version: "22"
         check-latest: true
 
-    - name: Test mounted RSJS query and mutation requests
+    - name: Test mounted RSJS requests and reactive text formatting
       if: steps.plan.outputs.rsjs == 'true'
       shell: bash
-      run: node rsjs/runtime/rsjs-runtime.base-path.test.mjs
+      run: |
+        node rsjs/runtime/rsjs-runtime.base-path.test.mjs
+        node rsjs/runtime/rsjs-runtime.text.test.mjs
 
     - name: Test Proa editor adapters and LSP transport
       if: steps.plan.outputs.cli-tests == 'true'

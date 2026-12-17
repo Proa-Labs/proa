@@ -176,8 +176,8 @@
       "input": {
         "value": "negative_zero"
       },
-      "browser_characterization": "0",
-      "reason": "Rust Display preserves the minus sign as -0; JavaScript String(-0) currently produces 0."
+      "browser_characterization": "-0.0",
+      "reason": "Rust Display writes -0; bind_text mirrors Proa's server float writer, which writes -0.0."
     },
     {
       "id": "numeric.f64.display.small_exponent",
@@ -187,7 +187,7 @@
         "value": "small_exponent"
       },
       "browser_characterization": "1e-7",
-      "reason": "Rust Display expands this finite value as 0.0000001; JavaScript String uses 1e-7."
+      "reason": "Rust Display expands this finite value as 0.0000001; bind_text mirrors Proa's server float writer, which writes 1e-7."
     },
     {
       "id": "wire.option.none_i32",
