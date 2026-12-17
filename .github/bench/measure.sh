@@ -10,13 +10,15 @@ root="$RUNNER_TEMP/proa-measure"
 data="$root/data"
 archive="$RUNNER_TEMP/proa.tar.zst"
 phase=$1
+expected=$SUBJECT
+[[ "$PARENT" == d179cd9e53e248c034c605d2819246cb20e69b1c ]]
 clock_ms() { date +%s%3N; }
 started=$(clock_ms)
 # The pool and its two loop devices only reference files created in this job.
 # A read-only lower directory and a per-run upper directory are the fallback.
 prepare() {
   mkdir "$root"
-  mkdir "$data" "$root/seed" "$root/upper" "$root/work" "$root/empty"
+  mkdir "$data" "$root/seed" "$root/upper" "$root/work" "$root/empty3" "$root/empty4"
   if command -v dmsetup >/dev/null && { sudo modprobe dm_thin_pool || sudo dmsetup targets | grep -q '^thin-pool'; }; then
     truncate -s 128M "$root/meta"
     truncate -s 32G "$root/blocks"
@@ -48,11 +50,11 @@ volume() {
   elif [[ $id == 1 ]]; then
     sudo mount --bind "$root/seed" "$data"
   else
-    sudo mount --bind "$root/empty" "$data"
+    sudo mount --bind "$root/empty$id" "$data"
   fi
   if [[ $id != 2 ]]; then
     mkdir "$data/proa" "$data/cargo"
-    cp -a "$GITHUB_WORKSPACE/." "$data/proa/"
+    cp -a --no-preserve=timestamps "$GITHUB_WORKSPACE/." "$data/proa/"
   fi
 }
 release_volume() {
@@ -69,20 +71,22 @@ fi
 backend=$(cat "$root/backend")
 export CARGO_HOME="$data/cargo"
 case "$phase" in
-  cold|receiver)
-    volume 1
+  seed|cold)
+    if [[ "$phase" == seed ]]; then
+      expected=$PARENT
+      volume 1
+      git -C "$data/proa" checkout --detach "$expected"
+    else
+      volume 4
+    fi
     test ! -e "$data/proa/target"
     test -z "$(ls -A "$CARGO_HOME")"
-    if [[ "$phase" == receiver ]]; then exit; fi
-    ;;
-  fresh)
-    test -s "$data/proa/target/.rust-ci-source-state.json"
     ;;
   seal)
     cd "$data/proa"
     git diff --quiet HEAD --
     git clean -qffdx -e /target/
-    test "$(git rev-parse HEAD)" = "$SUBJECT"
+    test "$(git rev-parse HEAD)" = "$PARENT"
     mkdir -p target "$CARGO_HOME/registry" "$CARGO_HOME/git"
     python3 scripts/rust_ci.py save-mtimes --state target/.rust-ci-source-state.json
     cd "$data"
@@ -93,14 +97,13 @@ case "$phase" in
     echo "PARENT suite=$SUITE backend=$backend seal_ms=$((sealed-started)) pack_ms=$((packed-sealed)) bytes=$(stat -c %s "$archive")"
     du -sh proa/target cargo
     df -h "$root"
-    exit
-    ;;
-  detach)
     release_volume 1
     exit
     ;;
   snapshot)
     volume 2
+    test "$(git -C "$data/proa" rev-parse HEAD)" = "$PARENT"
+    git -C "$data/proa" checkout --detach "$SUBJECT"
     ;;
   archive)
     # Both consumers start from the same producer. Neither reuses the other's writes.
@@ -109,11 +112,11 @@ case "$phase" in
   *) exit 2 ;;
 esac
 cd "$data/proa"
-if [[ "$phase" == archive || "$phase" == fresh ]]; then
-  if [[ "$phase" == archive ]]; then tar -C "$data" -I zstd -xf "$archive"; fi
+if [[ "$phase" == archive ]]; then
+  tar -C "$data" -I zstd -xf "$archive"
   python3 scripts/rust_ci.py restore-mtimes --state target/.rust-ci-source-state.json
 fi
-test "$(git rev-parse HEAD)" = "$SUBJECT"
+test "$(git rev-parse HEAD)" = "$expected"
 git diff --quiet HEAD --
 if [[ "$SUITE" == rust ]]; then
   # Regenerate sidecar readers after removing ignored per-package outputs.
@@ -125,17 +128,22 @@ mkdir "$RUNNER_TEMP"
 export XDG_CACHE_HOME="$RUNNER_TEMP/cache" UV_CACHE_DIR="$RUNNER_TEMP/uv" GOCACHE="$RUNNER_TEMP/go" GOMODCACHE="$RUNNER_TEMP/mod"
 export GITHUB_WORKSPACE="$data/proa"
 before=$(clock_ms)
-echo "BEGIN suite=$SUITE phase=$phase backend=$backend sha=$SUBJECT restore_ms=$((before-started))"
+echo "BEGIN suite=$SUITE phase=$phase backend=$backend sha=$expected restore_ms=$((before-started))"
 status=0
 bash "$root/../bench/commands.sh" || status=$?
 after=$(clock_ms)
 echo "RESULT suite=$SUITE phase=$phase backend=$backend restore_ms=$((before-started)) run_ms=$((after-before)) elapsed_ms=$((after-started)) exit=$status"
 git diff --quiet HEAD --
-if [[ "$phase" == snapshot ]]; then
-  release_volume 2
+if [[ "$phase" != seed ]]; then
+  case "$phase" in
+    snapshot) id=2 ;;
+    archive) id=3 ;;
+    cold) id=4 ;;
+    *) exit 2 ;;
+  esac
+  release_volume "$id"
   if [[ "$backend" == dm-thin ]]; then
-    sudo dmsetup message proabench-pool 0 'delete 2'
-    sudo dmsetup message proabench-pool 0 'delete 1'
+    sudo dmsetup message proabench-pool 0 "delete $id"
   fi
 fi
 exit "$status"

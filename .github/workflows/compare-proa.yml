@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 name: Proa validation comparison
+run-name: Proa validation after changing CLI code
 on:
   push:
     branches: [ci/proa-cache-comparison-7606f57]
@@ -10,6 +11,7 @@ permissions:
   contents: read
 
 env:
+  PARENT: d179cd9e53e248c034c605d2819246cb20e69b1c
   SUBJECT: 7606f574968105276131a76f6206967a137ab2cd
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
@@ -21,7 +23,7 @@ jobs:
     if: github.repository == 'Proa-Labs/proa' && github.actor_id == '31301117'
     name: Compare (${{ matrix.suite }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 110
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -31,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
-          fetch-depth: 10
+          fetch-depth: 20
           persist-credentials: false
       - name: Separate the measurement tools from the fixed checkout
         run: |
@@ -39,6 +41,8 @@ jobs:
           git checkout --detach "$SUBJECT"
           test "$(git rev-parse HEAD)" = "$SUBJECT"
           test -z "$(git status --porcelain)"
+          git merge-base --is-ancestor "$PARENT" "$SUBJECT"
+          git diff --stat "$PARENT" "$SUBJECT"
           nproc
           lscpu | grep 'Model name'
           df -h .
@@ -61,90 +65,39 @@ jobs:
           enable-cache: false
       - name: Prepare an isolated test volume
         run: bash "$RUNNER_TEMP/bench/measure.sh" prepare
-      - name: Run from an empty Cargo home and target directory
-        run: bash "$RUNNER_TEMP/bench/measure.sh" cold
-      - name: Save the complete local archive and seal the parent
+      - name: Build a parent before the CLI changes
+        run: bash "$RUNNER_TEMP/bench/measure.sh" seed
+      - name: Save the archive and seal the parent
         run: bash "$RUNNER_TEMP/bench/measure.sh" seal
-      - name: Save one run-scoped GitHub cache for a fresh VM
-        if: matrix.suite == 'pr-3'
-        id: save
+      - name: Test the current commit with completely empty build state
+        id: cold
         continue-on-error: true
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: |
-            ${{ runner.temp }}/proa-measure/data/proa/target
-            ${{ runner.temp }}/proa-measure/data/cargo/registry
-            ${{ runner.temp }}/proa-measure/data/cargo/git
-          key: proa-check-7606f57-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Close the producer before either replay
-        run: bash "$RUNNER_TEMP/bench/measure.sh" detach
-      - name: Re-run from a writable filesystem snapshot
-        id: snapshot
-        continue-on-error: true
-        run: bash "$RUNNER_TEMP/bench/measure.sh" snapshot
-      - name: Re-run from the full archive
+        run: bash "$RUNNER_TEMP/bench/measure.sh" cold
+      - name: Test the current commit using the previous archive
         id: archive
         continue-on-error: true
         run: bash "$RUNNER_TEMP/bench/measure.sh" archive
+      - name: Test the current commit using the previous filesystem
+        id: snapshot
+        continue-on-error: true
+        run: bash "$RUNNER_TEMP/bench/measure.sh" snapshot
       - name: Require every comparison to pass
         if: always()
         env:
+          COLD: ${{ steps.cold.outcome }}
           SNAPSHOT: ${{ steps.snapshot.outcome }}
           ARCHIVE: ${{ steps.archive.outcome }}
-          SAVE: ${{ steps.save.outcome }}
         run: |
+          test "$COLD" = success
           test "$SNAPSHOT" = success
           test "$ARCHIVE" = success
-          if [[ "$SUITE" == pr-3 ]]; then test "$SAVE" = success; fi
-
-  fresh:
-    name: GitHub cache on a fresh VM (pr-3)
-    needs: compare
-    if: always() && !cancelled() && github.repository == 'Proa-Labs/proa' && github.actor_id == '31301117'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 55
-    env:
-      SUITE: pr-3
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        with:
-          fetch-depth: 10
-          persist-credentials: false
-      - name: Pin Proa and prepare an empty receiving volume
-        run: |
-          cp -R .github/bench "$RUNNER_TEMP/bench"
-          git checkout --detach "$SUBJECT"
-          test "$(git rev-parse HEAD)" = "$SUBJECT"
-          rustc -vV
-          nproc
-          lscpu | grep 'Model name'
-          bash "$RUNNER_TEMP/bench/measure.sh" prepare
-          bash "$RUNNER_TEMP/bench/measure.sh" receiver
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: "22"
-          check-latest: true
-      - name: Restore only the matching GitHub cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: |
-            ${{ runner.temp }}/proa-measure/data/proa/target
-            ${{ runner.temp }}/proa-measure/data/cargo/registry
-            ${{ runner.temp }}/proa-measure/data/cargo/git
-          key: proa-check-7606f57-${{ github.run_id }}-${{ github.run_attempt }}
-          fail-on-cache-miss: true
-      - name: Re-run on the fresh runner
-        run: bash "$RUNNER_TEMP/bench/measure.sh" fresh
 
   gate:
     name: Require all matched validation groups
     if: always()
-    needs: [compare, fresh]
+    needs: compare
     runs-on: ubuntu-24.04
     steps:
       - env:
           GROUPS_RESULT: ${{ needs.compare.result }}
-          FRESH_RESULT: ${{ needs.fresh.result }}
-        run: |
-          test "$GROUPS_RESULT" = success
-          test "$FRESH_RESULT" = success
+        run: test "$GROUPS_RESULT" = success
