@@ -20,11 +20,14 @@ prepare() {
   mkdir "$root"
   mkdir "$data" "$root/seed" "$root/upper" "$root/work" "$root/empty3" "$root/empty4"
   if command -v dmsetup >/dev/null && { sudo modprobe dm_thin_pool || sudo dmsetup targets | grep -q '^thin-pool'; }; then
-    truncate -s 128M "$root/meta"
-    truncate -s 32G "$root/blocks"
+    truncate -s 256M "$root/meta"
+    truncate -s 64G "$root/blocks"
     meta=$(sudo losetup --find --show "$root/meta")
     blocks=$(sudo losetup --find --show "$root/blocks")
-    sudo dmsetup create proabench-pool --table "0 67108864 thin-pool $meta $blocks 128 4096"
+    # Keep enough physical space for the parent and a disjoint clean build.
+    # The small-file tree allocates more 64 KiB chunks than its apparent size.
+    test "$(sudo blockdev --getsz "$blocks")" = 134217728
+    sudo dmsetup create proabench-pool --table "0 134217728 thin-pool $meta $blocks 128 4096"
     echo dm-thin > "$root/backend"
   else
     echo overlay > "$root/backend"
@@ -39,7 +42,7 @@ volume() {
     else
       sudo dmsetup message proabench-pool 0 "create_thin $id"
     fi
-    sudo dmsetup create "proabench-$id" --table "0 50331648 thin /dev/mapper/proabench-pool $id"
+    sudo dmsetup create "proabench-$id" --table "0 83886080 thin /dev/mapper/proabench-pool $id"
     if [[ $id != 2 ]]; then
       sudo mkfs.ext4 -q -E nodiscard,lazy_itable_init=1 -m0 "/dev/mapper/proabench-$id"
     fi
@@ -61,6 +64,7 @@ release_volume() {
   cd "$root"
   sudo umount "$data"
   if [[ "$backend" == dm-thin ]]; then
+    sudo dmsetup status proabench-pool
     sudo dmsetup remove --retry "proabench-$1"
   fi
 }
@@ -133,6 +137,8 @@ status=0
 bash "$root/../bench/commands.sh" || status=$?
 after=$(clock_ms)
 echo "RESULT suite=$SUITE phase=$phase backend=$backend restore_ms=$((before-started)) run_ms=$((after-before)) elapsed_ms=$((after-started)) exit=$status"
+df -h "$data" "$root"
+df -i "$data"
 git diff --quiet HEAD --
 if [[ "$phase" != seed ]]; then
   case "$phase" in

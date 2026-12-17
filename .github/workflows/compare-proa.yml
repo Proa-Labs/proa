@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 name: Proa validation comparison
-run-name: Proa validation after changing CLI code
+run-name: Proa generated apps after CLI changes with room for both builds
 on:
   push:
     branches: [ci/proa-cache-comparison-7606f57]
@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [pr-3, main-5, marketing, rust, pr-1a, pr-1b, pr-2, main-1, main-2, main-3, main-4, windows-cross-check, workflow-lint, deployment-tests, changes]
+        suite: [pr-3, main-5]
     env:
       SUITE: ${{ matrix.suite }}
     steps:
@@ -48,21 +48,9 @@ jobs:
           df -h .
           rustc -vV
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        if: startsWith(matrix.suite, 'pr-') || startsWith(matrix.suite, 'main-') || matrix.suite == 'marketing' || matrix.suite == 'rust'
         with:
           node-version: "22"
           check-latest: true
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
-        if: matrix.suite == 'marketing'
-        with:
-          go-version: stable
-          cache: false
-      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e
-        if: matrix.suite == 'marketing'
-        with:
-          version: "0.13.6"
-          python-version: "3.11"
-          enable-cache: false
       - name: Prepare an isolated test volume
         run: bash "$RUNNER_TEMP/bench/measure.sh" prepare
       - name: Build a parent before the CLI changes
