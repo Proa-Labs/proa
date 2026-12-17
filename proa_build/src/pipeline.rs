@@ -27,12 +27,12 @@ use crate::abi_adapter::{
 use crate::build::{
     build_link_unit_manifest, descriptor_run_sealed, join_cargo_enumerated_descriptor_units,
     managed_paths_overlap, normalize_managed_path_identity, remove_successful_descriptor_staging,
-    run_descriptor_cargo, validate_descriptor_managed_paths, CargoCompilerArtifact,
+    run_descriptor_cargo_for_link, validate_descriptor_managed_paths, CargoCompilerArtifact,
     DescriptorCargoOutput, DescriptorCargoReport, DescriptorCargoRequest, DescriptorCargoRun,
     DescriptorCargoRunError, DescriptorCargoUnitId, LinkManifestAssemblyError,
     UnitArtifactJoinError, ValidatedDescriptorUnit,
 };
-use crate::cache::{run_descriptor_cargo_cached, DescriptorCacheError};
+use crate::cache::{run_descriptor_cargo_cached_leased, DescriptorCacheError};
 #[cfg(test)]
 use crate::final_compile::FinalCargoArtifactReport;
 use crate::final_compile::{
@@ -167,11 +167,13 @@ pub fn run_linked_cargo(
 ) -> Result<LinkedCargoOutput, LinkedCargoError> {
     validate_request(request)?;
     prepare_linked_managed_directories(request)?;
-    let lease =
-        run_descriptor_cargo(&request.descriptor).map_err(LinkedCargoError::DescriptorCargo)?;
+    let exchange = crate::build::handoff::begin(&request.final_target_root);
+    let handoff = exchange.as_ref().map(|dir| dir.path());
+    let lease = run_descriptor_cargo_for_link(&request.descriptor, handoff)
+        .map_err(LinkedCargoError::DescriptorCargo)?;
     let linked = link_descriptor_transport(lease, request.invocation, &request.root)?;
     let prepared = prepare_linked_cargo(request, linked)?;
-    let output = finish_prepared_linked_cargo(request, prepared)?;
+    let output = finish_prepared_linked_cargo(request, prepared, exchange)?;
     remove_successful_descriptor_staging(&request.descriptor)
         .map_err(LinkedCargoError::DescriptorStagingCleanup)?;
     Ok(output)
@@ -355,14 +357,16 @@ pub fn run_linked_cargo_cached_with_progress(
     let managed = validate_request(request)?;
     validate_cache_against_linked_paths(cache_directory, &managed)?;
     prepare_linked_managed_directories(request)?;
+    let exchange = crate::build::handoff::begin(&request.final_target_root);
+    let handoff = exchange.as_ref().map(|dir| dir.path());
     progress(LinkedCargoStage::Descriptor);
-    let lease = run_descriptor_cargo_cached(&request.descriptor, cache_directory)
+    let lease = run_descriptor_cargo_cached_leased(&request.descriptor, cache_directory, handoff)
         .map_err(LinkedCargoError::DescriptorCache)?;
     progress(LinkedCargoStage::Link);
     let linked = link_descriptor_transport(lease, request.invocation, &request.root)?;
     let prepared = prepare_linked_cargo(request, linked)?;
     progress(LinkedCargoStage::Final);
-    finish_prepared_linked_cargo(request, prepared)
+    finish_prepared_linked_cargo(request, prepared, exchange)
 }
 
 fn validate_cache_against_linked_paths(
@@ -577,6 +581,7 @@ fn prepare_linked_cargo(
 fn finish_prepared_linked_cargo(
     request: &LinkedCargoRequest,
     prepared: PreparedLinkedCargo,
+    exchange: Option<crate::build::handoff::Exchange>,
 ) -> Result<LinkedCargoOutput, LinkedCargoError> {
     let PreparedLinkedCargo {
         descriptor,
@@ -603,8 +608,12 @@ fn finish_prepared_linked_cargo(
         root_unit_fingerprint: SemanticHash::derive(&selected.unit.as_abi_id()),
         descriptor_units: final_descriptor_units,
     };
-    let final_cargo_run =
-        run_final_cargo_leased(&final_request, &semantic).map_err(LinkedCargoError::FinalCargo)?;
+    let handoff = exchange.as_ref().map(|dir| dir.path());
+    let final_cargo_run = run_final_cargo_leased(&final_request, &semantic, handoff)
+        .map_err(LinkedCargoError::FinalCargo)?;
+    // Publishing can run a server until interrupted. No compiler needs the
+    // private copies once final Cargo has returned.
+    drop(exchange);
     let published = publish_final_root(request, final_cargo_run, Some(&selected.cargo_artifact))?;
 
     Ok(LinkedCargoOutput {

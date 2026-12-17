@@ -17,6 +17,245 @@ use rsjs_ir::abi::{
 use rsjs_ir::build::ArtifactRole;
 use tempfile::TempDir;
 
+/// Count actual compiler processes. Cargo reports "Compiling" even when the
+/// wrapper satisfies the invocation from the first pass.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn linked_cargo_reuses_plain_libraries_and_recompiles_the_root() {
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let generated = root.join("proa generated");
+    fs::create_dir_all(&generated).unwrap();
+    // Use a local directory source, leaving the user's registry untouched.
+    // The bridge itself does not mention RSJS. Its dependency expands a
+    // phase-sensitive macro in the bridge, so both must be compiled twice.
+    let home = TempDir::new().unwrap();
+    // Cargo can retain a symlinked CARGO_HOME while rustc source records
+    // use canonical paths. Neither spelling should defeat the handoff.
+    let home_path = generated.join("cargo-home");
+    std::os::unix::fs::symlink(home.path(), &home_path).unwrap();
+    let registry = home_path.join("registry/src/fixture");
+    fs::write(
+        home_path.join("config.toml"),
+        format!(
+            r#"
+[source.crates-io]
+replace-with = "offline"
+[source.offline]
+directory = {registry:?}
+"#
+        ),
+    )
+    .unwrap();
+    for (name, deps, source) in [
+        // Only the active read should prevent reuse. Scanning the entire
+        // package for env! would also penalize disabled features and docs.
+        (
+            "plain",
+            "",
+            r#"#[cfg(any())] const UNUSED: &str = env!("UNSET"); pub fn value() -> u8 { 42 }"#,
+        ),
+        (
+            "reads_env",
+            "",
+            r#"pub const NAME: &str = env!("CARGO_PKG_NAME");"#,
+        ),
+        (
+            "phase",
+            "",
+            "#[macro_export] macro_rules! active { () => { cfg!(rsjs_final) }; }",
+        ),
+        (
+            "bridge",
+            "phase = '1'",
+            "pub fn active() -> bool { phase::active!() }",
+        ),
+    ] {
+        let package = registry.join(format!("{name}-1.0.0"));
+        fs::create_dir_all(package.join("src")).unwrap();
+        fs::write(package.join("Cargo.toml"), format!(
+            "[package]\nname = '{name}'\nversion = '1.0.0'\nedition = '2021'\n[dependencies]\n{deps}\n"
+        )).unwrap();
+        fs::write(
+            package.join(".cargo-checksum.json"),
+            r#"{"files":{},"package":null}"#,
+        )
+        .unwrap();
+        fs::write(package.join("src/lib.rs"), source).unwrap();
+    }
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        r#"
+[package]
+name = "handoff_root"
+version = "0.0.0"
+edition = "2021"
+[workspace]
+[dependencies]
+plain = "1"
+reads_env = "1"
+bridge = "1"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/main.rs"),
+        r#"
+#![allow(unexpected_cfgs)]
+fn main() {
+    assert_eq!(reads_env::NAME, "reads_env");
+    print!("{}:{}:{}", cfg!(rsjs_final), bridge::active(), plain::value());
+}
+"#,
+    )
+    .unwrap();
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let metadata = Command::new(&cargo)
+        .current_dir(root)
+        .args(["metadata", "--offline", "--no-deps", "--format-version=1"])
+        .output()
+        .unwrap();
+    assert!(metadata.status.success());
+    let metadata: serde_json::Value = serde_json::from_slice(&metadata.stdout).unwrap();
+    let recorder = generated.join("rustc-recorder");
+    let log = generated.join("calls");
+    fs::write(
+        &recorder,
+        r#"#!/bin/sh
+if [ "$1" = "--crate-name" ]; then
+    echo "$2" >> "$PROA_TEST_COMPILER_LOG"
+    case " $* " in
+        *" -Clink-dead-code=yes "*) echo "carrier:$2" >> "$PROA_TEST_COMPILER_LOG" ;;
+    esac
+fi
+exec rustc "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&recorder, fs::Permissions::from_mode(0o700)).unwrap();
+    let environment = BTreeMap::from([
+        ("RUSTC".into(), recorder.into_os_string()),
+        ("CARGO_HOME".into(), home_path.into_os_string()),
+        (
+            "PROA_TEST_COMPILER_LOG".into(),
+            log.clone().into_os_string(),
+        ),
+        ("CARGO_PROFILE_DEV_DEBUG".into(), "0".into()),
+        ("CARGO_PROFILE_DEV_SPLIT_DEBUGINFO".into(), "off".into()),
+        ("CARGO_INCREMENTAL".into(), "0".into()),
+        ("CARGO_ENCODED_RUSTFLAGS".into(), "-Clinker=cc".into()),
+    ]);
+    let mut request = LinkedCargoRequest {
+        descriptor: DescriptorCargoRequest {
+            cargo,
+            wrapper: env!("CARGO_BIN_EXE_cargo-proa").into(),
+            working_directory: root.to_owned(),
+            staging_directory: generated.join("staging"),
+            target_directory: generated.join("descriptor"),
+            source_exclusion_directory: generated.clone(),
+            cargo_args: vec!["build".into(), "--offline".into()],
+            environment: environment.clone(),
+        },
+        root: DescriptorRootSelector {
+            package_id: metadata["packages"][0]["id"].as_str().unwrap().into(),
+            target_name: "handoff_root".into(),
+            target_kinds: BTreeSet::from(["bin".into()]),
+            role: ArtifactRole::RootExecutable,
+            artifact_path: None,
+        },
+        invocation: InvocationId::derive("library-handoff"),
+        producer: ProducerVersion::new(0, 1, 0),
+        runtime_protocol: AbiVersion::new(1, 0),
+        plan_directory: generated.join("plans"),
+        final_target_root: generated.join("final"),
+        final_cargo_args: vec!["build".into(), "--offline".into()],
+        final_environment: environment,
+    };
+    let cache = generated.join("cache");
+    let first = run_linked_cargo_cached(&request, &cache).unwrap();
+    let calls = fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        calls.lines().filter(|&name| name == "plain").count(),
+        1,
+        "{calls}"
+    );
+    for name in ["phase", "bridge", "reads_env", "handoff_root"] {
+        assert_eq!(
+            calls.lines().filter(|&item| item == name).count(),
+            2,
+            "{name}: {calls}"
+        );
+    }
+    // Phase-sensitive roots and their dependents take descriptor codegen
+    // from the start, instead of speculating and missing at publication.
+    for name in ["phase", "bridge"] {
+        assert!(
+            calls.lines().any(|line| line == format!("carrier:{name}")),
+            "{calls}"
+        );
+    }
+    let run = Command::new(first.final_root_artifact.executable.as_ref().unwrap())
+        .output()
+        .unwrap();
+    assert!(run.status.success());
+    assert_eq!(run.stdout, b"true:true:42");
+
+    // Cargo must consider the relocated dep-info fresh on the next build,
+    // even though the transfer directory has already been removed.
+    let warm = run_linked_cargo_cached(&request, &cache).unwrap();
+    assert!(warm
+        .final_cargo
+        .cargo_artifacts
+        .iter()
+        .any(|a| a.target.name == "plain" && a.fresh));
+    assert_eq!(fs::read_to_string(&log).unwrap(), calls);
+    assert!(fs::read_dir(&request.final_target_root)
+        .unwrap()
+        .all(|entry| !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".library-handoff-")));
+
+    // Embedded debuginfo travels with the library. macOS keeps unpacked
+    // debuginfo in the rlib's objects; elsewhere split .dwo files and
+    // optimized builds require the final compiler to run again.
+    let unpacked = if cfg!(target_os = "macos") { 1 } else { 2 };
+    for (setting, value, count) in [
+        ("CARGO_PROFILE_DEV_DEBUG", "line-tables-only", 1),
+        ("CARGO_PROFILE_DEV_DEBUG", "2", 1),
+        ("CARGO_PROFILE_DEV_SPLIT_DEBUGINFO", "unpacked", unpacked),
+        ("CARGO_PROFILE_DEV_OPT_LEVEL", "1", 2),
+    ] {
+        for env in [
+            &mut request.descriptor.environment,
+            &mut request.final_environment,
+        ] {
+            if setting == "CARGO_PROFILE_DEV_OPT_LEVEL" {
+                env.insert("CARGO_PROFILE_DEV_SPLIT_DEBUGINFO".into(), "off".into());
+            }
+            env.insert(setting.into(), value.into());
+        }
+        fs::write(&log, "").unwrap();
+        let built = run_linked_cargo_cached(&request, &cache).unwrap();
+        let calls = fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            calls.lines().filter(|&name| name == "plain").count(),
+            count,
+            "{setting}: {calls}"
+        );
+        let run = Command::new(built.final_root_artifact.executable.as_ref().unwrap())
+            .output()
+            .unwrap();
+        assert!(run.status.success());
+        assert_eq!(run.stdout, b"true:true:42");
+    }
+}
+
 #[test]
 fn descriptor_link_and_final_cargo_run_as_one_exact_pipeline() {
     let temp = TempDir::new().unwrap();
@@ -42,6 +281,11 @@ fn main() {}
 fn main() {
     let mut arguments = std::env::args_os().skip(1);
     if let Some(log) = arguments.next() {
+        // The compiler must have released the private handoff before run
+        // starts a potentially long-lived program.
+        let targets = std::path::Path::new(&log).parent().unwrap().join("proa-generated/final-target");
+        assert!(std::fs::read_dir(targets).unwrap().all(|entry|
+            !entry.unwrap().file_name().to_string_lossy().starts_with(".library-handoff-")));
         let forwarded = arguments
             .map(|argument| argument.to_string_lossy().into_owned())
             .collect::<Vec<_>>()

@@ -229,7 +229,7 @@ pub fn run_final_cargo<P: FinalCargoPlan>(
     request: &FinalCargoRequest,
     plan: &P,
 ) -> Result<FinalCargoOutput, FinalCargoError> {
-    run_final_cargo_leased(request, plan).map(FinalCargoRun::into_output)
+    run_final_cargo_leased(request, plan, None).map(FinalCargoRun::into_output)
 }
 
 /// Result of an optimistic final Cargo pass against an empty unit map.
@@ -257,8 +257,9 @@ enum FinalDiagnosticMode {
 pub(crate) fn run_final_cargo_leased<P: FinalCargoPlan>(
     request: &FinalCargoRequest,
     plan: &P,
+    handoff: Option<&Path>,
 ) -> Result<FinalCargoRun, FinalCargoError> {
-    match run_final_cargo_leased_with_mode(request, plan, FinalDiagnosticMode::Forward)? {
+    match run_final_cargo_leased_with_mode(request, plan, FinalDiagnosticMode::Forward, handoff)? {
         OptimisticFinalCargoOutcome::Succeeded(run) => Ok(run),
         OptimisticFinalCargoOutcome::NeedsFullLinkedPass => {
             unreachable!("forward diagnostic mode never returns NeedsFullLinkedPass")
@@ -276,13 +277,19 @@ pub(crate) fn run_final_cargo_leased_optimistic<P: FinalCargoPlan>(
     request: &FinalCargoRequest,
     plan: &P,
 ) -> Result<OptimisticFinalCargoOutcome, FinalCargoError> {
-    run_final_cargo_leased_with_mode(request, plan, FinalDiagnosticMode::BufferAndDetectUnmapped)
+    run_final_cargo_leased_with_mode(
+        request,
+        plan,
+        FinalDiagnosticMode::BufferAndDetectUnmapped,
+        None,
+    )
 }
 
 fn run_final_cargo_leased_with_mode<P: FinalCargoPlan>(
     request: &FinalCargoRequest,
     plan: &P,
     diagnostic_mode: FinalDiagnosticMode,
+    handoff: Option<&Path>,
 ) -> Result<OptimisticFinalCargoOutcome, FinalCargoError> {
     let mut timing = super::timing::StageTimer::new();
     validate_request(request)?;
@@ -344,6 +351,9 @@ fn run_final_cargo_leased_with_mode<P: FinalCargoPlan>(
         .arg(&target_directory)
         .arg(message_format);
     scrub_wrapper_control_environment(&mut command);
+    if let Some(dir) = handoff {
+        command.env(crate::build::handoff::DIRECTORY, dir);
+    }
     command
         .envs(&environment)
         // Cargo owns each unit's OUT_DIR; never inherit the orchestrator's.
