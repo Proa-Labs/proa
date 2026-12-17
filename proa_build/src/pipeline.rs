@@ -108,7 +108,8 @@ pub struct LinkedCargoOutput {
     pub semantic_plan_path: PathBuf,
     /// Plan-sensitive final Cargo output.
     pub final_cargo: FinalCargoOutput,
-    /// Exact final-phase Cargo artifact attesting the selected descriptor root.
+    /// Immutable files for the selected descriptor root. Packed macOS debug
+    /// bundles remain in the final Cargo target directory.
     pub final_root_artifact: CargoCompilerArtifact,
     /// Absolute local inputs Cargo recorded for the final root executable: its
     /// sources, `include_*!` files, declared build-script inputs (files or
@@ -199,7 +200,8 @@ pub struct OptimisticLinkedCargoOutput {
     pub semantic_plan_path: PathBuf,
     /// Plan-sensitive final Cargo output.
     pub final_cargo: FinalCargoOutput,
-    /// Exact final-phase Cargo artifact attesting the selected root.
+    /// Immutable files for the selected root. Packed macOS debug bundles
+    /// remain in the final Cargo target directory.
     pub final_root_artifact: CargoCompilerArtifact,
     /// Absolute local inputs Cargo recorded for the final root executable.
     pub final_root_inputs: Option<Vec<PathBuf>>,

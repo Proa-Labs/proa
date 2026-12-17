@@ -1082,8 +1082,32 @@ pub fn prune_final_artifact_snapshot(executable: &Path) -> bool {
 /// Directory name under each final target root that holds executable snapshots.
 pub(crate) const FINAL_SNAPSHOT_ROOT_NAME: &str = "rsjs-final-artifact-snapshots";
 
-/// Publish every materialized path for one selected root into immutable,
-/// content-addressed storage while the reusable Cargo target is still leased.
+// Cargo can expose a packed macOS debug bundle as a directory or a symlink.
+// Leave it in the Cargo target without opening it or following its link. Only
+// pair it with the exact binary from this same compiler-artifact message.
+fn is_macos_debug_bundle(artifact: &CargoCompilerArtifact, path: &Path) -> bool {
+    if !cfg!(target_os = "macos")
+        || path.extension() != Some(OsStr::new("dSYM"))
+        || artifact.executable.as_deref() == Some(path)
+    {
+        return false;
+    }
+    let binary = path.with_extension("");
+    if !artifact.filenames.contains(&binary) {
+        return false;
+    }
+    let dynamic_library = binary.extension() == Some(OsStr::new("dylib"))
+        && artifact
+            .target
+            .crate_types
+            .iter()
+            .any(|kind| matches!(kind.as_str(), "dylib" | "cdylib" | "proc-macro"));
+    artifact.executable.as_ref() == Some(&binary) || dynamic_library
+}
+
+/// Publish the selected root's files into immutable, content-addressed
+/// storage while the reusable Cargo target is leased. Debug bundles stay
+/// in the original target and are never included in the snapshot's paths.
 ///
 /// The returned lease keeps the executable snapshot from being pruned. Hold it
 /// until the executable has been spawned or copied.
@@ -1095,6 +1119,10 @@ pub(crate) fn snapshot_final_artifact(
 ) -> Result<(CargoCompilerArtifact, Option<FinalSnapshotLease>), FinalCargoError> {
     ensure_plain_managed_directory(source_exclusion, snapshot_root)?;
 
+    let mut snapshot = artifact.clone();
+    snapshot
+        .filenames
+        .retain(|path| !is_macos_debug_bundle(artifact, path));
     let mut snapshots = BTreeMap::new();
     let mut lease = None;
     if let Some(executable) = &artifact.executable {
@@ -1109,7 +1137,7 @@ pub(crate) fn snapshot_final_artifact(
         lease = executable_lease;
         snapshots.insert(executable.clone(), snapshot);
     }
-    for source in &artifact.filenames {
+    for source in &snapshot.filenames {
         if artifact.executable.as_ref() == Some(source) {
             continue;
         }
@@ -1120,8 +1148,7 @@ pub(crate) fn snapshot_final_artifact(
         );
     }
 
-    let mut snapshot = artifact.clone();
-    snapshot.filenames = artifact
+    snapshot.filenames = snapshot
         .filenames
         .iter()
         .map(|source| {
@@ -2256,6 +2283,56 @@ mod tests {
         };
         assert_eq!(final_target_directory(root, first), expected);
         assert_eq!(final_target_directory(root, second), expected);
+    }
+
+    #[test]
+    fn only_macos_skips_the_exact_debug_bundle_of_a_reported_library() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let target = temp.path().join("target");
+        fs::create_dir(&target).unwrap();
+        let library = target.join("libexample.dylib");
+        fs::write(&library, b"library").unwrap();
+        let bundle = target.join("libexample.dylib.dSYM");
+        fs::create_dir(&bundle).unwrap();
+        let mut artifact = snapshot_fixture_artifact(temp.path(), library.clone());
+        artifact.executable = None;
+        artifact.target.crate_types = BTreeSet::from(["cdylib".into()]);
+        artifact.filenames.insert(bundle.clone());
+        let snapshot = |artifact: &CargoCompilerArtifact| {
+            snapshot_final_artifact(
+                temp.path(),
+                &temp.path().join("snapshots"),
+                &target,
+                artifact,
+            )
+        };
+        if cfg!(target_os = "macos") {
+            let published = snapshot(&artifact).unwrap().0;
+            assert_eq!(published.filenames.len(), 1);
+            assert_eq!(
+                fs::read(published.filenames.first().unwrap()).unwrap(),
+                b"library"
+            );
+            assert!(bundle.is_dir());
+        } else {
+            assert!(matches!(
+                snapshot(&artifact),
+                Err(FinalCargoError::ManagedPath(ManagedPathError::NonFile(path))) if path == bundle
+            ));
+        }
+
+        // A suffix by itself must never exempt other directories or links.
+        let other = target.join("other.dylib.dSYM");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&bundle, &other).unwrap();
+        #[cfg(not(unix))]
+        fs::create_dir(&other).unwrap();
+        artifact.filenames.remove(&bundle);
+        artifact.filenames.insert(other.clone());
+        assert!(matches!(
+            snapshot(&artifact),
+            Err(FinalCargoError::ManagedPath(ManagedPathError::NonFile(path))) if path == other
+        ));
     }
 
     #[test]

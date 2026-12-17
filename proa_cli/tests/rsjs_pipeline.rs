@@ -136,6 +136,37 @@ fn main() {
     assert_eq!(fields[1], output.root_unit.to_string());
     assert_eq!(fields[2], output.final_cargo.plan_file_hash);
 
+    #[cfg(target_os = "macos")]
+    {
+        // Exercise Cargo's native packed debug output, including the symlink
+        // Cargo can use to expose the bundle next to the executable.
+        let mut packed = request.clone();
+        for environment in [
+            &mut packed.descriptor.environment,
+            &mut packed.final_environment,
+        ] {
+            environment.insert("CARGO_PROFILE_DEV_DEBUG".into(), "1".into());
+            environment.insert("CARGO_PROFILE_DEV_SPLIT_DEBUGINFO".into(), "packed".into());
+            environment.insert("CARGO_ENCODED_RUSTFLAGS".into(), "".into());
+        }
+        fs::remove_file(&execution_log).unwrap();
+        let output = run_linked_cargo(&packed).unwrap();
+        let bundle = output
+            .final_cargo
+            .target_directory
+            .join("debug/rsjs_pipeline_fixture.dSYM");
+        assert!(bundle.join("Contents/Resources/DWARF").is_dir());
+        let artifact = output.final_root_artifact;
+        assert_eq!(
+            artifact.filenames,
+            BTreeSet::from([artifact.executable.unwrap()])
+        );
+        assert_eq!(
+            fs::read_to_string(&execution_log).unwrap(),
+            "alpha|two words"
+        );
+    }
+
     let failed_staging = temp.path().join("proa-generated/failed-descriptor-staging");
     let mut failed_request = request;
     failed_request.descriptor.staging_directory = failed_staging.clone();
