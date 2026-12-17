@@ -74,7 +74,7 @@ elif program != "cargo" or args[0] not in ("fetch", "build"):
 
 
 class AcceptanceRunnerTests(unittest.TestCase):
-    def run_shards(self, custom_target=None, fail_consumer=None):
+    def run_shards(self, custom_target=None, fail_consumer=None, mode="pr"):
         with tempfile.TemporaryDirectory(prefix="proa acceptance runner ") as temporary:
             checkout = Path(temporary).resolve()
             templates = Path("proa_cli/src/config/runner")
@@ -89,6 +89,7 @@ class AcceptanceRunnerTests(unittest.TestCase):
             (scripts / "check_origin_scaffold.py").write_text(
                 "import subprocess, sys\n"
                 "cli = sys.argv[sys.argv.index('--cli') + 1]\n"
+                "print('ORIGIN profile:', 'dev' if '--dev-bundle' in sys.argv else 'release')\n"
                 "subprocess.run([cli, 'test', '-p', 'origin-atlas', '--test', 'atlas'], check=True)\n")
             tools = checkout / "bin"
             tools.mkdir()
@@ -111,9 +112,14 @@ class AcceptanceRunnerTests(unittest.TestCase):
                 env["CARGO_TARGET_DIR"] = custom_target
             if fail_consumer:
                 env["TEST_FAIL_CONSUMER"] = fail_consumer
-            result = subprocess.run(["bash", str(script), "pr"], cwd=checkout,
+            if mode != "pr":
+                # Single shards have no parallel-consumer barrier.
+                env["PROA_ACCEPTANCE_CLI"] = "true"
+            result = subprocess.run(["bash", str(script), mode], cwd=checkout,
                                     env=env, capture_output=True, text=True, timeout=60)
             self.assertTrue((checkout / "fetched-config-runner").is_file(), result.stdout + result.stderr)
+            if mode != "pr":
+                return result
             records = {path.name: path.read_text().split("\n") for path in state.iterdir()}
             paths = {name: Path(record[0]) for name, record in records.items()}
             executables = {name: Path(record[1]) for name, record in records.items()}
@@ -137,6 +143,14 @@ class AcceptanceRunnerTests(unittest.TestCase):
     def test_parallel_consumers_have_separate_default_target_directories(self):
         result = self.run_shards()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("ORIGIN profile: dev", result.stdout)
+
+    def test_only_the_pr_shard_requests_a_dev_bundle(self):
+        for mode, profile in (("pr-3", "dev"), ("main-5", "release")):
+            with self.subTest(mode=mode):
+                result = self.run_shards(mode=mode)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f"ORIGIN profile: {profile}", result.stdout)
 
     def test_relative_and_absolute_custom_targets_with_spaces_are_respected(self):
         with tempfile.TemporaryDirectory(prefix="proa target ") as target:
