@@ -92,8 +92,8 @@ pub(super) struct Library {
     invocation: String,
 }
 
-/// Only plain host libraries with unoptimized Cargo dev settings can use
-/// Cargo's unmodified codegen in both passes. Keep all path packages,
+/// Only plain host libraries with matching native codegen can use Cargo's
+/// unmodified settings in both passes. Keep all path packages,
 /// build scripts, compiler plugins, custom output modes and native code on the
 /// original path. The exact Cargo flags (including metadata and feature flags)
 /// are compared again at consumption.
@@ -176,21 +176,13 @@ impl Library {
     ) -> Option<()> {
         let dir = self.slot(id);
         let out = self.files[0].parent()?.to_owned();
-        if sidecar.source_dependencies.is_empty()
-            || !sidecar.out_dir_dependencies.is_empty()
-            || !sidecar.environment_dependencies.is_empty()
-        {
+        if sidecar.source_dependencies.is_empty() || !sidecar.out_dir_dependencies.is_empty() {
             return None;
         }
         if !sidecar.source_dependencies.iter().all(|source| {
             source.absolute_path.starts_with(&self.package)
                 && independent_source(&source.absolute_path)
         }) {
-            return None;
-        }
-        let dep_info = fs::read(&self.files[0]).ok()?;
-        let parsed = parse_rustc_dep_info(&dep_info).ok()?;
-        if !parsed.environment.is_empty() {
             return None;
         }
         fs::create_dir(&dir).ok()?;
@@ -201,6 +193,9 @@ impl Library {
                 return None;
             }
             let bytes = fs::read(file).ok()?;
+            if i == 0 {
+                check_environment(&bytes, &sidecar.environment_dependencies)?;
+            }
             hashes[i] = artifact_digest(&bytes);
             fs::write(copy, bytes).ok()?;
         }
@@ -220,10 +215,11 @@ impl Library {
 
     pub(super) fn restore(
         &self,
-        id: DescriptorCargoUnitId,
+        mapped: &LoadedFinalUnit,
         input: &NormalizedRustcInvocation,
         rustc: &OsStr,
     ) -> Option<()> {
+        let id = mapped.cargo_unit_id;
         let dir = self.slot(id);
         let receipt: Receipt = serde_json::from_slice(&fs::read(dir.join("receipt")).ok()?).ok()?;
         if receipt.invocation != self.invocation {
@@ -237,7 +233,7 @@ impl Library {
         if current.unit_id_with_codegen(true) != id {
             return None;
         }
-        self.install(&dir, &receipt)?;
+        self.install(&dir, &receipt, &mapped.environment_dependencies)?;
         self.mark_outputs()?;
         for (emit, file) in ["dep-info", "metadata", "link"]
             .into_iter()
@@ -251,7 +247,12 @@ impl Library {
         Some(())
     }
 
-    fn install(&self, dir: &Path, receipt: &Receipt) -> Option<()> {
+    fn install(
+        &self,
+        dir: &Path,
+        receipt: &Receipt,
+        environment: &[DescriptorEnvironmentDependency],
+    ) -> Option<()> {
         let out = self.files[0].parent()?;
         // Match rustc's output permissions, letting the kernel apply the
         // process umask without ever changing it for other threads.
@@ -270,6 +271,7 @@ impl Library {
                 return None;
             }
             if index == 0 {
+                check_environment(&bytes, environment)?;
                 bytes = relocate_dep_info(&bytes, &receipt.out, out, &self.files)?;
             }
             let mut temp = builder.tempfile_in(out).ok()?;
@@ -283,6 +285,24 @@ impl Library {
         }
         Some(())
     }
+}
+
+// The final wrapper already compared the mapped hashes with its current
+// environment. Bind the exact transferred dep-info to those same hashes.
+// Check the raw names first: normalizing strips phase-owned reads and
+// deliberately treats different OUT_DIR roots as equivalent coordinates.
+fn check_environment(bytes: &[u8], expected: &[DescriptorEnvironmentDependency]) -> Option<()> {
+    let reads = parse_rustc_dep_info(bytes).ok()?.environment;
+    if reads.iter().any(|read| {
+        read.name == "OUT_DIR"
+            || wrapper_control_environment(&read.name)
+            || read.name.starts_with("RSJS_")
+            || read.name.starts_with("PROA_RSJS_")
+    }) {
+        return None;
+    }
+    let observed = normalize_environment_dependencies(reads, None, None, &BTreeMap::new()).ok()?;
+    (observed == expected).then_some(())
 }
 
 fn artifact_digest(bytes: &[u8]) -> String {
@@ -305,7 +325,7 @@ fn marker(dir: &Path, path: &Path) -> Option<PathBuf> {
 // Check every source rustc actually read, including included files and
 // exported macro definitions. A false positive (even a comment) costs only
 // a compile. Proc macros are excluded from the whole graph by the markers,
-// and rustc's raw dep-info separately rules out env! and option_env!.
+// and rustc's raw dep-info separately identifies env! and option_env! reads.
 fn independent_source(path: &Path) -> bool {
     fs::read_to_string(path)
         .is_ok_and(|source| !source.contains("rsjs") && !source.contains("RSJS"))
@@ -389,7 +409,9 @@ fn compile_key(
             } else {
                 joined
             };
-            if !supported_dev_codegen(value)
+            // In particular, never transfer linker-plugin-lto bitcode:
+            // the descriptor linker and object reader need native objects.
+            if !supported_library_codegen(value)
                 && !matches!(value.split_once('='), Some(("metadata" | "extra-filename", v)) if !v.is_empty())
             {
                 return None;
@@ -485,6 +507,47 @@ mod tests {
     }
 
     #[test]
+    fn handoff_requires_the_exact_observed_environment_including_absence() {
+        let dep_info =
+            |line: &str| format!("lib.rlib: /src/lib.rs\n\n/src/lib.rs:\n# env-dep:{line}\n");
+        let read = |value: Option<&str>| DescriptorEnvironmentDependency {
+            name: "VALUE".into(),
+            value_hash: value
+                .map(|v| observed_environment_value_hash("VALUE", b"exact-value", v.as_bytes())),
+        };
+        for (line, value) in [
+            ("VALUE", None),
+            ("VALUE=", Some("")),
+            ("VALUE=one", Some("one")),
+        ] {
+            let bytes = dep_info(line);
+            for expected in [None, Some(""), Some("one"), Some("two")] {
+                assert_eq!(
+                    check_environment(bytes.as_bytes(), &[read(expected)]).is_some(),
+                    value == expected
+                );
+            }
+            assert!(check_environment(bytes.as_bytes(), &[]).is_none());
+        }
+        // A missing control variable is still a read. Sidecar normalization
+        // alone would discard it, hiding a possible value in the other pass.
+        for name in [
+            "OUT_DIR",
+            "RSJS_FINAL_PHASE",
+            "PROA_RSJS_OTHER",
+            "RUSTC_WRAPPER",
+        ] {
+            let bytes = dep_info(name);
+            let missing = DescriptorEnvironmentDependency {
+                name: name.into(),
+                value_hash: None,
+            };
+            assert!(check_environment(bytes.as_bytes(), &[]).is_none());
+            assert!(check_environment(bytes.as_bytes(), &[missing]).is_none());
+        }
+    }
+
+    #[test]
     fn handoff_key_preserves_flags_and_rejects_other_codegen_modes() {
         let temp = TempDir::new().unwrap();
         let source = temp.path().join("lib.rs");
@@ -547,8 +610,20 @@ mod tests {
             with_flags(&["-Clinker=clang", "-Clink-arg=-fuse-ld=lld"]).unwrap(),
             linker
         );
-        // Cargo's macOS dev default. Linux would also need the .dwo files.
+        // An optimized native rlib is usable only with the same flags.
+        let optimized = with_flags(&["-Copt-level=3", "-Ccodegen-units=16"]).unwrap();
+        assert_ne!(
+            optimized,
+            with_flags(&["-Copt-level=2", "-Ccodegen-units=16"]).unwrap()
+        );
+        assert_ne!(
+            optimized,
+            with_flags(&["-Copt-level=3", "-Ccodegen-units=8"]).unwrap()
+        );
         for (arg, accepted) in [
+            ("opt-level=s", true),
+            ("opt-level=z", true),
+            ("debug-assertions=off", true),
             ("debuginfo=line-tables-only", true),
             ("split-debuginfo=unpacked", cfg!(target_os = "macos")),
         ] {
@@ -563,7 +638,10 @@ mod tests {
             assert_ne!(key(&changed, "final"), Some(initial.clone()));
         }
         for arg in [
-            "opt-level=3",
+            "opt-level=4",
+            "codegen-units=0",
+            "codegen-units=auto",
+            "linker-plugin-lto",
             "split-debuginfo=packed",
             "lto=thin",
             "incremental=dir",
@@ -625,13 +703,13 @@ mod tests {
             fs::write(dir.join(i.to_string()), data).unwrap();
         }
         fs::write(dir.join("2"), "damaged").unwrap();
-        assert!(library.install(dir, &receipt).is_none());
+        assert!(library.install(dir, &receipt, &[]).is_none());
         assert!(library.files.iter().all(|path| !path.exists()));
         fs::write(dir.join("2"), bytes[2]).unwrap();
         let other = dir.join("other");
         fs::write(&other, "old").unwrap();
         fs::hard_link(&other, &library.files[2]).unwrap();
-        library.install(dir, &receipt).unwrap();
+        library.install(dir, &receipt, &[]).unwrap();
         assert_eq!(fs::read(&other).unwrap(), b"old");
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         for file in &library.files {
