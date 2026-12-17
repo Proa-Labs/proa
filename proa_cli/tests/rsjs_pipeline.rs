@@ -27,13 +27,16 @@ fn linked_cargo_reuses_plain_libraries_and_recompiles_the_root() {
 
     let temp = TempDir::new().unwrap();
     let root = temp.path();
-    let generated = root.join("proa-generated");
+    let generated = root.join("proa generated");
     fs::create_dir_all(&generated).unwrap();
     // Use a local directory source, leaving the user's registry untouched.
     // The bridge itself does not mention RSJS. Its dependency expands a
     // phase-sensitive macro in the bridge, so both must be compiled twice.
     let home = TempDir::new().unwrap();
-    let home_path = home.path().canonicalize().unwrap();
+    // Cargo can retain a symlinked CARGO_HOME while rustc source records
+    // use canonical paths. Neither spelling should defeat the handoff.
+    let home_path = generated.join("cargo-home");
+    std::os::unix::fs::symlink(home.path(), &home_path).unwrap();
     let registry = home_path.join("registry/src/fixture");
     fs::write(
         home_path.join("config.toml"),
@@ -48,7 +51,18 @@ directory = {registry:?}
     )
     .unwrap();
     for (name, deps, source) in [
-        ("plain", "", "pub fn value() -> u8 { 42 }"),
+        // Only the active read should prevent reuse. Scanning the entire
+        // package for env! would also penalize disabled features and docs.
+        (
+            "plain",
+            "",
+            r#"#[cfg(any())] const UNUSED: &str = env!("UNSET"); pub fn value() -> u8 { 42 }"#,
+        ),
+        (
+            "reads_env",
+            "",
+            r#"pub const NAME: &str = env!("CARGO_PKG_NAME");"#,
+        ),
         (
             "phase",
             "",
@@ -83,6 +97,7 @@ edition = "2021"
 [workspace]
 [dependencies]
 plain = "1"
+reads_env = "1"
 bridge = "1"
 "#,
     )
@@ -92,6 +107,7 @@ bridge = "1"
         r#"
 #![allow(unexpected_cfgs)]
 fn main() {
+    assert_eq!(reads_env::NAME, "reads_env");
     print!("{}:{}:{}", cfg!(rsjs_final), bridge::active(), plain::value());
 }
 "#,
@@ -112,6 +128,9 @@ fn main() {
         r#"#!/bin/sh
 if [ "$1" = "--crate-name" ]; then
     echo "$2" >> "$PROA_TEST_COMPILER_LOG"
+    case " $* " in
+        *" -Clink-dead-code=yes "*) echo "carrier:$2" >> "$PROA_TEST_COMPILER_LOG" ;;
+    esac
 fi
 exec rustc "$@"
 "#,
@@ -128,7 +147,7 @@ exec rustc "$@"
         ("CARGO_PROFILE_DEV_DEBUG".into(), "0".into()),
         ("CARGO_PROFILE_DEV_SPLIT_DEBUGINFO".into(), "off".into()),
         ("CARGO_INCREMENTAL".into(), "0".into()),
-        ("CARGO_ENCODED_RUSTFLAGS".into(), "".into()),
+        ("CARGO_ENCODED_RUSTFLAGS".into(), "-Clinker=cc".into()),
     ]);
     let mut request = LinkedCargoRequest {
         descriptor: DescriptorCargoRequest {
@@ -164,11 +183,19 @@ exec rustc "$@"
         1,
         "{calls}"
     );
-    for name in ["phase", "bridge", "handoff_root"] {
+    for name in ["phase", "bridge", "reads_env", "handoff_root"] {
         assert_eq!(
             calls.lines().filter(|&item| item == name).count(),
             2,
             "{name}: {calls}"
+        );
+    }
+    // Phase-sensitive roots and their dependents take descriptor codegen
+    // from the start, instead of speculating and missing at publication.
+    for name in ["phase", "bridge"] {
+        assert!(
+            calls.lines().any(|line| line == format!("carrier:{name}")),
+            "{calls}"
         );
     }
     let run = Command::new(first.final_root_artifact.executable.as_ref().unwrap())
@@ -251,6 +278,11 @@ fn main() {}
 fn main() {
     let mut arguments = std::env::args_os().skip(1);
     if let Some(log) = arguments.next() {
+        // The compiler must have released the private handoff before run
+        // starts a potentially long-lived program.
+        let targets = std::path::Path::new(&log).parent().unwrap().join("proa-generated/final-target");
+        assert!(std::fs::read_dir(targets).unwrap().all(|entry|
+            !entry.unwrap().file_name().to_string_lossy().starts_with(".library-handoff-")));
         let forwarded = arguments
             .map(|argument| argument.to_string_lossy().into_owned())
             .collect::<Vec<_>>()

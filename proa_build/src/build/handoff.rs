@@ -6,17 +6,75 @@
 //! treat a previous invocation as proof. A miss always runs the final compiler.
 
 use super::*;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use tempfile::TempDir;
 
 pub(crate) const DIRECTORY: &str = "PROA_RSJS_LIBRARY_HANDOFF_DIR";
+const PREFIX: &str = ".library-handoff-";
+const LEASE: &str = ".proa-handoff-v1";
 
-pub(crate) fn begin(final_root: &Path) -> Option<TempDir> {
+pub(crate) struct Exchange {
+    // Drop the directory while the lease is still held.
+    dir: TempDir,
+    _lease: File,
+}
+
+impl Exchange {
+    pub(crate) fn path(&self) -> &Path {
+        self.dir.path()
+    }
+}
+
+pub(crate) fn begin(final_root: &Path) -> Option<Exchange> {
+    if !cfg!(any(target_os = "macos", target_os = "linux")) || !relocatable(final_root) {
+        return None;
+    }
+    prune_abandoned(final_root);
     // Created under the already validated final root, so neither the files nor
     // their changing names contribute to the package source closure.
-    tempfile::Builder::new()
-        .prefix(".library-handoff-")
-        .tempdir_in(final_root)
-        .ok()
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(PREFIX);
+    #[cfg(unix)]
+    builder.permissions(fs::Permissions::from_mode(0o700));
+    let dir = builder.tempdir_in(final_root).ok()?;
+    let mut lease = File::create_new(dir.path().join(LEASE)).ok()?;
+    lease.try_lock().ok()?;
+    // Only a locked, initialized directory is eligible for later cleanup.
+    lease.write_all(LEASE.as_bytes()).ok()?;
+    Some(Exchange { dir, _lease: lease })
+}
+
+// A killed build cannot drop its TempDir. Never remove a live exchange or
+// assume a directory belongs to us just because its name has our prefix.
+fn prune_abandoned(root: &Path) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(PREFIX.as_bytes())
+            || !entry.file_type().is_ok_and(|kind| kind.is_dir())
+        {
+            continue;
+        }
+        let marker = entry.path().join(LEASE);
+        if !fs::symlink_metadata(&marker)
+            .is_ok_and(|m| m.is_file() && m.len() == LEASE.len() as u64)
+        {
+            continue;
+        }
+        let Ok(mut lease) = OpenOptions::new().read(true).write(true).open(marker) else {
+            continue;
+        };
+        let mut tag = [0; LEASE.len()];
+        if lease.try_lock().is_ok() && lease.read_exact(&mut tag).is_ok() && tag == LEASE.as_bytes()
+        {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -29,6 +87,7 @@ struct Receipt {
 
 pub(super) struct Library {
     directory: PathBuf,
+    package: PathBuf,
     files: [PathBuf; 3],
     invocation: String,
 }
@@ -54,7 +113,8 @@ impl Library {
             .join("registry/src");
         if !cfg!(any(target_os = "macos", target_os = "linux"))
             || !directory.is_absolute()
-            || package.parent()?.parent()? != registry
+            || !package.parent()?.parent()?.ends_with("registry/src")
+            || !relocatable(dep_info.parent()?)
             || input.crate_name.contains("rsjs")
             || !input
                 .dependency_paths
@@ -72,6 +132,12 @@ impl Library {
         {
             return None;
         }
+        // Cargo may preserve a symlinked home in its manifest paths, while
+        // the source paths recorded from rustc dep-info are canonical.
+        let package = fs::canonicalize(package).ok()?;
+        if package.parent()?.parent()? != fs::canonicalize(registry).ok()? {
+            return None;
+        }
         let extra = input.cargo_extra_filename().ok()??;
         let stem = format!("lib{}{extra}", input.crate_name);
         let files = [
@@ -79,9 +145,10 @@ impl Library {
             dep_info.with_file_name(format!("{stem}.rmeta")),
             dep_info.with_file_name(format!("{stem}.rlib")),
         ];
-        let invocation = compile_key(args, input, target, rustc)?;
+        let invocation = compile_key(args, input, target, &package, rustc)?;
         Some(Self {
             directory,
+            package,
             files,
             invocation,
         })
@@ -115,9 +182,9 @@ impl Library {
         {
             return None;
         }
-        let package = sidecar.cargo_manifest_path.as_ref()?.parent()?;
         if !sidecar.source_dependencies.iter().all(|source| {
-            source.absolute_path.starts_with(package) && independent_source(&source.absolute_path)
+            source.absolute_path.starts_with(&self.package)
+                && independent_source(&source.absolute_path)
         }) {
             return None;
         }
@@ -186,6 +253,12 @@ impl Library {
 
     fn install(&self, dir: &Path, receipt: &Receipt) -> Option<()> {
         let out = self.files[0].parent()?;
+        // Match rustc's output permissions, letting the kernel apply the
+        // process umask without ever changing it for other threads.
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(".proa-restore-");
+        #[cfg(unix)]
+        builder.permissions(fs::Permissions::from_mode(0o666));
         let mut staged = Vec::new();
         for (index, expected) in receipt.hashes.iter().enumerate() {
             let source = dir.join(index.to_string());
@@ -199,7 +272,7 @@ impl Library {
             if index == 0 {
                 bytes = relocate_dep_info(&bytes, &receipt.out, out, &self.files)?;
             }
-            let mut temp = tempfile::NamedTempFile::new_in(out).ok()?;
+            let mut temp = builder.tempfile_in(out).ok()?;
             temp.write_all(&bytes).ok()?;
             staged.push(temp);
         }
@@ -238,6 +311,13 @@ fn independent_source(path: &Path) -> bool {
         .is_ok_and(|source| !source.contains("rsjs") && !source.contains("RSJS"))
 }
 
+// rustc writes the output prefix literally, even when it contains spaces.
+// Restrict ambiguous separators before opting into ordinary codegen.
+fn relocatable(path: &Path) -> bool {
+    path.to_str()
+        .is_some_and(|s| !s.contains(['\t', '\r', '\n', '\\', ':']))
+}
+
 fn relocate_dep_info(
     bytes: &[u8],
     old: &Path,
@@ -247,10 +327,8 @@ fn relocate_dep_info(
     let text = std::str::from_utf8(bytes).ok()?;
     let mut rewritten = String::new();
     let mut seen = BTreeSet::new();
-    for path in [old, new] {
-        if path.to_str()?.contains([' ', '\t', '\r', '\n', '\\', ':']) {
-            return None;
-        }
+    if !relocatable(old) || !relocatable(new) {
+        return None;
     }
     for line in text.split_inclusive('\n') {
         if let Some(rest) = line
@@ -284,12 +362,42 @@ fn compile_key(
     args: &[OsString],
     input: &NormalizedRustcInvocation,
     target: &Path,
+    package: &Path,
     rustc: &OsStr,
 ) -> Option<String> {
     let mut normalized = Vec::new();
     let mut arguments = args.iter();
+    let mut saw_width = false;
     while let Some(arg) = arguments.next() {
         let arg = arg.to_str()?;
+        // Cargo adds this only when stderr has a terminal width. A piped
+        // pass can omit it, and resizing a terminal cannot change an rlib.
+        if arg == "--diagnostic-width" || arg.starts_with("--diagnostic-width=") {
+            let width = match arg.strip_prefix("--diagnostic-width=") {
+                Some(width) => width,
+                None => arguments.next()?.to_str()?,
+            };
+            if saw_width || width.parse::<usize>().is_err() {
+                return None;
+            }
+            saw_width = true;
+            continue;
+        }
+        if let Some(joined) = arg.strip_prefix("-C") {
+            let value = if joined.is_empty() {
+                arguments.next()?.to_str()?
+            } else {
+                joined
+            };
+            if !supported_dev_codegen(value)
+                && !matches!(value.split_once('='), Some(("metadata" | "extra-filename", v)) if !v.is_empty())
+            {
+                return None;
+            }
+            normalized.push("-C".to_owned());
+            normalized.push(value.to_owned());
+            continue;
+        }
         normalized.push(arg.to_owned());
         match arg {
             "--out-dir" => {
@@ -313,26 +421,6 @@ fn compile_key(
                     path.strip_prefix(target).ok()?.to_str()?
                 ));
             }
-            "-C" => {
-                let value = arguments.next()?.to_str()?;
-                if !(value.starts_with("metadata=")
-                    || value.starts_with("extra-filename=")
-                    || matches!(
-                        value,
-                        "embed-bitcode=no"
-                            | "strip=debuginfo"
-                            | "strip=none"
-                            | "opt-level=0"
-                            | "debuginfo=0"
-                            | "debuginfo=1"
-                            | "debuginfo=2"
-                            | "split-debuginfo=off"
-                    ))
-                {
-                    return None;
-                }
-                normalized.push(value.to_owned());
-            }
             "--crate-name" | "--crate-type" | "--cfg" | "--check-cfg" | "--cap-lints" => {
                 normalized.push(arguments.next()?.to_str()?.to_owned());
             }
@@ -340,7 +428,14 @@ fn compile_key(
             | "--error-format=json"
             | "--force-warn=unused_crate_dependencies" => {}
             _ if arg.starts_with("--edition=") || arg.starts_with("--json=") => {}
-            _ if Path::new(arg).is_absolute() && arg.ends_with(".rs") => {}
+            // Only the crate root is known before rustc runs. The dep-info
+            // later distinguishes real env reads from disabled code and docs.
+            _ if Path::new(arg).is_absolute() && arg.ends_with(".rs") => {
+                let root = fs::canonicalize(arg).ok()?;
+                if !root.starts_with(package) || !independent_source(&root) {
+                    return None;
+                }
+            }
             _ => return None,
         }
     }
@@ -354,6 +449,40 @@ fn compile_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn only_abandoned_handoffs_are_pruned() {
+        let root = TempDir::new().unwrap();
+        let unrelated = root.path().join(format!("{PREFIX}other"));
+        fs::create_dir(&unrelated).unwrap();
+        fs::write(unrelated.join(LEASE), vec![0; LEASE.len()]).unwrap();
+        let alias = root.path().join(format!("{PREFIX}symlink"));
+        std::os::unix::fs::symlink(&unrelated, &alias).unwrap();
+        let first = begin(root.path()).unwrap();
+        let second = begin(root.path()).unwrap();
+        assert!(first.path().is_dir());
+        // Simulate process exit without the normal TempDir destructor.
+        let abandoned = first.dir.keep();
+        drop(first._lease);
+        let third = begin(root.path()).unwrap();
+        assert!(!abandoned.exists());
+        assert!(second.path().is_dir());
+        assert!(third.path().is_dir());
+        assert!(unrelated.join(LEASE).is_file());
+        assert!(alias.is_symlink());
+        let normal = third.path().to_owned();
+        drop(third);
+        assert!(!normal.exists());
+    }
+
+    #[test]
+    fn ambiguous_output_paths_are_ineligible_before_codegen() {
+        assert!(relocatable(Path::new("/My Projects/target")));
+        for path in ["/target:x", "/target\\x", "/target\nx", "/target\tx"] {
+            assert!(!relocatable(Path::new(path)));
+        }
+    }
 
     #[test]
     fn handoff_key_preserves_flags_and_rejects_other_codegen_modes() {
@@ -377,12 +506,47 @@ mod tests {
         let args = arguments("descriptor");
         let input = normalize_rustc_invocation(&args, &BTreeMap::new(), b"rustc").unwrap();
         assert_ne!(input.cargo_unit_id(), input.unit_id_with_codegen(true));
+        let package = temp.path().canonicalize().unwrap();
         let key = |args: &[OsString], root: &str| {
-            compile_key(args, &input, &temp.path().join(root), OsStr::new("rustc"))
+            compile_key(
+                args,
+                &input,
+                &temp.path().join(root),
+                &package,
+                OsStr::new("rustc"),
+            )
         };
         let initial = key(&args, "descriptor").unwrap();
         assert_eq!(key(&arguments("final"), "final"), Some(initial.clone()));
         assert!(key(&args, "final").is_none());
+        let with_flags = |flags: &[&str]| {
+            let mut args = arguments("final");
+            args.extend(flags.iter().map(OsString::from));
+            key(&args, "final")
+        };
+        for width in [
+            &["--diagnostic-width=120"][..],
+            &["--diagnostic-width", "80"],
+        ] {
+            assert_eq!(with_flags(width).as_ref(), Some(&initial));
+        }
+        assert!(with_flags(&["--diagnostic-width=bad"]).is_none());
+        assert!(with_flags(&["--diagnostic-width", "--unknown"]).is_none());
+        assert!(with_flags(&["--diagnostic-width=80", "--diagnostic-width=90"]).is_none());
+        let linker = with_flags(&["-C", "linker=cc", "-Clink-arg=-fuse-ld=lld"]).unwrap();
+        assert_ne!(linker, initial);
+        assert_eq!(
+            with_flags(&["-Clinker=cc", "-C", "link-arg=-fuse-ld=lld"]).unwrap(),
+            linker
+        );
+        assert_ne!(
+            with_flags(&["-Clinker=cc", "-Clink-arg=-fuse-ld=mold"]).unwrap(),
+            linker
+        );
+        assert_ne!(
+            with_flags(&["-Clinker=clang", "-Clink-arg=-fuse-ld=lld"]).unwrap(),
+            linker
+        );
         for flag in ["metadata=abc", "extra-filename=-a"] {
             let mut changed = arguments("final");
             changed.push("-C".into());
@@ -403,6 +567,8 @@ mod tests {
         }
         for arg in [
             "-Clto",
+            "-Clinker=",
+            "-Csave-temps=yes",
             "--extern=macros=/tmp/macros.so",
             "@response",
             "-Zsomething",
@@ -412,6 +578,14 @@ mod tests {
             changed.push(arg.into());
             assert!(key(&changed, "final").is_none());
         }
+        let outside = TempDir::new().unwrap();
+        let mut escaped = args.clone();
+        let path = outside.path().join("outside.rs");
+        fs::write(&path, "pub fn f() {}").unwrap();
+        escaped[4] = path.into_os_string();
+        assert!(key(&escaped, "descriptor").is_none());
+        fs::write(&source, "pub fn f() -> bool { cfg!(rsjs_final) }").unwrap();
+        assert!(key(&args, "descriptor").is_none());
     }
 
     #[test]
@@ -419,10 +593,11 @@ mod tests {
     fn corrupted_artifact_never_publishes_and_valid_restore_breaks_hard_links() {
         let temp = TempDir::new().unwrap();
         let dir = temp.path();
-        let out = dir.join("final");
+        let out = dir.join("final project");
         fs::create_dir(&out).unwrap();
         let library = Library {
             directory: dir.into(),
+            package: dir.into(),
             files: [
                 out.join("a.d"),
                 out.join("liba.rmeta"),
@@ -449,6 +624,10 @@ mod tests {
         fs::hard_link(&other, &library.files[2]).unwrap();
         library.install(dir, &receipt).unwrap();
         assert_eq!(fs::read(&other).unwrap(), b"old");
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        for file in &library.files {
+            assert_eq!(mode(file), mode(&other));
+        }
         assert_eq!(fs::read(&library.files[2]).unwrap(), b"library");
         assert_eq!(fs::read(&library.files[1]).unwrap(), b"metadata");
         let dep_info = fs::read_to_string(&library.files[0]).unwrap();

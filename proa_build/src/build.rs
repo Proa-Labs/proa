@@ -38,13 +38,13 @@ pub const WRAPPER_MODE_FINAL_V2: &str = "final-v2";
 ///
 /// This must change whenever wrapper behavior can affect rustc output without
 /// changing the exact plan or unit-map bytes.
-pub const FINAL_WRAPPER_POLICY_VERSION: u16 = 9;
+pub const FINAL_WRAPPER_POLICY_VERSION: u16 = 10;
 /// Filesystem/output policy for persistent descriptor Cargo targets.
 ///
 /// This is deliberately independent of sidecar schema: bump it whenever a
 /// previous target may contain wrapper/proc-macro artifacts that must never
 /// participate in current build identity.
-pub const DESCRIPTOR_TARGET_POLICY_VERSION: u16 = 9;
+pub const DESCRIPTOR_TARGET_POLICY_VERSION: u16 = 10;
 /// Explicit host-local staging directory for descriptor objects and sidecars.
 pub const DESCRIPTOR_STAGING_DIR_ENV: &str = "PROA_RSJS_DESCRIPTOR_STAGING_DIR";
 /// Exact runner-owned Cargo target directory for descriptor compilation.
@@ -740,6 +740,22 @@ fn is_wrapper_probe(args: &[OsString]) -> bool {
         || is_build_script_metadata_probe(args, env::var_os("OUT_DIR").as_deref().map(Path::new))
 }
 
+// These dev and linker settings can be forwarded to metadata-only probes
+// without selecting another output. Handoff keys still compare their values.
+fn supported_dev_codegen(value: &str) -> bool {
+    matches!(
+        value,
+        "embed-bitcode=no"
+            | "strip=debuginfo"
+            | "strip=none"
+            | "opt-level=0"
+            | "debuginfo=0"
+            | "debuginfo=1"
+            | "debuginfo=2"
+            | "split-debuginfo=off"
+    ) || matches!(value.split_once('='), Some(("linker" | "link-arg" | "link-args", arg)) if !arg.is_empty())
+}
+
 // Build scripts can invoke RUSTC_WRAPPER themselves to probe the compiler
 // (notably proc-macro2's span probes). These are not Cargo compilation units:
 // they write only metadata in a private subdirectory of the script's OUT_DIR.
@@ -775,7 +791,21 @@ fn is_build_script_metadata_probe(args: &[OsString], out_dir: Option<&Path>) -> 
                 }
                 output = true;
             }
-            Some("--target" | "--cfg") if iter.next().is_some() => {}
+            Some("--target" | "--cfg")
+                if iter
+                    .next()
+                    .and_then(|arg| arg.to_str())
+                    .is_some_and(|s| !s.is_empty() && !s.starts_with(['-', '@'])) => {}
+            Some("-C") => {
+                if !iter
+                    .next()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(supported_dev_codegen)
+                {
+                    return false;
+                }
+            }
+            Some(value) if value.strip_prefix("-C").is_some_and(supported_dev_codegen) => {}
             Some(value)
                 if value.starts_with("--cfg=")
                     || value.starts_with("--edition=")

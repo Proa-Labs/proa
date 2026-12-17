@@ -105,6 +105,30 @@ fn build_script_probes_only_emit_private_metadata() {
     ];
     assert!(is_build_script_metadata_probe(&args, Some(root)));
     assert!(!is_build_script_metadata_probe(&args, None));
+    let probe_with_flags = |flags: &[&str]| {
+        let mut changed = args.clone();
+        changed.extend(flags.iter().map(OsString::from));
+        is_build_script_metadata_probe(&changed, Some(root))
+    };
+    assert!(probe_with_flags(&[
+        "-C",
+        "debuginfo=1",
+        "-Clinker=cc",
+        "-C",
+        "link-arg=-fuse-ld=lld"
+    ]));
+    for flag in [
+        "-C",
+        "-Csave-temps",
+        "-Cincremental=elsewhere",
+        "-Cextra-filename=../x",
+        "@flags",
+        "-o",
+    ] {
+        assert!(!probe_with_flags(&[flag]));
+    }
+    assert!(!probe_with_flags(&["-C", "--emit=link"]));
+    assert!(!probe_with_flags(&["--cfg", "@flags"]));
     for (index, invalid) in [
         (4, OsString::from("--emit=dep-info,metadata,link")),
         (6, root.as_os_str().to_owned()),

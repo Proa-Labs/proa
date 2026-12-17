@@ -172,7 +172,7 @@ pub fn run_linked_cargo(
         .map_err(LinkedCargoError::DescriptorCargo)?;
     let linked = link_descriptor_transport(lease, request.invocation, &request.root)?;
     let prepared = prepare_linked_cargo(request, linked)?;
-    let output = finish_prepared_linked_cargo(request, prepared, handoff)?;
+    let output = finish_prepared_linked_cargo(request, prepared, exchange)?;
     remove_successful_descriptor_staging(&request.descriptor)
         .map_err(LinkedCargoError::DescriptorStagingCleanup)?;
     Ok(output)
@@ -364,7 +364,7 @@ pub fn run_linked_cargo_cached_with_progress(
     let linked = link_descriptor_transport(lease, request.invocation, &request.root)?;
     let prepared = prepare_linked_cargo(request, linked)?;
     progress(LinkedCargoStage::Final);
-    finish_prepared_linked_cargo(request, prepared, handoff)
+    finish_prepared_linked_cargo(request, prepared, exchange)
 }
 
 fn validate_cache_against_linked_paths(
@@ -579,7 +579,7 @@ fn prepare_linked_cargo(
 fn finish_prepared_linked_cargo(
     request: &LinkedCargoRequest,
     prepared: PreparedLinkedCargo,
-    handoff: Option<&Path>,
+    exchange: Option<crate::build::handoff::Exchange>,
 ) -> Result<LinkedCargoOutput, LinkedCargoError> {
     let PreparedLinkedCargo {
         descriptor,
@@ -606,8 +606,12 @@ fn finish_prepared_linked_cargo(
         root_unit_fingerprint: SemanticHash::derive(&selected.unit.as_abi_id()),
         descriptor_units: final_descriptor_units,
     };
+    let handoff = exchange.as_ref().map(|dir| dir.path());
     let final_cargo_run = run_final_cargo_leased(&final_request, &semantic, handoff)
         .map_err(LinkedCargoError::FinalCargo)?;
+    // Publishing can run a server until interrupted. No compiler needs the
+    // private copies once final Cargo has returned.
+    drop(exchange);
     let published = publish_final_root(request, final_cargo_run, Some(&selected.cargo_artifact))?;
 
     Ok(LinkedCargoOutput {
