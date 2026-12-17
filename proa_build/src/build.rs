@@ -38,13 +38,13 @@ pub const WRAPPER_MODE_FINAL_V2: &str = "final-v2";
 ///
 /// This must change whenever wrapper behavior can affect rustc output without
 /// changing the exact plan or unit-map bytes.
-pub const FINAL_WRAPPER_POLICY_VERSION: u16 = 11;
+pub const FINAL_WRAPPER_POLICY_VERSION: u16 = 12;
 /// Filesystem/output policy for persistent descriptor Cargo targets.
 ///
 /// This is deliberately independent of sidecar schema: bump it whenever a
 /// previous target may contain wrapper/proc-macro artifacts that must never
 /// participate in current build identity.
-pub const DESCRIPTOR_TARGET_POLICY_VERSION: u16 = 11;
+pub const DESCRIPTOR_TARGET_POLICY_VERSION: u16 = 12;
 /// Explicit host-local staging directory for descriptor objects and sidecars.
 pub const DESCRIPTOR_STAGING_DIR_ENV: &str = "PROA_RSJS_DESCRIPTOR_STAGING_DIR";
 /// Exact runner-owned Cargo target directory for descriptor compilation.
@@ -546,7 +546,7 @@ where
     let reused = match (&invocation, mapped, dep_info_path.as_deref()) {
         (Some(invocation), Some(mapped), Some(path)) => {
             handoff::Library::candidate(&invocation.input, rustc_args, path, &final_target, &rustc)
-                .and_then(|lib| lib.restore(mapped.cargo_unit_id, &invocation.input, &rustc))
+                .and_then(|lib| lib.restore(mapped, &invocation.input, &rustc))
                 .is_some()
         }
         _ => false,
@@ -740,24 +740,34 @@ fn is_wrapper_probe(args: &[OsString]) -> bool {
         || is_build_script_metadata_probe(args, env::var_os("OUT_DIR").as_deref().map(Path::new))
 }
 
-// These dev and linker settings can be forwarded to metadata-only probes
+// These codegen and linker settings can be forwarded to metadata-only probes
 // without selecting another output. Handoff keys still compare their values.
 // Cargo passes split-debuginfo=unpacked on macOS whenever debuginfo is on.
 // There a linked binary's debug map names the objects inside the rlib, so
 // the three handed-off files stay complete. Elsewhere it writes .dwo files.
-fn supported_dev_codegen(value: &str) -> bool {
+fn supported_library_codegen(value: &str) -> bool {
     matches!(
         value,
         "embed-bitcode=no"
             | "strip=debuginfo"
             | "strip=none"
             | "opt-level=0"
+            | "opt-level=1"
+            | "opt-level=2"
+            | "opt-level=3"
+            | "opt-level=s"
+            | "opt-level=z"
+            | "debug-assertions=off"
+            | "debug-assertions=on"
             | "debuginfo=0"
             | "debuginfo=1"
             | "debuginfo=2"
             | "debuginfo=line-tables-only"
             | "split-debuginfo=off"
     ) || (cfg!(target_os = "macos") && value == "split-debuginfo=unpacked")
+        || value
+            .strip_prefix("codegen-units=")
+            .is_some_and(|n| n.parse::<u32>().is_ok_and(|n| n > 0))
         || matches!(value.split_once('='), Some(("linker" | "link-arg" | "link-args", arg)) if !arg.is_empty())
 }
 
@@ -805,12 +815,15 @@ fn is_build_script_metadata_probe(args: &[OsString], out_dir: Option<&Path>) -> 
                 if !iter
                     .next()
                     .and_then(|s| s.to_str())
-                    .is_some_and(supported_dev_codegen)
+                    .is_some_and(supported_library_codegen)
                 {
                     return false;
                 }
             }
-            Some(value) if value.strip_prefix("-C").is_some_and(supported_dev_codegen) => {}
+            Some(value)
+                if value
+                    .strip_prefix("-C")
+                    .is_some_and(supported_library_codegen) => {}
             Some(value)
                 if value.starts_with("--cfg=")
                     || value.starts_with("--edition=")
@@ -1244,7 +1257,7 @@ impl NormalizedRustcInvocation {
             );
             hash.digest_map("dependencies", &self.dependencies);
             if ordinary_library {
-                hash.field("ordinary_library_codegen", b"cargo-dev-v1");
+                hash.field("ordinary_library_codegen", b"cargo-native-v2");
             } else {
                 hash.set(
                     "descriptor_codegen",

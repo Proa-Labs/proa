@@ -51,8 +51,8 @@ directory = {registry:?}
     )
     .unwrap();
     for (name, deps, source) in [
-        // Only the active read should prevent reuse. Scanning the entire
-        // package for env! would also penalize disabled features and docs.
+        // A disabled read needs no environment entry. Active ordinary
+        // reads must match both the recorded hashes and the final process.
         (
             "plain",
             "",
@@ -61,7 +61,17 @@ directory = {registry:?}
         (
             "reads_env",
             "",
-            r#"pub const NAME: &str = env!("CARGO_PKG_NAME");"#,
+            r#"
+pub const NAME: &str = env!("CARGO_PKG_NAME");
+pub const VALUE: Option<&str> = option_env!("PROA_TEST_HANDOFF_VALUE");
+"#,
+        ),
+        (
+            // Construct the phase name so source scanning alone cannot
+            // suppress reuse. The descriptor's absent read must block it.
+            "phase_env",
+            "",
+            r#"pub const FINAL: bool = option_env!(concat!("RS", "JS_FINAL_PHASE")).is_some();"#,
         ),
         (
             "phase",
@@ -98,6 +108,7 @@ edition = "2021"
 [dependencies]
 plain = "1"
 reads_env = "1"
+phase_env = "1"
 bridge = "1"
 "#,
     )
@@ -108,6 +119,8 @@ bridge = "1"
 #![allow(unexpected_cfgs)]
 fn main() {
     assert_eq!(reads_env::NAME, "reads_env");
+    assert_eq!(reads_env::VALUE, option_env!("PROA_TEST_HANDOFF_VALUE"));
+    assert_eq!(phase_env::FINAL, cfg!(rsjs_final));
     print!("{}:{}:{}", cfg!(rsjs_final), bridge::active(), plain::value());
 }
 "#,
@@ -147,6 +160,7 @@ exec rustc "$@"
         ("CARGO_PROFILE_DEV_DEBUG".into(), "0".into()),
         ("CARGO_PROFILE_DEV_SPLIT_DEBUGINFO".into(), "off".into()),
         ("CARGO_INCREMENTAL".into(), "0".into()),
+        ("PROA_TEST_HANDOFF_VALUE".into(), "first".into()),
         ("CARGO_ENCODED_RUSTFLAGS".into(), "-Clinker=cc".into()),
     ]);
     let mut request = LinkedCargoRequest {
@@ -183,7 +197,12 @@ exec rustc "$@"
         1,
         "{calls}"
     );
-    for name in ["phase", "bridge", "reads_env", "handoff_root"] {
+    assert_eq!(
+        calls.lines().filter(|&name| name == "reads_env").count(),
+        1,
+        "{calls}"
+    );
+    for name in ["phase", "phase_env", "bridge", "handoff_root"] {
         assert_eq!(
             calls.lines().filter(|&item| item == name).count(),
             2,
@@ -221,15 +240,43 @@ exec rustc "$@"
             .to_string_lossy()
             .starts_with(".library-handoff-")));
 
-    // Embedded debuginfo travels with the library. macOS keeps unpacked
-    // debuginfo in the rlib's objects; elsewhere split .dwo files and
-    // optimized builds require the final compiler to run again.
+    // A changed variable must invalidate the previously restored artifact
+    // through Cargo's relocated dep-info, even when the new value is empty.
+    for env in [
+        &mut request.descriptor.environment,
+        &mut request.final_environment,
+    ] {
+        env.insert("PROA_TEST_HANDOFF_VALUE".into(), "".into());
+    }
+    fs::write(&log, "").unwrap();
+    let changed = run_linked_cargo_cached(&request, &cache).unwrap();
+    let calls = fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        calls.lines().filter(|&name| name == "reads_env").count(),
+        1,
+        "{calls}"
+    );
+    assert!(!calls.lines().any(|name| name == "plain"), "{calls}");
+    let run = Command::new(changed.final_root_artifact.executable.unwrap())
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    // macOS keeps unpacked debug info in the rlib's objects. Elsewhere
+    // separate .dwo files still require the final compiler.
     let unpacked = if cfg!(target_os = "macos") { 1 } else { 2 };
     for (setting, value, count) in [
         ("CARGO_PROFILE_DEV_DEBUG", "line-tables-only", 1),
         ("CARGO_PROFILE_DEV_DEBUG", "2", 1),
         ("CARGO_PROFILE_DEV_SPLIT_DEBUGINFO", "unpacked", unpacked),
-        ("CARGO_PROFILE_DEV_OPT_LEVEL", "1", 2),
+        ("CARGO_PROFILE_DEV_OPT_LEVEL", "1", 1),
+        ("CARGO_PROFILE_DEV_CODEGEN_UNITS", "16", 1),
+        ("CARGO_PROFILE_DEV_OPT_LEVEL", "3", 1),
+        ("CARGO_PROFILE_DEV_LTO", "thin", 2),
     ] {
         for env in [
             &mut request.descriptor.environment,
