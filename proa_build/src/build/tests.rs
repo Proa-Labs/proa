@@ -8,6 +8,7 @@ use tempfile::TempDir;
 fn wrapper_control_set_covers_every_phase_owned_variable() {
     for name in [
         WRAPPER_MODE_ENV,
+        handoff::DIRECTORY,
         DESCRIPTOR_STAGING_DIR_ENV,
         DESCRIPTOR_TARGET_DIR_ENV,
         SOURCE_EXCLUSION_DIR_ENV,
@@ -82,6 +83,42 @@ fn rustc_probe_classifier_never_bypasses_compiling_print_requests() {
         OsString::from("--print=native-static-libs"),
         OsString::from("src/lib.rs"),
     ]));
+}
+
+#[test]
+fn build_script_probes_only_emit_private_metadata() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let subdir = root.join("probe");
+    fs::create_dir(&subdir).unwrap();
+    let args: Vec<OsString> = vec![
+        "--cfg=example_probe".into(),
+        "--edition=2021".into(),
+        "--crate-name=probe".into(),
+        "--crate-type=lib".into(),
+        "--emit=dep-info,metadata".into(),
+        "--out-dir".into(),
+        subdir.clone().into_os_string(),
+        "src/probe.rs".into(),
+        "--target".into(),
+        "aarch64-apple-darwin".into(),
+    ];
+    assert!(is_build_script_metadata_probe(&args, Some(root)));
+    assert!(!is_build_script_metadata_probe(&args, None));
+    for (index, invalid) in [
+        (4, OsString::from("--emit=dep-info,metadata,link")),
+        (6, root.as_os_str().to_owned()),
+        (6, subdir.join("..").into_os_string()),
+        (6, root.parent().unwrap().as_os_str().to_owned()),
+        (7, OsString::from("@flags.rs")),
+    ] {
+        let mut changed = args.clone();
+        changed[index] = invalid;
+        assert!(!is_build_script_metadata_probe(&changed, Some(root)));
+    }
+    let mut extra = args;
+    extra.push("--emit=link".into());
+    assert!(!is_build_script_metadata_probe(&extra, Some(root)));
 }
 
 #[test]
