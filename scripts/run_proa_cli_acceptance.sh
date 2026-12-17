@@ -131,7 +131,14 @@ run_example() {
         cargo build --locked -p proa-cli --bin proa
         cli="${CARGO_TARGET_DIR:-target}/debug/proa"
       fi
-      python3 scripts/check_origin_scaffold.py --cli "$cli"
+      # PRs check the exported files and HTTP responses using the same
+      # dev dependencies as the tests. Main and release CI exercise the
+      # default optimized export.
+      local -a scaffold=(python3 scripts/check_origin_scaffold.py --cli "$cli")
+      if [[ "$shard" == pr-3 ]]; then
+        scaffold+=(--dev-bundle)
+      fi
+      "${scaffold[@]}"
       ;;
     *)
       echo "unknown example: $1" >&2

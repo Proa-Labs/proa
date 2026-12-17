@@ -71,7 +71,7 @@ def use_workspace(project, packages, workspace_dependencies):
 
 
 def first_island_acceptance(cli, work, environment, packages, workspace_dependencies):
-    """Add one RSJS island to the default application, then check, test, and build it."""
+    """Add one RSJS island to the default application, then check, build, and test it."""
     run([cli, "new", "site", "first-island", "--no-git"], work, environment)
     project = work / "first-island"
     use_workspace(project, packages, workspace_dependencies)
@@ -79,11 +79,15 @@ def first_island_acceptance(cli, work, environment, packages, workspace_dependen
     # Resolve the generated root package against the pinned workspace dependencies.
     run(["cargo", "tree", "--offline", "--depth", "0"], project, environment)
     run([cli, "check", "--root", project, "--locked"], project, environment)
-    run([cli, "test", "--root", project, "--locked"], project, environment)
+    # Cargo also builds the application for integration tests. Build it on its
+    # own first so RSJS records the binary's exact artifact set. Otherwise a
+    # subsequent build sees fresh artifacts but no matching descriptor snapshot
+    # and has to rebuild the entire shared descriptor target.
     run([cli, "build", "--root", project, "--locked", "--profile", "dev"], project, environment)
+    run([cli, "test", "--root", project, "--locked"], project, environment)
 
 
-def bundle_acceptance(cli, project, work, environment):
+def bundle_acceptance(cli, project, work, environment, *, dev_bundle=False):
     """Build the deployable output and prove a static host could serve it.
 
     Every URL under `/_proa/` that the running server answers must be a file
@@ -92,7 +96,8 @@ def bundle_acceptance(cli, project, work, environment):
     """
     out = work / "out"
     # The generated additions are not formatted; this lane is about the output.
-    run([cli, "build", "--locked", "--no-check", "--artifact-out", out / "app"],
+    profile = ["--profile", "dev"] if dev_bundle else []
+    run([cli, "build", "--locked", "--no-check", *profile, "--artifact-out", out / "app"],
         project, environment)
     bundle = out / "app.assets"
     public = bundle / "public"
@@ -155,6 +160,8 @@ def bundle_acceptance(cli, project, work, environment):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", type=Path, required=True)
+    parser.add_argument("--dev-bundle", action="store_true",
+                        help="Verify the ORIGIN export with the dev profile instead of release.")
     args = parser.parse_args()
     cli = args.cli.resolve()
     environment = os.environ | {"CARGO_TARGET_DIR": str(
@@ -175,8 +182,10 @@ def main():
         generate_additions(cli, project, environment, "origin")
         run(["cargo", "tree", "--offline", "--depth", "0"], project, environment)
         run(["cargo", "test", "--locked", "--lib"], project, environment)
+        # As with first-island, record the standalone binary before the
+        # integration test can build it under a different artifact set.
+        bundle_acceptance(cli, project, work, environment, dev_bundle=args.dev_bundle)
         run([cli, "test", "--root", project, "--locked", "--test", "atlas"], project, environment)
-        bundle_acceptance(cli, project, work, environment)
 
         # The regular starter owns route-generating pages; ORIGIN does not.
         run([cli, "new", "site", "generated-site", "--template", "marketing", "--no-git"], work, environment)

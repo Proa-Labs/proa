@@ -5,8 +5,29 @@
 from pathlib import Path
 import tomllib
 import unittest
+from unittest.mock import patch
 
-from check_origin_scaffold import workspace_manifest
+from check_origin_scaffold import first_island_acceptance, workspace_manifest
+
+
+class FirstIslandTests(unittest.TestCase):
+    def test_binary_gets_its_own_descriptor_snapshot_before_integration_tests(self):
+        work = Path("work")
+        project = work / "first-island"
+        with (
+            patch("check_origin_scaffold.use_workspace"),
+            patch("check_origin_scaffold.inject_first_island"),
+            patch("check_origin_scaffold.run") as run,
+        ):
+            first_island_acceptance("proa", work, {}, {}, {})
+
+        commands = [call.args[0] for call in run.call_args_list if call.args[1] == project]
+        self.assertEqual(commands, [
+            ["cargo", "tree", "--offline", "--depth", "0"],
+            ["proa", "check", "--root", project, "--locked"],
+            ["proa", "build", "--root", project, "--locked", "--profile", "dev"],
+            ["proa", "test", "--root", project, "--locked"],
+        ])
 
 
 class WorkspaceManifestTests(unittest.TestCase):
