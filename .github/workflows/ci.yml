@@ -100,7 +100,7 @@ jobs:
 
   marketing-tests:
     name: Marketing linked tests
-    runs-on: ${{ github.event_name == 'pull_request' && 'gcp-pr-ci' || vars.CI_RUNNER }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: "0"
@@ -199,9 +199,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    # Use standard hosted Linux. The rollback switch keeps PRs on the
-    # isolated scale set and gives them only the read-only GCS cache.
-    runs-on: ${{ vars.CI_RUST_SELF_HOSTED == 'true' && (github.event_name == 'pull_request' && 'gcp-pr-ci' || vars.CI_RUNNER) || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       # Cargo artifacts persist across runs; disable rustc incremental output
@@ -222,7 +220,7 @@ jobs:
       - name: Run Rust validation
         uses: ./.github/actions/rust-ci
         with:
-          cache-backend: ${{ vars.CI_RUST_SELF_HOSTED == 'true' && (github.event_name == 'pull_request' && 'gcs-ro' || startsWith(vars.CI_RUNNER, 'gcp') && 'gcs') || 'gha' }}
+          cache-backend: gha
 
   windows-cross-check:
     name: Windows build-engine cross-check
@@ -249,21 +247,14 @@ jobs:
     # Documentation-only pull requests skip the suite; the ci gate below
     # accepts the skip only when this same output says so.
     if: needs.changes.outputs.linked != 'false'
-    runs-on: ${{ github.event_name == 'pull_request' && 'gcp-pr-ci' || vars.CI_RUNNER }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        # Every linked `proa test` invocation is a cold descriptor plus final
-        # build of a few hundred crates and shares nothing with the next one,
-        # so the work is cut along invocation boundaries. PRs run one job,
-        # `pr`, whose script runs the helper acceptance suite and each example
-        # concurrently on the same runner: one visible check instead of three.
-        # The trusted GCP fleet fans main's proa-cli targets out four ways and
-        # gives the examples a fifth shard; the single-runner VPS rollback
-        # path gets one complete suite. Keeping every event in one matrix
-        # avoids a visible skipped job.
-        mode: ${{ fromJSON(github.event_name == 'pull_request' && '["pr"]' || startsWith(vars.CI_RUNNER, 'gcp') && '["main-5","main-1","main-2","main-3","main-4"]' || '["main-all"]') }}
+        # The four PR groups can each saturate a standard hosted runner.
+        # Main runs every CLI integration target plus the two linked examples.
+        mode: ${{ fromJSON(github.event_name == 'pull_request' && '["pr-1a","pr-1b","pr-2","pr-3"]' || '["main-5","main-1","main-2","main-3","main-4"]') }}
     env:
       # cargo-proa rejects RUSTC_WRAPPER by design: descriptor/final cache
       # identity and compilation side effects must never be bypassed by a

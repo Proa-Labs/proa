@@ -1,8 +1,8 @@
 # GCP CI runners (ARC on GKE Standard)
 
-Ephemeral, scale-to-zero GitHub Actions runners on spot pods. Scale-set names
-are the `runs-on` labels: `CI_RUNNER` selects the trusted-main pool and the
-workflow's literal `gcp-pr-ci` label selects the unprivileged pull-request pool.
+These ephemeral GitHub Actions runners support releases and deployment.
+Routine Proa validation uses standard GitHub-hosted runners. The scale-set
+names below are the `runs-on` labels used by the remaining release jobs.
 
 | Piece | Where |
 |---|---|
@@ -16,15 +16,12 @@ workflow's literal `gcp-pr-ci` label selects the unprivileged pull-request pool.
 | sccache | bucket `gs://proa-ci-sccache` (30-day lifecycle), Workload Identity: KSA `arc-runners/runner` -> GSA `proa-ci-sccache@...` (objectAdmin); KSA `arc-runners/pr-runner` -> GSA `proa-ci-sccache-ro@...` (objectViewer only) |
 
 The `gcp-ci` runner and its writable cache identity are trusted-main
-infrastructure. Pull requests run on the separate `gcp-pr-ci` scale set,
-because Rust build scripts execute repository code and must not be able to
-poison cache objects later consumed by the `main` deployment job. The PR pool
-uses the `pr-runner` Kubernetes service account, whose only GCP permission is
-`roles/storage.objectViewer` on the sccache bucket, and `ci.yml` runs its
-sccache in `READ_ONLY` mode: pull requests start from the cache that trusted
-main runs populate but cannot write to it. Never bind `pr-runner` (or the
-namespace default account) to the writable `proa-ci-sccache` GCP service
-account. To recreate the read-only identity:
+infrastructure. The separate `gcp-pr-ci` scale set still runs CLI release
+jobs and manual crate operations. Its `pr-runner` Kubernetes service account
+has only `roles/storage.objectViewer` on the sccache bucket. Never bind
+`pr-runner` or the namespace default account to the writable
+`proa-ci-sccache` GCP service account. These commands recreate the
+read-only identity.
 
 ```text
 gcloud iam service-accounts create proa-ci-sccache-ro --project airy-cycle-504821-k9
@@ -52,8 +49,8 @@ Keep `restricted_to_workflows` enabled and public repository access disabled.
 Runner labels in a pull request are editable; the GitHub runner-group policy
 is what prevents a PR from selecting the cache-writing runner. Do not register
 `gcp-ci` at repository scope or move it to the default runner group. The PR
-pool stays repository-scoped and has no trusted cache identity. Releases use
-the unprivileged PR pool as well. Dispatch trusted CI only from `main`.
+pool stays repository-scoped and has no trusted cache identity. Dispatch
+trusted CI only from `main`.
 
 Before provisioning, confirm the runner group's repository and workflow
 restrictions in organization Settings > Actions > Runner groups. Helm values
@@ -80,26 +77,21 @@ old runner tag or digest. Let active jobs finish, replace retained idle runners,
 and verify `/home/runner/externals/node24/bin/node --version` on the replacement
 image. Updating this repository alone does not roll the existing fleet.
 
-The trusted repository runner variable is `CI_RUNNER=gcp-ci`. Keep the PR
-label literal in `ci.yml`: this deliberately prevents a missing variable from
-falling through to the trusted runner pool.
-
-Any replacement trusted pool must use the same repository and workflow
-restrictions before changing `CI_RUNNER`. Private fork PR workflows remain
-disabled. If fork contributions are enabled later, require approval and keep
-write tokens and secrets unavailable to fork workflows. Runners are single-use
-JIT pods, but approved PRs still execute code inside this GCP project.
-
 ## Runner placement and cache transfers
 
-CI's workflow lint, change detection, Windows cross-compilation check,
-deployment tooling tests, aggregate gate, and Rust validation use standard
-GitHub-hosted Linux. The aggregate check retains its required-check name.
-Marketing linked tests, linked acceptance, and trusted release jobs use
-self-hosted pools. `CI_RELEASE_RUNNER=gcp-release-ci` sends the Cloud Build
-submit-and-wait job to the cheaper n2d Spot pool. This runner uses the same
-trusted runner group and Workload Identity as `gcp-ci`. Unset
-`CI_RELEASE_RUNNER` to return release builds to `CI_RUNNER`.
+All validation jobs in `ci.yml` use `ubuntu-24.04`, including marketing,
+linked acceptance and the required `lint, clippy, build, test` gate. Rust
+uses the GitHub Actions cache. Pull requests distribute linked acceptance
+across four runners when applicable. Main keeps its five shards. The
+published CLI quickstart and the pull-request check in `release-plz.yml`
+also run on GitHub-hosted Ubuntu. The separate Tinian builds are unchanged.
+
+Keep `CI_RUNNER=gcp-ci` for the trusted deployment to Railway.
+`CI_RELEASE_RUNNER=gcp-release-ci` sends the Cloud Build submission to
+the n2d Spot pool. Unsetting it routes that job to `CI_RUNNER`. Any
+replacement trusted pool must enforce the same repository and workflow
+restrictions. Keep fork workflows isolated from trusted pools, write
+tokens and secrets.
 
 Install the release scale set before setting the variable:
 
@@ -112,12 +104,6 @@ helm upgrade --install gcp-release \
 
 Confirm the listener is ready in `arc-systems`. The release runner image
 can follow its own update cadence because Cloud Build supplies the compiler.
-
-Set the repository variable `CI_RUST_SELF_HOSTED=true` to return Rust validation
-to the self-hosted pools. The PR runner then uses read-only GCS sccache, and
-trusted main uses writable GCS sccache when `CI_RUNNER` is a GCP runner. Those
-jobs can restore existing GitHub build archives, but skip GitHub archive
-uploads. Whole-archive saves remain available on the GitHub cache backend.
 
 The live C4 pool scales from zero to four nodes total across its three zones.
 The cap is shared by all scale sets selecting C4. Excess jobs queue until a
@@ -138,11 +124,10 @@ slot opens.
 
 ## 2026-11-07: Granite Rapids runner pool
 
-The pull-request critical path, `Linked acceptance (pr)`, is three cargo-proa
-shards that keep every CPU busy for the whole job, so it only gets faster with
-more or faster cores. The same suite (`scripts/run_proa_cli_acceptance.sh pr`
-at `03889a9`, same runner image and job environment, one pod per node) was
-timed on each candidate before choosing:
+At the time of this benchmark, `Linked acceptance (pr)` ran three cargo-proa
+shards together on one GCP runner. We timed
+`scripts/run_proa_cli_acceptance.sh pr` at `03889a9` on each candidate
+with the same runner image, job environment and one pod per node.
 
 | Node | CPU (all-core GHz) | pr-1 | pr-2 | pr-3 | Suite |
 |---|---|---:|---:|---:|---:|
