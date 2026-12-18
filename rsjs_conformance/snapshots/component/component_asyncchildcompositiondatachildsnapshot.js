@@ -22,6 +22,7 @@ export function mount_asyncchildcompositiondatachildsnapshot_ca62ef17(root, opti
         invalidates: [],
         options: { retry_count: 1, on_success_invalidate_strategy: "refetch" },
     });
+    __rsjs_disposers.push(__rsjs_mutation_0._dispose);
 
     function __handler_0(event) {
         __rsjs_mutation_0.run("AAPL");

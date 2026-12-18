@@ -223,6 +223,9 @@ fn collect_external_stmt_dependencies(
             push_unique(&mut dependencies.callback_slots, *callback);
             collect_external_expr_dependencies(payload, dependencies)?;
         }
+        ClientStmt::CancelMutation { mutation } => {
+            push_unique(&mut dependencies.mutations, *mutation);
+        }
         ClientStmt::RunMutation { mutation, args } => {
             push_unique(&mut dependencies.mutations, *mutation);
             collect_external_expr_list(args, dependencies)?;
@@ -402,6 +405,7 @@ pub fn walk_client_stmt(stmt: &ClientStmt, visit: &mut impl FnMut(&ClientExpr)) 
         ClientStmt::EventPreventDefault
         | ClientStmt::EventStopPropagation
         | ClientStmt::QueryRefetch { .. }
+        | ClientStmt::CancelMutation { .. }
         | ClientStmt::QueryInvalidate { .. } => {}
         ClientStmt::Console { args, .. } | ClientStmt::RunMutation { args, .. } => {
             for arg in args {

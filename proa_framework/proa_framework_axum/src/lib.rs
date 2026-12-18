@@ -11,6 +11,7 @@ mod dev_startup;
 pub use dev_startup::DevServerStartup;
 pub mod discovery;
 pub mod public_assets;
+pub mod query_events;
 pub mod readiness;
 pub mod route;
 pub mod rsjs_assets;
@@ -36,6 +37,10 @@ pub use proa_framework_core::{
 };
 pub use public_assets::{
     AssetPrefix, InvalidAssetPrefix, PublicAssetError, PublicAssets, ASSET_PREFIX_ENV,
+};
+pub use query_events::{
+    mutation_stream, query_event_stream, query_json, MutationEvent, QueryEvent, QueryEventError,
+    QueryEvents,
 };
 pub use readiness::{Readiness, DEFAULT_READINESS_TIMEOUT};
 pub use route::{

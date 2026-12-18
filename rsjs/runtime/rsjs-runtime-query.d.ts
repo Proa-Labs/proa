@@ -205,6 +205,8 @@ export interface QueryObserverOptions {
     refetch_on_focus?: boolean;
     /** On reconnect, refetch when this observer considers the entry stale. */
     refetch_on_reconnect?: boolean;
+    /** Receive invalidations and versioned replacements while subscribed. */
+    sse?: { path: string; apply_base_path: boolean };
 }
 
 /**
@@ -293,7 +295,8 @@ export function rebind_query<T = unknown>(
  * Dispose all query/mutation state for the current response epoch/navigation
  * generation. This is the deterministic cache-retention boundary: final
  * observer departure stops scheduling but retains data until this function is
- * called. Query requests are aborted and old handles become invalid.
+ * called. Requests, including writes, are aborted and old handles become
+ * invalid. An abort cannot undo an operation the server already committed.
  *
  * The optional query module registers this automatically with the core page
  * runtime. Routers normally call the page bridge's full `disposePage()`; a
@@ -338,18 +341,21 @@ export type MutationKey = ReadonlyArray<unknown>;
  * - `error`: the most recent `run()` rejected; `error` is the
  *   thrown / rejected value; optimistic updates have been rolled
  *   back.
+ * - `cancelled`: an explicit abort or the last streaming island leaving.
  */
-export type MutationStatus = 'idle' | 'pending' | 'success' | 'error';
+export type MutationStatus = 'idle' | 'pending' | 'success' | 'error' | 'cancelled';
 
 /**
  * The discriminated state object that subscribers and `getSnapshot`
  * consumers see. This is the public mutation-state contract.
  */
-export type MutationState<Result = unknown> =
+export type MutationState<Result = unknown> = { progress: number; data?: Result } & (
     | { status: 'idle' }
     | { status: 'pending' }
     | { status: 'success'; data: Result }
-    | { status: 'error'; error: unknown };
+    | { status: 'error'; error: unknown }
+    | { status: 'cancelled' }
+);
 
 /**
  * Typed handle returned by `rsjs.mutation(key)`. `run` fires the
@@ -412,6 +418,11 @@ export interface MutationHandle<Args = unknown, Result = unknown> {
     // emitter targets via Expr::MutationRead.
     /** Current state-machine state. */
     status(): MutationStatus;
+    /** Cancel the request shared by this key. A server write may already have committed. */
+    cancel(): void;
+    is_cancelled(): boolean;
+    /** Completion percentage from 0 to 100. */
+    progress(): number;
     /** True iff `status === 'idle'`. */
     is_idle(): boolean;
     /** True iff `status === 'pending'`. */
@@ -420,7 +431,7 @@ export interface MutationHandle<Args = unknown, Result = unknown> {
     is_success(): boolean;
     /** True iff `status === 'error'`. */
     is_error(): boolean;
-    /** Most recent successful result, or `undefined`. */
+    /** Latest result, including partial text from a streaming mutation. */
     data(): Result | undefined;
     /** Most recent rejected error, or `undefined`. */
     error(): unknown | undefined;

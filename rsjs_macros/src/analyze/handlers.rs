@@ -684,6 +684,15 @@ impl Analyzer {
                     HandlerHirStmtKind::NodeRefEffect { id, effect },
                 )]);
             }
+            if method == "cancel" {
+                if let Some(id) = self.mutation_receiver(&mc.receiver) {
+                    expect_arg_count(mc, 0, "mutation.cancel()")?;
+                    return Ok(vec![HandlerHirStmt::new(
+                        expr.span(),
+                        HandlerHirStmtKind::CancelMutation { id },
+                    )]);
+                }
+            }
             if method == "run" {
                 if let Some(id) = self.mutation_receiver(&mc.receiver) {
                     expect_arg_count(mc, 1, "mutation.run(args)")?;

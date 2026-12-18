@@ -56,6 +56,7 @@
     "rsjs/signals",
     "rsjs/shared-state",
     "rsjs/queries-mutations",
+    "rsjs/live-queries",
     "rsjs/handlers",
     "rsjs/bindings",
     "rsjs/component-props",

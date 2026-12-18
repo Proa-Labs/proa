@@ -506,6 +506,7 @@ impl RootHelperTypeVerifier<'_, '_> {
                 ClientStmt::EventPreventDefault
                 | ClientStmt::EventStopPropagation
                 | ClientStmt::QueryRefetch { .. }
+                | ClientStmt::CancelMutation { .. }
                 | ClientStmt::QueryInvalidate { .. } => {}
             }
         }

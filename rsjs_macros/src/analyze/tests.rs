@@ -2264,6 +2264,86 @@ fn query_and_mutation_keys_bind_before_a_later_same_named_shadow() {
 }
 
 #[test]
+fn live_query_paths_are_static_same_origin_and_respect_the_mount() {
+    let paths: [(Expr, bool); 2] = [
+        (syn::parse_quote!(cx.url("/api/events")), true),
+        (syn::parse_quote!("/api/events"), false),
+    ];
+    for (endpoint, mounted) in paths {
+        let expr = syn::parse_quote!(rsjs::QueryOptions::default().refetch_on_sse(#endpoint));
+        let (policy, source) = query_subscription(&expr, &syn::parse_quote!(cx)).unwrap();
+        assert!(parse_query_options(policy).is_ok());
+        assert_eq!(
+            source,
+            Some(rsjs_ir::QueryEventSource::new("/api/events".into(), mounted).unwrap())
+        );
+    }
+    let invalid: [Expr; 5] = [
+        syn::parse_quote!("//other.example/events"),
+        syn::parse_quote!("https://other.example"),
+        syn::parse_quote!("/events#fragment"),
+        syn::parse_quote!(cx.url("/\\\\other")),
+        syn::parse_quote!(signal.get()),
+    ];
+    for endpoint in invalid {
+        let expr = syn::parse_quote!(rsjs::QueryOptions::default().refetch_on_sse(#endpoint));
+        assert!(query_subscription(&expr, &syn::parse_quote!(cx)).is_err());
+    }
+}
+
+#[test]
+fn finite_streams_reject_automatic_retries_get_and_live_query_text_accumulation() {
+    let cases: [(syn::Stmt, &str); 3] = [
+        (
+            syn::parse_quote! {
+                let save = rsjs::mutation_with_options::<String, String>(
+                    rsjs::QueryKey::new(("save",)),
+                    rsjs::FetchRequest {
+                        url: "/save", response: Some(rsjs::ResponseKind::EventStream),
+                        ..Default::default()
+                    },
+                    &[],
+                    rsjs::MutationOptions { retry_count: 2, ..Default::default() },
+                );
+            },
+            "cannot retry automatically",
+        ),
+        (
+            syn::parse_quote! {
+                let save = rsjs::mutation::<String, String>(
+                    rsjs::QueryKey::new(("save",)),
+                    rsjs::FetchRequest {
+                        url: "/save", method: Some(rsjs::HttpMethod::Get),
+                        response: Some(rsjs::ResponseKind::StreamText), ..Default::default()
+                    },
+                    &[],
+                );
+            },
+            "write method",
+        ),
+        (
+            syn::parse_quote! {
+                let query = rsjs::query_with_initial(
+                    rsjs::QueryKey::new(("items",)), "initial", "/items",
+                    rsjs::QueryOptions { stream_text: true, ..Default::default() }.refetch_on_sse("/events"),
+                );
+            },
+            "finite snapshot",
+        ),
+    ];
+    for (statement, reason) in cases {
+        let (statements, lets) = prelude_from_block(syn::parse_quote! {{ #statement }});
+        let mut analyzer = test_analyzer();
+        analyzer.is_async = true;
+        let message = analyzer
+            .collect_prelude_bindings(&statements, &lets)
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains(reason), "{message}");
+    }
+}
+
+#[test]
 fn query_key_rejects_asynchronous_query_dependencies() {
     let (statements, lets) = prelude_from_block(syn::parse_quote! {{
         let first = rsjs::query_with_initial(

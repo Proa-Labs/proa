@@ -286,6 +286,9 @@ impl<L: DataLoader> WebRender<L> for CartUpdater {
 }
 ```
 
+For server-sent events, use [live queries and streaming mutations](/docs/rsjs/live-queries).
+RSJS manages the shared connection and the lifetime of each request.
+
 Raw `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, IndexedDB, Web Workers, WebCrypto, Geolocation, media capture, Canvas, and WebGL sit outside the analyzed RSJS surface today. Do not hide them in `#[rsjs::client]`: those helpers are origin-free and cannot access raw browser globals. Use the typed query/mutation surface where it applies; otherwise keep the capability in application-owned JavaScript until RSJS exposes an explicit typed helper.
 
 ## Next steps

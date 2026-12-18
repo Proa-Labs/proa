@@ -1,0 +1,265 @@
+---
+title: Live queries and streaming mutations
+description: Keep a cart in sync across tabs with Axum server-sent events and stream a receipt from a single POST.
+keywords: [SSE, server-sent events, EventSource, live queries, streaming mutations, refetch_on_sse, QueryEvents, query_json, MutationEvent, mutation_stream, StreamText, EventStream, Axum]
+---
+
+Open a cart in two tabs. Add an item in one tab and the count in the other tab updates.
+Both tabs start with the count rendered by the server. Each listens for changes on
+one server-sent events (SSE) connection.
+
+Add `.refetch_on_sse(cx.url("/api/events"))` to the options on a
+[query](/docs/rsjs/queries-mutations). Keep the URL that reads the cart.
+
+```rust check="live_count" filename="src/components/count.rs"
+use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
+use rsjs::rsjs;
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct Cart {
+    pub items: u32,
+}
+
+pub struct Count {
+    pub initial: Cart,
+}
+
+#[rsjs(component, client)]
+impl<L: DataLoader> WebRenderSync<L> for Count {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let cart: rsjs::Query<Cart> = rsjs::query_with_initial(
+            rsjs::QueryKey::new(("cart", "summary")),
+            self.initial,
+            cx.url("/api/cart"),
+            rsjs::QueryOptions::default().refetch_on_sse(cx.url("/api/events")),
+        );
+
+        proa::html_sync! {
+            <span>{cart.data().items}</span>
+        }
+        .render(cx)
+    }
+}
+```
+
+Render `Count` in the header and again beside the checkout button. The two
+instances share a cached value and any in-flight request. Other queries on the
+page can listen to the same endpoint too. RSJS opens one `EventSource` per
+resolved URL and closes it when the last observer leaves.
+
+Use `cx.url(...)` for paths under the app's [base path](/docs/framework/deployment#serving-behind-a-url-path-prefix).
+A literal such as `"/api/events"` starts at the origin root. Both forms use
+the browser's same-origin cookies.
+
+## Sending a change to the right tabs
+
+Create one `QueryEvents` hub at startup. Pass it to Axum as state. Here the
+session middleware supplies a `UserId` after authenticating the request.
+All of a user's tabs subscribe to the same scope.
+
+```rust check="live_server" filename="src/routes/cart.rs"
+use axum::{extract::State, response::Response, routing::get, Extension, Router};
+use proa::axum::{QueryEventError, QueryEvents};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct UserId(pub u64);
+
+pub fn routes(events: QueryEvents<UserId>) -> Router {
+    Router::new()
+        .route("/api/events", get(subscribe))
+        .with_state(events)
+}
+
+async fn subscribe(
+    State(events): State<QueryEvents<UserId>>,
+    Extension(user): Extension<UserId>,
+) -> Response {
+    events.subscribe(user)
+}
+```
+
+Create the hub with `let events = QueryEvents::new(32)` to buffer up to
+32 events per active scope. Pass `events.clone()` to `routes` and keep a
+clone for the handlers that publish changes. After a write
+commits, evict any [server cache](/docs/framework/caching) entry that could
+still serve the old cart. Then publish the change.
+
+```rust check="live_server" filename="src/routes/cart.rs"
+pub fn cart_changed(
+    events: &QueryEvents<UserId>,
+    user: UserId,
+) -> Result<(), QueryEventError> {
+    events.invalidate(user, ("cart",))
+}
+```
+
+`("cart",)` matches both `("cart", "summary")` and `("cart", "lines")`.
+Use strings, booleans, or JavaScript-safe integers as key parts. For a
+wide identifier, use its decimal string on both sides. Each observed match
+refetches through its own URL. An update that arrives
+during a read schedules one more read when it finishes.
+
+<Callout>
+Every subscriber in a scope can read every event sent to it. Choose the scope
+from the authenticated session. A query key only selects a cache entry.
+If permissions can change while the connection is open, close the stream on
+revocation or send invalidations and check access on every GET.
+</Callout>
+
+## Sending the new value
+
+If the write already returns the updated cart, you can save a GET in every
+tab. Use `set` with the **exact key** and serve the same value from
+`query_json` on the read route.
+
+```rust check="live_server" filename="src/routes/cart.rs"
+use proa::axum::query_json;
+
+#[derive(serde::Serialize)]
+pub struct Cart {
+    pub items: u32,
+}
+
+pub fn cart_updated(
+    events: &QueryEvents<UserId>,
+    user: UserId,
+    revision: u64,
+    cart: &Cart,
+) -> Result<(), QueryEventError> {
+    events.set(user, ("cart", "summary"), revision, cart)
+}
+
+pub fn cart_response(revision: u64, cart: Cart) -> Response {
+    query_json(revision, cart)
+}
+```
+
+Read the revision and the cart in the same transaction. Increase the revision
+on every write to that key. If a slow GET returns revision 8 after the browser
+has received revision 9, the count stays at 9. Proa sends the revision in the
+`X-Proa-Revision` header on GET and as a decimal string in a `set` event.
+
+The tab that made the write receives the event too. To rely on the stream
+alone, pass `&[]` as the mutation's invalidation list. Keep a local
+invalidation if you also want an immediate read if the stream is disconnected.
+
+## Catching up after a disconnect
+
+The browser reads each observed snapshot when the connection opens, including
+the first time. This covers changes made between rendering the page and
+subscribing. On reconnect it reads again. If the browser closes the connection permanently,
+RSJS tries again when a new observer joins or the browser comes back online.
+If a slow tab falls behind the
+hub's buffer, it gets a `resync` event and takes the same path.
+
+`QueryEvents` lives in one process. With multiple servers, subscribe to a
+shared broker for the authenticated scope and pass its stream of `QueryEvent`
+values to `proa::axum::query_event_stream`. Establish the subscription before
+returning the response. Send `QueryEvent::resync()` if the broker reports a
+gap. Configure proxies to forward events as they arrive.
+
+## Streaming a mutation
+
+A receipt belongs to the tab that asked for it. Return the text and progress
+on the POST response itself. The handler below uses a short sequence of
+events. A real handler can yield each event as work finishes.
+
+```rust check="live_server" filename="src/routes/cart.rs"
+use proa::axum::{mutation_stream, MutationEvent};
+
+pub async fn receipt() -> Response {
+    mutation_stream(futures::stream::iter([
+        MutationEvent::Delta("Receipt\n".into()),
+        MutationEvent::Progress(50),
+        MutationEvent::Delta("2 items\n".into()),
+        MutationEvent::Done,
+    ]))
+}
+```
+
+Register the handler with `.route("/api/receipt", post(receipt))`. In the
+island, choose `ResponseKind::EventStream` and read the text while the
+mutation is pending.
+
+```rust check="live_receipt" filename="src/components/receipt.rs"
+use std::future::Future;
+use proa::{DataLoader, RenderOutcome, WebContext, WebRender, WriteError};
+use rsjs::{event_handler, rsjs};
+
+pub struct Receipt;
+
+#[rsjs(component, client)]
+impl<L: DataLoader> WebRender<L> for Receipt {
+    fn render(
+        self,
+        cx: &mut WebContext<L>,
+    ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+        RenderOutcome::pending(async move {
+            let receipt = rsjs::mutation::<String, String>(
+                rsjs::QueryKey::new(("receipt",)),
+                rsjs::FetchRequest {
+                    url: "/api/receipt",
+                    apply_base_path: true,
+                    response: Some(rsjs::ResponseKind::EventStream),
+                    ..Default::default()
+                },
+                &[],
+            );
+            let print = event_handler(|_: rsjs::MouseEvent<rsjs::elem::Button>| {
+                receipt.run(String::new());
+            });
+            let stop = event_handler(|_: rsjs::MouseEvent<rsjs::elem::Button>| {
+                receipt.cancel();
+            });
+
+            proa::html! {
+                <section>
+                    <button type="button" on_click={print()} disabled={receipt.is_pending()}>
+                        "Print receipt"
+                    </button>
+                    <button type="button" on_click={stop()} disabled={!receipt.is_pending()}>
+                        "Cancel"
+                    </button>
+                    <p aria-live="polite">{receipt.status()}" "{receipt.progress()}"%"</p>
+                    <pre>{receipt.data().as_str()}</pre>
+                </section>
+            }
+            .render(cx)
+            .resolve()
+            .await
+        })
+    }
+}
+```
+
+Each `Delta` appends text. `Progress` sets a percentage from 0 to 100.
+Only `Done` marks the mutation successful and runs its invalidations.
+Send `MutationEvent::Error` with a public message on failure. An unexpected
+end of the response also sets `is_error()`. Keep each event under one million
+characters and split large results across deltas.
+
+For a plain UTF-8 response, choose `ResponseKind::StreamText`. The body
+ending normally signals success. When the server supplies a content length,
+`progress()` reports the percentage of bytes read.
+
+Both forms send one request to the final URL. Leave `retry_count` at zero.
+A `timeout_ms` deadline restarts with each text chunk or mutation event.
+Keep-alive comments leave the deadline unchanged. The request ends when the
+last island that declared it leaves the page. Calling `cancel()`
+aborts that request for all observers of the mutation key and sets
+`is_cancelled()`. Page navigation that disposes the query cache also aborts
+outstanding requests, including ordinary mutations. A write that has already
+committed stays committed.
+
+## Try it in two tabs
+
+Run the [live cart example](https://github.com/Proa-Labs/proa/tree/main/examples/live-queries)
+from the repository root.
+
+```bash
+cargo proa run --root examples/live-queries -p proa_live_queries --bin proa_live_queries
+```
+
+Open `http://127.0.0.1:5562/` twice. Watch the Network panel in the second
+tab. **Add and refetch** makes one cart GET. **Add and push** changes both
+counts without a GET. **Print receipt** streams only to the tab you clicked.
