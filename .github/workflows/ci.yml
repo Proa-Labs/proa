@@ -252,9 +252,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The four PR groups can each saturate a standard hosted runner.
-        # Main runs every CLI integration target plus the two linked examples.
-        mode: ${{ fromJSON(github.event_name == 'pull_request' && '["pr-1a","pr-1b","pr-2","pr-3"]' || '["main-5","main-1","main-2","main-3","main-4"]') }}
+        # Keep all four apps independent. Only the ORIGIN export changes
+        # profile between a pull request and the full main suite.
+        mode: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+              && '["pr-1a","pr-1b","pizza","pr-origin","marketing","first-island"]'
+              || '["main-1","main-2","main-3","main-4","pizza","main-origin","marketing","first-island"]') }}
     env:
       # cargo-proa rejects RUSTC_WRAPPER by design: descriptor/final cache
       # identity and compilation side effects must never be bypassed by a

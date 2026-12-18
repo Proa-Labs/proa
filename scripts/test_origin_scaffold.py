@@ -5,9 +5,33 @@
 from pathlib import Path
 import tomllib
 import unittest
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 
-from check_origin_scaffold import first_island_acceptance, workspace_manifest
+from check_origin_scaffold import first_island_acceptance, main, workspace_manifest
+
+
+class ScaffoldSelectionTests(unittest.TestCase):
+    def test_direct_invocation_runs_all_starters_and_shards_run_one(self):
+        for args, expected in (
+            ([], ["origin", "marketing", "first-island"]),
+            (["--app", "origin", "--dev-bundle"], ["origin"]),
+            (["--app", "origin"], ["origin"]),
+            (["--app", "marketing"], ["marketing"]),
+            (["--app", "first-island"], ["first-island"]),
+        ):
+            with (
+                self.subTest(args=args),
+                patch("check_origin_scaffold.subprocess.check_output", return_value='{"packages": []}'),
+                patch.multiple("check_origin_scaffold", origin_acceptance=DEFAULT,
+                               marketing_acceptance=DEFAULT, first_island_acceptance=DEFAULT) as checks,
+            ):
+                main(["--cli", "proa", *args])
+                for name, check in checks.items():
+                    app = name.removesuffix("_acceptance").replace("_", "-")
+                    self.assertEqual(check.call_count, int(app in expected))
+                if "origin" in expected:
+                    self.assertEqual(checks["origin_acceptance"].call_args.kwargs["dev_bundle"],
+                                     "--dev-bundle" in args)
 
 
 class FirstIslandTests(unittest.TestCase):

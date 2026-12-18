@@ -37,12 +37,9 @@ readonly -a MAIN_SHARD_4=(
   rsjs_unit_projection
 )
 
-# Applications with real RSJS islands need the linked `proa test` pipeline.
-# Pizza is a workspace member; ORIGIN is generated from the packaged scaffold.
-# Keep each app's integration tests in one binary so the descriptor/final
-# compilation runs once. The generated ORIGIN app also runs its library tests
-# with plain Cargo.
-readonly -a EXAMPLES=(pizza atlas)
+# Aggregate modes keep the original local and release coverage. Hosted jobs
+# select one application at a time, each on its own runner.
+readonly -a EXAMPLES=(pizza scaffolds)
 
 # The pull-request proa-cli targets. PRs changing the linked pipeline must
 # exercise cache recovery, complete carriers, mapping/projection freshness and
@@ -110,9 +107,8 @@ validate_main_partition() {
   return 1
 }
 
-# PROA_ACCEPTANCE_CLI names a proa executable built once by the `pr` fan-out.
-# Without it (main shards, single-shard invocations) each example builds the
-# CLI itself, as before.
+# Hosted app jobs validate the CLI before restoring linked artifacts. The
+# local `pr` fan-out supplies a snapshot. Standalone modes build it here.
 run_example() {
   case "$1" in
     pizza)
@@ -125,7 +121,7 @@ run_example() {
           -p proa_webmcp_pizza --test e2e
       fi
       ;;
-    atlas)
+    scaffolds | origin | marketing | first-island)
       local cli="${PROA_ACCEPTANCE_CLI:-}"
       if [[ -z "$cli" ]]; then
         cargo build --locked -p proa-cli --bin proa
@@ -135,7 +131,10 @@ run_example() {
       # dev dependencies as the tests. Main and release CI exercise the
       # default optimized export.
       local -a scaffold=(python3 scripts/check_origin_scaffold.py --cli "$cli")
-      if [[ "$shard" == pr-3 ]]; then
+      if [[ "$1" != scaffolds ]]; then
+        scaffold+=(--app "$1")
+      fi
+      if [[ "$shard" == pr-3 || "$shard" == pr-origin ]]; then
         scaffold+=(--dev-bundle)
       fi
       "${scaffold[@]}"
@@ -240,7 +239,7 @@ run_shards_in_parallel() {
 }
 
 usage() {
-  echo "usage: $0 {--validate|pr|pr-1|pr-1a|pr-1b|pr-2|pr-3|main-all|main-1|main-2|main-3|main-4|main-5}" >&2
+  echo "usage: $0 {--validate|pr|pr-1|pr-1a|pr-1b|pr-2|pr-3|main-all|main-1|main-2|main-3|main-4|main-5|pizza|pr-origin|main-origin|marketing|first-island}" >&2
 }
 
 readonly shard="${1:-}"
@@ -254,9 +253,8 @@ unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
 unset SCCACHE_GHA_ENABLED SCCACHE_GHA_RW_MODE
 unset SCCACHE_GCS_BUCKET SCCACHE_GCS_RW_MODE
 
-# Hosted PR jobs run pr-1a, pr-1b, pr-2 and pr-3 independently. The local
-# `pr` mode runs those same groups together with a shared CLI prebuild.
-# Main uses four CLI shards and a fifth for both linked examples.
+# Hosted jobs split the applications as well as the CLI tests. The local
+# `pr` mode keeps all generated starters together behind one CLI prebuild.
 tests=()
 examples=()
 case "$shard" in
@@ -279,11 +277,17 @@ case "$shard" in
   pr-1b)
     tests=("${PR_SHARD_1B[@]}")
     ;;
-  pr-2)
+  pr-2 | pizza)
     examples=(pizza)
     ;;
   pr-3)
-    examples=(atlas)
+    examples=(scaffolds)
+    ;;
+  pr-origin | main-origin)
+    examples=(origin)
+    ;;
+  marketing | first-island)
+    examples=("$shard")
     ;;
   main-all)
     tests=(

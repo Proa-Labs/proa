@@ -18,8 +18,97 @@ runs:
         node-version: "22"
         check-latest: true
 
+    # cargo test builds the CLI with additional dev-dependencies. Share one
+    # archive per graph, with a single writer each on a cold run.
+    - name: Select Cargo cache
+      id: cargo
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+      run: |
+        case "$MODE" in
+          pizza|pr-origin|main-origin|marketing|first-island) group=apps ;;
+          *) group=tests ;;
+        esac
+        echo "group=$group" >> "$GITHUB_OUTPUT"
+        case "$MODE" in
+          pr-1a|main-1|marketing) echo "save=true" >> "$GITHUB_OUTPUT" ;;
+        esac
+
+    - name: Restore Cargo dependencies and CLI build
+      id: build
+      continue-on-error: true
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: |
+          target/debug
+          target/.rust-ci-source-state.json
+          ~/.cargo/registry/cache
+          ~/.cargo/registry/index
+        key: linked-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.cargo.outputs.group }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'Cargo.lock', '**/Cargo.toml', 'proa_cli/src/config/runner/Cargo.*.in') }}
+
+    - name: Restore timestamps for unchanged sources
+      if: steps.build.outputs.cache-hit == 'true'
+      continue-on-error: true
+      shell: bash
+      run: python3 scripts/rust_ci.py restore-mtimes --state target/.rust-ci-source-state.json
+
+    # Cargo must validate the executable against this checkout before we
+    # select linked artifacts. RSJS scopes both passes to the wrapper bytes.
+    - name: Build the application test CLI
+      if: steps.cargo.outputs.group == 'apps'
+      id: cli
+      shell: bash
+      run: |
+        unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
+        cargo build --locked -p proa-cli --bin proa
+        echo "path=$PWD/target/debug/proa" >> "$GITHUB_OUTPUT"
+
+    - name: Restore linked Cargo targets and descriptor cache
+      if: steps.cargo.outputs.group == 'apps'
+      id: linked
+      continue-on-error: true
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: |
+          target/proa-rsjs/shared
+          target/proa-rsjs/final-target
+        key: linked-rsjs-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('target/debug/proa', 'rust-toolchain.toml', '.cargo/config.toml', 'Cargo.lock') }}
+
     - name: Run linked acceptance suite
       shell: bash
       env:
         ACCEPTANCE_MODE: ${{ inputs.mode }}
+        PROA_ACCEPTANCE_CLI: ${{ steps.cli.outputs.path }}
       run: scripts/run_proa_cli_acceptance.sh "$ACCEPTANCE_MODE"
+
+    - name: Record source timestamps for the next build
+      if: steps.cargo.outputs.save == 'true' && steps.build.outputs.cache-hit != 'true' && steps.build.outputs.cache-primary-key != ''
+      id: sources
+      continue-on-error: true
+      shell: bash
+      run: python3 scripts/rust_ci.py save-mtimes --state target/.rust-ci-source-state.json
+
+    - name: Save Cargo dependencies and CLI build
+      if: steps.sources.outcome == 'success'
+      continue-on-error: true
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: |
+          target/debug
+          target/.rust-ci-source-state.json
+          ~/.cargo/registry/cache
+          ~/.cargo/registry/index
+        key: ${{ steps.build.outputs.cache-primary-key }}
+
+    # ORIGIN builds the linked test graph and, on main, the optimized export.
+    # Keep staging files, wrapper copies and generated app sources out.
+    - name: Save linked Cargo targets and descriptor cache
+      if: (inputs.mode == 'pr-origin' || inputs.mode == 'main-origin') && steps.linked.outputs.cache-hit != 'true' && steps.linked.outputs.cache-primary-key != ''
+      continue-on-error: true
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: |
+          target/proa-rsjs/shared
+          target/proa-rsjs/final-target
+        key: ${{ steps.linked.outputs.cache-primary-key }}
