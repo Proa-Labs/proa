@@ -89,7 +89,10 @@ class AcceptanceRunnerTests(unittest.TestCase):
             (scripts / "check_origin_scaffold.py").write_text(
                 "import subprocess, sys\n"
                 "cli = sys.argv[sys.argv.index('--cli') + 1]\n"
-                "print('ORIGIN profile:', 'dev' if '--dev-bundle' in sys.argv else 'release')\n"
+                "app = sys.argv[sys.argv.index('--app') + 1] if '--app' in sys.argv else 'all'\n"
+                "profile = 'dev-bundle' if '--dev-bundle' in sys.argv else 'default'\n"
+                "part = sys.argv[sys.argv.index('--origin-only')+1] if '--origin-only' in sys.argv else 'both'\n"
+                "print('scaffold:', app, profile, part)\n"
                 "subprocess.run([cli, 'test', '-p', 'origin-atlas', '--test', 'atlas'], check=True)\n")
             tools = checkout / "bin"
             tools.mkdir()
@@ -143,14 +146,31 @@ class AcceptanceRunnerTests(unittest.TestCase):
     def test_parallel_consumers_have_separate_default_target_directories(self):
         result = self.run_shards()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("ORIGIN profile: dev", result.stdout)
+        self.assertIn("scaffold: all dev-bundle both", result.stdout)
 
-    def test_only_the_pr_shard_requests_a_dev_bundle(self):
-        for mode, profile in (("pr-3", "dev"), ("main-5", "release")):
+    def test_hosted_and_aggregate_app_selection(self):
+        for mode, apps, scaffold in (
+            ("pizza", ["pizza"], None),
+            ("pr-origin", ["origin"], "origin dev-bundle both"),
+            ("origin-tests", ["origin"], "origin default tests"),
+            ("origin-release", ["origin"], "origin default bundle"),
+            ("marketing", ["marketing"], "marketing default both"),
+            ("first-island", ["first-island"], "first-island default both"),
+            ("pr-3", ["scaffolds"], "all dev-bundle both"),
+            ("main-5", ["pizza", "scaffolds"], "all default both"),
+        ):
             with self.subTest(mode=mode):
                 result = self.run_shards(mode=mode)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertIn(f"ORIGIN profile: {profile}", result.stdout)
+                lines = result.stdout.splitlines()
+                self.assertEqual(
+                    [line.split(": ")[1] for line in lines if line.startswith("running linked example acceptance:")],
+                    apps,
+                )
+                self.assertEqual(
+                    [line for line in lines if line.startswith("scaffold:")],
+                    [f"scaffold: {scaffold}"] if scaffold else [],
+                )
 
     def test_relative_and_absolute_custom_targets_with_spaces_are_respected(self):
         with tempfile.TemporaryDirectory(prefix="proa target ") as target:

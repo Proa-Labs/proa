@@ -2,7 +2,7 @@
 # Copyright Proa Labs, Inc.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Generate ORIGIN from the packaged template and run its linked acceptance tests."""
+"""Generate and test one packaged starter or all three."""
 
 import argparse
 import json
@@ -157,12 +157,52 @@ def bundle_acceptance(cli, project, work, environment, *, dev_bundle=False):
             server.wait(timeout=30)
 
 
-def main():
+def origin_acceptance(cli, work, environment, packages, workspace_dependencies, *,
+                      dev_bundle, origin_only):
+    run([cli, "new", "site", "origin-atlas", "--template", "origin", "--no-git"], work, environment)
+    project = work / "origin-atlas"
+    use_workspace(project, packages, workspace_dependencies)
+    # Reuse the canonical font fixtures so this lane needs no font CDN.
+    template = ROOT / "proa_cli/src/site_scaffold/templates/origin"
+    shutil.copy2(template / "proa-fonts.lock", project / "proa-fonts.lock")
+    shutil.copytree(template / "public/fonts", project / "public/fonts", dirs_exist_ok=True)
+    generate_additions(cli, project, environment, "origin")
+    run(["cargo", "tree", "--offline", "--depth", "0"], project, environment)
+    if origin_only != "bundle":
+        run(["cargo", "test", "--locked", "--lib"], project, environment)
+    # When the build and test share a target, snapshot the standalone
+    # binary before the integration test builds a different artifact set.
+    if origin_only != "tests":
+        bundle_acceptance(cli, project, work, environment, dev_bundle=dev_bundle)
+    if origin_only != "bundle":
+        run([cli, "test", "--root", project, "--locked", "--test", "atlas"], project, environment)
+
+
+def marketing_acceptance(cli, work, environment, packages, workspace_dependencies):
+    # The regular starter owns route-generating pages; ORIGIN does not.
+    run([cli, "new", "site", "generated-site", "--template", "marketing", "--no-git"], work, environment)
+    project = work / "generated-site"
+    use_workspace(project, packages, workspace_dependencies)
+    generate_additions(cli, project, environment, "marketing")
+    run(["cargo", "tree", "--offline", "--depth", "0"], project, environment)
+    run(["cargo", "check", "--locked", "--all-targets"], project, environment)
+    unmanaged = {key: value for key, value in environment.items() if key != "PROA_PUBLIC_ASSETS"}
+    run(["cargo", "test", "--locked", "--test", "representations"], project, unmanaged)
+    run([cli, "test", "--root", project, "--locked", "--test", "representations"], project, unmanaged)
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", type=Path, required=True)
+    parser.add_argument("--app", choices=("origin", "marketing", "first-island"),
+                        help="Run only this starter. By default all three run in order.")
+    parser.add_argument("--origin-only", choices=("tests", "bundle"),
+                        help="Run one half of the optimized ORIGIN check in isolation.")
     parser.add_argument("--dev-bundle", action="store_true",
                         help="Verify the ORIGIN export with the dev profile instead of release.")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.origin_only and (args.app != "origin" or args.dev_bundle):
+        parser.error("--origin-only requires --app origin without --dev-bundle")
     cli = args.cli.resolve()
     environment = os.environ | {"CARGO_TARGET_DIR": str(
         (ROOT / os.environ.get("CARGO_TARGET_DIR", "target")).resolve())}
@@ -172,33 +212,13 @@ def main():
     workspace_dependencies = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["dependencies"]
     with tempfile.TemporaryDirectory(prefix="proa-origin-") as temporary:
         work = Path(temporary).resolve()
-        run([cli, "new", "site", "origin-atlas", "--template", "origin", "--no-git"], work, environment)
-        project = work / "origin-atlas"
-        use_workspace(project, packages, workspace_dependencies)
-        # Reuse the canonical font fixtures so this lane needs no font CDN.
-        template = ROOT / "proa_cli/src/site_scaffold/templates/origin"
-        shutil.copy2(template / "proa-fonts.lock", project / "proa-fonts.lock")
-        shutil.copytree(template / "public/fonts", project / "public/fonts", dirs_exist_ok=True)
-        generate_additions(cli, project, environment, "origin")
-        run(["cargo", "tree", "--offline", "--depth", "0"], project, environment)
-        run(["cargo", "test", "--locked", "--lib"], project, environment)
-        # As with first-island, record the standalone binary before the
-        # integration test can build it under a different artifact set.
-        bundle_acceptance(cli, project, work, environment, dev_bundle=args.dev_bundle)
-        run([cli, "test", "--root", project, "--locked", "--test", "atlas"], project, environment)
-
-        # The regular starter owns route-generating pages; ORIGIN does not.
-        run([cli, "new", "site", "generated-site", "--template", "marketing", "--no-git"], work, environment)
-        project = work / "generated-site"
-        use_workspace(project, packages, workspace_dependencies)
-        generate_additions(cli, project, environment, "marketing")
-        run(["cargo", "tree", "--offline", "--depth", "0"], project, environment)
-        run(["cargo", "check", "--locked", "--all-targets"], project, environment)
-        unmanaged = {key: value for key, value in environment.items() if key != "PROA_PUBLIC_ASSETS"}
-        run(["cargo", "test", "--locked", "--test", "representations"], project, unmanaged)
-        run([cli, "test", "--root", project, "--locked", "--test", "representations"], project, unmanaged)
-
-        first_island_acceptance(cli, work, environment, packages, workspace_dependencies)
+        if args.app is None or args.app == "origin":
+            origin_acceptance(cli, work, environment, packages, workspace_dependencies,
+                              dev_bundle=args.dev_bundle, origin_only=args.origin_only)
+        if args.app is None or args.app == "marketing":
+            marketing_acceptance(cli, work, environment, packages, workspace_dependencies)
+        if args.app is None or args.app == "first-island":
+            first_island_acceptance(cli, work, environment, packages, workspace_dependencies)
 
 
 if __name__ == "__main__":
