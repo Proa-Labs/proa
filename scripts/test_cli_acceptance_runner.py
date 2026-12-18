@@ -90,7 +90,9 @@ class AcceptanceRunnerTests(unittest.TestCase):
                 "import subprocess, sys\n"
                 "cli = sys.argv[sys.argv.index('--cli') + 1]\n"
                 "app = sys.argv[sys.argv.index('--app') + 1] if '--app' in sys.argv else 'all'\n"
-                "print('scaffold:', app, 'dev-bundle' if '--dev-bundle' in sys.argv else 'default')\n"
+                "profile = 'dev-bundle' if '--dev-bundle' in sys.argv else 'default'\n"
+                "part = sys.argv[sys.argv.index('--origin-only')+1] if '--origin-only' in sys.argv else 'both'\n"
+                "print('scaffold:', app, profile, part)\n"
                 "subprocess.run([cli, 'test', '-p', 'origin-atlas', '--test', 'atlas'], check=True)\n")
             tools = checkout / "bin"
             tools.mkdir()
@@ -144,17 +146,18 @@ class AcceptanceRunnerTests(unittest.TestCase):
     def test_parallel_consumers_have_separate_default_target_directories(self):
         result = self.run_shards()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("scaffold: all dev-bundle", result.stdout)
+        self.assertIn("scaffold: all dev-bundle both", result.stdout)
 
     def test_hosted_and_aggregate_app_selection(self):
         for mode, apps, scaffold in (
             ("pizza", ["pizza"], None),
-            ("pr-origin", ["origin"], "origin dev-bundle"),
-            ("main-origin", ["origin"], "origin default"),
-            ("marketing", ["marketing"], "marketing default"),
-            ("first-island", ["first-island"], "first-island default"),
-            ("pr-3", ["scaffolds"], "all dev-bundle"),
-            ("main-5", ["pizza", "scaffolds"], "all default"),
+            ("pr-origin", ["origin"], "origin dev-bundle both"),
+            ("origin-tests", ["origin"], "origin default tests"),
+            ("origin-release", ["origin"], "origin default bundle"),
+            ("marketing", ["marketing"], "marketing default both"),
+            ("first-island", ["first-island"], "first-island default both"),
+            ("pr-3", ["scaffolds"], "all dev-bundle both"),
+            ("main-5", ["pizza", "scaffolds"], "all default both"),
         ):
             with self.subTest(mode=mode):
                 result = self.run_shards(mode=mode)

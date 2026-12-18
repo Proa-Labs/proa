@@ -252,12 +252,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Keep all four apps independent. Only the ORIGIN export changes
-        # profile between a pull request and the full main suite.
+        # PRs reuse ORIGIN's dev build for tests. On main the optimized
+        # export and the test profile compile independently.
         mode: >-
           ${{ fromJSON(github.event_name == 'pull_request'
               && '["pr-1a","pr-1b","pizza","pr-origin","marketing","first-island"]'
-              || '["main-1","main-2","main-3","main-4","pizza","main-origin","marketing","first-island"]') }}
+              || '["main-1","main-2","main-3","main-4","pizza","origin-release","origin-tests","marketing","first-island"]') }}
     env:
       # cargo-proa rejects RUSTC_WRAPPER by design: descriptor/final cache
       # identity and compilation side effects must never be bypassed by a

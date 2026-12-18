@@ -157,7 +157,8 @@ def bundle_acceptance(cli, project, work, environment, *, dev_bundle=False):
             server.wait(timeout=30)
 
 
-def origin_acceptance(cli, work, environment, packages, workspace_dependencies, *, dev_bundle):
+def origin_acceptance(cli, work, environment, packages, workspace_dependencies, *,
+                      dev_bundle, origin_only):
     run([cli, "new", "site", "origin-atlas", "--template", "origin", "--no-git"], work, environment)
     project = work / "origin-atlas"
     use_workspace(project, packages, workspace_dependencies)
@@ -167,11 +168,14 @@ def origin_acceptance(cli, work, environment, packages, workspace_dependencies, 
     shutil.copytree(template / "public/fonts", project / "public/fonts", dirs_exist_ok=True)
     generate_additions(cli, project, environment, "origin")
     run(["cargo", "tree", "--offline", "--depth", "0"], project, environment)
-    run(["cargo", "test", "--locked", "--lib"], project, environment)
-    # As with first-island, record the standalone binary before the
-    # integration test can build it under a different artifact set.
-    bundle_acceptance(cli, project, work, environment, dev_bundle=dev_bundle)
-    run([cli, "test", "--root", project, "--locked", "--test", "atlas"], project, environment)
+    if origin_only != "bundle":
+        run(["cargo", "test", "--locked", "--lib"], project, environment)
+    # When the build and test share a target, snapshot the standalone
+    # binary before the integration test builds a different artifact set.
+    if origin_only != "tests":
+        bundle_acceptance(cli, project, work, environment, dev_bundle=dev_bundle)
+    if origin_only != "bundle":
+        run([cli, "test", "--root", project, "--locked", "--test", "atlas"], project, environment)
 
 
 def marketing_acceptance(cli, work, environment, packages, workspace_dependencies):
@@ -192,9 +196,13 @@ def main(argv=None):
     parser.add_argument("--cli", type=Path, required=True)
     parser.add_argument("--app", choices=("origin", "marketing", "first-island"),
                         help="Run only this starter. By default all three run in order.")
+    parser.add_argument("--origin-only", choices=("tests", "bundle"),
+                        help="Run one half of the optimized ORIGIN check in isolation.")
     parser.add_argument("--dev-bundle", action="store_true",
                         help="Verify the ORIGIN export with the dev profile instead of release.")
     args = parser.parse_args(argv)
+    if args.origin_only and (args.app != "origin" or args.dev_bundle):
+        parser.error("--origin-only requires --app origin without --dev-bundle")
     cli = args.cli.resolve()
     environment = os.environ | {"CARGO_TARGET_DIR": str(
         (ROOT / os.environ.get("CARGO_TARGET_DIR", "target")).resolve())}
@@ -206,7 +214,7 @@ def main(argv=None):
         work = Path(temporary).resolve()
         if args.app is None or args.app == "origin":
             origin_acceptance(cli, work, environment, packages, workspace_dependencies,
-                              dev_bundle=args.dev_bundle)
+                              dev_bundle=args.dev_bundle, origin_only=args.origin_only)
         if args.app is None or args.app == "marketing":
             marketing_acceptance(cli, work, environment, packages, workspace_dependencies)
         if args.app is None or args.app == "first-island":

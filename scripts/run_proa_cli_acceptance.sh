@@ -134,9 +134,11 @@ run_example() {
       if [[ "$1" != scaffolds ]]; then
         scaffold+=(--app "$1")
       fi
-      if [[ "$shard" == pr-3 || "$shard" == pr-origin ]]; then
-        scaffold+=(--dev-bundle)
-      fi
+      case "$shard" in
+        pr-3 | pr-origin) scaffold+=(--dev-bundle) ;;
+        origin-release) scaffold+=(--origin-only bundle) ;;
+        origin-tests) scaffold+=(--origin-only tests) ;;
+      esac
       "${scaffold[@]}"
       ;;
     *)
@@ -239,7 +241,7 @@ run_shards_in_parallel() {
 }
 
 usage() {
-  echo "usage: $0 {--validate|pr|pr-1|pr-1a|pr-1b|pr-2|pr-3|main-all|main-1|main-2|main-3|main-4|main-5|pizza|pr-origin|main-origin|marketing|first-island}" >&2
+  echo "usage: $0 {--validate|pr|pr-1|pr-1a|pr-1b|pr-2|pr-3|main-all|main-1|main-2|main-3|main-4|main-5|pizza|pr-origin|origin-release|origin-tests|marketing|first-island}" >&2
 }
 
 readonly shard="${1:-}"
@@ -283,7 +285,7 @@ case "$shard" in
   pr-3)
     examples=(scaffolds)
     ;;
-  pr-origin | main-origin)
+  pr-origin | origin-release | origin-tests)
     examples=(origin)
     ;;
   marketing | first-island)

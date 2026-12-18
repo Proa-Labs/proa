@@ -26,13 +26,23 @@ runs:
       env:
         MODE: ${{ inputs.mode }}
       run: |
+        # First-island needs check artifacts that the other apps never
+        # build. Only the optimized bundle needs the release artifacts.
         case "$MODE" in
-          pizza|pr-origin|main-origin|marketing|first-island) group=apps ;;
-          *) group=tests ;;
+          first-island) linked=check ;;
+          origin-release) linked=release ;;
+          pizza|pr-origin|origin-tests|marketing) linked=dev ;;
+          *) linked="" ;;
         esac
-        echo "group=$group" >> "$GITHUB_OUTPUT"
+        echo "linked=$linked" >> "$GITHUB_OUTPUT"
+        if [[ -n "$linked" ]]; then
+          echo "group=apps" >> "$GITHUB_OUTPUT"
+        else
+          echo "group=tests" >> "$GITHUB_OUTPUT"
+        fi
         case "$MODE" in
-          pr-1a|main-1|marketing) echo "save=true" >> "$GITHUB_OUTPUT" ;;
+          pr-1a|main-1|marketing) echo "save-build=true" >> "$GITHUB_OUTPUT" ;;
+          pr-origin|origin-tests|origin-release|first-island) echo "save-linked=true" >> "$GITHUB_OUTPUT" ;;
         esac
 
     - name: Restore Cargo dependencies and CLI build
@@ -73,7 +83,7 @@ runs:
         path: |
           target/proa-rsjs/shared
           target/proa-rsjs/final-target
-        key: linked-rsjs-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('target/debug/proa', 'rust-toolchain.toml', '.cargo/config.toml', 'Cargo.lock') }}
+        key: linked-rsjs-v2-${{ steps.cargo.outputs.linked }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('target/debug/proa', 'rust-toolchain.toml', '.cargo/config.toml', 'Cargo.lock') }}
 
     - name: Run linked acceptance suite
       shell: bash
@@ -83,7 +93,7 @@ runs:
       run: scripts/run_proa_cli_acceptance.sh "$ACCEPTANCE_MODE"
 
     - name: Record source timestamps for the next build
-      if: steps.cargo.outputs.save == 'true' && steps.build.outputs.cache-hit != 'true' && steps.build.outputs.cache-primary-key != ''
+      if: steps.cargo.outputs.save-build == 'true' && steps.build.outputs.cache-hit != 'true' && steps.build.outputs.cache-primary-key != ''
       id: sources
       continue-on-error: true
       shell: bash
@@ -101,10 +111,9 @@ runs:
           ~/.cargo/registry/index
         key: ${{ steps.build.outputs.cache-primary-key }}
 
-    # ORIGIN builds the linked test graph and, on main, the optimized export.
     # Keep staging files, wrapper copies and generated app sources out.
     - name: Save linked Cargo targets and descriptor cache
-      if: (inputs.mode == 'pr-origin' || inputs.mode == 'main-origin') && steps.linked.outputs.cache-hit != 'true' && steps.linked.outputs.cache-primary-key != ''
+      if: steps.cargo.outputs.save-linked == 'true' && steps.linked.outputs.cache-hit != 'true' && steps.linked.outputs.cache-primary-key != ''
       continue-on-error: true
       uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
