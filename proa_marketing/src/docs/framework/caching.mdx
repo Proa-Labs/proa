@@ -3,7 +3,12 @@ title: Data caching
 description: Deduplicate loads, cache data across requests, and invalidate render dependencies.
 ---
 
-Proa keeps data cache policy explicit: the framework does not silently cache data fetches. Wrap a loader once to cache across requests, scope it per request to dedupe, and invalidate after writes:
+For **browser caching**, see [Queries and mutations](/docs/rsjs/queries-mutations).
+RSJS islands can share a cached value, refetch it in the background, and
+invalidate it after a write.
+
+On the **server**, you choose which loads to cache. Reuse a `StandardDataLoader`
+across requests and create a `DataResolver` for each request to deduplicate reads.
 
 ```rust
 use std::{sync::Arc, time::Duration};
@@ -27,6 +32,7 @@ Choose the boundary that matches the work:
 |----------|----------|
 | Request-local data | `DataResolver` |
 | Cross-request data | application loader, `StandardDataLoader`, Redis, database, or origin service |
+| Server data shared by islands on one page | RSJS query cache, seeded with `rsjs::query_with_initial(...)` |
 
 For complete HTML responses, HTTP cache headers, ETags, and Cloudflare setup, see [Page caching](/docs/framework/page-caching).
 
@@ -121,8 +127,9 @@ Choose invalidation at the same boundary as the cache:
 | `DataResolver` | end of request |
 | `StandardDataLoader` | TTL, `invalidate(&key)`, or `clear()` |
 | Redis/database cache | app-specific key, tag, or write transaction |
+| RSJS query cache | `query.invalidate()` or [invalidation keys on a mutation](/docs/rsjs/queries-mutations#running-mutations) |
 
-When data changes through a form or API mutation, invalidate the data cache before redirecting or returning the success response.
+When data changes through a form or API mutation, invalidate the server cache before redirecting or returning the success response. This way, a browser refetch reads the updated value.
 
 If that data appears in cached HTML, invalidate the affected CDN pages too. Clearing a loader cache does not remove an already rendered edge response. See [Page caching](/docs/framework/page-caching#running-deployment-and-invalidation).
 

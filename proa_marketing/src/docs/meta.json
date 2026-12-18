@@ -55,6 +55,7 @@
     "guides/islands",
     "rsjs/signals",
     "rsjs/shared-state",
+    "rsjs/queries-mutations",
     "rsjs/handlers",
     "rsjs/bindings",
     "rsjs/component-props",
@@ -62,7 +63,6 @@
     "rsjs/browser-apis",
     "rsjs/server-only",
     "rsjs/hydration",
-    "rsjs/queries-mutations",
     "rsjs/runtime",
     {
       "separator": "Styling and assets",
