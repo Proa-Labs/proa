@@ -120,20 +120,20 @@ def main():
                 continue  # Each service guide compiles with its own documented dependencies.
             if language != "rust":
                 raise ValueError(f"{page}: {name} must be a Rust example")
-            if page.stem in {"routing", "content-negotiation"}:
+            if page.stem in {"routing", "content-negotiation"} or name == "live_server":
                 groups["doc-framework"][name].append(body)
             else:
                 groups["doc-islands"][name].append(body)
     # Renaming a fence must not silently remove the regression from CI.
-    for group, expected in [("doc-islands", {"workbench", "shipping", "components/stock_tile", "cart", "queue", "search_preview"}),
-                            ("doc-framework", {"product"})]:
+    for group, expected in [("doc-islands", {"workbench", "shipping", "components/stock_tile", "cart", "queue", "search_preview", "live_count", "live_receipt"}),
+                            ("doc-framework", {"product", "live_server"})]:
         if missing := expected.difference(groups[group]):
             raise ValueError(f"{group} missing checked examples: {sorted(missing)}")
 
     libraries = "".join(f'{name} = {{ path = {json.dumps(str(ROOT / name))} }}\n'
                         for name in ("proa", "rsjs"))
     libraries += 'serde = { version = "1", features = ["derive"] }\n'
-    framework_deps = 'axum = "0.8"\n' + "\n".join(
+    framework_deps = 'axum = { version = "0.8" }\nfutures = { version = "0.3" }\nserde = { version = "1", features = ["derive"] }\n' + "\n".join(
         f'{name} = {{path = {json.dumps(str(ROOT / directory))}, features = {json.dumps(features)}}}'
         for name, directory, features in (
             ("proa", "proa", ["axum", "actions", "rt-tokio"]), ("rsjs", "rsjs", []),

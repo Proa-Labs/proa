@@ -745,6 +745,10 @@ fn emit_stmt_inner(
             }
             out.push_str(");\n");
         }
+        ClientStmt::CancelMutation { mutation } => {
+            out.push_str(&ctx.mutation_name(*mutation));
+            out.push_str(".cancel();\n");
+        }
         ClientStmt::QueryRefetch { query } => {
             out.push_str(&ctx.query_name(*query));
             out.push_str(".refetch();\n");
@@ -2261,6 +2265,8 @@ fn mutation_accessor_js(accessor: MutationAccessor) -> &'static str {
         MutationAccessor::Status => "status",
         MutationAccessor::IsIdle => "is_idle",
         MutationAccessor::IsPending => "is_pending",
+        MutationAccessor::IsCancelled => "is_cancelled",
+        MutationAccessor::Progress => "progress",
         MutationAccessor::IsSuccess => "is_success",
         MutationAccessor::IsError => "is_error",
         MutationAccessor::Data => "data",

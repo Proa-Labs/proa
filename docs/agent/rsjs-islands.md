@@ -724,6 +724,13 @@ string keys still work as a backwards-compatible one-part key. Runtime
 initializers also serialize the per-instance query key, so
 `query_with_initial(...)` keys can use server locals such as
 `symbol.as_str()`; the client fetch descriptor itself is still static.
+For same-origin server-sent events, chain
+`.refetch_on_sse(cx.url("/api/events"))` on the query options. Publish
+`QueryEvents::invalidate` after commit, or pair exact-key `QueryEvents::set`
+with a versioned `query_json` GET. Derive the event scope from the authenticated
+session. A finite POST uses `ResponseKind::StreamText` or `EventStream` with
+`mutation::<Args, String>`, zero retries, `data().as_str()`, `progress()` and
+`cancel()`. See the [working cart](../../examples/live-queries).
 Prefer tuple keys in Rust, even though the browser runtime stores query keys as
 arrays to match React Query. Rust arrays require every element to have the same
 type, so `["stock", symbol, page]` stops working as soon as `page` is numeric.

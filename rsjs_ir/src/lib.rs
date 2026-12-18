@@ -184,8 +184,8 @@ pub use optimize::{
 };
 pub use reactive::{
     ConsoleLevel, EventFileSource, EventHandler, IntervalDecl, InvalidationStrategy, MutationDecl,
-    MutationOptions, NodeRefDecl, QueryDecl, QueryOptions, SharedFieldRef, SharedStoreDecl,
-    SignalDecl, StorageArea, UrlHistoryMode,
+    MutationOptions, NodeRefDecl, QueryDecl, QueryEventSource, QueryOptions, SharedFieldRef,
+    SharedStoreDecl, SignalDecl, StorageArea, UrlHistoryMode,
 };
 pub use types::{
     CallbackSlotId, EventHandlerId, ExprId, LocalId, MutationId, NodeId, NodeRefId, QueryId,

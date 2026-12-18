@@ -193,6 +193,11 @@ pub(super) fn handler_hir_stmt_json(statement: &HandlerHirStmt) -> JsonValue {
             "inclusive": inclusive,
             "body": handler_hir_json(body),
         }),
+        HandlerHirStmtKind::CancelMutation { id } => json!({
+            "span": span_json(statement.span),
+            "kind": "cancel_mutation",
+            "mutation": id.0,
+        }),
         HandlerHirStmtKind::RunMutation { id, args } => json!({
             "span": span_json(statement.span),
             "kind": "run_mutation",

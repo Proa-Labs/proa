@@ -907,6 +907,7 @@ fn collect_event_payload_attrs_from_stmt(stmt: &ClientStmt, attrs: &mut Vec<Stri
         ClientStmt::EventPreventDefault
         | ClientStmt::EventStopPropagation
         | ClientStmt::QueryRefetch { .. }
+        | ClientStmt::CancelMutation { .. }
         | ClientStmt::QueryInvalidate { .. } => {}
     }
 }
@@ -1904,6 +1905,7 @@ fn collect_client_module_calls_from_stmt(stmt: &ClientStmt, reactive: &mut React
         ClientStmt::EventPreventDefault
         | ClientStmt::EventStopPropagation
         | ClientStmt::QueryRefetch { .. }
+        | ClientStmt::CancelMutation { .. }
         | ClientStmt::QueryInvalidate { .. } => {}
     }
 }
@@ -2208,6 +2210,7 @@ fn collect_node_refs_from_stmt(
         ClientStmt::EventPreventDefault
         | ClientStmt::EventStopPropagation
         | ClientStmt::QueryRefetch { .. }
+        | ClientStmt::CancelMutation { .. }
         | ClientStmt::QueryInvalidate { .. } => {}
     }
 }
@@ -2499,6 +2502,7 @@ fn collect_browser_roots_from_stmt(stmt: &ClientStmt, reactive: &mut ReactiveRea
         ClientStmt::EventPreventDefault
         | ClientStmt::EventStopPropagation
         | ClientStmt::QueryRefetch { .. }
+        | ClientStmt::CancelMutation { .. }
         | ClientStmt::QueryInvalidate { .. } => {}
     }
 }
@@ -2872,6 +2876,7 @@ fn collect_signal_write_targets_from_stmt(
         | ClientStmt::Console { .. }
         | ClientStmt::CallbackInvoke { .. }
         | ClientStmt::RunMutation { .. }
+        | ClientStmt::CancelMutation { .. }
         | ClientStmt::QueryRefetch { .. }
         | ClientStmt::QueryInvalidate { .. }
         | ClientStmt::BrowserEffect(_)
@@ -2887,7 +2892,7 @@ fn collect_query_mutation_actions_from_stmt(
     reactive: &mut ReactiveReachability,
 ) {
     match stmt {
-        ClientStmt::RunMutation { mutation, .. } => {
+        ClientStmt::RunMutation { mutation, .. } | ClientStmt::CancelMutation { mutation } => {
             collect_reachable_mutation_deps(island, *mutation, scope, reactive);
         }
         ClientStmt::QueryRefetch { query } | ClientStmt::QueryInvalidate { query } => {

@@ -287,11 +287,15 @@ impl<L: proa_core::DataLoader, B: WriteBuf> proa_core::WebRender<L, B> for Query
                     response: Some(rsjs::ResponseKind::Json),
                     ..Default::default()
                 },
-                rsjs::QueryOptions::default(),
+                rsjs::QueryOptions::default().refetch_on_sse(cx.url("/events")),
             );
-            let save = rsjs::mutation::<&'static str, ()>(
+            let save = rsjs::mutation::<&'static str, String>(
                 rsjs::QueryKey::new(("child_update_cart", "AAPL")),
-                "/api/child-cart",
+                rsjs::FetchRequest {
+                    url: "/api/child-cart",
+                    response: Some(rsjs::ResponseKind::EventStream),
+                    ..Default::default()
+                },
                 &[rsjs::QueryKey::new(("child_stock", "AAPL"))],
             );
 
@@ -303,6 +307,9 @@ impl<L: proa_core::DataLoader, B: WriteBuf> proa_core::WebRender<L, B> for Query
                         price.refetch();
                     }}>
                         "Save"
+                    </button>
+                    <button on_click={|_| save.cancel()} disabled={save.is_cancelled()}>
+                        {save.progress()}
                     </button>
                 </article>
             }
@@ -626,7 +633,8 @@ fn descriptor_compilation_keeps_query_mutation_child_graph_separate() {
     assert!(
         js.contains("const __rsjs_query_0 = register_query({")
             && js.contains("key: [\"child_stock\", \"AAPL\"]")
-            && js.contains(r#"\"url\":\"/api/child-stocks/AAPL\""#),
+            && js.contains(r#"\"url\":\"/api/child-stocks/AAPL\""#)
+            && js.contains(r#"sse: { path: "/events", apply_base_path: true }"#),
         "the child artifact should own its query registration, got:\n{js}"
     );
     assert!(
@@ -634,6 +642,11 @@ fn descriptor_compilation_keeps_query_mutation_child_graph_separate() {
             && js.contains("key: [\"child_update_cart\", \"AAPL\"]")
             && js.contains("invalidates: [[\"child_stock\", \"AAPL\"]]")
             && js.contains("__rsjs_mutation_0.run(\"AAPL\");")
+            && js.contains(r#"\"response\":\"event_stream\""#)
+            && js.contains("__rsjs_disposers.push(__rsjs_mutation_0._dispose);")
+            && js.contains("__rsjs_mutation_0.cancel();")
+            && js.contains("__rsjs_mutation_0.progress()")
+            && js.contains("__rsjs_mutation_0.is_cancelled()")
             && js.contains("__rsjs_query_0.refetch();"),
         "the child artifact should own its mutation and handler statements, got:\n{js}"
     );

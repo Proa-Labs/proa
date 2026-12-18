@@ -2285,6 +2285,15 @@ pub struct QueryOptions {
     pub stale_time_ms: u32,
 }
 
+impl QueryOptions {
+    /// Subscribe this query to same-origin server-sent events while observed.
+    /// Pass `cx.url("/api/events")` for an app-relative endpoint or a literal
+    /// root path. The component macro records the endpoint at compile time.
+    pub fn refetch_on_sse(self, _endpoint: impl Sized) -> Self {
+        self
+    }
+}
+
 /// HTTP method recognised by [`FetchRequest`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HttpMethod {
@@ -2332,6 +2341,10 @@ pub enum ResponseKind {
     Text,
     Bytes,
     Empty,
+    /// Finite mutation, publishes decoded UTF-8 while the response arrives.
+    StreamText,
+    /// Finite mutation, consumes delta, progress, done and error server-sent events.
+    EventStream,
 }
 
 impl ResponseKind {
@@ -2341,6 +2354,8 @@ impl ResponseKind {
             Self::Text => "text",
             Self::Bytes => "bytes",
             Self::Empty => "empty",
+            Self::StreamText => "stream_text",
+            Self::EventStream => "event_stream",
         }
     }
 }
@@ -2602,6 +2617,19 @@ pub fn mutation_with_options<Args, Result>(
 
 impl<Args, Result> Mutation<Args, Result> {
     pub fn run(&self, _args: Args) {}
+
+    /// Abort the active request shared by this mutation key. If the request
+    /// was sent, RSJS checks affected queries for a possible committed write.
+    pub fn cancel(&self) {}
+
+    /// Percent complete (0..=100) from a stream or the response byte count.
+    pub fn progress(&self) -> u32 {
+        0
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        false
+    }
 
     pub fn status(&self) -> String {
         String::new()

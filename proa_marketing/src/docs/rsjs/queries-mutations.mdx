@@ -214,6 +214,13 @@ value must be a literal:
 
 The lead example sets three of these. The next section isolates polling.
 
+## Listening for changes
+
+When a write in another tab should refresh this query, add
+`.refetch_on_sse(cx.url("/api/events"))` to its `QueryOptions`. See
+[Live queries and streaming mutations](/docs/rsjs/live-queries) to publish
+changes from Axum and share one SSE connection across islands.
+
 ## Polling on an interval
 
 Set `interval_ms` to refetch on a timer. This badge renders the count the
@@ -387,6 +394,10 @@ impl<L: DataLoader> WebRender<L> for CartEditor {
 A Rust `String` becomes a JSON string; text containing JSON is not parsed into
 an object. Match the endpoint's input type to the payload type. A fixed
 `FetchRequest.body` takes precedence over the run argument.
+
+For a long-running POST, [stream the result](/docs/rsjs/live-queries#streaming-a-mutation)
+with `ResponseKind::StreamText` or `ResponseKind::EventStream`. You can display
+partial text, show progress, and cancel the request.
 
 Use `mutation_with_options(...)` when you need retry policy or a different
 invalidation strategy.

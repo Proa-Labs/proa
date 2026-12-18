@@ -212,6 +212,9 @@ pub(crate) struct LegacyQuery {
     pub(crate) client_fetcher_expression: u32,
     pub(crate) data_type: ClientType,
     pub(crate) options: LegacyQueryOptions,
+    /// Like options, this is validated here for the ABI graph. The final
+    /// emitter reads the producer descriptor through rsjs_macros.
+    pub(crate) sse: Option<rsjs_ir::QueryEventSource>,
     /// Rust-side initializer source joined by query ID.
     pub(crate) initializer: Option<LegacyQueryInitializer>,
 }
@@ -355,6 +358,9 @@ pub(crate) enum LegacyClientOperationKind {
     MutationRead {
         mutation: u32,
         accessor: MutationAccessor,
+    },
+    MutationCancel {
+        mutation: u32,
     },
     MutationRun {
         mutation: u32,
@@ -746,6 +752,9 @@ impl OperationNames<'_> {
             LegacyClientOperationKind::MutationRead { mutation, .. } => {
                 format!("a read of {}", self.mutation(*mutation))
             }
+            LegacyClientOperationKind::MutationCancel { mutation } => {
+                format!("a cancellation of {}", self.mutation(*mutation))
+            }
             LegacyClientOperationKind::MutationRun { mutation } => {
                 format!("a `run` of {}", self.mutation(*mutation))
             }
@@ -783,6 +792,7 @@ fn record_nested_client_operations(
             | LegacyClientOperationKind::QueryRefetch { .. }
             | LegacyClientOperationKind::QueryInvalidate { .. }
             | LegacyClientOperationKind::MutationRead { .. }
+            | LegacyClientOperationKind::MutationCancel { .. }
             | LegacyClientOperationKind::MutationRun { .. } => owner_is_live,
             _ => false,
         };
@@ -1368,6 +1378,7 @@ fn parse_queries(
                 "key_expr",
                 "options",
                 "server_initial",
+                "sse",
                 "source_anchor",
                 "source_name",
             ],
@@ -1406,8 +1417,24 @@ fn parse_queries(
             );
         }
         let options = parse_query_options(required_object(query, "options")?, id)?;
+        let sse = query
+            .get("sse")
+            .map(|value| {
+                let endpoint = object_value(value, "query SSE endpoint")?;
+                require_known_fields("query SSE endpoint", endpoint, &["path", "apply_base_path"])?;
+                rsjs_ir::QueryEventSource::new(
+                    required_string(endpoint, "path")?.to_owned(),
+                    required_bool(endpoint, "apply_base_path")?,
+                )
+                .map_err(str::to_owned)
+            })
+            .transpose()?;
+        if sse.is_some() && options.stream_text {
+            return Err(format!("query {id} needs a finite snapshot for SSE"));
+        }
         queries.push(LegacyQuery {
             id,
+            sse,
             source_name,
             source_anchor,
             key_expression: required_u32(query, "key_expr")?,
@@ -3436,6 +3463,20 @@ fn collect_client_statement_operations(
                 },
             )?;
         }
+        ClientStmt::CancelMutation { mutation } => {
+            let mut dependencies = ClientBlockExternalDependencies::default();
+            dependencies.mutations.push(*mutation);
+            push_client_operation(
+                operations,
+                LegacyClientOperation {
+                    kind: LegacyClientOperationKind::MutationCancel {
+                        mutation: mutation.0,
+                    },
+                    consumer: enclosing,
+                    dependencies,
+                },
+            )?;
+        }
         ClientStmt::RunMutation { mutation, args } => {
             let mut dependencies =
                 collect_expression_list_dependencies(&args.iter().collect::<Vec<_>>())?;
@@ -3772,6 +3813,7 @@ fn collect_statement_browser_operations(
         ClientStmt::EventPreventDefault
         | ClientStmt::EventStopPropagation
         | ClientStmt::QueryRefetch { .. }
+        | ClientStmt::CancelMutation { .. }
         | ClientStmt::QueryInvalidate { .. } => {}
         ClientStmt::Console { args, .. } | ClientStmt::RunMutation { args, .. } => {
             for argument in args {

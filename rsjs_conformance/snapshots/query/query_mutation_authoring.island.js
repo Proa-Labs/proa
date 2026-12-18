@@ -31,6 +31,7 @@ hydrate("querymutationsnapshot_33ff2595", (root, __rsjs_disposers = []) => {
         invalidates: [["stock", "AAPL"], ["feed"]],
         options: { retry_count: 1, on_success_invalidate_strategy: "refetch" },
     });
+    __rsjs_disposers.push(__rsjs_mutation_0._dispose);
 
     function __handler_0(event) {
         __sig_0.set((event.target?.value ?? ""));

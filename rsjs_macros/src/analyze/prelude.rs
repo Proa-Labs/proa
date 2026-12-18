@@ -725,8 +725,22 @@ impl Analyzer {
                 ),
             ));
         }
-        let options = parse_query_options(&call.args[3])?;
-        if options.stream_text && !request_config_response_is_text(&client_fetcher) {
+        let (policy, sse) = query_subscription(&call.args[3], &self.context_ident)?;
+        let options = parse_query_options(policy)?;
+        if sse.is_some() && options.stream_text {
+            return Err(syn::Error::new(
+                policy.span(),
+                "live queries require a finite snapshot response; remove stream_text",
+            ));
+        }
+        let response = request_response_kind(&client_fetcher);
+        if matches!(response.as_deref(), Some("event_stream" | "stream_text")) {
+            return Err(syn::Error::new(
+                call.args[2].span(),
+                "StreamText and EventStream require a mutation",
+            ));
+        }
+        if options.stream_text && response.as_deref() != Some("text") {
             return Err(syn::Error::new(
                 call.args[3].span(),
                 "`rsjs::QueryOptions.stream_text` requires a text response decoder; set \
@@ -744,6 +758,7 @@ impl Analyzer {
         let id =
             self.builder
                 .query_typed(key_expr, server_initial, client_fetcher, data_ty, options);
+        self.builder.set_query_sse(id, sse);
         self.builder.set_query_source(
             id,
             Some(name.to_string()),
@@ -815,6 +830,17 @@ impl Analyzer {
         };
 
         let key_expr = self.alloc_expr(key_expr, call.span())?;
+        if options.retry_count != 0
+            && matches!(
+                request_response_kind(&client_runner).as_deref(),
+                Some("event_stream" | "stream_text")
+            )
+        {
+            return Err(syn::Error::new(
+                call.args[3].span(),
+                "streaming mutations cannot retry automatically; set retry_count to 0",
+            ));
+        }
         let server_runner = self.alloc_expr(server_runner, call.span())?;
         let client_runner = self.alloc_expr(client_runner, call.span())?;
         let invalidates = invalidates

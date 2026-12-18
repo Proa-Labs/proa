@@ -221,6 +221,9 @@ pub(super) enum HandlerHirStmtKind {
         inclusive: bool,
         body: Vec<HandlerHirStmt>,
     },
+    CancelMutation {
+        id: MutationId,
+    },
     RunMutation {
         id: MutationId,
         args: Vec<HandlerHirExpr>,
@@ -348,6 +351,9 @@ pub(super) fn lower_handler_hir_stmt_to_client_stmt(
             inclusive: *inclusive,
             body: lower_handler_hir_to_client_block(body)?,
         }),
+        HandlerHirStmtKind::CancelMutation { id } => {
+            Ok(ClientStmt::CancelMutation { mutation: *id })
+        }
         HandlerHirStmtKind::RunMutation { id, args } => Ok(ClientStmt::RunMutation {
             mutation: *id,
             args: args
@@ -864,6 +870,7 @@ pub(super) fn substitute_client_callback_payload_stmt(stmt: &mut ClientStmt, pay
         ClientStmt::EventPreventDefault
         | ClientStmt::EventStopPropagation
         | ClientStmt::QueryRefetch { .. }
+        | ClientStmt::CancelMutation { .. }
         | ClientStmt::QueryInvalidate { .. } => {}
         ClientStmt::Console { args, .. } | ClientStmt::RunMutation { args, .. } => {
             for arg in args {

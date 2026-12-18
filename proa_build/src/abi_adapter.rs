@@ -5974,7 +5974,8 @@ fn populate_mutation_operations(
     for operation in operations {
         let (mutation, read) = match operation.kind {
             LegacyClientOperationKind::MutationRead { mutation, .. } => (mutation, true),
-            LegacyClientOperationKind::MutationRun { mutation } => (mutation, false),
+            LegacyClientOperationKind::MutationRun { mutation }
+            | LegacyClientOperationKind::MutationCancel { mutation } => (mutation, false),
             _ => continue,
         };
         if !matches!(operation.consumer, LegacyClientOperationConsumer::Enclosing) {

@@ -5,7 +5,9 @@ description: Deduplicate loads, cache data across requests, and invalidate rende
 
 For **browser caching**, see [Queries and mutations](/docs/rsjs/queries-mutations).
 RSJS islands can share a cached value, refetch it in the background, and
-invalidate it after a write.
+invalidate it after a write. To refresh open tabs when data changes on the
+server, [publish an event from Axum](/docs/rsjs/live-queries) after evicting
+the stale server entry.
 
 On the **server**, you choose which loads to cache. Reuse a `StandardDataLoader`
 across requests and create a `DataResolver` for each request to deduplicate reads.

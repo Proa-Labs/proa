@@ -1,8 +1,8 @@
 {
   "description": "Ground truth for scripts/search_battery.mjs: each query names the page a reader obviously wants first, or a short list when two pages are equally right. Thresholds gate the run; raise them when the ranking improves.",
   "thresholds": {
-    "top1": 73,
-    "top3": 75
+    "top1": 76,
+    "top3": 78
   },
   "queries": [
     {
@@ -156,6 +156,18 @@
     {
       "query": "shared state",
       "expect": "/docs/rsjs/shared-state"
+    },
+    {
+      "query": "SSE",
+      "expect": "/docs/rsjs/live-queries"
+    },
+    {
+      "query": "EventSource",
+      "expect": "/docs/rsjs/live-queries"
+    },
+    {
+      "query": "streaming mutations",
+      "expect": "/docs/rsjs/live-queries"
     },
     {
       "query": "useQuery",

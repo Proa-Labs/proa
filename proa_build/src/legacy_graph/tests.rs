@@ -929,6 +929,8 @@ fn handler_local_current_target_reads_are_dependency_neutral() {
 fn normalizes_full_query_and_joins_server_initializer() {
     let mut descriptor = base_descriptor();
     add_query(&mut descriptor, 11);
+    descriptor.get_mut("queries").unwrap()[0]["sse"] =
+        json!({"path":"/events","apply_base_path":true});
     descriptor.get_mut("exprs").unwrap().as_array_mut().unwrap()[0]["expr"] =
         expression_json(&ClientExpr::QueryRead {
             id: QueryId(11),
@@ -939,6 +941,10 @@ fn normalizes_full_query_and_joins_server_initializer() {
     assert_eq!(graph.queries.len(), 1);
     let query = &graph.queries[0];
     assert_eq!(query.id, 11);
+    assert_eq!(
+        query.sse,
+        Some(rsjs_ir::QueryEventSource::new("/events".into(), true).unwrap())
+    );
     assert_eq!(query.source_name.as_deref(), Some("user_query"));
     assert_eq!(
         query.source_anchor,

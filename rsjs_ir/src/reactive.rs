@@ -348,8 +348,33 @@ pub struct QueryDecl {
     /// Rust type is syntactically visible, and future ClientProps metadata
     /// integration can populate full structural object fields.
     pub data_ty: ClientType,
+    /// Observer-local event subscription. The key still identifies the data.
+    pub sse: Option<QueryEventSource>,
     /// Refetch / staleness / retry policy.
     pub options: QueryOptions,
+}
+
+/// Static same-origin stream endpoint carried through component linking.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueryEventSource {
+    pub path: String,
+    pub apply_base_path: bool,
+}
+
+impl QueryEventSource {
+    pub fn new(path: String, apply_base_path: bool) -> Result<Self, &'static str> {
+        if !path.starts_with('/')
+            || path.starts_with("//")
+            || path.contains(['\\', '#'])
+            || path.chars().any(char::is_control)
+        {
+            return Err("expected a same-origin SSE path starting with one slash and no fragment");
+        }
+        Ok(Self {
+            path,
+            apply_base_path,
+        })
+    }
 }
 
 /// Per-query refetch and retry policy.
@@ -399,6 +424,7 @@ impl QueryDecl {
             && self.key_expr == other.key_expr
             && self.server_initial == other.server_initial
             && self.client_fetcher == other.client_fetcher
+            && self.sse == other.sse
             && self.data_ty == other.data_ty
             && self.options == other.options
     }

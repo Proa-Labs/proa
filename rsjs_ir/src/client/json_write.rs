@@ -269,6 +269,11 @@ fn push_client_stmt(out: &mut String, stmt: &ClientStmt) {
             push_client_expr(out, payload);
             out.push('}');
         }
+        ClientStmt::CancelMutation { mutation } => {
+            out.push_str("{\"kind\":\"cancel_mutation\",\"mutation\":");
+            out.push_str(&mutation.0.to_string());
+            out.push('}');
+        }
         ClientStmt::RunMutation { mutation, args } => {
             out.push_str("{\"kind\":\"run_mutation\",\"mutation\":");
             out.push_str(&mutation.0.to_string());
@@ -1550,6 +1555,8 @@ fn mutation_accessor(accessor: MutationAccessor) -> &'static str {
         MutationAccessor::Status => "status",
         MutationAccessor::IsIdle => "is_idle",
         MutationAccessor::IsPending => "is_pending",
+        MutationAccessor::IsCancelled => "is_cancelled",
+        MutationAccessor::Progress => "progress",
         MutationAccessor::IsSuccess => "is_success",
         MutationAccessor::IsError => "is_error",
         MutationAccessor::Data => "data",

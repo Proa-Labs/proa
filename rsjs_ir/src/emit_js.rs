@@ -1854,6 +1854,7 @@ fn client_stmt_uses_runtime_helpers(stmt: &ClientStmt) -> bool {
         ClientStmt::EventPreventDefault
         | ClientStmt::EventStopPropagation
         | ClientStmt::QueryRefetch { .. }
+        | ClientStmt::CancelMutation { .. }
         | ClientStmt::QueryInvalidate { .. } => false,
         ClientStmt::Console { args, .. } => args.iter().any(client_expr_uses_runtime_helpers),
         ClientStmt::CallbackInvoke { payload, .. } => client_expr_uses_runtime_helpers(payload),
@@ -2546,6 +2547,14 @@ fn emit_query_registration_fields(
     let _ = write!(out, "{}", q.options.retry_count);
     out.push_str(", stale_time_ms: ");
     let _ = write!(out, "{}", q.options.stale_time_ms);
+    if let Some(source) = &q.sse {
+        let _ = write!(
+            out,
+            ", sse: {{ path: \"{}\", apply_base_path: {} }}",
+            JsStr(&source.path),
+            source.apply_base_path
+        );
+    }
     out.push_str(" },\n");
 }
 
@@ -2651,6 +2660,11 @@ fn emit_mutation_registration(
     );
 
     out.push_str("    });\n");
+    let _ = writeln!(
+        out,
+        "    __rsjs_disposers.push({v}._dispose);",
+        v = mutation_var(m.id)
+    );
 }
 
 fn emit_handlers_v3(
@@ -5958,7 +5972,11 @@ mod tests {
         let mut b = IslandBuilder::new();
         let key = b.expr(ClientExpr::Literal(Value::String("dead".to_string())));
         let url = b.expr(ClientExpr::Literal(Value::String("/api/dead".to_string())));
-        b.query(key, key, url, QueryOptions::default());
+        let dead = b.query(key, key, url, QueryOptions::default());
+        b.set_query_sse(
+            dead,
+            Some(crate::QueryEventSource::new("/unused-events".into(), true).unwrap()),
+        );
         b.mutation(key, url, url, vec![key], MutationOptions::default());
         let root = b.element("div", None);
         let button = b.element("button", Some(root));
@@ -5975,6 +5993,7 @@ mod tests {
         );
         assert!(
             !js.contains("register_query")
+                && !js.contains("/unused-events")
                 && !js.contains("register_mutation")
                 && !js.contains("__rsjs_query_0")
                 && !js.contains("__rsjs_mutation_0")

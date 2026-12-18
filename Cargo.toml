@@ -42,6 +42,7 @@ members = [
     "rsjs_transport",
     "rsjs_web",
     "examples/facade",
+    "examples/live-queries",
     "examples/webmcp-pizza",
     "examples/mcp-incident-desk",
     # Keep the public facade last. Add new workspace members above this line.
