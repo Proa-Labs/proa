@@ -19,7 +19,11 @@ concurrency:
 
 jobs:
   native:
-    name: Native Windows CLI and linked builds
+    name: Native Windows (${{ matrix.suite }})
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [cli, lifecycle, pipeline]
     # An optional label supports an ephemeral Windows pool. PR code must never
     # run on a persistent runner with credentials or production access.
     runs-on: ${{ vars.WINDOWS_CI_RUNNER || 'windows-latest' }}
@@ -28,6 +32,7 @@ jobs:
       run:
         shell: pwsh
     env:
+      CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       RUST_TEST_THREADS: "2"
@@ -43,30 +48,78 @@ jobs:
           'TMP=C:\p-temp' >> $env:GITHUB_ENV
       - name: Install the repository Rust toolchain
         run: rustup show
+
+      # The CLI job builds the common dependencies and binaries. Share one
+      # archive per dependency graph, leaving cold fixtures under C:\p-temp.
+      - name: Restore Windows Cargo artifacts
+        id: cargo-cache
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ${{ env.CARGO_TARGET_DIR }}
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+          key: windows-cargo-v1-${{ runner.environment }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'Cargo.lock', '**/Cargo.toml') }}
+      - name: Restore timestamps for unchanged sources
+        if: steps.cargo-cache.outputs.cache-hit == 'true'
+        continue-on-error: true
+        run: python scripts/rust_ci.py restore-mtimes --state "$env:CARGO_TARGET_DIR\.rust-ci-source-state.json"
+
       - name: Test build-engine invariants and PE snapshots
+        if: matrix.suite == 'cli'
         run: cargo test --locked -p proa_build --lib
       - name: Test Windows COFF transport
+        if: matrix.suite == 'cli'
         run: cargo test --locked -p rsjs_transport --lib windows_
       - name: Lint CLI including Windows code and test targets
+        if: matrix.suite == 'cli'
         run: cargo clippy --locked -p proa-cli --all-targets --all-features -- -D warnings
       - name: Test Cargo subcommand argument handling
+        if: matrix.suite == 'cli'
         run: cargo test --locked -p proa-cli --lib cli::tests
       - name: Test artifact replacement
+        if: matrix.suite == 'cli'
         run: cargo test --locked -p proa-cli --lib artifact_export_replaces_the_destination_and_preserves_permissions
       - name: Test installation ownership and versioned bundle switching
+        if: matrix.suite == 'cli'
         run: |
           cargo test --locked -p proa-cli --lib commands::update
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p proa-cli --test cli standalone_bundles_
       - name: Test platform-specific dependency guidance
+        if: matrix.suite == 'cli'
         run: cargo test --locked -p proa-cli --lib missing_tailwind_cli_message_offers_platform_installation
-      - name: Test installed Cargo dispatch and release startup
-        run: cargo test --locked -p proa-cli --test lifecycle_start
+
       - name: Test final target layout and linked plan reuse
+        if: matrix.suite == 'lifecycle'
         run: cargo test --locked -p proa-cli --test rsjs_final --test lifecycle_check
+
+      - name: Test installed Cargo dispatch and release startup
+        if: matrix.suite == 'pipeline'
+        run: cargo test --locked -p proa-cli --test lifecycle_start
       - name: Test linked build export and cache reuse
+        if: matrix.suite == 'pipeline'
         run: cargo test --locked -p proa-cli --test lifecycle_build
       - name: Test linked execution and argument forwarding
+        if: matrix.suite == 'pipeline'
         run: cargo test --locked -p proa-cli --test lifecycle_run_test
       - name: Test RSJS linking and generated browser artifacts
+        if: matrix.suite == 'pipeline'
         run: cargo test --locked -p proa-cli --test rsjs_pipeline
+
+      - name: Record source timestamps for the shared archive
+        id: source-state
+        continue-on-error: true
+        if: matrix.suite == 'cli' && steps.cargo-cache.outputs.cache-hit != 'true' && steps.cargo-cache.outputs.cache-primary-key != ''
+        run: python scripts/rust_ci.py save-mtimes --state "$env:CARGO_TARGET_DIR\.rust-ci-source-state.json"
+      - name: Save Windows Cargo artifacts
+        if: steps.source-state.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ${{ env.CARGO_TARGET_DIR }}
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
