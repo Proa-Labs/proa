@@ -1,8 +1,17 @@
 ---
 title: Queries and mutations
 description: Seed browser queries from server-rendered data, refetch them, and run invalidating mutations.
-keywords: [query, mutation, fetch, interval_ms, polling, poll, refetch, QueryOptions, stale_time_ms]
+keywords: [query, mutation, query_with_initial, useQuery, useMutation, React Query, react-query, TanStack Query, fetch, interval_ms, polling, poll, refetch, QueryOptions, stale_time_ms]
 ---
+
+RSJS draws inspiration from React Query's
+[`useQuery`](https://tanstack.com/query/latest/docs/framework/react/reference/functions/useQuery)
+and [`useMutation`](https://tanstack.com/query/latest/docs/framework/react/reference/functions/useMutation) hooks.
+
+Use `rsjs::query_with_initial(...)` to seed the browser cache with server data.
+On each page, islands with the same query key share the cached value and any
+in-flight request. Use [`rsjs::mutation(...)`](#running-mutations) to write
+changes to the server and invalidate related queries on success.
 
 ## Seeding a query from server data
 
@@ -63,10 +72,6 @@ impl<L: DataLoader> WebRenderSync<L> for StockTile {
 
 Render `StockTile` with a `StockPrice` already in hand and serve
 `GET /api/stocks/AAPL` with JSON such as `{"value":190.0,"currency":"USD"}`.
-
-Use a **query** when the browser observes, refetches, or invalidates server data.
-Use a [**mutation**](#running-mutations) when a browser action writes to the
-server and updates related query entries.
 
 The initial value is ordinary server Rust. RSJS serializes it into the
 response's page-level query seed table, and the adjacent island metadata names
