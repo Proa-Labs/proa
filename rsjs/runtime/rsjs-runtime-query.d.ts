@@ -205,7 +205,7 @@ export interface QueryObserverOptions {
     refetch_on_focus?: boolean;
     /** On reconnect, refetch when this observer considers the entry stale. */
     refetch_on_reconnect?: boolean;
-    /** Receive invalidations and versioned replacements while subscribed. */
+    /** Receive live updates while subscribed. A closed connection marks data stale and starts bounded retries. */
     sse?: { path: string; apply_base_path: boolean };
 }
 
@@ -295,8 +295,8 @@ export function rebind_query<T = unknown>(
  * Dispose all query/mutation state for the current response epoch/navigation
  * generation. This is the deterministic cache-retention boundary: final
  * observer departure stops scheduling but retains data until this function is
- * called. Requests, including writes, are aborted and old handles become
- * invalid. An abort cannot undo an operation the server already committed.
+ * called. Reads and streaming mutations are aborted. Ordinary writes can
+ * finish without affecting the next generation. Old handles become invalid.
  *
  * The optional query module registers this automatically with the core page
  * runtime. Routers normally call the page bridge's full `disposePage()`; a
@@ -385,7 +385,9 @@ export interface MutationHandle<Args = unknown, Result = unknown> {
      * update. The rollback restores the value the entry held before
      * this run's write, and skips back past any earlier optimistic
      * write that has also failed. An observed query whose restored
-     * value is missing or stale refetches.
+     * value is missing or stale refetches. If a dispatched write is cancelled
+     * or any attempt loses its reply or returns 409, 412 or 5xx, the runtime
+     * rechecks its targets. A later rejection cannot rule out an earlier commit.
      *
      * A failed run is also recorded on the handle (`status()`
      * becomes `'error'`, `error()` returns the failure), so the

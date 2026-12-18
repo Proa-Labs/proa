@@ -2618,7 +2618,8 @@ pub fn mutation_with_options<Args, Result>(
 impl<Args, Result> Mutation<Args, Result> {
     pub fn run(&self, _args: Args) {}
 
-    /// Abort the active request shared by this mutation key.
+    /// Abort the active request shared by this mutation key. If the request
+    /// was sent, RSJS checks affected queries for a possible committed write.
     pub fn cancel(&self) {}
 
     /// Percent complete (0..=100) from a stream or the response byte count.

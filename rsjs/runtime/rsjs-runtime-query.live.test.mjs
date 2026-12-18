@@ -233,6 +233,99 @@ test('a terminal EventSource error recovers on the next observer and ignores the
     assert.equal(h.data(), 1);
 });
 
+test('a CLOSED reconnect backs off once per endpoint, marks stale and catches up each key once', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const reads = [];
+    globalThis.fetch = async url => { reads.push(url); return snapshot('current'); };
+    const one = observe();
+    const two = observe();
+    const other = observe(['other']);
+    const [first] = connections;
+    first.emit('open');
+    await tick();
+    reads.length = 0;
+    first.readyState = 0;
+    first.emit('error');
+    t.mock.timers.tick(60000);
+    assert.equal(connections.length, 1, 'native reconnect stays in charge while CONNECTING');
+    const close = source => { source.readyState = Source.CLOSED; source.emit('error'); };
+    close(first);
+    assert.ok(one.is_stale() && two.is_stale() && other.is_stale());
+    t.mock.timers.tick(700);
+    assert.equal(connections.length, 1);
+    t.mock.timers.tick(300);
+    assert.equal(connections.length, 2);
+    close(connections[1]);
+    t.mock.timers.tick(1500);
+    assert.equal(connections.length, 2);
+    t.mock.timers.tick(500);
+    assert.equal(connections.length, 3);
+    assert.deepEqual(reads, []);
+    connections[2].emit('open');
+    await tick();
+    assert.deepEqual(reads, ['/api/cart/42', '/api/other']);
+    assert.ok(!one.is_stale() && !two.is_stale() && !other.is_stale());
+    close(connections[2]);
+    t.mock.timers.tick(1000);
+    assert.equal(connections.length, 4, 'open resets the backoff');
+    close(connections[3]);
+    dispose_query(one);
+    dispose_query(two);
+    dispose_query(other);
+    t.mock.timers.tick(60000);
+    assert.equal(connections.length, 4, 'final disposal cancels the timer');
+});
+
+test('a request in flight at disconnect cannot make a disconnected observer fresh', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let finish;
+    globalThis.fetch = () => new Promise(resolve => { finish = resolve; });
+    const q = observe();
+    connections[0].emit('open');
+    connections[0].readyState = Source.CLOSED;
+    connections[0].emit('error');
+    finish(snapshot('before'));
+    await tick();
+    assert.ok(q.is_stale());
+    t.mock.timers.tick(1000);
+    connections[1].emit('open');
+    finish(snapshot('after'));
+    await tick();
+    assert.equal(q.data(), 'after');
+    assert.ok(!q.is_stale());
+});
+
+test('persistent CLOSED responses stop retrying until focus or online and never revive a disposed pool', t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const events = new EventTarget();
+    const add = globalThis.addEventListener;
+    const remove = globalThis.removeEventListener;
+    globalThis.addEventListener = events.addEventListener.bind(events);
+    globalThis.removeEventListener = events.removeEventListener.bind(events);
+    try {
+        const h = observe();
+        for (let i = 0; i < 8; i++) {
+            connections[i].readyState = Source.CLOSED;
+            connections[i].emit('error');
+            t.mock.timers.tick(60000);
+        }
+        assert.equal(connections.length, 8);
+        events.dispatchEvent(new Event('focus'));
+        assert.equal(connections.length, 9);
+        connections[8].readyState = Source.CLOSED;
+        connections[8].emit('error');
+        events.dispatchEvent(new Event('online'));
+        t.mock.timers.tick(60000);
+        assert.equal(connections.length, 10);
+        dispose_query(h);
+        events.dispatchEvent(new Event('focus'));
+        assert.equal(connections.length, 10);
+    } finally {
+        globalThis.addEventListener = add;
+        globalThis.removeEventListener = remove;
+    }
+});
+
 test('a delayed push cannot mask failed recovery', async () => {
     let finish;
     globalThis.fetch = () => new Promise(resolve => { finish = resolve; });
@@ -260,13 +353,17 @@ test('discarded GET followed by rollback retains a successful pushed value', asy
     const save = register_mutation({
         key: ['save'], runner: '/write', invalidates: [cart], options: { optimistic_update: 'pending' },
     });
-    let reject;
-    globalThis.fetch = () => new Promise(resolve => { reject = resolve; });
+    const responses = [];
+    globalThis.fetch = () => new Promise(resolve => responses.push(resolve));
     const run = save.run(1);
     finish(snapshot('old', '1'));
     await read;
-    reject(new Response(null, { status: 409 }));
+    responses[0](new Response(null, { status: 409 }));
     await assert.rejects(run, /409/);
+    assert.equal(h.data(), 'new');
+    assert.equal(h.status(), 'refetching');
+    responses[1](snapshot('still old', '1'));
+    await tick();
     assert.equal(h.data(), 'new');
     assert.equal(h.status(), 'success');
     assert.equal(h.error(), undefined);

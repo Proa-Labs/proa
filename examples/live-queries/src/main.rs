@@ -148,6 +148,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .try_build()?;
     let port = std::env::var("PORT").unwrap_or_else(|_| "5562".into());
     let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}")).await?;
-    axum::serve(listener, app).await?;
+    proa::axum::serve(listener, app, proa::axum::DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT).await?;
     Ok(())
 }

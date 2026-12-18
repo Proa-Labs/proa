@@ -15,7 +15,8 @@ use std::{
 };
 
 use axum::{
-    http::{header, HeaderValue},
+    body::Body,
+    http::{header, HeaderValue, StatusCode},
     response::{
         sse::{Event, KeepAlive, Sse},
         IntoResponse, Response,
@@ -116,7 +117,8 @@ pub fn query_json(revision: u64, value: impl Serialize) -> Response {
         .into_response()
 }
 
-type Channels<S> = Mutex<HashMap<S, broadcast::Sender<QueryEvent>>>;
+// None is a permanent shutdown fence, shared by all clones.
+type Channels<S> = Mutex<Option<HashMap<S, broadcast::Sender<QueryEvent>>>>;
 
 /// A bounded, process-local event hub. Clone into Axum state. Each authenticated
 /// scope has its own channel, released when its last response body is dropped.
@@ -136,21 +138,36 @@ impl<S: Eq + Hash + Send + 'static> QueryEvents<S> {
         assert!((1..=usize::MAX / 2).contains(&capacity));
         Self {
             capacity,
-            channels: Arc::default(),
+            channels: Arc::new(Mutex::new(Some(HashMap::new()))),
         }
     }
 
+    /// End all subscriptions to this hub and refuse new ones on every clone.
+    ///
+    /// Call this in the shutdown future of a custom server. Proa's [`crate::serve`]
+    /// and [`crate::serve_with_shutdown`] already end live responses when draining.
+    pub fn close(&self) {
+        // Release the lock before dropping senders and waking receivers.
+        let channels = self.channels.lock().take();
+        drop(channels);
+    }
+
     /// Subscribe before returning headers so an initial client refetch cannot miss a write.
+    /// Returns 503 if the hub has already closed.
     pub fn subscribe(&self, scope: S) -> Response
     where
         S: Clone,
     {
-        let rx = self
-            .channels
-            .lock()
-            .entry(scope.clone())
-            .or_insert_with(|| broadcast::channel(self.capacity).0)
-            .subscribe();
+        let rx = {
+            let mut channels = self.channels.lock();
+            let Some(channels) = channels.as_mut() else {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            };
+            channels
+                .entry(scope.clone())
+                .or_insert_with(|| broadcast::channel(self.capacity).0)
+                .subscribe()
+        };
         let sub = Subscription {
             scope,
             channels: Arc::downgrade(&self.channels),
@@ -174,7 +191,11 @@ impl<S: Eq + Hash + Send + 'static> QueryEvents<S> {
     /// Publish to one authorized scope. An absent audience is a successful no-op.
     pub fn publish(&self, scope: S, event: QueryEvent) {
         // Waking subscribers should never hold the registry lock.
-        let sender = self.channels.lock().get(&scope).cloned();
+        let sender = self
+            .channels
+            .lock()
+            .as_ref()
+            .and_then(|map| map.get(&scope).cloned());
         if let Some(tx) = sender {
             let _ = tx.send(event);
         }
@@ -209,6 +230,9 @@ impl<S: Eq + Hash> Drop for Subscription<S> {
     fn drop(&mut self) {
         if let Some(channels) = self.channels.upgrade() {
             let mut channels = channels.lock();
+            let Some(channels) = channels.as_mut() else {
+                return;
+            };
             // Serialize the last receiver drop with concurrent subscriptions and drops.
             drop(self.rx.take());
             if channels
@@ -221,9 +245,26 @@ impl<S: Eq + Hash> Drop for Subscription<S> {
     }
 }
 
+// Finite mutations also use text/event-stream. Only the unbounded subscription
+// responses need to end at the start of the server's graceful drain.
+#[derive(Clone, Copy)]
+struct LiveQueryStream;
+
 /// Serve a scoped external event stream, for example from a shared message broker.
 pub fn query_event_stream(events: impl Stream<Item = QueryEvent> + Send + 'static) -> Response {
-    event_stream(events.map(|event| Ok::<_, Infallible>(event.0)))
+    let mut response = event_stream(events.map(|event| Ok::<_, Infallible>(event.0)));
+    response.extensions_mut().insert(LiveQueryStream);
+    response
+}
+
+pub(crate) fn end_on_shutdown(
+    response: Response,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Response {
+    if response.extensions().get::<LiveQueryStream>().is_none() {
+        return response;
+    }
+    response.map(|body| Body::from_stream(body.into_data_stream().take_until(shutdown)))
 }
 
 fn event_stream<E: Into<axum::BoxError>>(
@@ -245,7 +286,8 @@ fn event_stream<E: Into<axum::BoxError>>(
 }
 
 /// A finite POST response for `rsjs::ResponseKind::EventStream`.
-/// The client only invalidates queries on an explicit [`Self::Done`].
+/// Only [`Self::Done`] applies the mutation's success policy. An interrupted
+/// response can still cause the client to recheck the affected queries.
 pub enum MutationEvent {
     /// Append a UTF-8 string to the pending result.
     Delta(String),
@@ -290,7 +332,7 @@ pub fn mutation_stream(events: impl Stream<Item = MutationEvent> + Send + 'stati
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::body::{to_bytes, Body};
+    use axum::body::to_bytes;
     use http_body_util::BodyExt;
     use std::time::Duration;
 
@@ -324,7 +366,7 @@ mod tests {
     async fn only_receivers_in_the_scope_see_the_frame_and_last_drop_removes_scope() {
         let hub = QueryEvents::new(8);
         hub.invalidate(3, "absent").unwrap();
-        assert!(hub.channels.lock().is_empty());
+        assert!(hub.channels.lock().as_ref().unwrap().is_empty());
         let mut a = connect(hub.subscribe(1)).await;
         let mut b = connect(hub.subscribe(1)).await;
         let mut other = connect(hub.subscribe(2)).await;
@@ -339,11 +381,29 @@ mod tests {
         );
         drop(a);
         drop(other);
-        assert_eq!(hub.channels.lock().len(), 1);
+        assert_eq!(hub.channels.lock().as_ref().unwrap().len(), 1);
         hub.publish(1, QueryEvent::resync());
         assert_eq!(frame(&mut b).await, "event: resync\ndata: 1\n\n");
         drop(b);
-        assert!(hub.channels.lock().is_empty());
+        assert!(hub.channels.lock().as_ref().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn closing_a_hub_ends_streams_and_fences_late_subscriptions_on_all_clones() {
+        let hub = QueryEvents::new(4);
+        let other = hub.clone();
+        let mut a = connect(hub.subscribe(1)).await;
+        let mut b = connect(other.subscribe(2)).await;
+        hub.close();
+        other.close();
+        other.publish(1, QueryEvent::resync());
+        assert_eq!(other.subscribe(3).status(), StatusCode::SERVICE_UNAVAILABLE);
+        for body in [&mut a, &mut b] {
+            assert!(tokio::time::timeout(Duration::from_secs(1), body.frame())
+                .await
+                .unwrap()
+                .is_none());
+        }
     }
 
     #[tokio::test]

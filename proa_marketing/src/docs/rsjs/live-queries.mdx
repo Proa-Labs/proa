@@ -47,6 +47,11 @@ instances share a cached value and any in-flight request. Other queries on the
 page can listen to the same endpoint too. RSJS opens one `EventSource` per
 resolved URL and closes it when the last observer leaves.
 
+On HTTP/1.1, tabs share a small pool of connections to the same host.
+In Chrome, six open streams can leave the next request waiting. Keep the
+number of tabs small when testing locally and serve the app over HTTP/2
+in production so requests can share a connection.
+
 Use `cx.url(...)` for paths under the app's [base path](/docs/framework/deployment#serving-behind-a-url-path-prefix).
 A literal such as `"/api/events"` starts at the origin root. Both forms use
 the browser's same-origin cookies.
@@ -147,16 +152,33 @@ invalidation if you also want an immediate read if the stream is disconnected.
 
 The browser reads each observed snapshot when the connection opens, including
 the first time. This covers changes made between rendering the page and
-subscribing. On reconnect it reads again. If the browser closes the connection permanently,
-RSJS tries again when a new observer joins or the browser comes back online.
-If a slow tab falls behind the
-hub's buffer, it gets a `resync` event and takes the same path.
+subscribing. On reconnect it reads again. A slow tab that falls behind the
+hub's buffer gets a `resync` event and takes the same path.
+
+During a deploy, a proxy can return a 503 while the browser tries to
+reconnect. If the browser stops retrying, RSJS marks the cached values
+stale and tries to reopen the connection up to seven times. The first wait
+is about a second. Each wait doubles up to a minute. Returning to the tab,
+coming back online or adding a new query can restart the connection.
 
 `QueryEvents` lives in one process. With multiple servers, subscribe to a
 shared broker for the authenticated scope and pass its stream of `QueryEvent`
 values to `proa::axum::query_event_stream`. Establish the subscription before
 returning the response. Send `QueryEvent::resync()` if the broker reports a
 gap. Configure proxies to forward events as they arrive.
+
+### Shutting down the server
+
+`proa::axum::serve` and `serve_with_shutdown` close live subscriptions when
+shutdown starts. A receipt already in progress can finish within the drain
+timeout. If you run your own server, keep a clone of the hub and call
+`events.close()` in your shutdown future. This ends subscriptions across
+all clones and returns 503 to new subscribers.
+
+For a custom server backed by a broker, end the broker stream itself.
+With `futures::StreamExt`, pass `broker.take_until(shutdown)` to
+`query_event_stream`. Give each subscription its own copy of a shared
+shutdown future that resolves when the server starts draining.
 
 ## Streaming a mutation
 
@@ -233,7 +255,7 @@ impl<L: DataLoader> WebRender<L> for Receipt {
 ```
 
 Each `Delta` appends text. `Progress` sets a percentage from 0 to 100.
-Only `Done` marks the mutation successful and runs its invalidations.
+Only `Done` marks the mutation successful and applies its success policy.
 Send `MutationEvent::Error` with a public message on failure. An unexpected
 end of the response also sets `is_error()`. Keep each event under one million
 characters and split large results across deltas.
@@ -242,14 +264,29 @@ For a plain UTF-8 response, choose `ResponseKind::StreamText`. The body
 ending normally signals success. When the server supplies a content length,
 `progress()` reports the percentage of bytes read.
 
-Both forms send one request to the final URL. Leave `retry_count` at zero.
+RSJS calls `fetch` once for either stream. Leave `retry_count` at zero.
+A browser or proxy can still resend a POST if the connection drops before
+the response arrives. For a write like placing an order, send an idempotency
+key with the request and have the server return the same result if it sees
+that key again.
+
 A `timeout_ms` deadline restarts with each text chunk or mutation event.
 Keep-alive comments leave the deadline unchanged. The request ends when the
 last island that declared it leaves the page. Calling `cancel()`
 aborts that request for all observers of the mutation key and sets
-`is_cancelled()`. Page navigation that disposes the query cache also aborts
-outstanding requests, including ordinary mutations. A write that has already
-committed stays committed.
+`is_cancelled()`.
+
+Cancelling a receipt can stop the response after the server has already
+saved the order. If a write is cancelled, its response breaks off or the
+server returns a 5xx, RSJS rolls back the optimistic update and reads
+the affected queries again. It also checks after a conflict (409) or
+failed precondition (412). Unobserved queries stay stale until someone
+subscribes. An explicit `MutationEvent::Error` rolls back the update
+without that extra check.
+
+On client-side navigation, RSJS cancels live subscriptions, query reads
+and streaming mutations. An ordinary POST can finish. Its result cannot
+invalidate queries on the next page.
 
 ## Try it in two tabs
 

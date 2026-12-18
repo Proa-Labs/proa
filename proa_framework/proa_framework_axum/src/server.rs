@@ -8,6 +8,7 @@ use std::io;
 use std::time::Duration;
 
 use axum::{body::Body, Router};
+use futures::FutureExt;
 use hyper::body::Incoming;
 use hyper_util::{
     rt::{TokioExecutor, TokioIo},
@@ -34,7 +35,8 @@ pub enum ShutdownOutcome {
 ///
 /// The deadline starts when the signal arrives, not when the server starts.
 /// Once signalled, the listener is dropped so no new connections are accepted.
-/// Ordinary in-flight requests may finish. If the deadline expires, remaining
+/// Live query subscriptions end when draining begins. Ordinary requests and
+/// finite mutation streams may finish. If the deadline expires, remaining
 /// connection tasks are aborted, which drops their response bodies and
 /// propagates cancellation into Proa streaming responses.
 pub async fn serve(
@@ -71,6 +73,13 @@ where
         }
         None => app,
     };
+    // Scope the signal to this listener. Responses already in flight and
+    // subscriptions arriving on an accepted connection both see shutdown.
+    let (stop_queries, stopped) = tokio::sync::oneshot::channel::<()>();
+    let stopped = stopped.map(|_| ()).shared();
+    let app = app
+        .into_service::<Body>()
+        .map_response(move |response| crate::query_events::end_on_shutdown(response, stopped));
     let graceful = GracefulShutdown::new();
     let mut connections = JoinSet::new();
     tokio::pin!(shutdown);
@@ -107,6 +116,7 @@ where
     // Closing the listener is the admission-control boundary. Everything in
     // `connections` was accepted before the shutdown signal.
     drop(listener);
+    let _ = stop_queries.send(());
     if let Some(reload) = reload {
         reload.shutdown();
     }

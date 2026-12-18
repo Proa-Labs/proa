@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Subscribe to live query updates with `QueryOptions::refetch_on_sse` and stream mutation responses with progress and cancellation.
+
+### Changed
+
+- Exhaustive matches on `ResponseKind` now need arms for `StreamText` and `EventStream`.
+
 ## [0.3.4](https://github.com/Proa-Labs/proa/compare/rsjs-v0.3.3...rsjs-v0.3.4) - 2026-12-15
 
 ### Other

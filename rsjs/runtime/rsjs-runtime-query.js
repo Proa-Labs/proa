@@ -1258,7 +1258,7 @@ function finish_fetch(entry) {
     entry.refresh_after_fetch = false;
     if (again) entry.is_stale = true;
     notify(entry);
-    if (again) refetch_stale_if_observed(entry);
+    if (again && !entry.optimistic_write) refetch_stale_if_observed(entry);
 }
 
 /**
@@ -1284,6 +1284,10 @@ function invalidate(entry) {
 
 function observer_is_stale(entry, observer) {
     if (entry.is_stale) return true;
+    // A read started before a disconnect can still finish during backoff.
+    // It cannot certify that this observer has caught up with the stream.
+    const endpoint = observer?.options?.sse;
+    if (endpoint && LIVE_SOURCES.get(endpoint)?.failures) return true;
     const stale_ms = observer?.options?.stale_time_ms;
     if (stale_ms == null || !entry.data_updated_at) return false;
     return Date.now() - entry.data_updated_at >= stale_ms;
@@ -1400,9 +1404,9 @@ function live_event(pool, event) {
 }
 
 function connect_source(pool) {
-    if (pool.source && pool.source.readyState !== EventSource.CLOSED) return;
-    pool.source?.close();
-    pool.source = null;
+    if (LIVE_SOURCES.get(pool.url) !== pool || pool.source) return;
+    clearTimeout(pool.retry);
+    pool.retry = null;
     let source;
     try {
         source = new EventSource(pool.url);
@@ -1415,15 +1419,28 @@ function connect_source(pool) {
     const current = () => pool.source === source && LIVE_SOURCES.get(pool.url) === pool;
     for (const type of ['open', 'invalidate', 'set', 'resync']) {
         source.addEventListener(type, event => {
-            if (current()) live_event(pool, event);
+            if (!current()) return;
+            if (type === 'open') pool.failures = 0;
+            live_event(pool, event);
         });
     }
     source.addEventListener('error', () => {
-        // The browser retries transient disconnects. Never loop against a
-        // terminal 401/403/204. Retry on a new observer or an online event.
-        if (current() && source.readyState === EventSource.CLOSED) {
-            pool.source = null;
-            source.close();
+        // CONNECTING means the browser still owns the retry. A proxy's 503
+        // can instead leave the source CLOSED. EventSource hides the status,
+        // so bound retries even for a permanent denial or an intentional 204.
+        if (!current() || source.readyState !== EventSource.CLOSED) return;
+        pool.source = null;
+        source.close();
+        if (pool.failures < 7) {
+            const delay = Math.min(60_000, 1000 * 2 ** pool.failures++);
+            pool.retry = setTimeout(() => connect_source(pool), delay * (0.8 + 0.2 * Math.random()));
+        }
+        // Don't schedule a GET until open. A successful reconnect always
+        // reads a snapshot, including when several observers share this key.
+        for (const entry of [...pool.entries]) {
+            if (!pool.entries.has(entry) || entry.is_stale) continue;
+            entry.is_stale = true;
+            notify(entry);
         }
     });
 }
@@ -1437,20 +1454,27 @@ function update_sources(entry, observers) {
         pool.entries.delete(entry);
         if (!pool.entries.size) {
             LIVE_SOURCES.delete(pool.url);
+            clearTimeout(pool.retry);
             pool.source?.close();
-            globalThis.removeEventListener?.('online', pool.online);
+            globalThis.removeEventListener?.('online', pool.resume);
+            globalThis.removeEventListener?.('focus', pool.resume);
         }
     }
     for (const url of urls) {
         let pool = LIVE_SOURCES.get(url);
         if (!pool) {
             if (typeof EventSource === 'undefined') continue;
-            pool = { url, source: null, entries: new Set() };
-            pool.online = () => connect_source(pool);
+            pool = { url, source: null, entries: new Set(), failures: 0, retry: null };
+            pool.resume = () => {
+                if (pool.source) return;
+                pool.failures = 0;
+                connect_source(pool);
+            };
             LIVE_SOURCES.set(url, pool);
-            globalThis.addEventListener?.('online', pool.online);
+            globalThis.addEventListener?.('online', pool.resume);
+            globalThis.addEventListener?.('focus', pool.resume);
         }
-        connect_source(pool);
+        if (!pool.entries.has(entry) || pool.retry === null) pool.resume();
         if (pool.entries.has(entry)) continue;
         (entry.sources ??= new Set()).add(pool);
         pool.entries.add(entry);
@@ -1944,7 +1968,8 @@ export function rebind_query(handle, options) {
  * a later owner in the same page generation can reuse data and an already
  * started request may still populate that entry. This explicit generation
  * boundary is the deterministic retention/GC point: it cancels scheduling and
- * requests (including mutations), invalidates handles, and clears page-owned state.
+ * reads and streaming mutations, invalidates handles, and clears page-owned state.
+ * Ordinary writes finish independently of the next page's cache.
  */
 export function dispose_page_query_state() {
     QUERY_GENERATION += 1;
@@ -1972,7 +1997,7 @@ export function dispose_page_query_state() {
 
     for (const entry of MUTATIONS.values()) {
         entry.subscribers.clear();
-        entry.controller?.abort();
+        if (entry.streaming) entry.controller?.abort();
     }
     MUTATIONS.clear();
 }
@@ -2248,7 +2273,7 @@ function write_query_data(key, data, changes) {
 
 // Concurrent mutations may touch the same query. Only its current writer can
 // change it back, and a later failed write must skip any earlier failed writes.
-function finish_optimistic_writes(changes, failed) {
+function finish_optimistic_writes(changes, failed, defer_read = false) {
     for (const write of changes.reverse()) {
         write.finished = true;
         write.failed = failed;
@@ -2279,6 +2304,8 @@ function finish_optimistic_writes(changes, failed) {
             entry.status = restore.before.status;
         }
         notify(entry);
+        // Reconciliation below will refresh all matching prefixes together.
+        if (defer_read || entry.optimistic_write) continue;
         // An observer that subscribed while the optimistic value was visible
         // saw fresh data and skipped its fetch. Judge the restored data again.
         for (const observer of entry.active_observers) {
@@ -2355,6 +2382,10 @@ function response_mime(res) {
     return res.headers?.get?.('content-type')?.split(';', 1)[0].trim().toLowerCase();
 }
 
+// An explicit rejection can roll back locally. A transport error or a
+// truncated reply leaves the outcome of a dispatched write unknown.
+class MutationRejected extends Error {}
+
 // A mutation owns one finite response. Native EventSource would reconnect
 // and issue a GET, so parse this POST's bytes with the original fetch signal.
 async function read_mutation_events(res, publish, on_activity, signal) {
@@ -2394,7 +2425,7 @@ async function read_mutation_events(res, publish, on_activity, signal) {
             } else if (type === 'done' && value === 1) {
                 return true;
             } else if (type === 'error' && typeof value === 'string') {
-                throw new Error(value);
+                throw new MutationRejected(value);
             } else {
                 throw new Error('rsjs: invalid mutation event');
             }
@@ -2450,25 +2481,29 @@ function parse_runner(runner) {
  * the decoded response body on success, rejects (after the retry
  * budget) on failure.
  */
-async function execute_mutation(cfg, args, options, signal, publish) {
+async function execute_mutation(cfg, init, options, signal, publish) {
+    const generation = QUERY_GENERATION;
     let attempts = 0;
+    let uncertain = false;
     const max = (options.retry_count || 0) + 1;
     let delay_ms = 250;
     while (attempts < max) {
         attempts += 1;
         try {
-            // Round-4 review #2: encode `args` verbatim as a single
-            // argument when no fixed request body is configured. The
-            // previous shape collapsed `m.run([1,2,3])` and
-            // `m.run(1,2,3)` to the same body, contradicting the .d.ts
-            // which types `run(args: Args)` as a single value.
             signal.throwIfAborted();
-            const init = build_fetch_init(cfg, args);
-            if (is_mutation_stream(cfg.response)) init.redirect = 'error';
+            if (generation !== QUERY_GENERATION) throw new Error('rsjs: disposed mutation');
             return await fetch_with_timeout(cfg.url, init, cfg.timeout_ms, signal, (res, activity, request_signal) => {
                 if (!res.ok) {
                     res.body?.cancel?.().catch(() => {});
-                    throw new Error(`rsjs mutation failed: ${res.status}`);
+                    // A gateway can fail after the write committed. A conflict
+                    // or failed precondition also warrants a fresh snapshot:
+                    // the transport can replay a POST before fetch sees a reply.
+                    const message = `rsjs mutation failed: ${res.status}`;
+                    const conflict = res.status === 409 || res.status === 412;
+                    if (!uncertain && !conflict && res.status >= 400 && res.status < 500) {
+                        throw new MutationRejected(message);
+                    }
+                    throw new Error(message);
                 }
                 if (cfg.response === 'event_stream') {
                     return read_mutation_events(res, publish, activity, request_signal);
@@ -2486,7 +2521,8 @@ async function execute_mutation(cfg, args, options, signal, publish) {
                 return decode_response(res, cfg.response);
             });
         } catch (e) {
-            if (signal.aborted || attempts >= max) throw e;
+            if (signal.aborted || attempts >= max || generation !== QUERY_GENERATION) throw e;
+            if (!(e instanceof MutationRejected)) uncertain = true;
             await retry_delay(delay_ms, signal);
             delay_ms = Math.min(delay_ms * 2, 30_000);
         }
@@ -2500,9 +2536,8 @@ async function execute_mutation(cfg, args, options, signal, publish) {
  * entry's key (so target `["cart"]` matches `["cart", userId]`).
  * Bare strings are treated as a single-element prefix.
  *
- * `strategy` is `'refetch'` (default) or `'reset'`. `'reset'` snaps
- * the entry to `idle` and clears its data; `'refetch'` re-runs the
- * client fetcher.
+ * Successful writes use `'refetch'` (default) or `'reset'` (clear data).
+ * An uncertain write uses `'reconcile'` to check the server after rollback.
  *
  * Edge cases:
  * - A target key with no matching cache entry: silently no-op
@@ -2518,7 +2553,10 @@ function invalidate_keys(targets, strategy) {
         if (Array.isArray(t)) return t;
         return [t];
     });
+    const generation = QUERY_GENERATION;
     for (const [skey, entry] of __iter_entries()) {
+        // A notification can navigate synchronously and repopulate the map.
+        if (generation !== QUERY_GENERATION) break;
         // Reverse-engineer the entry's structural key from its
         // stringified form. We cached the raw key on the entry the
         // first time it was registered; fall back to JSON.parse for
@@ -2526,7 +2564,11 @@ function invalidate_keys(targets, strategy) {
         const entry_key = entry._raw_key ?? safe_parse_key(skey);
         if (!entry_key) continue;
         if (any_prefix_matches(target_keys, entry_key)) {
-            if (strategy === 'reset') {
+            if (strategy === 'reconcile' && entry.optimistic_write) {
+                // The remaining writer owns this value. Its success or
+                // rollback will reconcile the stale query when it settles.
+                mark_stale(entry);
+            } else if (strategy === 'reset') {
                 claim_client_query_entry(entry);
                 entry.optimistic_write = undefined;
                 entry.in_flight_controller?.abort();
@@ -2736,6 +2778,12 @@ async function perform_mutation(entry, args, signal) {
     const rollback = [];
     const run = ++entry.run_id;
     let data;
+    let dispatched = false;
+    let reconcile = false;
+    const check_active = () => {
+        signal.throwIfAborted();
+        if (entry.generation !== QUERY_GENERATION) throw new Error('rsjs: disposed mutation');
+    };
     entry.status = 'pending';
     entry.error = undefined;
     entry.progress = 0;
@@ -2747,7 +2795,7 @@ async function perform_mutation(entry, args, signal) {
         // A query subscriber may start a write in the middle of a multi-key
         // reset. Let the synchronous invalidation finish before applying it.
         if (invalidating_queries) await Promise.resolve();
-        signal.throwIfAborted();
+        check_active();
         const options = entry.options || {};
         if (entry.streaming && (options.retry_count || !method_allows_body(cfg.method))) {
             throw new Error('rsjs: streaming mutations require a write method and no automatic retries');
@@ -2756,7 +2804,7 @@ async function perform_mutation(entry, args, signal) {
             const opt = options.optimistic_update;
             const value = typeof opt === 'function' ? opt(args) : opt;
             for (const target of entry.invalidates || []) {
-                signal.throwIfAborted();
+                check_active();
                 write_query_data(typeof target === 'string' ? [target] : target, value, rollback);
             }
         }
@@ -2767,15 +2815,23 @@ async function perform_mutation(entry, args, signal) {
             entry.progress = progress;
             notify_mutation(entry);
         };
-        data = await execute_mutation(cfg, args, options, signal, publish);
+        // Serialize the single argument before dispatch. A local encoding
+        // failure or synchronous cancellation cannot have committed a write.
+        const init = build_fetch_init(cfg, args);
+        if (entry.streaming) init.redirect = 'error';
+        check_active();
+        dispatched = true;
+        data = await execute_mutation(cfg, init, options, signal, publish);
         signal.throwIfAborted();
+        if (entry.generation !== QUERY_GENERATION) return data;
         finish_optimistic_writes(rollback, false);
         entry.status = 'success';
         entry.data = data;
         entry.progress = 100;
     } catch (err) {
         if (entry.generation === QUERY_GENERATION) {
-            finish_optimistic_writes(rollback, true);
+            reconcile = dispatched && !(err instanceof MutationRejected);
+            finish_optimistic_writes(rollback, true, reconcile);
             entry.status = signal.aborted ? 'cancelled' : 'error';
             entry.error = signal.aborted ? undefined : err;
         }
@@ -2786,11 +2842,12 @@ async function perform_mutation(entry, args, signal) {
         entry.in_flight_promise = null;
         // Invalidate before exposing success to a subscriber that may start a
         // new optimistic write. A query callback can itself start the next run.
-        if (entry.generation === QUERY_GENERATION && entry.status === 'success' &&
+        if (entry.generation === QUERY_GENERATION && (entry.status === 'success' || reconcile) &&
             entry.invalidates?.length) {
             invalidating_queries = true;
             try {
-                invalidate_keys(entry.invalidates, entry.options?.on_success_invalidate_strategy || 'refetch');
+                const strategy = reconcile ? 'reconcile' : entry.options?.on_success_invalidate_strategy || 'refetch';
+                invalidate_keys(entry.invalidates, strategy);
             } finally {
                 invalidating_queries = false;
             }
