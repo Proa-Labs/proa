@@ -5,11 +5,11 @@
 
 use axum::{
     body::{to_bytes, Body},
-    extract::{FromRequestParts, Path, State},
+    extract::{FromRequestParts, Path},
     http::{header, request::Parts, Request, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
-    Extension, Router,
+    Router,
 };
 use futures::StreamExt as _;
 use proa_core::{
@@ -17,7 +17,9 @@ use proa_core::{
     MdRender, MdRenderSync, RenderOutcome, SyncHeadOperation, WebContext, WebRender, WebRenderSync,
     WriteError,
 };
-use proa_framework_axum::{route_url, FrameworkBuilder, Outlet, PageRoutes, PageState, Shell};
+use proa_framework_axum::{
+    route_url, FrameworkBuilder, Outlet, PageCacheLayer, PageRoutes, PageState, Shell,
+};
 use proa_macros::{html, html_sync, md_sync};
 use proa_stream::{DataResolver, Suspense};
 use std::{
@@ -134,6 +136,98 @@ async fn page_adds_a_markdown_url_and_page_html_does_not() {
     assert_eq!(html(&app, "/docs/plain.md").await.0, 404);
 }
 
+const CHROME: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 \
+    (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
+const CHATGPT: &str = "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; \
+    ChatGPT-User/1.0; +https://openai.com/bot";
+const BROWSER_ACCEPT: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+
+async fn fetch(app: &Router, path: &str, agent: &str, accept: Option<&str>) -> Response {
+    let mut request = Request::builder()
+        .uri(path)
+        .header(header::USER_AGENT, agent);
+    if let Some(accept) = accept {
+        request = request.header(header::ACCEPT, accept);
+    }
+    let request = request.body(Body::empty()).unwrap();
+    app.clone().oneshot(request).await.unwrap()
+}
+
+#[tokio::test]
+async fn an_agent_reading_for_a_person_gets_markdown_unless_it_asks_for_html() {
+    let routes = Router::new()
+        .page("/about", Leaf("About"))
+        .page_html("/plain", Leaf("Plain"));
+    let app = app(routes);
+    let claude = "Claude-User (claude-code/2.1; +https://support.anthropic.com/)";
+    let googlebot = "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)";
+    let gptbot = "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; GPTBot/1.4";
+    for (agent, accept, markdown) in [
+        (CHATGPT, Some(BROWSER_ACCEPT), true),
+        (CHATGPT, None, true),
+        (claude, Some("*/*"), true),
+        (claude, Some("text/markdown, text/html, */*"), true),
+        (claude, Some("text/markdown, text/html;q=0.9"), true),
+        (claude, Some("text/html"), false),
+        (claude, Some("text/html, text/markdown;q=0.5"), false),
+        (claude, Some("text/markdown;q=0, */*"), false),
+        (CHROME, Some(BROWSER_ACCEPT), false),
+        (CHROME, Some("text/markdown"), true),
+        (googlebot, Some("*/*"), false),
+        (gptbot, Some("*/*"), false),
+        ("curl/8.7.1", Some("*/*"), false),
+        ("axios/1.13.2", Some("text/markdown, text/html, */*"), true),
+    ] {
+        let response = fetch(&app, "/about", agent, accept).await;
+        assert_eq!(is_markdown(&response), markdown, "{agent} {accept:?}");
+        assert_eq!(response.headers()[header::VARY], "Accept");
+        // Without Markdown there is nothing to choose.
+        let plain = fetch(&app, "/plain", agent, accept).await;
+        assert!(!is_markdown(&plain) && plain.status() == 200);
+    }
+}
+
+#[tokio::test]
+async fn an_agents_markdown_never_reaches_a_browser_through_the_page_cache() {
+    #[derive(Clone)]
+    struct Counted(Arc<AtomicUsize>);
+    impl WebRenderSync for Counted {
+        const ROLE: ComponentRole = ComponentRole::PAGE;
+        fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            WebRenderSync::render(html_sync! { <main>"HTML"</main> }, cx)
+        }
+    }
+    impl MdRenderSync for Counted {
+        fn render_md(self, cx: &mut WebContext) -> Result<(), WriteError> {
+            MdRenderSync::render_md(md_sync! { "Markdown" }, cx)
+        }
+    }
+    let renders = Arc::new(AtomicUsize::new(0));
+    let routes = Router::new()
+        .page("/about", Counted(Arc::clone(&renders)))
+        .layer(PageCacheLayer::new("build"));
+    let app = app(routes);
+    // The same URL and `Accept`, so only the user agent tells them apart.
+    for (agent, expected) in [
+        (CHATGPT, "Markdown"),
+        (CHROME, "HTML"),
+        (CHATGPT, "Markdown"),
+        (CHROME, "HTML"),
+    ] {
+        let response = fetch(&app, "/about", agent, Some(BROWSER_ACCEPT)).await;
+        // Caches outside the application do not key on `User-Agent` at all.
+        let control = response.headers()[header::CACHE_CONTROL].clone();
+        assert_eq!(
+            control == "private, no-store",
+            expected == "Markdown",
+            "{control:?}"
+        );
+        assert!(text(response).await.contains(expected), "{agent}");
+    }
+    assert_eq!(renders.load(Ordering::SeqCst), 1, "the HTML must be cached");
+}
+
 #[tokio::test]
 async fn a_layout_wraps_every_page_above_it_and_none_below() {
     let inner = Router::new()
@@ -188,12 +282,33 @@ async fn a_layout_that_refuses_a_request_refuses_every_representation() {
             }
         }
     }
-    async fn load(Extension(calls): Extension<Calls>) -> Result<Leaf, StatusCode> {
-        calls.0.lock().unwrap().push("page");
-        Ok(Leaf("Secret"))
+    struct Loaded;
+    impl FromRequestParts<()> for Loaded {
+        type Rejection = StatusCode;
+        async fn from_request_parts(parts: &mut Parts, _: &()) -> Result<Self, StatusCode> {
+            record(parts, "page");
+            match parts.uri.path() {
+                path if path.starts_with("/gone") => Err(StatusCode::GONE),
+                _ => Ok(Self),
+            }
+        }
+    }
+    struct Secret(Loaded);
+    impl WebRenderSync for Secret {
+        const ROLE: ComponentRole = ComponentRole::PAGE;
+        fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
+            let Self(Loaded) = self;
+            WebRenderSync::render(html_sync! { <main>"Secret"</main> }, cx)
+        }
+    }
+    impl MdRenderSync for Secret {
+        fn render_md(self, cx: &mut WebContext) -> Result<(), WriteError> {
+            MdRenderSync::render_md(md_sync! { "Secret" }, cx)
+        }
     }
     let area = Router::new()
-        .page("/", load)
+        .page("/", Secret)
+        .page("/gone", Secret)
         .route("/health", get(|| async { StatusCode::NO_CONTENT }))
         .layout(|_: Member, child: Outlet| Inner(child));
     let app = app(Router::new()
@@ -221,6 +336,14 @@ async fn a_layout_that_refuses_a_request_refuses_every_representation() {
         assert_eq!(status, 200, "{path} {accept}");
         assert_eq!(order, ["tenant", "member", "page"]);
         assert!(body.contains("Secret"));
+    }
+    // A Page's own extractor decides the response for both formats too.
+    for (path, accept) in [
+        ("/area/gone?member", "text/html"),
+        ("/area/gone?member", "text/markdown"),
+        ("/area/gone.md?member", "*/*"),
+    ] {
+        assert_eq!(call(path, accept).await.0, 410, "{path} {accept}");
     }
     // Not a Page, so layouts do not apply. Middleware is the tool here.
     assert_eq!(call("/area/health", "*/*").await.0, 204);
@@ -280,11 +403,15 @@ impl<L: DataLoader + 'static> WebRender<L> for Slow {
     }
 }
 
-#[derive(Clone)]
-struct Product;
+struct Product(Path<u32>);
 impl<L: DataLoader + 'static> WebRender<L> for Product {
     const ROLE: ComponentRole = ComponentRole::PAGE;
     async fn render_head(&self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let Self(Path(id)) = self;
+        if *id != 42 {
+            cx.response_mut().set_status(StatusCode::NOT_FOUND);
+            return cx.head_mut().title("No such product");
+        }
         let name = cx
             .load_typed::<String>(LoadKey::named("product", "42"))
             .await?;
@@ -319,46 +446,44 @@ impl<L: DataLoader> MdRender<L> for Product {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_async_page_loads_data_and_streams_its_slow_section() {
-    async fn load(State(_): State<AppState>, Path(_): Path<u32>) -> Result<Product, StatusCode> {
-        Ok(Product)
-    }
     let store = Arc::new(Store::default());
     let routes = Router::new()
-        .page("/product", Product)
-        .page("/products/{id}", load)
+        .page("/products/{id}", Product)
         .page_html("/sync", Leaf("Sync"))
         .layout(Outer)
         .with_state(AppState {
             store: Arc::clone(&store),
         });
     let app = app(routes);
-    for path in ["/product", "/products/42"] {
-        store.lookups.store(0, Ordering::SeqCst);
-        let response = send(&app, path, "text/html").await;
-        assert_eq!(response.status(), 200, "{path}");
-        let mut body = response.into_body().into_data_stream();
-        let mut sent = String::new();
-        while !sent.contains("data-loading") {
-            sent.push_str(std::str::from_utf8(&body.next().await.unwrap().unwrap()).unwrap());
-        }
-        assert!(sent.contains("<title>Jacket | Outer</title>"), "{sent}");
-        assert!(
-            !sent.contains("<template id=\"proa-tpl-1\""),
-            "the shell must not wait: {sent}"
-        );
-        while let Some(chunk) = body.next().await {
-            sent.push_str(std::str::from_utf8(&chunk.unwrap()).unwrap());
-        }
-        // The slow section follows in a base64 template: `<p data-slow>Slow</p>`.
-        assert!(sent.contains("PHAgZGF0YS1zbG93PlNsb3c8L3A+"), "{sent}");
-        assert_eq!(store.lookups.load(Ordering::SeqCst), 2);
-
-        store.lookups.store(0, Ordering::SeqCst);
-        let response = send(&app, path, "text/markdown").await;
-        assert!(is_markdown(&response));
-        assert_eq!(text(response).await.trim(), "# Jacket");
-        assert_eq!(store.lookups.load(Ordering::SeqCst), 1);
+    let path = "/products/42";
+    store.lookups.store(0, Ordering::SeqCst);
+    let response = send(&app, path, "text/html").await;
+    assert_eq!(response.status(), 200, "{path}");
+    let mut body = response.into_body().into_data_stream();
+    let mut sent = String::new();
+    while !sent.contains("data-loading") {
+        sent.push_str(std::str::from_utf8(&body.next().await.unwrap().unwrap()).unwrap());
     }
+    assert!(sent.contains("<title>Jacket | Outer</title>"), "{sent}");
+    assert!(
+        !sent.contains("<template id=\"proa-tpl-1\""),
+        "the shell must not wait: {sent}"
+    );
+    while let Some(chunk) = body.next().await {
+        sent.push_str(std::str::from_utf8(&chunk.unwrap()).unwrap());
+    }
+    // The slow section follows in a base64 template: `<p data-slow>Slow</p>`.
+    assert!(sent.contains("PHAgZGF0YS1zbG93PlNsb3c8L3A+"), "{sent}");
+    assert_eq!(store.lookups.load(Ordering::SeqCst), 2);
+
+    store.lookups.store(0, Ordering::SeqCst);
+    let response = send(&app, path, "text/markdown").await;
+    assert!(is_markdown(&response));
+    assert_eq!(text(response).await.trim(), "# Jacket");
+    assert_eq!(store.lookups.load(Ordering::SeqCst), 1);
+    // The head runs before anything is sent, so a Page can still set its status.
+    let (status, body) = html(&app, "/products/7").await;
+    assert!(status == 404 && body.contains("No such product"), "{body}");
     let (status, body) = html(&app, "/sync").await;
     assert!(status == 200 && body.contains("<title>Sync | Outer</title>"));
 }

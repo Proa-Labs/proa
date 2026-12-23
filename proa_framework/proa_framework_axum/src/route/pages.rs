@@ -10,7 +10,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use axum::extract::{FromRequestParts, MatchedPath, Request};
-use axum::http::{request::Parts, HeaderMap, StatusCode};
+use axum::http::{header::CACHE_CONTROL, request::Parts, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::map_request;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -23,7 +23,10 @@ use proa_core::{
 use proa_macros::html;
 
 use super::context::ROUTE_CONTEXT;
-use super::representation::{advertise_markdown, encode_segment, markdown_page, prefers_markdown};
+use super::representation::{
+    advertise_markdown, asks_for_markdown, encode_segment, markdown_page,
+    reading_agent_accepts_markdown,
+};
 use super::RouteResponse;
 
 /// The child a layout receives.
@@ -112,12 +115,17 @@ impl PageState for () {
 pub trait PageRoutes<S: PageState>: Sized {
     /// Serve a Page as HTML and Markdown.
     ///
-    /// `page` is a cloneable component, or an async function that takes up to
-    /// four request-parts extractors and returns `Result<Page, impl IntoResponse>`.
+    /// `page` is a component. If it needs something from the request, make it a
+    /// tuple struct whose fields are up to four extractors, such as
+    /// `struct Billing(Account)`. An extractor that rejects the request decides
+    /// the response for HTML and Markdown alike.
     ///
     /// `/about` also serves `/about.md`. An index, or a path that ends in a
-    /// capture, serves `index.md` below it. The canonical URL answers
-    /// `Accept: text/markdown` as well and links to the Markdown URL.
+    /// capture, serves `index.md` below it. The canonical URL links to it, and
+    /// also answers with Markdown when `Accept` names `text/markdown` and does not
+    /// rank HTML higher, or when an AI product is fetching the page for a person
+    /// (`Claude-User`, `ChatGPT-User`) and `Accept` allows it. Search and training
+    /// crawlers get HTML.
     ///
     /// Panics at startup if the path ends in a wildcard such as `{*path}`, since
     /// no Markdown URL can follow it. Use [`page_html`](Self::page_html) there.
@@ -168,19 +176,27 @@ impl<S: PageState> PageRoutes<S> for Router<S> {
         // build, but not a layout's refusal.
         let canonical = get(
             move |shell: Shell<S::Loader>, matched: MatchedPath, headers: HeaderMap, args: Args| async move {
-                let page = page.resolve(args).await?;
-                if prefers_markdown(&headers) {
-                    return Ok(markdown_page(page.into_markdown(), shell.loader, true).await);
+                let page = page.build(args);
+                let requested = asks_for_markdown(&headers);
+                if requested || reading_agent_accepts_markdown(&headers) {
+                    let markdown = page.into_markdown();
+                    let mut response = markdown_page(markdown, shell.loader, true).await;
+                    if !requested {
+                        // Shared caches do not key on `User-Agent`. Keep an
+                        // agent's Markdown from reaching a browser.
+                        let private = HeaderValue::from_static("private, no-store");
+                        response.headers_mut().insert(CACHE_CONTROL, private);
+                    }
+                    return response;
                 }
                 let pattern = format!("{}{suffix}", matched.as_str().trim_end_matches('/'));
                 let mut response = shell.render(page).await;
                 advertise_markdown(response.headers_mut(), &pattern);
-                Ok::<_, Response>(response)
+                response
             },
         );
         let markdown = get(move |shell: Shell<S::Loader>, args: Args| async move {
-            let page = alias.resolve(args).await?;
-            Ok::<_, Response>(markdown_page(page.into_markdown(), shell.loader, false).await)
+            markdown_page(alias.build(args).into_markdown(), shell.loader, false).await
         });
         self.route(path, canonical).route(&markdown_path, markdown)
     }
@@ -193,7 +209,7 @@ impl<S: PageState> PageRoutes<S> for Router<S> {
         self.route(
             path,
             get(move |shell: Shell<S::Loader>, args: Args| async move {
-                Ok::<_, Response>(shell.render(page.resolve(args).await?).await)
+                shell.render(page.build(args)).await
             }),
         )
     }
@@ -405,7 +421,7 @@ impl<L: DataLoader, C: WebRender<L>> WebRender<L> for DefaultDocument<C> {
 }
 
 // The traits below only describe what the registration methods accept. The
-// marker types keep the sync, async, value and function forms from overlapping.
+// marker types keep the sync, async, value and extractor forms from overlapping.
 #[doc(hidden)]
 pub struct Sync_;
 #[doc(hidden)]
@@ -413,7 +429,7 @@ pub struct Async_;
 #[doc(hidden)]
 pub struct Value<R>(R);
 #[doc(hidden)]
-pub struct Constructor<R>(R);
+pub struct Extracted<R>(R);
 
 /// A component that can be the selected Page. Implemented for every
 /// `WebRenderSync` and `WebRender` component.
@@ -466,12 +482,13 @@ impl<L: DataLoader, P: MdRender<L> + Send + 'static> MarkdownPage<L, Async_> for
     }
 }
 
-/// What `.page()` and `.page_html()` accept: a cloneable Page, or an async
-/// function that builds one from the request.
+/// What `.page()` and `.page_html()` accept: a cloneable Page, or a tuple
+/// struct whose fields are up to four extractors.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be registered as a Page",
-    label = "expected a Page component, or an async function returning `Result<Page, _>`",
-    note = "a component needs `WebRenderSync` or `WebRender`, `ROLE = ComponentRole::PAGE` and `#[derive(Clone)]`"
+    label = "expected a Page component",
+    note = "a Page implements `WebRenderSync` or `WebRender` with `ROLE = ComponentRole::PAGE`",
+    note = "it is a value that is `Clone`, or a tuple struct whose fields are Axum extractors"
 )]
 pub trait PageSource<L: DataLoader, Args, Kind>: Clone + Send + Sync + 'static {
     #[doc(hidden)]
@@ -479,7 +496,7 @@ pub trait PageSource<L: DataLoader, Args, Kind>: Clone + Send + Sync + 'static {
     #[doc(hidden)]
     type Page: RenderPage<L, Self::Render>;
     #[doc(hidden)]
-    fn resolve(self, args: Args) -> impl Future<Output = Result<Self::Page, Response>> + Send;
+    fn build(self, args: Args) -> Self::Page;
 }
 
 impl<L, P, R> PageSource<L, (), Value<R>> for P
@@ -489,35 +506,31 @@ where
 {
     type Render = R;
     type Page = P;
-    async fn resolve(self, (): ()) -> Result<P, Response> {
-        Ok(self)
+    fn build(self, (): ()) -> P {
+        self
     }
 }
 
-macro_rules! constructor {
-    ($($Arg:ident $arg:ident),*) => {
-        impl<L, F, Fut, P, E, R, $($Arg),*> PageSource<L, ($($Arg,)*), Constructor<R>> for F
+macro_rules! extracted {
+    ($($Arg:ident $arg:ident),+) => {
+        impl<L, F, P, R, $($Arg),+> PageSource<L, ($($Arg,)+), Extracted<R>> for F
         where
             L: DataLoader,
-            F: FnOnce($($Arg),*) -> Fut + Clone + Send + Sync + 'static,
-            Fut: Future<Output = Result<P, E>> + Send,
+            F: FnOnce($($Arg),+) -> P + Clone + Send + Sync + 'static,
             P: RenderPage<L, R>,
-            E: IntoResponse,
-            $($Arg: Send + 'static),*
         {
             type Render = R;
             type Page = P;
-            async fn resolve(self, ($($arg,)*): ($($Arg,)*)) -> Result<P, Response> {
-                self($($arg),*).await.map_err(IntoResponse::into_response)
+            fn build(self, ($($arg,)+): ($($Arg,)+)) -> P {
+                self($($arg),+)
             }
         }
     };
 }
-constructor!();
-constructor!(A a);
-constructor!(A a, B b);
-constructor!(A a, B b, C c);
-constructor!(A a, B b, C c, D d);
+extracted!(A a);
+extracted!(A a, B b);
+extracted!(A a, B b, C c);
+extracted!(A a, B b, C c, D d);
 
 /// What `.layout()` and `.document()` accept: a function or tuple struct that
 /// takes the child, or one extractor and the child, and returns a component

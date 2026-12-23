@@ -8,7 +8,7 @@ use super::response::{
     multi_thread_runtime, RouteResponseFuture,
 };
 use axum::http::{
-    header::{ACCEPT, LINK, VARY},
+    header::{ACCEPT, LINK, USER_AGENT, VARY},
     HeaderMap, HeaderValue,
 };
 use axum::response::IntoResponse;
@@ -338,24 +338,70 @@ where
     }
 }
 
-pub(super) fn prefers_markdown(headers: &HeaderMap) -> bool {
-    let Some(value) = headers.get(ACCEPT).and_then(|value| value.to_str().ok()) else {
-        return false;
-    };
+fn prefers_markdown(headers: &HeaderMap) -> bool {
+    named_markdown_quality(headers).is_some_and(|(markdown, html)| markdown > html)
+}
 
+/// The rule for `PageRoutes::page`: a client that names `text/markdown` gets it
+/// unless it ranks HTML higher. Coding agents send
+/// `text/markdown, text/html, */*`, which is a tie; browsers never name it.
+pub(super) fn asks_for_markdown(headers: &HeaderMap) -> bool {
+    named_markdown_quality(headers).is_some_and(|(markdown, html)| markdown >= html)
+}
+
+/// The Markdown and HTML qualities, when `Accept` names `text/markdown`.
+fn named_markdown_quality(headers: &HeaderMap) -> Option<(u16, u16)> {
+    let value = headers.get(ACCEPT)?.to_str().ok()?;
     let ranges: Vec<MediaRange<'_>> = value.split(',').filter_map(MediaRange::parse).collect();
-    let has_explicit_markdown = ranges.iter().any(|range| {
-        range.ty.eq_ignore_ascii_case("text")
-            && range.subtype.eq_ignore_ascii_case("markdown")
-            && range.quality > 0
-    });
-    if !has_explicit_markdown {
+    ranges
+        .iter()
+        .any(|range| range.specificity("text", "markdown") == Some(2) && range.quality > 0)
+        .then(|| {
+            (
+                quality_for(&ranges, "text", "markdown"),
+                quality_for(&ranges, "text", "html"),
+            )
+        })
+}
+
+/// Products that fetch a page to read it because a person asked, as their
+/// vendors document them (checked December 2026). Search and training crawlers
+/// are left out so that they index the HTML, and so are agents that operate a
+/// page in a browser, which need it.
+const READING_AGENTS: [&str; 5] = [
+    "ChatGPT-User",
+    "Claude-User",
+    "Google-GeminiNotebook",
+    "MistralAI-User",
+    "Perplexity-User",
+];
+
+pub(super) fn is_reading_agent(headers: &HeaderMap) -> bool {
+    headers
+        .get(USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| READING_AGENTS.iter().any(|agent| value.contains(agent)))
+}
+
+/// Whether to send Markdown to an agent whose `Accept` did not name it. `Accept`
+/// must still allow it.
+pub(super) fn reading_agent_accepts_markdown(headers: &HeaderMap) -> bool {
+    if !is_reading_agent(headers) {
         return false;
     }
-
-    let markdown = quality_for(&ranges, "text", "markdown");
-    let html = quality_for(&ranges, "text", "html");
-    markdown > 0 && markdown > html
+    let Some(value) = headers.get(ACCEPT) else {
+        return true;
+    };
+    let ranges: Vec<MediaRange<'_>> = value
+        .to_str()
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(MediaRange::parse)
+        .collect();
+    let explicit = ranges
+        .iter()
+        .any(|range| range.specificity("text", "markdown") == Some(2));
+    !explicit && quality_for(&ranges, "text", "markdown") > 0
 }
 
 #[derive(Debug, Clone, Copy)]

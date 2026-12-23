@@ -2,11 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::app::Account;
-use axum_extra::extract::Cached;
 use proa::{html, ComponentRole, RenderOutcome, WebContext, WebRender, WriteError};
 use std::future::Future;
 
-pub struct Workspace<C>(pub Cached<Account>, pub C);
+pub struct Workspace<C>(pub Account, pub C);
 
 impl<C: WebRender> WebRender for Workspace<C> {
     const ROLE: ComponentRole = ComponentRole::LAYOUT;
@@ -19,7 +18,7 @@ impl<C: WebRender> WebRender for Workspace<C> {
         self,
         cx: &mut WebContext,
     ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
-        let Self(Cached(account), child) = self;
+        let Self(account, child) = self;
         html! {
             <section data-workspace={account.id}>
                 <aside>

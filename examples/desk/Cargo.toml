@@ -13,7 +13,6 @@ description = "Pages, a shared layout and Markdown registered on an Axum router"
 [dependencies]
 proa = { workspace = true, features = ["axum"] }
 axum = { workspace = true }
-axum-extra = { version = "0.12", default-features = false, features = ["cached"] }
 serde = { workspace = true, features = ["derive"] }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
 

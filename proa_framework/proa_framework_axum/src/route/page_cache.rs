@@ -237,6 +237,8 @@ impl PageCacheLayer {
             // Separate an absent header from a present empty value.
             hash.update(u64::MAX.to_le_bytes());
         }
+        // `PageRoutes::page` may answer these agents with Markdown.
+        hash.update([super::representation::is_reading_agent(request.headers()).into()]);
         if let Some(assets) = request.extensions().get::<crate::PublicAssets>() {
             hash_field(&mut hash, assets.cache_key().as_bytes());
         }

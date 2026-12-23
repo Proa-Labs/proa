@@ -159,14 +159,17 @@ use axum::Router;
 use proa_framework_axum::PageRoutes;
 
 Router::new()
-    .page_html("/", Overview)        // HTML
-    .page("/billing", Billing::load) // HTML, and Markdown at /billing.md
-    .layout(Workspace)               // around every Page above
+    .page_html("/", Overview)  // HTML
+    .page("/billing", Billing) // HTML and Markdown
+    .layout(Workspace)         // around every Page above
 ```
 
-- A Page is a cloneable component, or an async function that takes extractors
-  and returns `Result<Page, impl IntoResponse>`. It sets its title in
-  `render_head`.
+- A Page is a component, and sets its title in `render_head`. If it needs
+  something from the request, make it a tuple struct whose fields are
+  extractors: `struct Billing(Account)`.
+- `.page` answers `/billing` with Markdown when `Accept` asks for it, or when an
+  AI product such as `Claude-User` or `ChatGPT-User` fetches the page for a
+  person. `/billing.md` is always Markdown. Search crawlers get HTML.
 - `.page` requires `MdRenderSync` or `MdRender`. Use `.page_html` for a Page
   without Markdown.
 - `.layout` covers nested routers, and layouts stack. A layout can take an

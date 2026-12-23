@@ -17,7 +17,7 @@ use std::sync::{
 pub struct Account {
     pub id: &'static str,
     pub name: &'static str,
-    pub plan: Option<&'static str>,
+    pub plan: &'static str,
 }
 
 #[derive(Clone)]
@@ -28,17 +28,12 @@ pub struct Site {
 
 impl Site {
     pub fn demo() -> Self {
-        const fn account(
-            id: &'static str,
-            name: &'static str,
-            plan: Option<&'static str>,
-        ) -> Account {
+        const fn account(id: &'static str, name: &'static str, plan: &'static str) -> Account {
             Account { id, name, plan }
         }
         const ACCOUNTS: &[Account] = &[
-            account("acme", "Acme", Some("Pro")),
-            account("a&b", "A & B", Some("Team")),
-            account("trial", "Trial", None),
+            account("acme", "Acme", "Pro"),
+            account("a&b", "A & B", "Team"),
         ];
         Self {
             accounts: ACCOUNTS,
@@ -62,17 +57,23 @@ struct Org {
     org: String,
 }
 
-// Ask for `Cached<Account>` to share one lookup between the layout and the Page.
-// A real application also checks that the viewer may see the account.
+// `Workspace` and `Billing` name this type as a field. A rejection here is the
+// response for both. A real application also checks that the viewer may see it.
 impl<S: Send + Sync> FromRequestParts<S> for Account {
     type Rejection = StatusCode;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, StatusCode> {
+        // The layout and the Page both ask: look the account up once per request.
+        if let Some(account) = parts.extensions.get::<Self>() {
+            return Ok(account.clone());
+        }
         let Path(Org { org }) = parts.extract().await.map_err(|_| StatusCode::BAD_REQUEST)?;
         let Extension(site) = parts
             .extract::<Extension<Site>>()
             .await
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        site.find(&org).ok_or(StatusCode::NOT_FOUND)
+        let account = site.find(&org).ok_or(StatusCode::NOT_FOUND)?;
+        parts.extensions.insert(account.clone());
+        Ok(account)
     }
 }
