@@ -364,14 +364,18 @@ fn named_markdown_quality(headers: &HeaderMap) -> Option<(u16, u16)> {
         })
 }
 
-/// Products that fetch a page to read it because a person asked, as their
-/// vendors document them (checked December 2026). Search and training crawlers
-/// are left out so that they index the HTML, and so are agents that operate a
-/// page in a browser, which need it.
-const READING_AGENTS: [&str; 5] = [
+/// Products that fetch a page to read it because a person asked, from their
+/// vendors' documentation or source (checked December 2026). The exception is
+/// `GoogleAgent-URLContext`, Gemini CLI's default fetcher, which is known only
+/// from observed requests. Search and training crawlers are left out so that
+/// they index the HTML, and so are agents that operate a page in a browser,
+/// which need it.
+const READING_AGENTS: [&str; 7] = [
     "ChatGPT-User",
     "Claude-User",
+    "Google-Gemini-CLI",
     "Google-GeminiNotebook",
+    "GoogleAgent-URLContext",
     "MistralAI-User",
     "Perplexity-User",
 ];

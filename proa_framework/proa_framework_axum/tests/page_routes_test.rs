@@ -160,6 +160,8 @@ async fn an_agent_reading_for_a_person_gets_markdown_unless_it_asks_for_html() {
         .page_html("/plain", Leaf("Plain"));
     let app = app(routes);
     let claude = "Claude-User (claude-code/2.1; +https://support.anthropic.com/)";
+    let gemini_cli = "Mozilla/5.0 (compatible; Google-Gemini-CLI/1.0; \
+        +https://github.com/google-gemini/gemini-cli)";
     let googlebot = "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)";
     let gptbot = "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; GPTBot/1.4";
     for (agent, accept, markdown) in [
@@ -171,6 +173,8 @@ async fn an_agent_reading_for_a_person_gets_markdown_unless_it_asks_for_html() {
         (claude, Some("text/html"), false),
         (claude, Some("text/html, text/markdown;q=0.5"), false),
         (claude, Some("text/markdown;q=0, */*"), false),
+        (gemini_cli, Some("*/*"), true),
+        ("GoogleAgent-URLContext", Some("*/*"), true),
         (CHROME, Some(BROWSER_ACCEPT), false),
         (CHROME, Some("text/markdown"), true),
         (googlebot, Some("*/*"), false),
