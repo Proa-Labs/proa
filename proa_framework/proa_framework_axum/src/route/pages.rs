@@ -461,20 +461,22 @@ where
     }
 }
 
-/// Axum gives a `.fallback` handler, or a router mounted with `nest_service`, no
-/// matched pattern to read the captures from. It still has their values.
+/// The route context reads the captures from the matched pattern. A `.fallback`
+/// handler, or a router mounted with `nest_service`, has none, or has that of a
+/// route outside it. Axum still has every value.
 async fn fill_route_params(parts: &mut Parts) {
-    let empty = ROUTE_CONTEXT.try_with(|cx| !cx.borrow().has_route_params());
-    if empty != Ok(true) {
+    let Ok(captured) = RawPathParams::from_request_parts(parts, &()).await else {
         return;
-    }
-    if let Ok(params) = RawPathParams::from_request_parts(parts, &()).await {
-        let params = params
-            .iter()
-            .map(|(name, value)| RouteParam::new(name, value))
-            .collect();
-        let _ = ROUTE_CONTEXT.try_with(|cx| cx.borrow_mut().set_route_params(params));
-    }
+    };
+    let _ = ROUTE_CONTEXT.try_with(|cx| {
+        let mut cx = cx.borrow_mut();
+        if cx.current_route_params().len() != captured.iter().count() {
+            let params = captured
+                .iter()
+                .map(|(name, value)| RouteParam::new(name, value));
+            cx.set_route_params(params.collect());
+        }
+    });
 }
 
 impl<L: DataLoader + 'static> Shell<L> {

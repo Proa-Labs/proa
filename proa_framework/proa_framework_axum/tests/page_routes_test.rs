@@ -598,6 +598,49 @@ async fn requests_that_cannot_share_a_render_do_not_wait_for_each_other() {
 }
 
 #[tokio::test]
+async fn a_page_that_is_never_stored_has_no_cache_deadline() {
+    #[derive(Clone)]
+    struct Slow;
+    impl WebRender for Slow {
+        const ROLE: ComponentRole = ComponentRole::PAGE;
+        async fn render_head(&self, cx: &mut WebContext) -> Result<(), WriteError> {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            cx.head_mut().title("Slow")
+        }
+        fn render(
+            self,
+            cx: &mut WebContext,
+        ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+            WebRender::render(
+                html! {
+                    <main>"Slow"</main>
+                },
+                cx,
+            )
+        }
+    }
+    impl MdRenderSync for Slow {
+        fn render_md(self, cx: &mut WebContext) -> Result<(), WriteError> {
+            MdRenderSync::render_md(md_sync! { "Slow" }, cx)
+        }
+    }
+    let cache = || PageCacheLayer::new("build").with_timeout(Duration::from_millis(20));
+    let page = || Router::new().page("/", Slow);
+    let private = || page().layout(|_: HeaderMap, child: Outlet| Inner(child));
+    for (case, agent, app) in [
+        ("inside", CHROME, app(private().layer(cache()))),
+        ("outside", CHROME, app(private()).layer(cache())),
+        ("agent inside", CHATGPT, app(page().layer(cache()))),
+        ("agent outside", CHATGPT, app(page()).layer(cache())),
+    ] {
+        let response = fetch(&app, "/", agent, Some(BROWSER_ACCEPT)).await;
+        assert_eq!(response.status(), 200, "{case}");
+        assert_eq!(response.headers()["x-proa-page-cache"], "BYPASS", "{case}");
+        assert!(text(response).await.contains("Slow"), "{case}");
+    }
+}
+
+#[tokio::test]
 async fn a_layouts_extractor_reads_the_router_state() {
     let state = || AppState {
         store: Arc::default(),
@@ -1047,14 +1090,22 @@ async fn a_fallback_renders_a_page_with_its_own_status() {
             .fallback(missing)
             .layout(Nav)
     };
+    let nested = move || self::app(Router::new().nest("/w/{org}", org()));
+    // Another application forwards to this one, with captures of its own.
+    let forward = move |request: axum::extract::Request| nested().oneshot(request);
     for app in [
-        self::app(Router::new().nest("/w/{org}", org())),
+        nested(),
         self::app(Router::new().nest_service("/w/{org}", org())),
+        Router::new().route("/{a}/{b}/{c}", any(forward)),
     ] {
-        for (path, expected) in [("/w/a%26b/about", 200), ("/w/a%26b/unknown", 404)] {
-            let (status, body) = html(&app, path).await;
-            assert_eq!(status, expected, "{path}: {body}");
-            assert!(body.contains("href=\"/w/a%26b/billing\""), "{path}: {body}");
+        for org in ["acme", "a%26b"] {
+            for (page, expected) in [("about", 200), ("unknown", 404)] {
+                let path = format!("/w/{org}/{page}");
+                let (status, body) = html(&app, &path).await;
+                assert_eq!(status, expected, "{path}: {body}");
+                let link = format!("href=\"/w/{org}/billing\"");
+                assert!(body.contains(&link), "{path}: {body}");
+            }
         }
     }
 }
@@ -1081,6 +1132,10 @@ async fn route_url_fills_captures_from_the_request() {
         .page_html("/files/{*path}", Links("/raw/{*path}"))
         .page_html("/{*path}", Links("/{*path}"))
         .page_html("/bad/{org}", Links("/w/{team}"))
+        .nest_service(
+            "/t/{org}",
+            Router::<()>::new().page_html("/items/{id}", Links("/t/{org}/items/{id}")),
+        )
         .nest(
             "/orgs/{id}",
             Router::new().page_html("/items/{id}", Links("/items/{id}")),
@@ -1093,6 +1148,7 @@ async fn route_url_fills_captures_from_the_request() {
         ("/w/a%26b", "/tenant/w/a%26b/billing"),
         ("/w/a%2Fb/billing", "/tenant/w/a%2Fb/billing"),
         ("/files/x/y%20z", "/tenant/raw/x/y%20z"),
+        ("/t/acme/items/7", "/tenant/t/acme/items/7"),
         // Never `//evil.example`, which is another site.
         ("//evil.example/login", "/tenant/evil.example/login"),
         ("///evil.example", "/tenant/evil.example"),

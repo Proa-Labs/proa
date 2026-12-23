@@ -446,7 +446,8 @@ impl CachedPage {
 /// `lock` coalesces concurrent misses for the key. It is released as soon
 /// as the response turns out to be a stream: like any streamed page, its
 /// misses then render independently, so a stream never waits behind another
-/// request's render. A handler that refuses storage releases it even sooner.
+/// request's render. A handler that refuses storage releases it even sooner,
+/// and is not held to the deadline.
 async fn fetch<S>(
     layer: &PageCacheLayer,
     key: Key,
@@ -467,8 +468,11 @@ where
         let response = inner.oneshot(request).await?;
         Ok(super::response::finish_deferred_render(response).await)
     };
-    let response = match tokio::time::timeout_at(deadline, render).await {
+    let mut render = std::pin::pin!(render);
+    let response = match tokio::time::timeout_at(deadline, render.as_mut()).await {
         Ok(response) => response?,
+        // Not for the cache after all, so its deadline does not apply either.
+        Err(_) if permit.refused() => render.await?,
         Err(_) => return Ok((timed_out(), None)),
     };
     if response.extensions().get::<CacheableStream>().is_some() {
