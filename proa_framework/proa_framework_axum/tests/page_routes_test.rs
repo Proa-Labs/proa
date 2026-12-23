@@ -5,7 +5,7 @@
 
 use axum::{
     body::{to_bytes, Body},
-    extract::{FromRequestParts, Path, State},
+    extract::{FromRequestParts, Path, Query, State},
     http::{header, request::Parts, HeaderMap, HeaderName, HeaderValue, Request, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
@@ -165,6 +165,8 @@ async fn the_markdown_link_works_wherever_the_app_is_mounted() {
         ("/apps/", "", outer().nest("/apps/", built("/apps"))),
         ("/apps", "", outer().nest_service("/apps", built("/apps"))),
         ("/apps", "", outer().nest("/apps", built(""))),
+        ("/v2", "/apps", outer().nest("/v2", built("/apps"))),
+        ("/v2", "/apps", outer().nest("/v2", built("/apps/v2"))),
     ] {
         let mount = index.trim_end_matches('/');
         for (path, title) in [
@@ -184,6 +186,50 @@ async fn the_markdown_link_works_wherever_the_app_is_mounted() {
             assert!(is_markdown(&markdown), "{case}: {link}");
             assert!(text(markdown).await.contains(title), "{case}: {link}");
         }
+    }
+}
+
+#[tokio::test]
+async fn the_markdown_link_keeps_the_query_the_page_read() {
+    struct Search(Query<Vec<(String, String)>>);
+    impl Search {
+        fn term(self) -> Option<String> {
+            let Self(Query(pairs)) = self;
+            pairs.into_iter().next().map(|(_, value)| value)
+        }
+    }
+    impl WebRenderSync for Search {
+        const ROLE: ComponentRole = ComponentRole::PAGE;
+        fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
+            WebRenderSync::render(
+                html_sync! {
+                    <main>{self.term()}</main>
+                },
+                cx,
+            )
+        }
+    }
+    impl MdRenderSync for Search {
+        fn render_md(self, cx: &mut WebContext) -> Result<(), WriteError> {
+            let term = self.term().unwrap_or_default();
+            MdRenderSync::render_md(md_sync! { "Results for {term}" }, cx)
+        }
+    }
+    let app = app(Router::new().page("/search", Search));
+    for (query, linked, term) in [
+        ("?q=rust&page=2", "?q=rust&page=2", "rust"),
+        ("?q=%3Cb%3E", "?q=%3Cb%3E", "b"),
+        // Valid in a request line, but not in a header.
+        ("?q=café", "?q=caf%C3%A9", "café"),
+        ("?", "", ""),
+        ("", "", ""),
+    ] {
+        let response = send(&app, &format!("/search{query}"), "text/html").await;
+        let link = response.headers()[header::LINK].to_str().unwrap();
+        let target = format!("/search.md{linked}");
+        assert!(link.starts_with(&format!("<{target}>;")), "{query}: {link}");
+        let markdown = text(send(&app, &target, "*/*").await).await;
+        assert!(markdown.contains(term), "{query}: {markdown}");
     }
 }
 

@@ -10,7 +10,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use axum::extract::{FromRequestParts, MatchedPath, RawPathParams, Request};
-use axum::http::{request::Parts, HeaderMap, StatusCode};
+use axum::http::{request::Parts, HeaderMap, StatusCode, Uri};
 use axum::middleware::map_request;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -122,7 +122,7 @@ pub trait PageRoutes<S: PageState>: Sized {
     /// tuple struct whose fields are up to four extractors, such as
     /// `struct Billing(Account)`. An extractor that rejects the request decides
     /// the response for HTML and Markdown alike. So does a status or header set
-    /// in `render_head`, by the Page or by a layout around it.
+    /// in `render_head`, by the Page or by a registered layout around it.
     ///
     /// A `PageCacheLayer` hit skips the Page's extractors. Put one that refuses
     /// visitors in a layout, whose Pages are never stored, or in middleware
@@ -161,6 +161,10 @@ pub trait PageRoutes<S: PageState>: Sized {
     /// cache stores a Page inside a layout that takes one. Handlers that are not
     /// Pages are not covered: guard those with Axum middleware.
     ///
+    /// Markdown leaves out the layout's HTML. An access check must therefore be
+    /// an extractor, or be in the layout's own `render_head`. One in its body,
+    /// or in a component used there, applies only to HTML.
+    ///
     /// The extractors read the state of the Page's router, so call this before
     /// `with_state`. A Page whose router has a state of another type fails with
     /// a 500.
@@ -192,7 +196,11 @@ impl<S: PageState> PageRoutes<S> for Router<S> {
         // Both handlers extract `Shell`: Markdown has no layouts around it, but
         // they may refuse the request or decide the response's status.
         let canonical = get(
-            move |shell: Shell<S::Loader>, matched: MatchedPath, headers: HeaderMap, args: Args| async move {
+            move |shell: Shell<S::Loader>,
+                  matched: MatchedPath,
+                  uri: Uri,
+                  headers: HeaderMap,
+                  args: Args| async move {
                 let page = page.build(args);
                 let requested = asks_for_markdown(&headers);
                 if requested {
@@ -208,7 +216,7 @@ impl<S: PageState> PageRoutes<S> for Router<S> {
                 }
                 let pattern = format!("{}{suffix}", matched.as_str().trim_end_matches('/'));
                 let mut response = shell.respond(page).await;
-                advertise_markdown(response.headers_mut(), &pattern);
+                advertise_markdown(response.headers_mut(), &pattern, uri.query());
                 response
             },
         );
@@ -540,8 +548,8 @@ fn head_config() -> HeadConfig {
         .unwrap_or_default()
 }
 
-/// A Page as Markdown. It runs every `render_head` first, as HTML does, so both
-/// formats have the same status and headers. The titles go unused.
+/// A Page as Markdown. It first runs `render_head` of the document, each layout
+/// and the Page, which may set the status and headers. The titles go unused.
 struct MarkdownDocument<L: DataLoader, P, Kind, Md> {
     head: HeadConfig,
     around: Vec<Box<dyn Bound<L>>>,

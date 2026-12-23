@@ -508,16 +508,17 @@ fn merge_accept_vary(headers: &mut HeaderMap) {
 }
 
 fn alternate_link(alternate: MarkdownAlternate) -> HeaderValue {
-    alternate_link_for(alternate.path())
+    alternate_link_for(alternate.path(), None)
 }
 
-/// Mark a canonical HTML response whose Markdown lives at `pattern`.
-pub(super) fn advertise_markdown(headers: &mut HeaderMap, pattern: &str) {
+/// Mark a canonical HTML response whose Markdown lives at `pattern`. The Page may
+/// read its query, so the link repeats it.
+pub(super) fn advertise_markdown(headers: &mut HeaderMap, pattern: &str, query: Option<&str>) {
     merge_accept_vary(headers);
     let local = super::context::ROUTE_CONTEXT
         .try_with(|cx| cx.borrow().local_pattern(pattern))
         .unwrap_or(pattern);
-    headers.append(LINK, alternate_link_for(local));
+    headers.append(LINK, alternate_link_for(local, query));
 }
 
 /// Finish a Markdown Page in its handler, as awaiting the response does.
@@ -560,8 +561,11 @@ pub(super) fn encode_segment(value: &str) -> percent_encoding::PercentEncode<'_>
     utf8_percent_encode(value, SEGMENT)
 }
 
-fn alternate_link_for(template: &str) -> HeaderValue {
+fn alternate_link_for(template: &str, query: Option<&str>) -> HeaderValue {
+    use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
     use std::borrow::Cow;
+    // A request may carry raw UTF-8, which is not valid in a header.
+    const QUERY: &AsciiSet = &CONTROLS.add(b' ').add(b'"').add(b'<').add(b'>');
     let mut path = Cow::Borrowed(template);
     if path.contains('{') {
         let _ = super::context::ROUTE_CONTEXT.try_with(|ctx| {
@@ -575,9 +579,14 @@ fn alternate_link_for(template: &str) -> HeaderValue {
             }
         });
     }
+    let (mark, query) = match query {
+        Some(query) if !query.is_empty() => ("?", query),
+        _ => ("", ""),
+    };
     HeaderValue::from_str(&format!(
-        "<{}>; rel=\"alternate\"; type=\"text/markdown\"",
-        super::app_url(&path)
+        "<{}{mark}{}>; rel=\"alternate\"; type=\"text/markdown\"",
+        super::app_url(&path),
+        utf8_percent_encode(query, QUERY),
     ))
     .expect("Markdown alternate paths must be valid header values")
 }

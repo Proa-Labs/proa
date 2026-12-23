@@ -39,7 +39,7 @@ pub struct RouteContext {
     request_headers: http::HeaderMap,
     csp_nonce: Option<CspNonce>,
     base_path: proa_core::BasePath,
-    /// Where another router nested this application, if it has a base path.
+    /// Where another router nested this application, if its base path ends there.
     mount: Option<NestedPath>,
     public_asset_urls: Option<PublicAssetUrls>,
     framework_assets: Option<proa_core::FrameworkAssets>,
@@ -611,9 +611,14 @@ where
         context.set_current_request_parts(current_method, current_headers, current_uri);
         context.set_csp_nonce(csp_nonce);
         context.base_path = self.base_path.clone();
-        if !self.base_path.as_str().is_empty() {
-            context.mount = req.extensions().get::<NestedPath>().cloned();
-        }
+        context.mount = req
+            .extensions()
+            .get::<NestedPath>()
+            .filter(|mount| {
+                let mount = mount.as_str().trim_end_matches('/');
+                self.base_path.as_str().ends_with(mount)
+            })
+            .cloned();
         context.framework_assets = self.framework_assets.clone();
         context.local_stream_executor = Some(self.local_stream_executor.clone());
         if let Some(assets) = &self.public_assets {

@@ -184,8 +184,9 @@ impl PageCacheLayer {
     ///
     /// Accept, Accept-Encoding, Accept-Language and X-Proa-Client are included
     /// by default. The URI (including query), the path before any router nesting,
-    /// authority, Host, forwarded host and forwarded scheme also partition entries. Responses with other Vary
-    /// fields bypass storage until those fields are registered here.
+    /// authority, Host, forwarded host and forwarded scheme also partition
+    /// entries. Responses with other Vary fields bypass storage until those
+    /// fields are registered here.
     pub fn vary_on(mut self, header: HeaderName) -> Self {
         if !self.vary.contains(&header) {
             Arc::make_mut(&mut self.vary).push(header);
