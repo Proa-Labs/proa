@@ -181,8 +181,8 @@ Router::new()
   nor the Markdown is served, and a `PageCacheLayer` never stores a Page inside
   such a layout. Other handlers on the router are not covered; guard those with
   middleware.
-- Markdown leaves out a layout's HTML, so an access check in the layout's body
-  applies only to HTML. Make it an extractor.
+- An access check must be an extractor. Markdown leaves out a layout's HTML, and
+  a page cache hit skips its `render_head`.
 - Pages get a default HTML document and a managed head. Replace the document
   with `.document(...)`.
 - A router with its own state implements `PageState` to name its data loader.

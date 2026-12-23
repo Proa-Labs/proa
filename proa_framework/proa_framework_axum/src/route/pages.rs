@@ -9,8 +9,8 @@ use std::future::{ready, Future};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use axum::extract::{FromRequestParts, MatchedPath, RawPathParams, Request};
-use axum::http::{request::Parts, HeaderMap, StatusCode, Uri};
+use axum::extract::{FromRequestParts, OriginalUri, RawPathParams, Request};
+use axum::http::{request::Parts, HeaderMap, StatusCode};
 use axum::middleware::map_request;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -161,9 +161,9 @@ pub trait PageRoutes<S: PageState>: Sized {
     /// cache stores a Page inside a layout that takes one. Handlers that are not
     /// Pages are not covered: guard those with Axum middleware.
     ///
-    /// Markdown leaves out the layout's HTML. An access check must therefore be
-    /// an extractor, or be in the layout's own `render_head`. One in its body,
-    /// or in a component used there, applies only to HTML.
+    /// An access check must be an extractor. Markdown leaves out the layout's
+    /// HTML, so a check in its body applies only to HTML. A page cache hit skips
+    /// its `render_head`.
     ///
     /// The extractors read the state of the Page's router, so call this before
     /// `with_state`. A Page whose router has a state of another type fails with
@@ -197,13 +197,11 @@ impl<S: PageState> PageRoutes<S> for Router<S> {
         // they may refuse the request or decide the response's status.
         let canonical = get(
             move |shell: Shell<S::Loader>,
-                  matched: MatchedPath,
-                  uri: Uri,
+                  OriginalUri(uri): OriginalUri,
                   headers: HeaderMap,
                   args: Args| async move {
                 let page = page.build(args);
-                let requested = asks_for_markdown(&headers);
-                if requested {
+                if asks_for_markdown(&headers) {
                     return shell.respond_markdown(page, true).await;
                 }
                 if reading_agent_accepts_markdown(&headers) {
@@ -214,9 +212,8 @@ impl<S: PageState> PageRoutes<S> for Router<S> {
                     downstream_policy(response.headers_mut(), "private, no-store");
                     return response;
                 }
-                let pattern = format!("{}{suffix}", matched.as_str().trim_end_matches('/'));
                 let mut response = shell.respond(page).await;
-                advertise_markdown(response.headers_mut(), &pattern, uri.query());
+                advertise_markdown(response.headers_mut(), &uri, suffix);
                 response
             },
         );
@@ -786,7 +783,7 @@ where
 /// On `/w/acme`, `route_url(cx, "/w/{org}/billing")` is `/w/acme/billing`, with
 /// each value percent-encoded and the deployment base path prepended. The result
 /// always stays inside the pattern. It is an error to name a capture the matched
-/// route does not have, or one whose whole value is `.` or `..`.
+/// route does not have or has twice, or one whose whole value is `.` or `..`.
 pub fn route_url<L: DataLoader, B: WriteBuf>(
     cx: &WebContext<L, B>,
     pattern: &str,
@@ -798,13 +795,20 @@ pub fn route_url<L: DataLoader, B: WriteBuf>(
             .split_once('}')
             .ok_or_else(|| WriteError::render(format!("unclosed `{{` in route `{pattern}`")))?;
         path.push_str(before);
-        let missing = || {
-            WriteError::render(format!(
-                "route `{pattern}` needs `{name}`, which this request does not have"
-            ))
+        let capture = |name| {
+            let params = cx.route_params().into_iter().flatten();
+            let mut values = params.filter(|param| param.key() == name);
+            let problem = match (values.next(), values.next()) {
+                (Some(param), None) => return Ok(param.value()),
+                (None, _) => "which this request does not have",
+                _ => "but nested routers both capture it; rename one",
+            };
+            Err(WriteError::render(format!(
+                "route `{pattern}` needs `{name}`, {problem}"
+            )))
         };
         if let Some(name) = name.strip_prefix('*') {
-            let value = cx.param(name).ok_or_else(missing)?;
+            let value = capture(name)?;
             if has_dot_segment(value) {
                 // Arrived as `..%2Flogout`. A plain `/` would make it a step up.
                 path.extend(encode_segment(value));
@@ -817,7 +821,7 @@ pub fn route_url<L: DataLoader, B: WriteBuf>(
                 }
             }
         } else {
-            path.extend(encode_segment(cx.param(name).ok_or_else(missing)?));
+            path.extend(encode_segment(capture(name)?));
         }
         rest = after;
     }

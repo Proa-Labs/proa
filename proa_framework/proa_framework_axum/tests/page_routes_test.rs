@@ -8,7 +8,7 @@ use axum::{
     extract::{FromRequestParts, Path, Query, State},
     http::{header, request::Parts, HeaderMap, HeaderName, HeaderValue, Request, StatusCode},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{any, get},
     Router,
 };
 use futures::StreamExt as _;
@@ -158,6 +158,7 @@ async fn the_markdown_link_works_wherever_the_app_is_mounted() {
             .build()
     };
     let outer = Router::new;
+    let dispatch = move |request: axum::extract::Request| built("").oneshot(request);
     for (index, stripped, app) in [
         ("/", "", built("")),
         ("/", "/apps", built("/apps")),
@@ -167,6 +168,14 @@ async fn the_markdown_link_works_wherever_the_app_is_mounted() {
         ("/apps", "", outer().nest("/apps", built(""))),
         ("/v2", "/apps", outer().nest("/v2", built("/apps"))),
         ("/v2", "/apps", outer().nest("/v2", built("/apps/v2"))),
+        ("/t/acme", "", outer().nest("/t/{org}", built("/t/acme"))),
+        (
+            "/",
+            "",
+            outer()
+                .route("/", any(dispatch))
+                .route("/{*path}", any(dispatch)),
+        ),
     ] {
         let mount = index.trim_end_matches('/');
         for (path, title) in [
@@ -220,7 +229,7 @@ async fn the_markdown_link_keeps_the_query_the_page_read() {
         ("?q=rust&page=2", "?q=rust&page=2", "rust"),
         ("?q=%3Cb%3E", "?q=%3Cb%3E", "b"),
         // Valid in a request line, but not in a header.
-        ("?q=café", "?q=caf%C3%A9", "café"),
+        ("?q=café|{x}", "?q=caf%C3%A9%7C%7Bx%7D", "café"),
         ("?", "", ""),
         ("", "", ""),
     ] {
@@ -230,6 +239,35 @@ async fn the_markdown_link_keeps_the_query_the_page_read() {
         assert!(link.starts_with(&format!("<{target}>;")), "{query}: {link}");
         let markdown = text(send(&app, &target, "*/*").await).await;
         assert!(markdown.contains(term), "{query}: {markdown}");
+    }
+    // The link is a hint. It must not make the response head too large.
+    let long = format!("/search?q={}", "x".repeat(5000));
+    let response = send(&app, &long, "text/html").await;
+    assert_eq!(response.status(), 200);
+    assert!(!response.headers().contains_key(header::LINK));
+}
+
+#[tokio::test]
+async fn the_markdown_link_repeats_the_requested_path() {
+    let item = Router::new().page("/items/{id}", Leaf("Item"));
+    let routes = Router::new()
+        .page("/w/{org}", Leaf("Org"))
+        .page("/{org}/about", Leaf("About"))
+        .nest("/orgs/{id}", item);
+    let app = app(routes);
+    for (path, markdown) in [
+        // Both captures are called `id`.
+        ("/orgs/1/items/2", "/orgs/1/items/2/index.md"),
+        ("/w/a%2Fb", "/w/a%2Fb/index.md"),
+        ("/w/café", "/w/caf%C3%A9/index.md"),
+        // Browsers read `/\\` as `//`, which starts another site's address.
+        ("/\\evil.example/about", "/%5Cevil.example/about.md"),
+    ] {
+        let response = send(&app, path, "text/html").await;
+        assert_eq!(response.status(), 200, "{path}");
+        let link = response.headers()[header::LINK].to_str().unwrap();
+        assert!(link.starts_with(&format!("<{markdown}>;")), "{link}");
+        assert!(is_markdown(&send(&app, markdown, "*/*").await), "{path}");
     }
 }
 
@@ -1042,7 +1080,11 @@ async fn route_url_fills_captures_from_the_request() {
         .page_html("/w/{org}/billing", Links("/w/{org}/billing"))
         .page_html("/files/{*path}", Links("/raw/{*path}"))
         .page_html("/{*path}", Links("/{*path}"))
-        .page_html("/bad/{org}", Links("/w/{team}"));
+        .page_html("/bad/{org}", Links("/w/{team}"))
+        .nest(
+            "/orgs/{id}",
+            Router::new().page_html("/items/{id}", Links("/items/{id}")),
+        );
     let app = FrameworkBuilder::new()
         .with_base_path(BasePath::new("/tenant").unwrap())
         .with_dynamic_routes(routes)
@@ -1064,7 +1106,13 @@ async fn route_url_fills_captures_from_the_request() {
         assert!(body.contains(&format!("href=\"{href}\"")), "{path}: {body}");
     }
     // A Page that does not stream fails before anything is sent.
-    for path in ["/bad/acme", "/files/..", "/w/%2E%2E/billing"] {
+    // `/orgs/1/items/2` has two values for `{id}`.
+    for path in [
+        "/bad/acme",
+        "/files/..",
+        "/w/%2E%2E/billing",
+        "/orgs/1/items/2",
+    ] {
         assert_eq!(html(&app, path).await.0, 500, "{path}");
     }
 }

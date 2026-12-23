@@ -10,8 +10,7 @@ use std::task::{Context, Poll};
 
 use axum::body::Body;
 use axum::extract::{
-    rejection::RawPathParamsRejection, FromRequestParts, MatchedPath, NestedPath, OriginalUri,
-    RawPathParams,
+    rejection::RawPathParamsRejection, FromRequestParts, MatchedPath, OriginalUri, RawPathParams,
 };
 use axum::response::{IntoResponse, Response};
 use pin_project::{pin_project, pinned_drop};
@@ -39,8 +38,6 @@ pub struct RouteContext {
     request_headers: http::HeaderMap,
     csp_nonce: Option<CspNonce>,
     base_path: proa_core::BasePath,
-    /// Where another router nested this application, if its base path ends there.
-    mount: Option<NestedPath>,
     public_asset_urls: Option<PublicAssetUrls>,
     framework_assets: Option<proa_core::FrameworkAssets>,
     asset_prefix: Option<Arc<str>>,
@@ -181,7 +178,6 @@ impl RouteContext {
             request_headers: http::HeaderMap::new(),
             csp_nonce: None,
             base_path: proa_core::BasePath::default(),
-            mount: None,
             public_asset_urls: None,
             framework_assets: None,
             asset_prefix: None,
@@ -220,15 +216,6 @@ impl RouteContext {
 
     pub(super) fn base_path(&self) -> &proa_core::BasePath {
         &self.base_path
-    }
-
-    /// Remove the outer router's prefix from a matched pattern. The base path
-    /// already covers it.
-    pub(super) fn local_pattern<'a>(&self, pattern: &'a str) -> &'a str {
-        self.mount
-            .as_ref()
-            .and_then(|mount| pattern.strip_prefix(mount.as_str().trim_end_matches('/')))
-            .unwrap_or(pattern)
     }
 
     pub(super) fn public_asset_urls(&self) -> Option<PublicAssetUrls> {
@@ -611,14 +598,6 @@ where
         context.set_current_request_parts(current_method, current_headers, current_uri);
         context.set_csp_nonce(csp_nonce);
         context.base_path = self.base_path.clone();
-        context.mount = req
-            .extensions()
-            .get::<NestedPath>()
-            .filter(|mount| {
-                let mount = mount.as_str().trim_end_matches('/');
-                self.base_path.as_str().ends_with(mount)
-            })
-            .cloned();
         context.framework_assets = self.framework_assets.clone();
         context.local_stream_executor = Some(self.local_stream_executor.clone());
         if let Some(assets) = &self.public_assets {

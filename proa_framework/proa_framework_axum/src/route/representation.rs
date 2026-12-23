@@ -9,7 +9,7 @@ use super::response::{
 };
 use axum::http::{
     header::{ACCEPT, CONTENT_LENGTH, LINK, USER_AGENT, VARY},
-    HeaderMap, HeaderValue, StatusCode,
+    HeaderMap, HeaderValue, StatusCode, Uri,
 };
 use axum::response::IntoResponse;
 use futures::FutureExt as _;
@@ -507,18 +507,58 @@ fn merge_accept_vary(headers: &mut HeaderMap) {
     }
 }
 
-fn alternate_link(alternate: MarkdownAlternate) -> HeaderValue {
-    alternate_link_for(alternate.path(), None)
-}
+/// Mark a canonical HTML response. Its Markdown is at the URL the client asked
+/// for with `suffix` added to the path.
+pub(super) fn advertise_markdown(headers: &mut HeaderMap, requested: &Uri, suffix: &str) {
+    use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
+    // A request may carry these, or raw UTF-8. A link header may not, and some
+    // clients read `\` as `/`.
+    const UNSAFE: &AsciiSet = &CONTROLS
+        .add(b' ')
+        .add(b'"')
+        .add(b'<')
+        .add(b'>')
+        .add(b'\\')
+        .add(b'^')
+        .add(b'`')
+        .add(b'{')
+        .add(b'|')
+        .add(b'}');
+    // The link is a hint. Leave it out before a proxy rejects the response head.
+    const MAX_LINK: usize = 1024;
 
-/// Mark a canonical HTML response whose Markdown lives at `pattern`. The Page may
-/// read its query, so the link repeats it.
-pub(super) fn advertise_markdown(headers: &mut HeaderMap, pattern: &str, query: Option<&str>) {
     merge_accept_vary(headers);
-    let local = super::context::ROUTE_CONTEXT
-        .try_with(|cx| cx.borrow().local_pattern(pattern))
-        .unwrap_or(pattern);
-    headers.append(LINK, alternate_link_for(local, query));
+    let path = requested.path().trim_end_matches('/');
+    let base = super::context::ROUTE_CONTEXT
+        .try_with(|cx| {
+            let cx = cx.borrow();
+            let base = cx.base_path().as_str();
+            // A router around this application may have removed a prefix. If the
+            // base path names it too, it must not appear twice.
+            let local = cx.current_uri().map_or("", |uri| uri.path());
+            let outer = path
+                .strip_suffix(local.trim_end_matches('/'))
+                .unwrap_or_default();
+            base.strip_suffix(outer).unwrap_or(base).to_owned()
+        })
+        .unwrap_or_default();
+    // Two slashes at the start would name another site.
+    let path = path.trim_start_matches('/');
+    let slash = if path.is_empty() { "" } else { "/" };
+    let (mark, query) = match requested.query() {
+        Some(query) if !query.is_empty() => ("?", query),
+        _ => ("", ""),
+    };
+    let link = format!(
+        "<{base}{slash}{}{suffix}{mark}{}>; rel=\"alternate\"; type=\"text/markdown\"",
+        utf8_percent_encode(path, UNSAFE),
+        utf8_percent_encode(query, UNSAFE),
+    );
+    if link.len() <= MAX_LINK {
+        if let Ok(link) = HeaderValue::from_str(&link) {
+            headers.append(LINK, link);
+        }
+    }
 }
 
 /// Finish a Markdown Page in its handler, as awaiting the response does.
@@ -561,12 +601,9 @@ pub(super) fn encode_segment(value: &str) -> percent_encoding::PercentEncode<'_>
     utf8_percent_encode(value, SEGMENT)
 }
 
-fn alternate_link_for(template: &str, query: Option<&str>) -> HeaderValue {
-    use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
+fn alternate_link(alternate: MarkdownAlternate) -> HeaderValue {
     use std::borrow::Cow;
-    // A request may carry raw UTF-8, which is not valid in a header.
-    const QUERY: &AsciiSet = &CONTROLS.add(b' ').add(b'"').add(b'<').add(b'>');
-    let mut path = Cow::Borrowed(template);
+    let mut path = Cow::Borrowed(alternate.path());
     if path.contains('{') {
         let _ = super::context::ROUTE_CONTEXT.try_with(|ctx| {
             for param in ctx.borrow_mut().current_route_params() {
@@ -579,14 +616,9 @@ fn alternate_link_for(template: &str, query: Option<&str>) -> HeaderValue {
             }
         });
     }
-    let (mark, query) = match query {
-        Some(query) if !query.is_empty() => ("?", query),
-        _ => ("", ""),
-    };
     HeaderValue::from_str(&format!(
-        "<{}{mark}{}>; rel=\"alternate\"; type=\"text/markdown\"",
-        super::app_url(&path),
-        utf8_percent_encode(query, QUERY),
+        "<{}>; rel=\"alternate\"; type=\"text/markdown\"",
+        super::app_url(&path)
     ))
     .expect("Markdown alternate paths must be valid header values")
 }
