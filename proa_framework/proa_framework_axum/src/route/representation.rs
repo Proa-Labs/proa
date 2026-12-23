@@ -338,7 +338,7 @@ where
     }
 }
 
-fn prefers_markdown(headers: &HeaderMap) -> bool {
+pub(super) fn prefers_markdown(headers: &HeaderMap) -> bool {
     let Some(value) = headers.get(ACCEPT).and_then(|value| value.to_str().ok()) else {
         return false;
     };
@@ -458,23 +458,54 @@ fn merge_accept_vary(headers: &mut HeaderMap) {
 }
 
 fn alternate_link(alternate: MarkdownAlternate) -> HeaderValue {
-    use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
-    use std::borrow::Cow;
-    const SEGMENT: &percent_encoding::AsciiSet = &NON_ALPHANUMERIC
+    alternate_link_for(alternate.path())
+}
+
+/// Mark a canonical HTML response whose Markdown lives at `pattern`.
+pub(super) fn advertise_markdown(headers: &mut HeaderMap, pattern: &str) {
+    merge_accept_vary(headers);
+    headers.append(LINK, alternate_link_for(pattern));
+}
+
+/// Finish a Markdown Page in its handler, as awaiting the response does.
+pub(super) async fn markdown_page<L, M>(
+    markdown: M,
+    loader: Arc<L>,
+    canonical: bool,
+) -> axum::response::Response
+where
+    L: DataLoader + 'static,
+    M: proa_core::MdRender<L> + Send + 'static,
+{
+    RepresentationResponse::MarkdownAsync {
+        response: MarkdownResponse::with_loader(markdown, loader),
+        canonical,
+    }
+    .await
+}
+
+/// Percent-encode one path segment, including any `/` inside it.
+pub(super) fn encode_segment(value: &str) -> percent_encoding::PercentEncode<'_> {
+    use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+    const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
         .remove(b'-')
         .remove(b'.')
         .remove(b'_')
         .remove(b'~');
-    let mut path = Cow::Borrowed(alternate.path());
+    utf8_percent_encode(value, SEGMENT)
+}
+
+fn alternate_link_for(template: &str) -> HeaderValue {
+    use std::borrow::Cow;
+    let mut path = Cow::Borrowed(template);
     if path.contains('{') {
         let _ = super::context::ROUTE_CONTEXT.try_with(|ctx| {
             for param in ctx.borrow_mut().current_route_params() {
                 let capture = format!("{{{}}}", param.key());
                 if path.contains(&capture) {
-                    path = Cow::Owned(path.replace(
-                        &capture,
-                        &utf8_percent_encode(param.value(), SEGMENT).to_string(),
-                    ));
+                    path = Cow::Owned(
+                        path.replace(&capture, &encode_segment(param.value()).to_string()),
+                    );
                 }
             }
         });

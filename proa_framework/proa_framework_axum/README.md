@@ -149,6 +149,37 @@ let (router, computed_metadata) = router_from_spec(vec![Route::layout(
 )]);
 ```
 
+### Pages and layouts on a router
+
+`PageRoutes` registers Pages directly on an Axum `Router`, without a handler
+per Page:
+
+```rust
+use axum::Router;
+use proa_framework_axum::PageRoutes;
+
+Router::new()
+    .page_html("/", Overview)        // HTML
+    .page("/billing", Billing::load) // HTML, and Markdown at /billing.md
+    .layout(Workspace)               // around every Page above
+```
+
+- A Page is a cloneable component, or an async function that takes extractors
+  and returns `Result<Page, impl IntoResponse>`. It sets its title in
+  `render_head`.
+- `.page` requires `MdRenderSync` or `MdRender`. Use `.page_html` for a Page
+  without Markdown.
+- `.layout` covers nested routers, and layouts stack. A layout can take an
+  extractor before its child. If that extractor rejects the request, neither the
+  HTML nor the Markdown is served. Other handlers on the router are not covered;
+  guard those with middleware.
+- Pages get a default HTML document and a managed head. Replace the document
+  with `.document(...)`.
+- A router with its own state implements `PageState` to name its data loader.
+- `route_url(cx, "/w/{org}/billing")` fills captures from the current request.
+
+[`examples/desk`](../../examples/desk) is a complete application.
+
 ## Composing a server
 
 ```rust
