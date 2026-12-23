@@ -5,8 +5,8 @@
 
 use axum::{
     body::{to_bytes, Body},
-    extract::{FromRequestParts, Path},
-    http::{header, request::Parts, Request, StatusCode},
+    extract::{FromRequestParts, Path, State},
+    http::{header, request::Parts, HeaderMap, HeaderName, HeaderValue, Request, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
     Router,
@@ -30,6 +30,7 @@ use std::{
     },
     time::Duration,
 };
+use tokio::sync::Barrier;
 use tower::ServiceExt as _;
 
 #[derive(Clone)]
@@ -240,6 +241,229 @@ async fn an_agents_markdown_never_reaches_a_browser_through_the_page_cache() {
         assert!(text(response).await.contains(expected), "{agent}");
     }
     assert_eq!(renders.load(Ordering::SeqCst), 1, "the HTML must be cached");
+}
+
+const CDN: HeaderName = HeaderName::from_static("cdn-cache-control");
+
+/// A streamed Page that sets a status and a header in `render_head`.
+#[derive(Clone)]
+struct Decides(u16, HeaderName, &'static str);
+impl WebRender for Decides {
+    const ROLE: ComponentRole = ComponentRole::PAGE;
+    async fn render_head(&self, cx: &mut WebContext) -> Result<(), WriteError> {
+        let response = cx.response_mut();
+        response.set_status(StatusCode::from_u16(self.0).unwrap());
+        response.append_header(self.1.clone(), HeaderValue::from_static(self.2));
+        cx.head_mut().title("Unused in Markdown")
+    }
+    fn render(
+        self,
+        cx: &mut WebContext,
+    ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+        WebRender::render(
+            html! {
+                <main>"Body"</main>
+            },
+            cx,
+        )
+    }
+}
+impl MdRenderSync for Decides {
+    fn render_md(self, cx: &mut WebContext) -> Result<(), WriteError> {
+        MdRenderSync::render_md(md_sync! { "Body" }, cx)
+    }
+}
+
+#[tokio::test]
+async fn render_head_decides_the_response_for_both_formats() {
+    struct Closed<C>(C);
+    impl<C: WebRender> WebRender for Closed<C> {
+        const ROLE: ComponentRole = ComponentRole::LAYOUT;
+        async fn render_head(&self, cx: &mut WebContext) -> Result<(), WriteError> {
+            cx.response_mut().set_status(StatusCode::FORBIDDEN);
+            cx.head_mut().title_template("%s | Closed")
+        }
+        fn render(
+            self,
+            cx: &mut WebContext,
+        ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+            self.0.render(cx)
+        }
+    }
+    let app = app(Router::new()
+        .page("/closed", Leaf("Closed"))
+        .layout(Closed)
+        .page("/moved", Decides(303, header::LOCATION, "/new"))
+        .page("/empty", Decides(204, header::SET_COOKIE, "a=b"))
+        .page(
+            "/linked",
+            Decides(200, header::LINK, "</app.css>; rel=preload"),
+        ));
+    for (path, status, name, value) in [
+        ("/closed", 403, header::VARY, "Accept"),
+        ("/moved", 303, header::LOCATION, "/new"),
+        ("/empty", 204, header::SET_COOKIE, "a=b"),
+        ("/linked", 200, header::LINK, "</app.css>; rel=preload"),
+    ] {
+        for accept in ["text/html", "text/markdown"] {
+            let response = send(&app, path, accept).await;
+            assert_eq!(response.status(), status, "{path} {accept}");
+            let mut values = response.headers().get_all(&name).iter();
+            assert!(values.any(|found| found == value), "{path} {accept}");
+            // A Page's own link does not replace the one to its Markdown.
+            let mut links = response.headers().get_all(header::LINK).iter();
+            let advertised = links.any(|link| link.to_str().unwrap().contains(".md>"));
+            assert_eq!(advertised, accept == "text/html", "{path} {accept}");
+            assert_eq!(text(response).await.is_empty(), status == 204, "{path}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_agents_markdown_overrides_a_public_cdn_policy() {
+    let app = app(Router::new().page("/", Decides(200, CDN, "public, max-age=600")));
+    let response = fetch(&app, "/", CHATGPT, Some(BROWSER_ACCEPT)).await;
+    assert!(is_markdown(&response));
+    for name in [header::CACHE_CONTROL, CDN] {
+        let values: Vec<_> = response.headers().get_all(&name).iter().collect();
+        assert_eq!(values, ["private, no-store"], "{name}");
+    }
+    // The Page's own policy stands where the URL and `Accept` are enough.
+    let response = fetch(&app, "/", CHROME, Some(BROWSER_ACCEPT)).await;
+    assert_eq!(response.headers()[&CDN], "public, max-age=600");
+}
+
+struct Refused;
+impl<S: Sync> FromRequestParts<S> for Refused {
+    type Rejection = StatusCode;
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, StatusCode> {
+        match parts.headers.contains_key("x-member") {
+            true => Ok(Self),
+            false => Err(StatusCode::UNAUTHORIZED),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_page_cache_cannot_skip_a_layouts_extractor() {
+    let cache = || PageCacheLayer::new("build");
+    let guard = |_: Refused, child: Outlet| Inner(child);
+    let page = || Router::new().page_html("/", Leaf("Secret"));
+    for (order, routes) in [
+        ("cache inside", page().layer(cache()).layout(guard)),
+        ("cache outside", page().layout(guard).layer(cache())),
+        ("two caches", {
+            let inner = page().layer(cache());
+            inner.layout(guard).layer(cache())
+        }),
+    ] {
+        let app = app(routes);
+        let member = Request::builder().uri("/").header("x-member", "1");
+        let member = member.body(Body::empty()).unwrap();
+        let response = app.clone().oneshot(member).await.unwrap();
+        assert_eq!(response.headers()["x-proa-page-cache"], "BYPASS", "{order}");
+        assert!(text(response).await.contains("Secret"), "{order}");
+        assert_eq!(html(&app, "/").await.0, 401, "{order}");
+    }
+    // A layout that takes only its child leaves the Page as public as it was.
+    let app = app(page().layout(Inner).layer(cache()));
+    for status in ["MISS", "HIT"] {
+        let response = send(&app, "/", "text/html").await;
+        assert_eq!(response.headers()["x-proa-page-cache"], status);
+        text(response).await;
+    }
+}
+
+#[tokio::test]
+async fn requests_that_cannot_share_a_render_do_not_wait_for_each_other() {
+    // Finishes only when two requests render at the same time.
+    #[derive(Clone)]
+    struct Meet(Arc<Barrier>);
+    impl WebRender for Meet {
+        const ROLE: ComponentRole = ComponentRole::PAGE;
+        fn render(
+            self,
+            cx: &mut WebContext,
+        ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+            RenderOutcome::pending(async move {
+                self.0.wait().await;
+                WebRenderSync::render(
+                    html_sync! {
+                        <main>"Met"</main>
+                    },
+                    cx,
+                )
+            })
+        }
+    }
+    impl MdRender for Meet {
+        fn render_md(
+            self,
+            cx: &mut WebContext,
+        ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+            RenderOutcome::pending(async move {
+                self.0.wait().await;
+                MdRenderSync::render_md(md_sync! { "Met" }, cx)
+            })
+        }
+    }
+    let page = || Router::new().page("/", Meet(Arc::new(Barrier::new(2))));
+    let cache = || PageCacheLayer::new("build");
+    let private = page().layout(|_: HeaderMap, child: Outlet| Inner(child));
+    for (agent, routes) in [
+        (CHATGPT, page().layer(cache())),
+        (CHROME, private.layer(cache())),
+    ] {
+        let app = app(routes);
+        let get = || async { text(fetch(&app, "/", agent, Some(BROWSER_ACCEPT)).await).await };
+        let both = async { tokio::join!(get(), get()) };
+        let (one, two) = tokio::time::timeout(Duration::from_secs(5), both)
+            .await
+            .unwrap_or_else(|_| panic!("{agent}: one request waited for the other"));
+        assert!(one.contains("Met") && two.contains("Met"), "{agent}");
+    }
+}
+
+#[tokio::test]
+async fn a_layouts_extractor_reads_the_router_state() {
+    let state = || AppState {
+        store: Arc::default(),
+    };
+    fn named(State(app): State<AppState>, child: Outlet<Loads>) -> Outer<Outlet<Loads>> {
+        app.store.lookups.fetch_add(1, Ordering::SeqCst);
+        Outer(child)
+    }
+    type Loads = DataResolver<Store>;
+
+    let shared = state();
+    let routes = Router::new()
+        .nest("/in", Router::new().page("/", Leaf("In")).layout(Inner))
+        .layout(named)
+        .with_state(shared.clone());
+    let app = app(routes);
+    let (status, body) = html(&app, "/in").await;
+    assert!(status == 200 && body.contains("\"outer\""), "{body}");
+    assert_eq!(html(&app, "/in/index.md").await.0, 200);
+    assert_eq!(shared.store.lookups.load(Ordering::SeqCst), 2);
+
+    // Another state is an error, not a layout that goes missing. A layout that
+    // takes only its child does not need one.
+    #[derive(Clone)]
+    struct Other(AppState);
+    impl PageState for Other {
+        type Loader = Loads;
+        fn loader(&self, parts: &Parts) -> Arc<Loads> {
+            self.0.loader(parts)
+        }
+    }
+    let nested = || {
+        let inner = Router::new().page_html("/", Leaf("In"));
+        Router::<AppState>::new().nest("/in", inner.with_state(Other(state())))
+    };
+    let wrapped = self::app(nested().layout(Outer).with_state(state()));
+    assert_eq!(html(&wrapped, "/in").await.0, 200);
+    let wrapped = self::app(nested().layout(named).with_state(state()));
+    assert_eq!(html(&wrapped, "/in").await.0, 500);
 }
 
 #[tokio::test]
@@ -510,6 +734,13 @@ async fn an_async_page_loads_data_and_streams_its_slow_section() {
     // The head runs before anything is sent, so a Page can still set its status.
     let (status, body) = html(&app, "/products/7").await;
     assert!(status == 404 && body.contains("No such product"), "{body}");
+    for (path, accept) in [
+        ("/products/7", "text/markdown"),
+        ("/products/7/index.md", "*/*"),
+    ] {
+        let response = send(&app, path, accept).await;
+        assert!(response.status() == 404 && is_markdown(&response), "{path}");
+    }
     let (status, body) = html(&app, "/sync").await;
     assert!(status == 200 && body.contains("<title>Sync | Outer</title>"));
 }
@@ -576,6 +807,15 @@ async fn the_document_has_a_default_and_can_be_replaced() {
     assert_eq!(body.matches("<html").count(), 1);
     assert!(body.contains("<title>Home | Inner</title>"));
 
+    // A replaced document does not run, so it cannot refuse the request.
+    let refusing = |_: Refused, child: Outlet| Root(Theme("outer".into()), child);
+    let public = pages().document(Root).document(refusing);
+    assert_eq!(html(&self::app(public), "/").await.0, 200);
+    assert_eq!(
+        html(&self::app(pages().document(refusing)), "/").await.0,
+        401
+    );
+
     // The application's own configuration still wins.
     let head = HeadConfig::default()
         .with_defaults(|head| head.description("From the app"))
@@ -607,6 +847,43 @@ async fn a_fallback_renders_a_page_with_its_own_status() {
     assert_eq!(status, 404);
     assert!(body.contains("\"inner\"") && body.contains("Missing"));
     assert_eq!(html(&app, "/unknown").await, (404, String::new()));
+
+    // The layout links with the captures of the router it is nested in.
+    struct Nav<C>(C);
+    impl<C: WebRender> WebRender for Nav<C> {
+        const ROLE: ComponentRole = ComponentRole::LAYOUT;
+        fn render(
+            self,
+            cx: &mut WebContext,
+        ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+            RenderOutcome::pending(async move {
+                let billing = route_url(cx, "/w/{org}/billing")?;
+                html! {
+                    <a href={billing}>"Billing"</a>
+                    {self.0}
+                }
+                .render(cx)
+                .resolve()
+                .await
+            })
+        }
+    }
+    let org = || -> Router {
+        Router::new()
+            .page("/about", Leaf("About"))
+            .fallback(missing)
+            .layout(Nav)
+    };
+    for app in [
+        self::app(Router::new().nest("/w/{org}", org())),
+        self::app(Router::new().nest_service("/w/{org}", org())),
+    ] {
+        for (path, expected) in [("/w/a%26b/about", 200), ("/w/a%26b/unknown", 404)] {
+            let (status, body) = html(&app, path).await;
+            assert_eq!(status, expected, "{path}: {body}");
+            assert!(body.contains("href=\"/w/a%26b/billing\""), "{path}: {body}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -629,6 +906,7 @@ async fn route_url_fills_captures_from_the_request() {
         .page_html("/w/{org}", Links("/w/{org}/billing"))
         .page_html("/w/{org}/billing", Links("/w/{org}/billing"))
         .page_html("/files/{*path}", Links("/raw/{*path}"))
+        .page_html("/{*path}", Links("/{*path}"))
         .page_html("/bad/{org}", Links("/w/{team}"));
     let app = FrameworkBuilder::new()
         .with_base_path(BasePath::new("/tenant").unwrap())
@@ -638,14 +916,16 @@ async fn route_url_fills_captures_from_the_request() {
         ("/w/a%26b", "/tenant/w/a%26b/billing"),
         ("/w/a%2Fb/billing", "/tenant/w/a%2Fb/billing"),
         ("/files/x/y%20z", "/tenant/raw/x/y%20z"),
+        // Never `//evil.example`, which is another site.
+        ("//evil.example/login", "/tenant/evil.example/login"),
+        ("///evil.example", "/tenant/evil.example"),
     ] {
         let (status, body) = html(&app, path).await;
         assert_eq!(status, 200, "{path}");
         assert!(body.contains(&format!("href=\"{href}\"")), "{path}: {body}");
     }
-    let response = send(&app, "/bad/acme", "text/html").await;
-    let failed = response.status() == 500;
-    assert!(failed || to_bytes(response.into_body(), usize::MAX).await.is_err());
+    // A Page that does not stream fails before anything is sent.
+    assert_eq!(html(&app, "/bad/acme").await.0, 500);
 }
 
 #[tokio::test]

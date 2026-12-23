@@ -6,6 +6,10 @@
 use std::{
     future::Future,
     pin::Pin,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     task::{Context, Poll},
     time::Duration,
 };
@@ -18,6 +22,7 @@ use axum::{
 };
 use proa_core::{DataLoader, RenderMode};
 use proa_framework_core::RouteResponse as CoreRouteResponse;
+use tokio::sync::OwnedMutexGuard;
 use tower::{Layer, Service};
 
 use super::context::ROUTE_CONTEXT;
@@ -45,8 +50,56 @@ pub(super) struct FrameworkDocument;
 /// A page cache inside `RouteContextLayer` records it on the route context.
 /// One outside inserts it into the request, and `RouteContextLayer` copies it
 /// there. Either way, a streamed document renders in order for the cache.
-#[derive(Clone, Copy)]
-pub(super) struct MayStore;
+///
+/// A handler can [`refuse`](Self::refuse) storage before it renders.
+#[derive(Clone)]
+pub(super) struct MayStore(Arc<Storage>);
+
+struct Storage {
+    refused: AtomicBool,
+    /// Concurrent misses for the same page wait for this lock.
+    lock: parking_lot::Mutex<Option<OwnedMutexGuard<()>>>,
+    /// The next page cache out.
+    outer: Option<MayStore>,
+}
+
+impl MayStore {
+    /// Keep this response out of every page cache around the handler. Requests
+    /// waiting to reuse it stop waiting, since each needs its own.
+    pub(super) fn refuse(&self) {
+        self.0.refused.store(true, Ordering::Release);
+        self.release();
+        match &self.0.outer {
+            Some(outer) => outer.refuse(),
+            None => {
+                let _ = ROUTE_CONTEXT.try_with(|cx| cx.borrow_mut().set_may_store(false));
+            }
+        }
+    }
+
+    fn release(&self) {
+        self.0.lock.lock().take();
+    }
+}
+
+/// A page cache's side of [`MayStore`]. Dropping it releases the lock.
+pub(super) struct StoragePermit(MayStore);
+
+impl StoragePermit {
+    pub(super) fn refused(&self) -> bool {
+        self.0 .0.refused.load(Ordering::Acquire)
+    }
+
+    pub(super) fn release_lock(&self) {
+        self.0.release();
+    }
+}
+
+impl Drop for StoragePermit {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
 
 /// Marks a framework document streamed in order for a page cache. Once its
 /// body ends, its bytes equal the buffered render.
@@ -114,10 +167,21 @@ pub(super) async fn finish_route_document(
     )
 }
 
-/// Record that a page cache may store this request's document.
-pub(super) fn may_store(request: &mut Request<Body>) {
-    request.extensions_mut().insert(MayStore);
-    let _ = ROUTE_CONTEXT.try_with(|cx| cx.borrow_mut().set_may_store());
+/// Record that a page cache may store this request's document. `lock` is what
+/// concurrent misses for the page wait on.
+pub(super) fn may_store(
+    request: &mut Request<Body>,
+    lock: Option<OwnedMutexGuard<()>>,
+) -> StoragePermit {
+    let outer = request.extensions_mut().remove::<MayStore>();
+    let storage = MayStore(Arc::new(Storage {
+        refused: AtomicBool::new(false),
+        lock: parking_lot::Mutex::new(lock),
+        outer,
+    }));
+    request.extensions_mut().insert(storage.clone());
+    let _ = ROUTE_CONTEXT.try_with(|cx| cx.borrow_mut().set_may_store(true));
+    StoragePermit(storage)
 }
 
 /// Stream a document in order when a page cache may store it, and say
@@ -330,16 +394,14 @@ where
     }
 
     fn call(&mut self, mut request: Request<Body>) -> Self::Future {
-        let bypass = bypass_request(&request);
-        if !bypass {
-            may_store(&mut request);
-        }
+        let permit = (!bypass_request(&request)).then(|| may_store(&mut request, None));
         let policy = self.policy.clone();
         let future = self.inner.call(request);
         Box::pin(async move {
             let response = finish_deferred_render(future.await?).await;
             let mut response = prepare_cacheable_stream(response).await;
-            let cacheable = !bypass && public_html(&response);
+            let cacheable =
+                permit.is_some_and(|permit| !permit.refused()) && public_html(&response);
             let headers = response.headers_mut();
             for name in ["surrogate-control", "expires", "age"] {
                 headers.remove(name);

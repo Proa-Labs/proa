@@ -6,8 +6,9 @@
 use axum::{
     extract::{FromRequestParts, Path},
     http::{request::Parts, StatusCode},
-    Extension, RequestPartsExt as _,
+    RequestPartsExt as _,
 };
+use proa::{axum::PageState, NoLoader};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
@@ -20,6 +21,7 @@ pub struct Account {
     pub plan: &'static str,
 }
 
+/// The router's state. A real application has a database pool here.
 #[derive(Clone)]
 pub struct Site {
     accounts: &'static [Account],
@@ -52,6 +54,13 @@ impl Site {
     }
 }
 
+impl PageState for Site {
+    type Loader = NoLoader;
+    fn loader(&self, _: &Parts) -> Arc<NoLoader> {
+        Arc::default()
+    }
+}
+
 #[derive(serde::Deserialize)]
 struct Org {
     org: String,
@@ -59,19 +68,15 @@ struct Org {
 
 // `Workspace` and `Billing` name this type as a field. A rejection here is the
 // response for both. A real application also checks that the viewer may see it.
-impl<S: Send + Sync> FromRequestParts<S> for Account {
+impl FromRequestParts<Site> for Account {
     type Rejection = StatusCode;
 
-    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, StatusCode> {
+    async fn from_request_parts(parts: &mut Parts, site: &Site) -> Result<Self, StatusCode> {
         // The layout and the Page both ask: look the account up once per request.
         if let Some(account) = parts.extensions.get::<Self>() {
             return Ok(account.clone());
         }
         let Path(Org { org }) = parts.extract().await.map_err(|_| StatusCode::BAD_REQUEST)?;
-        let Extension(site) = parts
-            .extract::<Extension<Site>>()
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         let account = site.find(&org).ok_or(StatusCode::NOT_FOUND)?;
         parts.extensions.insert(account.clone());
         Ok(account)

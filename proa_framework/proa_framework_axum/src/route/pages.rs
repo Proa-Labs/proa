@@ -6,23 +6,26 @@
 use std::any::{type_name, Any};
 use std::convert::Infallible;
 use std::future::{ready, Future};
-use std::pin::Pin;
+use std::marker::PhantomData;
 use std::sync::Arc;
 
-use axum::extract::{FromRequestParts, MatchedPath, Request};
-use axum::http::{header::CACHE_CONTROL, request::Parts, HeaderMap, HeaderValue, StatusCode};
+use axum::extract::{FromRequestParts, MatchedPath, RawPathParams, Request};
+use axum::http::{request::Parts, HeaderMap, StatusCode};
 use axum::middleware::map_request;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
+use futures::future::{BoxFuture, LocalBoxFuture};
 use proa_core::{
-    to_async, to_md_async, BoxedWebRender, ComponentRole, DataLoader, HeadConfig, MdRender,
-    MdRenderSync, NoLoader, RenderOutcome, WebContext, WebRender, WebRenderSync, WriteBuf,
-    WriteError,
+    managed_head::ProviderGuard, to_async, to_md_async, BoxedWebRender, ComponentRole, DataLoader,
+    HeadConfig, MdRender, MdRenderSync, NoLoader, RenderOutcome, RouteParam, SyncHeadOperation,
+    WebContext, WebRender, WebRenderSync, WriteBuf, WriteError,
 };
 use proa_macros::html;
 
+use super::cdn_cache::MayStore;
 use super::context::ROUTE_CONTEXT;
+use super::page_cache::downstream_policy;
 use super::representation::{
     advertise_markdown, asks_for_markdown, encode_segment, markdown_page,
     reading_agent_accepts_markdown,
@@ -118,7 +121,12 @@ pub trait PageRoutes<S: PageState>: Sized {
     /// `page` is a component. If it needs something from the request, make it a
     /// tuple struct whose fields are up to four extractors, such as
     /// `struct Billing(Account)`. An extractor that rejects the request decides
-    /// the response for HTML and Markdown alike.
+    /// the response for HTML and Markdown alike. So does a status or header set
+    /// in `render_head`, by the Page or by a layout around it.
+    ///
+    /// A `WebRenderSync` Page is sent once it is complete, so an error in it is
+    /// a 500. A `WebRender` Page streams: an error after its head cuts the
+    /// response short.
     ///
     /// `/about` also serves `/about.md`. An index, or a path that ends in a
     /// capture, serves `index.md` below it. The canonical URL links to it, and
@@ -129,7 +137,7 @@ pub trait PageRoutes<S: PageState>: Sized {
     ///
     /// Panics at startup if the path ends in a wildcard such as `{*path}`, since
     /// no Markdown URL can follow it. Use [`page_html`](Self::page_html) there.
-    fn page<F, Args, Kind, Md>(self, path: &str, page: F) -> Self
+    fn page<F, Args, Kind, Md: 'static>(self, path: &str, page: F) -> Self
     where
         F: PageSource<S::Loader, Args, Kind>,
         F::Page: MarkdownPage<S::Loader, Md>,
@@ -145,25 +153,30 @@ pub trait PageRoutes<S: PageState>: Sized {
     ///
     /// `layout` takes the child, or one extractor and the child. Use a tuple for
     /// several extractors. They run for the Markdown representation too, so a
-    /// layout that refuses a request refuses it in every format. Handlers that
-    /// are not Pages are not covered: guard those with Axum middleware.
+    /// layout that refuses a request refuses it in every format, and no page
+    /// cache stores a Page inside a layout that takes one. Handlers that are not
+    /// Pages are not covered: guard those with Axum middleware.
+    ///
+    /// The extractors read the state of the Page's router, so call this before
+    /// `with_state`. A Page whose router has a state of another type fails with
+    /// a 500.
     fn layout<F, Args>(self, layout: F) -> Self
     where
         F: PageLayout<S::Loader, Args>,
-        Args: FromRequestParts<()> + Send + 'static;
+        Args: FromRequestParts<S> + Send + 'static;
 
     /// Replace the default HTML document for every Page above this call.
     ///
     /// `document` is a layout that writes `<html>`, `<head>` with `{cx.head()}`,
-    /// and `<body>`. The one registered closest to the Page wins.
+    /// and `<body>`. Only the one registered closest to the Page runs.
     fn document<F, Args>(self, document: F) -> Self
     where
         F: PageLayout<S::Loader, Args>,
-        Args: FromRequestParts<()> + Send + 'static;
+        Args: FromRequestParts<S> + Send + 'static;
 }
 
 impl<S: PageState> PageRoutes<S> for Router<S> {
-    fn page<F, Args, Kind, Md>(self, path: &str, page: F) -> Self
+    fn page<F, Args, Kind, Md: 'static>(self, path: &str, page: F) -> Self
     where
         F: PageSource<S::Loader, Args, Kind>,
         F::Page: MarkdownPage<S::Loader, Md>,
@@ -172,31 +185,31 @@ impl<S: PageState> PageRoutes<S> for Router<S> {
         let suffix = markdown_suffix(path);
         let markdown_path = format!("{}{suffix}", path.trim_end_matches('/'));
         let alias = page.clone();
-        // Both handlers extract `Shell`: Markdown discards the HTML it would
-        // build, but not a layout's refusal.
+        // Both handlers extract `Shell`: Markdown has no layouts around it, but
+        // they may refuse the request or decide the response's status.
         let canonical = get(
             move |shell: Shell<S::Loader>, matched: MatchedPath, headers: HeaderMap, args: Args| async move {
                 let page = page.build(args);
                 let requested = asks_for_markdown(&headers);
-                if requested || reading_agent_accepts_markdown(&headers) {
-                    let markdown = page.into_markdown();
-                    let mut response = markdown_page(markdown, shell.loader, true).await;
-                    if !requested {
-                        // Shared caches do not key on `User-Agent`. Keep an
-                        // agent's Markdown from reaching a browser.
-                        let private = HeaderValue::from_static("private, no-store");
-                        response.headers_mut().insert(CACHE_CONTROL, private);
-                    }
+                if requested {
+                    return shell.respond_markdown(page, true).await;
+                }
+                if reading_agent_accepts_markdown(&headers) {
+                    // Shared caches do not key on `User-Agent`. Keep an agent's
+                    // Markdown from reaching a browser.
+                    shell.refuse_storage();
+                    let mut response = shell.respond_markdown(page, true).await;
+                    downstream_policy(response.headers_mut(), "private, no-store");
                     return response;
                 }
                 let pattern = format!("{}{suffix}", matched.as_str().trim_end_matches('/'));
-                let mut response = shell.render(page).await;
+                let mut response = shell.respond(page).await;
                 advertise_markdown(response.headers_mut(), &pattern);
                 response
             },
         );
         let markdown = get(move |shell: Shell<S::Loader>, args: Args| async move {
-            markdown_page(alias.build(args).into_markdown(), shell.loader, false).await
+            shell.respond_markdown(alias.build(args), false).await
         });
         self.route(path, canonical).route(&markdown_path, markdown)
     }
@@ -209,7 +222,7 @@ impl<S: PageState> PageRoutes<S> for Router<S> {
         self.route(
             path,
             get(move |shell: Shell<S::Loader>, args: Args| async move {
-                shell.render(page.build(args)).await
+                shell.respond(page.build(args)).await
             }),
         )
     }
@@ -217,7 +230,7 @@ impl<S: PageState> PageRoutes<S> for Router<S> {
     fn layout<F, Args>(self, layout: F) -> Self
     where
         F: PageLayout<S::Loader, Args>,
-        Args: FromRequestParts<()> + Send + 'static,
+        Args: FromRequestParts<S> + Send + 'static,
     {
         with_frame(self, Slot::Layout, layout)
     }
@@ -225,7 +238,7 @@ impl<S: PageState> PageRoutes<S> for Router<S> {
     fn document<F, Args>(self, document: F) -> Self
     where
         F: PageLayout<S::Loader, Args>,
-        Args: FromRequestParts<()> + Send + 'static,
+        Args: FromRequestParts<S> + Send + 'static,
     {
         with_frame(self, Slot::Document, document)
     }
@@ -240,17 +253,18 @@ fn markdown_suffix(path: &str) -> &'static str {
 }
 
 // A request collects one frame per enclosing `.layout` or `.document`, outermost
-// first, and only a Page resolves them. The loader type is erased because a
-// nested router may have its own state, then checked when the Page asks.
-type Bind<L> = Box<dyn FnOnce(Outlet<L>) -> Outlet<L> + Send>;
-type Prepared<'a, L> = Pin<Box<dyn Future<Output = Result<Bind<L>, Response>> + Send + 'a>>;
-
+// first, and only a Page resolves them. The types are erased because a nested
+// router may have its own state, then checked when the Page asks.
 struct Frame<L: DataLoader> {
-    slot: Slot,
-    prepare: Box<dyn for<'a> Fn(&'a mut Parts) -> Prepared<'a, L> + Send + Sync>,
+    prepare: Box<Prepare<L>>,
 }
 
-#[derive(Clone, Copy)]
+type Prepare<L> = dyn for<'a> Fn(&'a mut Parts, &'a AnyState) -> BoxFuture<'a, Result<Box<dyn Bound<L>>, Response>>
+    + Send
+    + Sync;
+type AnyState = dyn Any + Send + Sync;
+
+#[derive(Clone, Copy, PartialEq)]
 enum Slot {
     Layout,
     Document,
@@ -258,8 +272,10 @@ enum Slot {
 
 #[derive(Clone)]
 struct ErasedFrame {
+    slot: Slot,
     layout: &'static str,
-    frame: Arc<dyn Any + Send + Sync>,
+    reads_request: bool,
+    frame: Arc<AnyState>,
 }
 
 #[derive(Clone, Default)]
@@ -269,30 +285,38 @@ fn with_frame<S, F, Args>(router: Router<S>, slot: Slot, layout: F) -> Router<S>
 where
     S: PageState,
     F: PageLayout<S::Loader, Args>,
-    Args: FromRequestParts<()> + Send + 'static,
+    Args: FromRequestParts<S> + Send + 'static,
 {
     const {
         assert!(
-            F::ROLE.is_layout(),
+            <F::Component as WebRender<S::Loader>>::ROLE.is_layout(),
             "a layout or document must declare `const ROLE: ComponentRole = ComponentRole::LAYOUT`"
         );
     }
     let layout = Arc::new(layout);
     let frame = Frame::<S::Loader> {
-        slot,
-        prepare: Box::new(move |parts| {
+        prepare: Box::new(move |parts, state| {
             let layout = Arc::clone(&layout);
             Box::pin(async move {
-                let args = Args::from_request_parts(parts, &())
-                    .await
-                    .map_err(IntoResponse::into_response)?;
-                let bind: Bind<S::Loader> = Box::new(move |child| layout.wrap(args, child));
-                Ok(bind)
+                let args = match F::without_request() {
+                    Some(args) => args,
+                    None => {
+                        let state = state.downcast_ref::<S>().ok_or_else(|| {
+                            mismatch(type_name::<F>(), "router state", type_name::<S>())
+                        })?;
+                        Args::from_request_parts(parts, state)
+                            .await
+                            .map_err(IntoResponse::into_response)?
+                    }
+                };
+                Ok(Box::new(Binding { layout, args }) as Box<dyn Bound<S::Loader>>)
             })
         }),
     };
     let erased = ErasedFrame {
+        slot,
         layout: type_name::<F>(),
+        reads_request: F::without_request().is_none(),
         frame: Arc::new(frame),
     };
     router.layer(map_request(move |mut request: Request| {
@@ -302,10 +326,67 @@ where
     }))
 }
 
+/// Never drop a layout silently: it may be the one that refuses.
+fn mismatch(layout: &str, what: &str, expected: &str) -> Response {
+    tracing::error!(
+        layout,
+        expected,
+        "a layout and a Page inside it have a different {what}; register both on routers with \
+         the same state, and call `.layout` before `.with_state`"
+    );
+    StatusCode::INTERNAL_SERVER_ERROR.into_response()
+}
+
+/// A layout with its extracted values, waiting for its child.
+trait Bound<L: DataLoader>: Send {
+    fn wrap(self: Box<Self>, child: Outlet<L>) -> Outlet<L>;
+
+    /// Run only the layout's `render_head`.
+    fn head<'a>(
+        self: Box<Self>,
+        cx: &'a mut WebContext<L>,
+    ) -> LocalBoxFuture<'a, Result<ProviderGuard, WriteError>>
+    where
+        Self: 'a;
+}
+
+struct Binding<F, Args> {
+    layout: Arc<F>,
+    args: Args,
+}
+
+impl<L, F, Args> Bound<L> for Binding<F, Args>
+where
+    L: DataLoader,
+    F: PageLayout<L, Args>,
+    Args: Send + 'static,
+{
+    fn wrap(self: Box<Self>, child: Outlet<L>) -> Outlet<L> {
+        Outlet::new(self.layout.wrap(self.args, child))
+    }
+
+    fn head<'a>(
+        self: Box<Self>,
+        cx: &'a mut WebContext<L>,
+    ) -> LocalBoxFuture<'a, Result<ProviderGuard, WriteError>>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            let layout = self.layout.wrap(self.args, Outlet::from_sync(()));
+            let hook = cx
+                .require_managed_head()?
+                .begin_hook_for(type_name::<F::Component>())?;
+            hook.finish(layout.render_head(cx).await)
+        })
+    }
+}
+
 /// The layouts around the matched route, for a handler that needs its own status.
 ///
 /// Registered Pages use it implicitly. In a custom handler or `.fallback(...)`,
-/// extract it and render a Page:
+/// extract it and render a Page. The response streams; use
+/// `shell.render(page).buffered().await` to finish it first.
 ///
 /// ```
 /// # use axum::{http::StatusCode, response::IntoResponse, Router};
@@ -322,9 +403,10 @@ where
 /// # let _: Router = Router::new().fallback(missing);
 /// ```
 pub struct Shell<L: DataLoader = NoLoader> {
-    layouts: Vec<Bind<L>>,
-    document: Option<Bind<L>>,
+    layouts: Vec<Box<dyn Bound<L>>>,
+    document: Option<Box<dyn Bound<L>>>,
     loader: Arc<L>,
+    storage: Option<MayStore>,
 }
 
 impl<S, L> FromRequestParts<S> for Shell<L>
@@ -335,31 +417,54 @@ where
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Response> {
-        let Frames(frames) = parts.extensions.get().cloned().unwrap_or_default();
+        fill_route_params(parts).await;
+        let Frames(mut frames) = parts.extensions.get().cloned().unwrap_or_default();
+        // The closest document replaces the others, which then must not run.
+        let closest = frames.iter().rposition(|f| f.slot == Slot::Document);
+        let mut index = 0..;
+        frames.retain(|f| index.next() == closest || f.slot == Slot::Layout);
+
+        let storage = parts.extensions.get::<MayStore>().cloned();
+        if let Some(storage) = &storage {
+            // A stored Page would skip a layout's extractor, and its refusal.
+            if frames.iter().any(|frame| frame.reads_request) {
+                storage.refuse();
+            }
+        }
         let mut layouts = Vec::with_capacity(frames.len());
         let mut document = None;
-        for ErasedFrame { layout, frame } in frames {
-            // Never drop a layout silently: it may be the one that refuses.
-            let Some(frame) = frame.downcast_ref::<Frame<L>>() else {
-                tracing::error!(
-                    layout,
-                    page_loader = type_name::<L>(),
-                    "a layout and a Page below it use different data loaders; register \
-                     both on routers with the same `PageState::Loader`"
-                );
-                return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response());
+        for frame in frames {
+            let Some(typed) = frame.frame.downcast_ref::<Frame<L>>() else {
+                return Err(mismatch(frame.layout, "data loader", type_name::<L>()));
             };
-            let bind = (frame.prepare)(parts).await?;
+            let bound = (typed.prepare)(parts, state).await?;
             match frame.slot {
-                Slot::Layout => layouts.push(bind),
-                Slot::Document => document = Some(bind),
+                Slot::Layout => layouts.push(bound),
+                Slot::Document => document = Some(bound),
             }
         }
         Ok(Self {
             layouts,
             document,
             loader: state.loader(parts),
+            storage,
         })
+    }
+}
+
+/// Axum gives a `.fallback` handler, or a router mounted with `nest_service`, no
+/// matched pattern to read the captures from. It still has their values.
+async fn fill_route_params(parts: &mut Parts) {
+    let empty = ROUTE_CONTEXT.try_with(|cx| !cx.borrow().has_route_params());
+    if empty != Ok(true) {
+        return;
+    }
+    if let Ok(params) = RawPathParams::from_request_parts(parts, &()).await {
+        let params = params
+            .iter()
+            .map(|(name, value)| RouteParam::new(name, value))
+            .collect();
+        let _ = ROUTE_CONTEXT.try_with(|cx| cx.borrow_mut().set_route_params(params));
     }
 }
 
@@ -379,22 +484,91 @@ impl<L: DataLoader + 'static> Shell<L> {
             .layouts
             .into_iter()
             .rev()
-            .fold(page.into_outlet(), |child, bind| bind(child));
+            .fold(page.into_outlet(), |child, layout| layout.wrap(child));
         let document = match self.document {
-            Some(bind) => bind(body),
+            Some(document) => document.wrap(body),
             None => Outlet::new(DefaultDocument(body)),
         };
-        let response = RouteResponse::ssr_stream_with_loader(document, self.loader);
-        // Pages always need the managed head. Keep the application's
-        // configuration when `FrameworkBuilder::with_head` supplied one.
-        let configured = ROUTE_CONTEXT
-            .try_with(|cx| cx.borrow().head_config().is_some())
-            .unwrap_or(false);
-        if configured {
-            response
+        RouteResponse::ssr_stream_with_loader(document, self.loader).with_head(head_config())
+    }
+
+    async fn respond<P, Kind>(self, page: P) -> Response
+    where
+        P: RenderPage<L, Kind>,
+    {
+        let response = self.render(page);
+        if P::STREAMS {
+            response.await
         } else {
-            response.with_head(HeadConfig::default())
+            response.buffered().await
         }
+    }
+
+    async fn respond_markdown<P, Kind, Md>(self, page: P, canonical: bool) -> Response
+    where
+        P: RenderPage<L, Kind> + MarkdownPage<L, Md>,
+        Kind: 'static,
+        Md: 'static,
+    {
+        let page = MarkdownDocument {
+            head: head_config(),
+            around: self.document.into_iter().chain(self.layouts).collect(),
+            page,
+            kinds: PhantomData,
+        };
+        markdown_page(page, self.loader, canonical).await
+    }
+
+    fn refuse_storage(&self) {
+        if let Some(storage) = &self.storage {
+            storage.refuse();
+        }
+    }
+}
+
+/// Pages always need the managed head. Keep the application's configuration
+/// when `FrameworkBuilder::with_head` supplied one.
+fn head_config() -> HeadConfig {
+    ROUTE_CONTEXT
+        .try_with(|cx| cx.borrow().head_config().cloned())
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// A Page as Markdown. It runs every `render_head` first, as HTML does, so both
+/// formats have the same status and headers. The titles go unused.
+struct MarkdownDocument<L: DataLoader, P, Kind, Md> {
+    head: HeadConfig,
+    around: Vec<Box<dyn Bound<L>>>,
+    page: P,
+    kinds: PhantomData<fn() -> (Kind, Md)>,
+}
+
+impl<L, P, Kind, Md> MdRender<L> for MarkdownDocument<L, P, Kind, Md>
+where
+    L: DataLoader,
+    P: RenderPage<L, Kind> + MarkdownPage<L, Md>,
+{
+    fn render_md(
+        self,
+        cx: &mut WebContext<L>,
+    ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+        RenderOutcome::pending(async move {
+            cx.configure_head(self.head, Arc::new(|_, _| Ok(())))?;
+            let head = cx.require_managed_head()?;
+            let mut providers = Vec::with_capacity(self.around.len() + 1);
+            for layout in self.around {
+                providers.push(layout.head(cx).await?);
+            }
+            let hook = head.begin_hook_for(type_name::<P>())?;
+            providers.push(hook.finish(self.page.head(cx).await)?);
+            head.seal()?;
+            for provider in providers {
+                provider.finish(Ok(()))?;
+            }
+            self.page.into_markdown().render_md(cx).resolve().await
+        })
     }
 }
 
@@ -440,12 +614,21 @@ pub struct Extracted<R>(R);
 pub trait RenderPage<L: DataLoader, Kind>: Send + 'static {
     #[doc(hidden)]
     const ROLE: ComponentRole;
+    /// Whether to send the head before the body is complete.
+    #[doc(hidden)]
+    const STREAMS: bool;
+    #[doc(hidden)]
+    fn head(&self, cx: &mut WebContext<L>) -> impl Future<Output = Result<(), WriteError>>;
     #[doc(hidden)]
     fn into_outlet(self) -> Outlet<L>;
 }
 
 impl<L: DataLoader, P: WebRenderSync<L> + Send + 'static> RenderPage<L, Sync_> for P {
     const ROLE: ComponentRole = P::ROLE;
+    const STREAMS: bool = false;
+    async fn head(&self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        self.render_head(cx).finish()
+    }
     fn into_outlet(self) -> Outlet<L> {
         Outlet::new(to_async(self))
     }
@@ -453,6 +636,10 @@ impl<L: DataLoader, P: WebRenderSync<L> + Send + 'static> RenderPage<L, Sync_> f
 
 impl<L: DataLoader, P: WebRender<L> + Send + 'static> RenderPage<L, Async_> for P {
     const ROLE: ComponentRole = P::ROLE;
+    const STREAMS: bool = true;
+    fn head(&self, cx: &mut WebContext<L>) -> impl Future<Output = Result<(), WriteError>> {
+        self.render_head(cx)
+    }
     fn into_outlet(self) -> Outlet<L> {
         Outlet::new(self)
     }
@@ -492,7 +679,7 @@ impl<L: DataLoader, P: MdRender<L> + Send + 'static> MarkdownPage<L, Async_> for
 )]
 pub trait PageSource<L: DataLoader, Args, Kind>: Clone + Send + Sync + 'static {
     #[doc(hidden)]
-    type Render;
+    type Render: 'static;
     #[doc(hidden)]
     type Page: RenderPage<L, Self::Render>;
     #[doc(hidden)]
@@ -503,6 +690,7 @@ impl<L, P, R> PageSource<L, (), Value<R>> for P
 where
     L: DataLoader,
     P: RenderPage<L, R> + Clone + Sync,
+    R: 'static,
 {
     type Render = R;
     type Page = P;
@@ -518,6 +706,7 @@ macro_rules! extracted {
             L: DataLoader,
             F: FnOnce($($Arg),+) -> P + Clone + Send + Sync + 'static,
             P: RenderPage<L, R>,
+            R: 'static,
         {
             type Render = R;
             type Page = P;
@@ -542,9 +731,12 @@ extracted!(A a, B b, C c, D d);
 )]
 pub trait PageLayout<L: DataLoader, Args>: Send + Sync + 'static {
     #[doc(hidden)]
-    const ROLE: ComponentRole;
+    type Component: WebRender<L> + Send + 'static;
+    /// The arguments of a layout that takes only its child.
     #[doc(hidden)]
-    fn wrap(&self, args: Args, child: Outlet<L>) -> Outlet<L>;
+    fn without_request() -> Option<Args>;
+    #[doc(hidden)]
+    fn wrap(&self, args: Args, child: Outlet<L>) -> Self::Component;
 }
 
 impl<L, F, C> PageLayout<L, ()> for F
@@ -553,9 +745,12 @@ where
     F: Fn(Outlet<L>) -> C + Send + Sync + 'static,
     C: WebRender<L> + Send + 'static,
 {
-    const ROLE: ComponentRole = C::ROLE;
-    fn wrap(&self, (): (), child: Outlet<L>) -> Outlet<L> {
-        Outlet::new(self(child))
+    type Component = C;
+    fn without_request() -> Option<()> {
+        Some(())
+    }
+    fn wrap(&self, (): (), child: Outlet<L>) -> C {
+        self(child)
     }
 }
 
@@ -565,17 +760,21 @@ where
     F: Fn(T, Outlet<L>) -> C + Send + Sync + 'static,
     C: WebRender<L> + Send + 'static,
 {
-    const ROLE: ComponentRole = C::ROLE;
-    fn wrap(&self, (value,): (T,), child: Outlet<L>) -> Outlet<L> {
-        Outlet::new(self(value, child))
+    type Component = C;
+    fn without_request() -> Option<(T,)> {
+        None
+    }
+    fn wrap(&self, (value,): (T,), child: Outlet<L>) -> C {
+        self(value, child)
     }
 }
 
 /// Fill a route pattern's captures from the current request.
 ///
 /// On `/w/acme`, `route_url(cx, "/w/{org}/billing")` is `/w/acme/billing`, with
-/// each value percent-encoded and the deployment base path prepended. It is an
-/// error to name a capture the matched route does not have.
+/// each value percent-encoded and the deployment base path prepended. The result
+/// always stays on this site. It is an error to name a capture the matched route
+/// does not have.
 pub fn route_url<L: DataLoader, B: WriteBuf>(
     cx: &WebContext<L, B>,
     pattern: &str,
@@ -606,5 +805,8 @@ pub fn route_url<L: DataLoader, B: WriteBuf>(
         rest = after;
     }
     path.push_str(rest);
-    cx.url(&path).try_to_string()
+    // `/{*path}` can be filled with `/evil.example`. Browsers read `//` as the
+    // start of another site's address.
+    let extra = path.bytes().take_while(|byte| *byte == b'/').count();
+    cx.url(&path[extra.saturating_sub(1)..]).try_to_string()
 }

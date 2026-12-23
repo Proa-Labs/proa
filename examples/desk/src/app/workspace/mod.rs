@@ -4,13 +4,13 @@
 mod layout;
 mod overview;
 
-use super::billing::Billing;
+use super::{billing::Billing, Site};
 use axum::Router;
 use layout::Workspace;
 use overview::Overview;
 use proa::axum::PageRoutes;
 
-pub fn routes() -> Router {
+pub fn routes() -> Router<Site> {
     Router::new()
         .page_html("/", Overview)
         .page("/billing", Billing)

@@ -206,8 +206,8 @@ impl RouteContext {
         self.local_stream_executor.clone()
     }
 
-    pub(super) fn set_may_store(&mut self) {
-        self.may_store = true;
+    pub(super) fn set_may_store(&mut self, may_store: bool) {
+        self.may_store = may_store;
     }
 
     pub(super) fn may_store(&self) -> bool {
@@ -285,6 +285,10 @@ impl RouteContext {
         self.snapshot.current_route_params_mut().get()
     }
 
+    pub(super) fn has_route_params(&self) -> bool {
+        !self.snapshot.current_route_params().is_empty()
+    }
+
     pub(super) fn set_route_params(&mut self, route_params: RouteParams) {
         self.snapshot
             .restore_route_params(AxumRouteParams::Ready(route_params));
@@ -293,7 +297,7 @@ impl RouteContext {
     // An outer router may install this layer before it matches the endpoint.
     // Only an initially empty parameter collection may be filled here.
     fn fill_missing_route_params(&mut self, pattern: &str, path: &str) -> bool {
-        if !self.snapshot.current_route_params().is_empty() || !pattern.contains(['{', ':']) {
+        if self.has_route_params() || !pattern.contains(['{', ':']) {
             return false;
         }
         let params = extract_route_params(pattern, path);

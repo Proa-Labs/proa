@@ -57,7 +57,9 @@ const LOCK_COUNT: usize = 64;
 /// Storage is process-local and starts empty on every restart.
 ///
 /// Only opt in routes whose output is public. Authentication/authorization
-/// middleware must run outside this layer. Cookie and Authorization requests,
+/// middleware must run outside this layer, since a hit skips the extractors of
+/// the handler or Page. A Page inside a `PageRoutes::layout` that takes an
+/// extractor is never stored. Cookie and Authorization requests,
 /// per-request CSP nonces, errors, private/no-store responses, unknown Vary
 /// fields, and streaming bodies bypass storage. On requests the cache may
 /// store, a streamed RouteResponse streams in order, which ends in the same
@@ -438,7 +440,7 @@ impl CachedPage {
 /// `lock` coalesces concurrent misses for the key. It is released as soon
 /// as the response turns out to be a stream: like any streamed page, its
 /// misses then render independently, so a stream never waits behind another
-/// request's render.
+/// request's render. A handler that refuses storage releases it even sooner.
 async fn fetch<S>(
     layer: &PageCacheLayer,
     key: Key,
@@ -453,7 +455,7 @@ where
     // The cache owns validators. An origin 304 cannot populate an empty entry.
     request.headers_mut().remove(header::IF_NONE_MATCH);
     request.headers_mut().remove(header::IF_MODIFIED_SINCE);
-    super::cdn_cache::may_store(&mut request);
+    let permit = super::cdn_cache::may_store(&mut request, lock);
     let deadline = Instant::now() + layer.timeout;
     let render = async {
         let response = inner.oneshot(request).await?;
@@ -464,11 +466,14 @@ where
         Err(_) => return Ok((timed_out(), None)),
     };
     if response.extensions().get::<CacheableStream>().is_some() {
-        drop(lock);
+        permit.release_lock();
         let response = prepare_cacheable_stream(response).await;
+        if permit.refused() {
+            return Ok((uncacheable(layer, key, response), None));
+        }
         return Ok((record_stream(layer, key, response, deadline), None));
     }
-    if !cacheable_response(layer, &response) {
+    if permit.refused() || !cacheable_response(layer, &response) {
         return Ok((uncacheable(layer, key, response), None));
     }
     let (parts, body) = response.into_parts();
@@ -785,7 +790,7 @@ fn cacheable_head(layer: &PageCacheLayer, response: &Response) -> bool {
         })
 }
 
-fn downstream_policy(headers: &mut HeaderMap, policy: &'static str) {
+pub(super) fn downstream_policy(headers: &mut HeaderMap, policy: &'static str) {
     for name in [
         "cache-control",
         "cdn-cache-control",

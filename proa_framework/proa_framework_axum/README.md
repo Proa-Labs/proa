@@ -167,15 +167,20 @@ Router::new()
 - A Page is a component, and sets its title in `render_head`. If it needs
   something from the request, make it a tuple struct whose fields are
   extractors: `struct Billing(Account)`.
+- A status or header set in `render_head` applies to HTML and Markdown.
+- A `WebRenderSync` Page is sent once it is complete, so an error is a 500. A
+  `WebRender` Page streams.
 - `.page` answers `/billing` with Markdown when `Accept` asks for it, or when an
   AI product such as `Claude-User` or `ChatGPT-User` fetches the page for a
   person. `/billing.md` is always Markdown. Search crawlers get HTML.
 - `.page` requires `MdRenderSync` or `MdRender`. Use `.page_html` for a Page
   without Markdown.
 - `.layout` covers nested routers, and layouts stack. A layout can take an
-  extractor before its child. If that extractor rejects the request, neither the
-  HTML nor the Markdown is served. Other handlers on the router are not covered;
-  guard those with middleware.
+  extractor before its child, which reads the router's state, so call `.layout`
+  before `.with_state`. If that extractor rejects the request, neither the HTML
+  nor the Markdown is served, and a `PageCacheLayer` never stores a Page inside
+  such a layout. Other handlers on the router are not covered; guard those with
+  middleware.
 - Pages get a default HTML document and a managed head. Replace the document
   with `.document(...)`.
 - A router with its own state implements `PageState` to name its data loader.

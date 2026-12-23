@@ -494,7 +494,8 @@ pub(super) async fn prepare_deferred_framework_stream(
                     *response.status_mut() = status;
                 }
                 // A deferred head must not weaken a cache bypass already applied
-                // by middleware before preparation. Vary and cookies accumulate.
+                // by middleware before preparation. Vary, cookies and links
+                // accumulate.
                 let cache_headers = [
                     "cache-control",
                     "cdn-cache-control",
@@ -518,7 +519,7 @@ pub(super) async fn prepare_deferred_framework_stream(
                     })
                 });
                 for name in decisions.headers().keys() {
-                    if name != http::header::SET_COOKIE && name != http::header::VARY {
+                    if ![header::SET_COOKIE, header::VARY, header::LINK].contains(name) {
                         response.headers_mut().remove(name);
                     }
                 }

@@ -8,8 +8,8 @@ use super::response::{
     multi_thread_runtime, RouteResponseFuture,
 };
 use axum::http::{
-    header::{ACCEPT, LINK, USER_AGENT, VARY},
-    HeaderMap, HeaderValue,
+    header::{ACCEPT, CONTENT_LENGTH, LINK, USER_AGENT, VARY},
+    HeaderMap, HeaderValue, StatusCode,
 };
 use axum::response::IntoResponse;
 use futures::FutureExt as _;
@@ -527,11 +527,23 @@ where
     L: DataLoader + 'static,
     M: proa_core::MdRender<L> + Send + 'static,
 {
-    RepresentationResponse::MarkdownAsync {
+    let mut response = RepresentationResponse::MarkdownAsync {
         response: MarkdownResponse::with_loader(markdown, loader),
         canonical,
     }
-    .await
+    .await;
+    // As for HTML, these statuses have no body.
+    if [
+        StatusCode::NO_CONTENT,
+        StatusCode::RESET_CONTENT,
+        StatusCode::NOT_MODIFIED,
+    ]
+    .contains(&response.status())
+    {
+        response.headers_mut().remove(CONTENT_LENGTH);
+        *response.body_mut() = axum::body::Body::empty();
+    }
+    response
 }
 
 /// Percent-encode one path segment, including any `/` inside it.
