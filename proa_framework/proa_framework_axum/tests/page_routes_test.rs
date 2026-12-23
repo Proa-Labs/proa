@@ -41,7 +41,12 @@ impl<L: DataLoader> WebRenderSync<L> for Leaf {
         cx.head_mut().title(self.0)
     }
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        WebRenderSync::render(html_sync! { <main data-leaf>{self.0}</main> }, cx)
+        WebRenderSync::render(
+            html_sync! {
+                <main data-leaf>{self.0}</main>
+            },
+            cx,
+        )
     }
 }
 
@@ -199,7 +204,12 @@ async fn an_agents_markdown_never_reaches_a_browser_through_the_page_cache() {
         const ROLE: ComponentRole = ComponentRole::PAGE;
         fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
             self.0.fetch_add(1, Ordering::SeqCst);
-            WebRenderSync::render(html_sync! { <main>"HTML"</main> }, cx)
+            WebRenderSync::render(
+                html_sync! {
+                    <main>"HTML"</main>
+                },
+                cx,
+            )
         }
     }
     impl MdRenderSync for Counted {
@@ -302,7 +312,12 @@ async fn a_layout_that_refuses_a_request_refuses_every_representation() {
         const ROLE: ComponentRole = ComponentRole::PAGE;
         fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
             let Self(Loaded) = self;
-            WebRenderSync::render(html_sync! { <main>"Secret"</main> }, cx)
+            WebRenderSync::render(
+                html_sync! {
+                    <main>"Secret"</main>
+                },
+                cx,
+            )
         }
     }
     impl MdRenderSync for Secret {
@@ -402,7 +417,12 @@ impl<L: DataLoader + 'static> WebRender<L> for Slow {
             let value = cx
                 .load_typed::<String>(LoadKey::named("section", "slow"))
                 .await?;
-            WebRenderSync::render(html_sync! { <p data-slow>{value.as_str()}</p> }, cx)
+            WebRenderSync::render(
+                html_sync! {
+                    <p data-slow>{value.as_str()}</p>
+                },
+                cx,
+            )
         })
     }
 }
@@ -427,7 +447,9 @@ impl<L: DataLoader + 'static> WebRender<L> for Product {
     ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
         html! {
             <main data-product>
-                {Suspense::new(Slow, html_sync! { <p data-loading>"Loading"</p> })}
+                {Suspense::new(Slow, html_sync! {
+                    <p data-loading>"Loading"</p>
+                })}
             </main>
         }
         .render(cx)
@@ -524,7 +546,10 @@ async fn the_document_has_a_default_and_can_be_replaced() {
             html! {
                 <!DOCTYPE html>
                 <html lang="fr" class={self.0.0}>
-                    <head><meta charset="utf-8" />{cx.head()}</head>
+                    <head>
+                        <meta charset="utf-8" />
+                        {cx.head()}
+                    </head>
                     <body>{self.1}</body>
                 </html>
             }
@@ -592,7 +617,12 @@ async fn route_url_fills_captures_from_the_request() {
         const ROLE: ComponentRole = ComponentRole::PAGE;
         fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
             let url = route_url(cx, self.0)?;
-            WebRenderSync::render(html_sync! { <a href={url}>"Go"</a> }, cx)
+            WebRenderSync::render(
+                html_sync! {
+                    <a href={url}>"Go"</a>
+                },
+                cx,
+            )
         }
     }
     let routes = Router::new()
