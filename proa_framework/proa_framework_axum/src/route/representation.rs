@@ -514,7 +514,10 @@ fn alternate_link(alternate: MarkdownAlternate) -> HeaderValue {
 /// Mark a canonical HTML response whose Markdown lives at `pattern`.
 pub(super) fn advertise_markdown(headers: &mut HeaderMap, pattern: &str) {
     merge_accept_vary(headers);
-    headers.append(LINK, alternate_link_for(pattern));
+    let local = super::context::ROUTE_CONTEXT
+        .try_with(|cx| cx.borrow().local_pattern(pattern))
+        .unwrap_or(pattern);
+    headers.append(LINK, alternate_link_for(local));
 }
 
 /// Finish a Markdown Page in its handler, as awaiting the response does.

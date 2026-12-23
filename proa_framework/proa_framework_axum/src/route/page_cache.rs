@@ -20,6 +20,7 @@ use std::{
 
 use axum::{
     body::{to_bytes, Body, Bytes, HttpBody},
+    extract::OriginalUri,
     http::{header, HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode},
     response::{IntoResponse, Response},
 };
@@ -182,8 +183,8 @@ impl PageCacheLayer {
     /// Include another public representation selector in the cache key.
     ///
     /// Accept, Accept-Encoding, Accept-Language and X-Proa-Client are included
-    /// by default. The URI (including query), authority, Host, forwarded host
-    /// and forwarded scheme also partition entries. Responses with other Vary
+    /// by default. The URI (including query), the path before any router nesting,
+    /// authority, Host, forwarded host and forwarded scheme also partition entries. Responses with other Vary
     /// fields bypass storage until those fields are registered here.
     pub fn vary_on(mut self, header: HeaderName) -> Self {
         if !self.vary.contains(&header) {
@@ -224,6 +225,10 @@ impl PageCacheLayer {
                 .unwrap_or("/")
                 .as_bytes(),
         );
+        // A nested router sees `/` for both `/shops/acme` and `/shops/globex`.
+        let original = request.extensions().get::<OriginalUri>();
+        let original = original.map_or(request.uri(), |original| &original.0);
+        hash_field(&mut hash, original.path().as_bytes());
         for name in [
             header::HOST,
             HeaderName::from_static("x-forwarded-host"),

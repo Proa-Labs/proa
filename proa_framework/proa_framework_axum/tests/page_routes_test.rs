@@ -142,6 +142,51 @@ async fn page_adds_a_markdown_url_and_page_html_does_not() {
     assert_eq!(html(&app, "/docs/plain.md").await.0, 404);
 }
 
+#[tokio::test]
+async fn the_markdown_link_works_wherever_the_app_is_mounted() {
+    let built = |base: &str| {
+        let area = Router::new().page("/{id}", Leaf("Area"));
+        let routes = Router::new()
+            .page("/", Leaf("Index"))
+            .page("/about", Leaf("About"))
+            // Not the mount, although it looks the same.
+            .page("/apps/intro", Leaf("Intro"))
+            .nest("/area", area);
+        FrameworkBuilder::new()
+            .with_base_path(BasePath::new(base).unwrap())
+            .with_dynamic_routes(routes)
+            .build()
+    };
+    let outer = Router::new;
+    for (index, stripped, app) in [
+        ("/", "", built("")),
+        ("/", "/apps", built("/apps")),
+        ("/apps", "", outer().nest("/apps", built("/apps"))),
+        ("/apps/", "", outer().nest("/apps/", built("/apps"))),
+        ("/apps", "", outer().nest_service("/apps", built("/apps"))),
+        ("/apps", "", outer().nest("/apps", built(""))),
+    ] {
+        let mount = index.trim_end_matches('/');
+        for (path, title) in [
+            (index.to_owned(), "Index"),
+            (format!("{mount}/about"), "About"),
+            (format!("{mount}/apps/intro"), "Intro"),
+            (format!("{mount}/area/7"), "Area"),
+        ] {
+            let case = format!("{path} {stripped:?}");
+            let response = send(&app, &path, "text/html").await;
+            assert_eq!(response.status(), 200, "{case}");
+            let link = response.headers()[header::LINK].to_str().unwrap();
+            let link = link.split_once('>').unwrap().0.strip_prefix('<').unwrap();
+            // The proxy in front of the app removes this prefix.
+            let target = link.strip_prefix(stripped).unwrap();
+            let markdown = send(&app, target, "*/*").await;
+            assert!(is_markdown(&markdown), "{case}: {link}");
+            assert!(text(markdown).await.contains(title), "{case}: {link}");
+        }
+    }
+}
+
 const CHROME: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 \
     (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
 const CHATGPT: &str = "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; \
@@ -371,6 +416,50 @@ async fn a_page_cache_cannot_skip_a_layouts_extractor() {
         let response = send(&app, "/", "text/html").await;
         assert_eq!(response.headers()["x-proa-page-cache"], status);
         text(response).await;
+    }
+}
+
+#[tokio::test]
+async fn a_nested_page_cache_keeps_each_prefix_apart() {
+    struct Shop(Path<String>);
+    impl WebRenderSync for Shop {
+        const ROLE: ComponentRole = ComponentRole::PAGE;
+        fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
+            let Self(Path(name)) = self;
+            WebRenderSync::render(
+                html_sync! {
+                    <main>{name}</main>
+                },
+                cx,
+            )
+        }
+    }
+    let cache = PageCacheLayer::new("build");
+    let page = |title| {
+        let routes = Router::new().page_html("/", Leaf(title));
+        routes.layer(cache.clone())
+    };
+    let shop = Router::new().page_html("/", Shop).layer(cache.clone());
+    let routes = Router::new()
+        .nest("/shops/{shop}", shop)
+        .nest("/docs", page("Docs"))
+        .nest_service("/blog", page("Blog"));
+    let app = app(routes);
+    for status in ["MISS", "HIT"] {
+        for (path, expected) in [
+            ("/shops/acme", "acme"),
+            ("/shops/globex", "globex"),
+            ("/docs", "Docs"),
+            ("/blog", "Blog"),
+        ] {
+            let response = send(&app, path, "text/html").await;
+            assert_eq!(response.headers()["x-proa-page-cache"], status, "{path}");
+            let body = text(response).await;
+            assert!(
+                body.contains(&format!(">{expected}</main>")),
+                "{path}: {body}"
+            );
+        }
     }
 }
 
@@ -919,13 +1008,19 @@ async fn route_url_fills_captures_from_the_request() {
         // Never `//evil.example`, which is another site.
         ("//evil.example/login", "/tenant/evil.example/login"),
         ("///evil.example", "/tenant/evil.example"),
+        ("/files/a..b/.c", "/tenant/raw/a..b/.c"),
+        // Never `../`, which a browser resolves to another route.
+        ("/files/..%2F..%2Flogout", "/tenant/raw/..%2F..%2Flogout"),
+        ("/.%2F%2Fevil.example", "/tenant/.%2F%2Fevil.example"),
     ] {
         let (status, body) = html(&app, path).await;
         assert_eq!(status, 200, "{path}");
         assert!(body.contains(&format!("href=\"{href}\"")), "{path}: {body}");
     }
     // A Page that does not stream fails before anything is sent.
-    assert_eq!(html(&app, "/bad/acme").await.0, 500);
+    for path in ["/bad/acme", "/files/..", "/w/%2E%2E/billing"] {
+        assert_eq!(html(&app, path).await.0, 500, "{path}");
+    }
 }
 
 #[tokio::test]

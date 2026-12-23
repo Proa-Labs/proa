@@ -124,6 +124,10 @@ pub trait PageRoutes<S: PageState>: Sized {
     /// the response for HTML and Markdown alike. So does a status or header set
     /// in `render_head`, by the Page or by a layout around it.
     ///
+    /// A `PageCacheLayer` hit skips the Page's extractors. Put one that refuses
+    /// visitors in a layout, whose Pages are never stored, or in middleware
+    /// outside the cache.
+    ///
     /// A `WebRenderSync` Page is sent once it is complete, so an error in it is
     /// a 500. A `WebRender` Page streams: an error after its head cuts the
     /// response short.
@@ -773,8 +777,8 @@ where
 ///
 /// On `/w/acme`, `route_url(cx, "/w/{org}/billing")` is `/w/acme/billing`, with
 /// each value percent-encoded and the deployment base path prepended. The result
-/// always stays on this site. It is an error to name a capture the matched route
-/// does not have.
+/// always stays inside the pattern. It is an error to name a capture the matched
+/// route does not have, or one whose whole value is `.` or `..`.
 pub fn route_url<L: DataLoader, B: WriteBuf>(
     cx: &WebContext<L, B>,
     pattern: &str,
@@ -793,11 +797,16 @@ pub fn route_url<L: DataLoader, B: WriteBuf>(
         };
         if let Some(name) = name.strip_prefix('*') {
             let value = cx.param(name).ok_or_else(missing)?;
-            for (index, segment) in value.split('/').enumerate() {
-                if index > 0 {
-                    path.push('/');
+            if has_dot_segment(value) {
+                // Arrived as `..%2Flogout`. A plain `/` would make it a step up.
+                path.extend(encode_segment(value));
+            } else {
+                for (index, segment) in value.split('/').enumerate() {
+                    if index > 0 {
+                        path.push('/');
+                    }
+                    path.extend(encode_segment(segment));
                 }
-                path.extend(encode_segment(segment));
             }
         } else {
             path.extend(encode_segment(cx.param(name).ok_or_else(missing)?));
@@ -805,8 +814,18 @@ pub fn route_url<L: DataLoader, B: WriteBuf>(
         rest = after;
     }
     path.push_str(rest);
+    if path.split(['?', '#']).next().is_some_and(has_dot_segment) {
+        return Err(WriteError::render(format!(
+            "route `{pattern}` filled from this request has a `.` or `..` segment"
+        )));
+    }
     // `/{*path}` can be filled with `/evil.example`. Browsers read `//` as the
     // start of another site's address.
     let extra = path.bytes().take_while(|byte| *byte == b'/').count();
     cx.url(&path[extra.saturating_sub(1)..]).try_to_string()
+}
+
+/// Browsers resolve these segments, even percent-encoded.
+fn has_dot_segment(path: &str) -> bool {
+    path.split('/').any(|segment| matches!(segment, "." | ".."))
 }
