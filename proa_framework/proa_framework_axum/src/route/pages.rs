@@ -10,16 +10,16 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use axum::extract::{FromRequestParts, OriginalUri, RawPathParams, Request};
-use axum::http::{request::Parts, HeaderMap, StatusCode};
+use axum::http::{request::Parts, StatusCode};
 use axum::middleware::map_request;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
 use futures::future::{BoxFuture, LocalBoxFuture};
 use proa_core::{
-    managed_head::ProviderGuard, to_async, to_md_async, BoxedWebRender, ComponentRole, DataLoader,
-    HeadConfig, MdRender, MdRenderSync, NoLoader, RenderOutcome, RouteParam, SyncHeadOperation,
-    WebContext, WebRender, WebRenderSync, WriteBuf, WriteError,
+    managed_head::ProviderGuard, to_async, to_md_async, AppUrl, BoxedWebRender, ComponentRole,
+    DataLoader, HeadConfig, MdRender, MdRenderSync, NoLoader, RenderOutcome, RouteParam,
+    SyncHeadOperation, WebContext, WebRender, WebRenderSync, WriteBuf, WriteError,
 };
 use proa_macros::html;
 
@@ -196,25 +196,24 @@ impl<S: PageState> PageRoutes<S> for Router<S> {
         // Both handlers extract `Shell`: Markdown has no layouts around it, but
         // they may refuse the request or decide the response's status.
         let canonical = get(
-            move |shell: Shell<S::Loader>,
+            move |format: Format,
+                  shell: Shell<S::Loader>,
                   OriginalUri(uri): OriginalUri,
-                  headers: HeaderMap,
                   args: Args| async move {
                 let page = page.build(args);
-                if asks_for_markdown(&headers) {
-                    return shell.respond_markdown(page, true).await;
+                match format {
+                    Format::Html => {
+                        let mut response = shell.respond(page).await;
+                        advertise_markdown(response.headers_mut(), &uri, suffix);
+                        response
+                    }
+                    Format::Markdown => shell.respond_markdown(page, true).await,
+                    Format::MarkdownForAgent => {
+                        let mut response = shell.respond_markdown(page, true).await;
+                        downstream_policy(response.headers_mut(), "private, no-store");
+                        response
+                    }
                 }
-                if reading_agent_accepts_markdown(&headers) {
-                    // Shared caches do not key on `User-Agent`. Keep an agent's
-                    // Markdown from reaching a browser.
-                    shell.refuse_storage();
-                    let mut response = shell.respond_markdown(page, true).await;
-                    downstream_policy(response.headers_mut(), "private, no-store");
-                    return response;
-                }
-                let mut response = shell.respond(page).await;
-                advertise_markdown(response.headers_mut(), &uri, suffix);
-                response
             },
         );
         let markdown = get(move |shell: Shell<S::Loader>, args: Args| async move {
@@ -250,6 +249,39 @@ impl<S: PageState> PageRoutes<S> for Router<S> {
         Args: FromRequestParts<S> + Send + 'static,
     {
         with_frame(self, Slot::Document, document)
+    }
+}
+
+/// What a client gets at a Page's canonical URL. The handler extracts this first:
+/// a request that refuses storage must not wait, or make others wait, for a page
+/// cache while its other extractors run.
+enum Format {
+    Html,
+    Markdown,
+    /// Shared caches do not key on `User-Agent`. This must reach none of them, or
+    /// a browser could get it.
+    MarkdownForAgent,
+}
+
+impl<S: Sync> FromRequestParts<S> for Format {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Infallible> {
+        Ok(if asks_for_markdown(&parts.headers) {
+            Self::Markdown
+        } else if reading_agent_accepts_markdown(&parts.headers) {
+            refuse_storage(parts);
+            Self::MarkdownForAgent
+        } else {
+            Self::Html
+        })
+    }
+}
+
+/// Keep the response out of the page caches around this handler.
+fn refuse_storage(parts: &Parts) {
+    if let Some(storage) = parts.extensions.get::<MayStore>() {
+        storage.refuse();
     }
 }
 
@@ -415,7 +447,6 @@ pub struct Shell<L: DataLoader = NoLoader> {
     layouts: Vec<Box<dyn Bound<L>>>,
     document: Option<Box<dyn Bound<L>>>,
     loader: Arc<L>,
-    storage: Option<MayStore>,
 }
 
 impl<S, L> FromRequestParts<S> for Shell<L>
@@ -433,12 +464,9 @@ where
         let mut index = 0..;
         frames.retain(|f| index.next() == closest || f.slot == Slot::Layout);
 
-        let storage = parts.extensions.get::<MayStore>().cloned();
-        if let Some(storage) = &storage {
-            // A stored Page would skip a layout's extractor, and its refusal.
-            if frames.iter().any(|frame| frame.reads_request) {
-                storage.refuse();
-            }
+        // A stored Page would skip a layout's extractor, and its refusal.
+        if frames.iter().any(|frame| frame.reads_request) {
+            refuse_storage(parts);
         }
         let mut layouts = Vec::with_capacity(frames.len());
         let mut document = None;
@@ -456,7 +484,6 @@ where
             layouts,
             document,
             loader: state.loader(parts),
-            storage,
         })
     }
 }
@@ -528,12 +555,6 @@ impl<L: DataLoader + 'static> Shell<L> {
             kinds: PhantomData,
         };
         markdown_page(page, self.loader, canonical).await
-    }
-
-    fn refuse_storage(&self) {
-        if let Some(storage) = &self.storage {
-            storage.refuse();
-        }
     }
 }
 
@@ -783,13 +804,18 @@ where
 /// Fill a route pattern's captures from the current request.
 ///
 /// On `/w/acme`, `route_url(cx, "/w/{org}/billing")` is `/w/acme/billing`, with
-/// each value percent-encoded and the deployment base path prepended. The result
-/// always stays inside the pattern. It is an error to name a capture the matched
-/// route does not have or has twice, or one whose whole value is `.` or `..`.
+/// each value percent-encoded. Like `cx.url`, it adds the deployment base path in
+/// `href={...}`, and suits `canonical` and other head fields. The result always
+/// stays inside the pattern.
+///
+/// It is an error to name a capture that this request does not have, or whose
+/// whole value is `.` or `..`. So is one that two routers around the Page both
+/// use, even if one belongs to an application that forwards to this one: rename
+/// the capture in either.
 pub fn route_url<L: DataLoader, B: WriteBuf>(
     cx: &WebContext<L, B>,
     pattern: &str,
-) -> Result<String, WriteError> {
+) -> Result<AppUrl<'static>, WriteError> {
     let mut path = String::with_capacity(pattern.len() + 16);
     let mut rest = pattern;
     while let Some((before, after)) = rest.split_once('{') {
@@ -803,7 +829,7 @@ pub fn route_url<L: DataLoader, B: WriteBuf>(
             let problem = match (values.next(), values.next()) {
                 (Some(param), None) => return Ok(param.value()),
                 (None, _) => "which this request does not have",
-                _ => "but nested routers both capture it; rename one",
+                _ => "but two routers around this Page both capture it; rename one",
             };
             Err(WriteError::render(format!(
                 "route `{pattern}` needs `{name}`, {problem}"
@@ -836,7 +862,8 @@ pub fn route_url<L: DataLoader, B: WriteBuf>(
     // `/{*path}` can be filled with `/evil.example`. Browsers read `//` as the
     // start of another site's address.
     let extra = path.bytes().take_while(|byte| *byte == b'/').count();
-    cx.url(&path[extra.saturating_sub(1)..]).try_to_string()
+    path.drain(..extra.saturating_sub(1));
+    Ok(cx.request().base_path().url_owned(path))
 }
 
 /// Browsers resolve these segments, even percent-encoded.

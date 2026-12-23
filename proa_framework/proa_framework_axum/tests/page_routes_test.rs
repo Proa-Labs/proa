@@ -13,9 +13,9 @@ use axum::{
 };
 use futures::StreamExt as _;
 use proa_core::{
-    BasePath, ComponentRole, DataLoader, HeadConfig, LoadError, LoadKey, LoadRequest, LoadValue,
-    MdRender, MdRenderSync, RenderOutcome, SyncHeadOperation, WebContext, WebRender, WebRenderSync,
-    WriteError,
+    BasePath, ComponentRole, DataLoader, HeadConfig, HeadUrlPolicy, LoadError, LoadKey,
+    LoadRequest, LoadValue, MdRender, MdRenderSync, RenderOutcome, SyncHeadOperation, WebContext,
+    WebRender, WebRenderSync, WriteError,
 };
 use proa_framework_axum::{
     route_url, FrameworkBuilder, Outlet, PageCacheLayer, PageRoutes, PageState, Shell,
@@ -599,8 +599,15 @@ async fn requests_that_cannot_share_a_render_do_not_wait_for_each_other() {
 
 #[tokio::test]
 async fn a_page_that_is_never_stored_has_no_cache_deadline() {
-    #[derive(Clone)]
-    struct Slow;
+    struct Late;
+    impl<S: Sync> FromRequestParts<S> for Late {
+        type Rejection = StatusCode;
+        async fn from_request_parts(_: &mut Parts, _: &S) -> Result<Self, StatusCode> {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            Ok(Self)
+        }
+    }
+    struct Slow(#[allow(dead_code)] Late);
     impl WebRender for Slow {
         const ROLE: ComponentRole = ComponentRole::PAGE;
         async fn render_head(&self, cx: &mut WebContext) -> Result<(), WriteError> {
@@ -1162,6 +1169,31 @@ async fn route_url_fills_captures_from_the_request() {
         assert!(body.contains(&format!("href=\"{href}\"")), "{path}: {body}");
     }
     // A Page that does not stream fails before anything is sent.
+    // In `<head>`, the URL policy adds the mount, so it must not be there yet.
+    #[derive(Clone)]
+    struct Canonical;
+    impl WebRenderSync for Canonical {
+        const ROLE: ComponentRole = ComponentRole::PAGE;
+        fn render_head(&self, cx: &mut WebContext) -> impl SyncHeadOperation {
+            let url = route_url(cx, "/w/{org}/billing")?;
+            cx.head_mut().canonical(url)
+        }
+        fn render(self, _: &mut WebContext) -> Result<(), WriteError> {
+            Ok(())
+        }
+    }
+    let urls = HeadUrlPolicy::new("https://shop.example", "/tenant").unwrap();
+    let mounted = FrameworkBuilder::new()
+        .with_base_path(BasePath::new("/tenant").unwrap())
+        .with_head(HeadConfig::default().with_urls(urls))
+        .with_dynamic_routes(Router::new().page_html("/w/{org}", Canonical))
+        .build();
+    let (_, body) = html(&mounted, "/w/a%26b").await;
+    assert!(
+        body.contains("href=\"https://shop.example/tenant/w/a%26b/billing\""),
+        "{body}"
+    );
+
     // `/orgs/1/items/2` has two values for `{id}`.
     for path in [
         "/bad/acme",
