@@ -1660,8 +1660,16 @@ download_to() {
                 case "$next" in
                     //*) next="https:$next" ;;
                     /*) origin=${url#https://}; next="https://${origin%%[/?#]*}$next" ;;
-                    ""|*:*|[?#]*) ;;
-                    *) origin=${url%%[?#]*}; next="${origin%/*}/$next" ;;
+                    [?]*) next="${url%%[?#]*}$next" ;;
+                    [#]*) next="${url%%#*}$next" ;;
+                    ""|*:*) ;;
+                    *)
+                        origin=${url%%[?#]*}
+                        case "${origin#https://}" in
+                            */*) next="${origin%/*}/$next" ;;
+                            *) next="$origin/$next" ;;
+                        esac
+                        ;;
                 esac
                 ;;
             *) err "no downloader selected, this is an installer bug" ;;

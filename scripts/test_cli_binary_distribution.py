@@ -755,7 +755,7 @@ log_warn() { :; }
 request() {
     printf '%s\n' "$1" >> requests
     case "$1" in
-        */start) code=302; location="$target" ;;
+        */start|*/start[?]old) code=302; location="$target" ;;
         */middle) code=307; location=https://release-assets.githubusercontent.com/file ;;
         */loop) code=301; location="$1" ;;
         *) code=200; location=""; printf archive > file ;;
@@ -789,6 +789,12 @@ check_download() {
 }
 bridge=https://proa.so/downloads/cli/start
 for DOWNLOADER in curl wget; do
+    if [ "$DOWNLOADER" = wget ]; then
+        check_download 'https://mirror.example/releases/start?old' '?version=1' ok 2
+        [ "$(tail -n 1 requests)" = 'https://mirror.example/releases/start?version=1' ]
+        check_download https://mirror.example/releases/start file ok 2
+        [ "$(tail -n 1 requests)" = https://mirror.example/releases/file ]
+    fi
     check_download "$bridge" https://github.com/middle ok 3
     check_download "$bridge" https://PROA.so:443/file ok 2
     check_download "$bridge" https://proa.so/loop refused 5
