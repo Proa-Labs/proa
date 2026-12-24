@@ -56,7 +56,8 @@ function proa_base_path() {
 /** Resolve an application URL, preserving external and already-mounted URLs. */
 export function app_url(path) {
     const base = proa_base_path();
-    if (!base || typeof path !== 'string' ||
+    // The root mount already prefixes every application path.
+    if (!base || base === '/' || typeof path !== 'string' ||
         !path.startsWith('/') || path.startsWith('//') || path.startsWith('/\\')) return path;
     if (path === base || path.startsWith(base + '/') ||
         path.startsWith(base + '?') || path.startsWith(base + '#')) return path;
