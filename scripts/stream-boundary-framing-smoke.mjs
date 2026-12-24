@@ -200,6 +200,10 @@ async function main() {
     });
     const page = await browser.newPage();
     const consoleErrors = [];
+    const pageErrors = [];
+    page.on("pageerror", (error) => {
+      pageErrors.push(error.stack ?? error.message);
+    });
     page.on("console", (message) => {
       if (message.type() === "error") {
         consoleErrors.push(message.text());
@@ -331,9 +335,11 @@ async function main() {
       result,
     );
     assert(
-      result.cspViolations.length === 0 && consoleErrors.length === 0,
-      "browser reported CSP or console errors",
-      { ...result, consoleErrors },
+      result.cspViolations.length === 0 &&
+        consoleErrors.length === 0 &&
+        pageErrors.length === 0,
+      "browser reported CSP violations, console errors, or uncaught exceptions",
+      { ...result, consoleErrors, pageErrors },
     );
 
     console.log(
