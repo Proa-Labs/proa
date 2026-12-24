@@ -73,6 +73,27 @@ pub async fn serve_with_shutdown<F>(
 where
     F: Future<Output = ()> + Send,
 {
+    serve_with_accept(
+        listener,
+        app,
+        drain_timeout,
+        shutdown,
+        Arc::new(Semaphore::new(DEFAULT_MAX_CONCURRENT_CONNECTIONS)),
+        TcpListener::accept,
+    )
+    .await
+}
+
+async fn serve_with_accept(
+    listener: TcpListener,
+    app: Router,
+    drain_timeout: Duration,
+    shutdown: impl Future<Output = ()> + Send,
+    connection_permits: Arc<Semaphore>,
+    mut accept: impl AsyncFnMut(
+        &TcpListener,
+    ) -> io::Result<(tokio::net::TcpStream, std::net::SocketAddr)>,
+) -> io::Result<ShutdownOutcome> {
     // `proa dev` sets `PROA_DEV_RELOAD_PORT` on the server processes it
     // spawns, which is the only way this layer is ever built. A production
     // start pays one environment read here and nothing after it.
@@ -93,7 +114,6 @@ where
         .map_response(move |response| crate::query_events::end_on_shutdown(response, stopped));
     let graceful = GracefulShutdown::new();
     let mut connections = JoinSet::new();
-    let connection_permits = Arc::new(Semaphore::new(DEFAULT_MAX_CONCURRENT_CONNECTIONS));
     tokio::pin!(shutdown);
     crate::DevServerStartup::http_listener_ready(&listener)?;
 
@@ -109,7 +129,7 @@ where
                 // Keep both waits cancellable by shutdown and task completion.
                 let permit = connection_permits.clone().acquire_owned().await
                     .expect("server never closes the connection semaphore");
-                (permit, listener.accept().await)
+                (permit, accept(&listener).await)
             } => {
                 let (stream, remote_addr) = match accepted {
                     Ok(pair) => pair,
@@ -276,6 +296,59 @@ mod tests {
                 code
             )));
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_interrupts_wait_for_connection_capacity() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let permits = Arc::new(Semaphore::new(1));
+        let held = permits.clone().acquire_owned().await.unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let server = serve_with_accept(
+            listener,
+            Router::new(),
+            Duration::from_secs(1),
+            async { stopped.await.unwrap() },
+            permits,
+            async |_| panic!("accept must wait for the only permit"),
+        );
+        tokio::pin!(server);
+        assert!(futures::poll!(&mut server).is_pending());
+        stop.send(()).unwrap();
+        // Keep the only permit held until shutdown has actually completed.
+        let outcome = tokio::time::timeout(Duration::from_secs(1), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(outcome, ShutdownOutcome::Drained);
+        drop(held);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_interrupts_transient_accept_backoff() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let attempted = std::cell::Cell::new(false);
+        let server = serve_with_accept(
+            listener,
+            Router::new(),
+            Duration::from_secs(1),
+            async { stopped.await.unwrap() },
+            Arc::new(Semaphore::new(1)),
+            async |_| {
+                assert!(!attempted.replace(true), "unexpected retry");
+                Err(io::ErrorKind::ConnectionAborted.into())
+            },
+        );
+        tokio::pin!(server);
+        assert!(futures::poll!(&mut server).is_pending());
+        assert!(attempted.get());
+        stop.send(()).unwrap();
+        let outcome = tokio::time::timeout(ACCEPT_ERROR_BACKOFF / 2, server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(outcome, ShutdownOutcome::Drained);
     }
 
     async fn exchange(request: &[u8]) -> Vec<u8> {
