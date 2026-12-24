@@ -777,7 +777,10 @@ fn add_deploy(
         return Ok(());
     }
     plan.write("Dockerfile", current_deployment_dockerfile(has_database))?;
-    plan.write(".dockerignore", "target\n.git\n.env\ndata/*.db*\n")?;
+    plan.write(
+        ".dockerignore",
+        "target\n.git\n.env\n.env.*\n!.env.example\ndata/*.db*\n",
+    )?;
     let mut deployment = "# Deployment\n\nBuild the generated Dockerfile. Proa dependencies resolve from crates.io without credentials:\n\n```bash\ndocker build .\n```\n\nUse `/readyz` for readiness and `/healthz` for liveness.\n".to_string();
     if has_database {
         deployment.push_str("\nMount persistent storage at `/app/data`, run one replica, and configure tested backups.\n");

@@ -126,6 +126,7 @@ const conflict_root = {
     },
 };
 const conflict_seed = {
+    tagName: 'SCRIPT', type: 'application/json',
     isConnected: true,
     textContent: JSON.stringify({
         abi_version: 1,
@@ -149,7 +150,7 @@ let reported_install_error;
 globalThis.document = {
     readyState: 'complete',
     querySelectorAll(selector) {
-        if (selector === '#rsjs-shared-state-seed-table') return [conflict_seed];
+        if (selector === 'script[type="application/json"][id="rsjs-shared-state-seed-table"]') return [conflict_seed];
         if (
             selector ===
             `rsjs-island[data-rsjs-island-root="${conflict_name}"]`

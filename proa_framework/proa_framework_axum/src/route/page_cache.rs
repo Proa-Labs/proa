@@ -58,12 +58,13 @@ const LOCK_COUNT: usize = 64;
 ///
 /// Only opt in routes whose output is public. Authentication/authorization
 /// middleware must run outside this layer. Cookie and Authorization requests,
-/// per-request CSP nonces, errors, private/no-store responses, unknown Vary
-/// fields, and streaming bodies bypass storage. On requests the cache may
-/// store, a streamed RouteResponse streams in order, which ends in the same
-/// bytes as a buffered render. The cache sends it at once, as a MISS without
-/// an ETag, and stores it if the body ends within the body limit and the
-/// timeout. A streamed page whose head rules out storage bypasses at once.
+/// per-request CSP nonces, errors, responses marked `private`, `no-store` or
+/// `no-cache`, unknown Vary fields, and ordinary streams bypass storage.
+/// For eligible requests, a streamed RouteResponse sends its chunks in
+/// order and produces the same bytes as a buffered render. The cache sends
+/// it at once, as a MISS without an ETag, and stores it if the body ends
+/// within the body limit and the timeout. A streamed page whose head rules
+/// out storage bypasses at once.
 /// Concurrent misses for a streamed page each render.
 ///
 /// Responses use `public, no-cache` downstream and a generated ETag. This
@@ -747,28 +748,7 @@ fn cacheable_head(layer: &PageCacheLayer, response: &Response) -> bool {
             .map(|(name, value)| name.as_str().len().saturating_add(value.len()))
             .sum::<usize>()
             <= 64 * 1024
-        && [
-            header::CACHE_CONTROL,
-            HeaderName::from_static("cdn-cache-control"),
-            HeaderName::from_static("cloudflare-cdn-cache-control"),
-            HeaderName::from_static("vercel-cdn-cache-control"),
-        ]
-        .iter()
-        .all(|name| {
-            !has_directive(headers, name.clone(), "private")
-                && !has_directive(headers, name.clone(), "no-store")
-        })
-        && [
-            header::CONTENT_SECURITY_POLICY,
-            header::CONTENT_SECURITY_POLICY_REPORT_ONLY,
-        ]
-        .iter()
-        .all(|name| {
-            headers
-                .get_all(name)
-                .iter()
-                .all(|value| value.to_str().is_ok_and(|value| !value.contains("'nonce-")))
-        })
+        && super::cdn_cache::allows_shared_storage(headers)
         && headers.get_all(header::VARY).iter().all(|value| {
             value.to_str().is_ok_and(|value| {
                 value.split(',').all(|field| {
@@ -841,6 +821,28 @@ fn hash_field(hash: &mut Sha256, bytes: &[u8]) {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn page_and_edge_storage_honor_all_cache_and_nonce_headers() {
+        let layer = PageCacheLayer::new("build");
+        for (name, value) in [
+            ("surrogate-control", "max-age=120, No-Cache"),
+            ("cdn-cache-control", "no-cache=fields"),
+            ("cache-control", "No-Store"),
+            ("content-security-policy", "script-src 'NONCE-test'"),
+            (
+                "content-security-policy-report-only",
+                "style-src 'Nonce-test'",
+            ),
+        ] {
+            let mut response = Response::new(Body::from("html"));
+            assert!(cacheable_head(&layer, &response));
+            response
+                .headers_mut()
+                .append(name, HeaderValue::from_static(value));
+            assert!(!cacheable_head(&layer, &response), "{name}");
+        }
+    }
 
     /// Chunk bytes that report when the last copy is dropped.
     struct Tracked(Arc<AtomicBool>);

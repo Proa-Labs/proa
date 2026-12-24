@@ -333,8 +333,13 @@ fn link_or_image(
     output.push(b'[');
     output.extend_from_slice(label.as_bytes());
     output.extend_from_slice(b"](");
-    crate::md::escape::write_link_destination(&mut output, destination)
-        .expect("growable Markdown buffer");
+    if !crate::md::escape::write_link_destination(&mut output, destination)
+        .expect("growable Markdown buffer")
+    {
+        // Keep only escaped content. A title without a destination can be
+        // reinterpreted as markup when the Markdown is parsed.
+        return Some(content.into());
+    }
     if let Some(title) = attribute("title").as_deref() {
         output.extend_from_slice(b" \"");
         let title = escape_attribute_entities(title).unwrap_or_else(|| title.to_owned());
@@ -343,7 +348,7 @@ fn link_or_image(
                 output.push(b' ');
                 continue;
             }
-            if matches!(ch, '\\' | '"') {
+            if matches!(ch, '\\' | '"' | '<' | '>' | '|') {
                 output.push(b'\\');
             }
             let mut bytes = [0; 4];

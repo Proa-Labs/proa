@@ -31,6 +31,58 @@ async fn fetch(app: &Router, path: &str, accept: &str) -> (StatusCode, HeaderMap
 }
 
 #[tokio::test]
+async fn legacy_docs_redirects_preserve_normalized_paths() {
+    let app = super::app();
+    let base = crate::data::site::UI_DOCS_URL;
+    for (path, suffix) in [
+        ("/docs/ui/", ""),
+        ("/docs/ui/components/button/", "/components/button"),
+        ("/docs/ui/components/button?tab=api", "/components/button"),
+    ] {
+        let (status, headers, _) = fetch(&app, path, "text/html").await;
+        assert_eq!(status, StatusCode::PERMANENT_REDIRECT, "{path}");
+        assert_eq!(headers[header::LOCATION], format!("{base}{suffix}"));
+    }
+    for path in ["/docs/ui/button%0A", "/docs/ui/button%3Ftab=api"] {
+        let (status, headers, _) = fetch(&app, path, "text/html").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        assert!(!headers.contains_key(header::LOCATION));
+    }
+}
+
+#[tokio::test]
+async fn legacy_search_limits_get_and_post_by_unicode_characters() {
+    let app = super::app();
+    for (length, expected) in [(256, StatusCode::OK), (257, StatusCode::BAD_REQUEST)] {
+        let query = "é".repeat(length);
+        let mut url = reqwest::Url::parse("http://localhost/api/search").unwrap();
+        url.query_pairs_mut().append_pair("q", &query);
+        let path = format!("/api/search?{}", url.query().unwrap());
+        assert_eq!(fetch(&app, &path, "application/json").await.0, expected);
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post("/api/search")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&query).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+    }
+}
+
+#[tokio::test]
+async fn documentation_corpus_has_plain_text_and_public_caching() {
+    let (status, headers, body) = fetch(&super::app(), "/llms-full.txt", "text/plain").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_TYPE], "text/plain; charset=utf-8");
+    assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=300");
+    assert!(!body.is_empty());
+}
+
+#[tokio::test]
 async fn public_page_layouts_render_their_expected_header_and_footer() {
     use crate::components::landing_shell::SiteFooter;
     use crate::data::routes;
@@ -670,6 +722,11 @@ async fn generated_contracts_keep_operation_ids_errors_and_resolvable_schemas() 
             ["schema"]["type"],
         "string"
     );
+    let params = spec["paths"]["/api/search"]["get"]["parameters"]
+        .as_array()
+        .unwrap();
+    let query = params.iter().find(|param| param["name"] == "q").unwrap();
+    assert_eq!(query["schema"]["maxLength"], 256);
     check_refs(&spec, &spec);
     for (path, method, operation_id) in [
         ("/api/v1/search", "get", "searchDocs"),

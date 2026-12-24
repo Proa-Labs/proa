@@ -97,10 +97,22 @@ function make_element() {
         '&#x6a;avascript:alert(1)',
         'data:text/html,<script>alert(1)</script>',
         'data:image/svg+xml,<svg/>',
+        'data&colon;text&sol;xml&comma;x',
+        'java&NewLine;script&colon;x',
+        'data:text/x-javascript,x',
+        'data:application/mathml+xml,x',
+        `data:application/${'a'.repeat(100)}+xml,x`,
     ]) {
         url.set(dangerous);
         await tick();
         assert(el.getAttribute('href') === '', `url attr neutralizes ${dangerous}`);
+    }
+
+    for (const length of [90, 91]) {
+        const value = `data:text/${'a'.repeat(length - 5)},ok`;
+        url.set(value);
+        await tick();
+        assert(el.getAttribute('href') === (length === 90 ? value : ''), `MIME token length ${length}`);
     }
 
     url.set('data:image/png;base64,iVBORw0KGgo=');
