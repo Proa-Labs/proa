@@ -768,12 +768,20 @@ fn collect_markdown_files(
             source,
         })?;
         let path = entry.path();
-        if path.is_dir() {
+        // Follow the configured root, but do not follow links discovered
+        // beneath it. Explicit metadata references are validated separately.
+        let kind = entry.file_type().map_err(|source| CompileError::Io {
+            path: path.clone(),
+            source,
+        })?;
+        if kind.is_dir() {
             collect_markdown_files(root, &path, files)?;
-        } else if matches!(
-            path.extension().and_then(|ext| ext.to_str()),
-            Some("md" | "mdx")
-        ) {
+        } else if kind.is_file()
+            && matches!(
+                path.extension().and_then(|ext| ext.to_str()),
+                Some("md" | "mdx")
+            )
+        {
             files.push(path.strip_prefix(root).unwrap_or(&path).to_path_buf());
         }
     }
@@ -918,9 +926,55 @@ mod tests {
                 "{invalid}"
             );
         }
+        fs::write(source.path().join("index.md"), "# Home").unwrap();
+        compile().unwrap();
         fs::write(source.path().join("meta.json"), r#"{"pages":[".."]}"#).unwrap();
-        assert!(matches!(compile(), Err(CompileError::Metadata { .. })));
-        assert!(is_safe_relative_slug("") && is_safe_relative_slug("topics/intro"));
+        assert!(matches!(
+            compile(), Err(CompileError::Metadata { message, .. })
+                if message == "invalid relative metadata entry `..`"
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn docs_discovery_and_metadata_respect_the_configured_root() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("source");
+        let alias = dir.path().join("alias");
+        fs::create_dir_all(root.join("topics")).unwrap();
+        fs::write(root.join("index.md"), "# Home").unwrap();
+        fs::write(root.join("topics/intro.md"), "# Intro").unwrap();
+        fs::write(root.join("topics/meta.json"), r#"{"pages":["intro"]}"#).unwrap();
+        symlink(&root, &alias).unwrap();
+        symlink("topics", root.join("linked")).unwrap();
+        symlink("index.md", root.join("copy.md")).unwrap();
+        let compile = || compile_source_model(&DocsSource::new(&alias));
+        let meta = root.join("meta.json");
+
+        // Automatic discovery and the scan for unlisted pages both skip links.
+        for with_meta in [false, true] {
+            if with_meta {
+                fs::write(&meta, r#"{"pages":["index","topics"]}"#).unwrap();
+            }
+            let compiled = compile().unwrap();
+            let slugs: Vec<_> = compiled.pages.iter().map(|p| p.slug.as_str()).collect();
+            assert_eq!(slugs, ["", "topics/intro"]);
+        }
+        for entry in ["linked", "linked/intro", "copy", "copy.md"] {
+            fs::write(&meta, format!(r#"{{"pages":["{entry}"]}}"#)).unwrap();
+            assert!(
+                matches!(compile(), Err(CompileError::Metadata { message, .. })
+                if message.contains(entry)),
+                "{entry}"
+            );
+        }
+        fs::remove_file(&meta).unwrap();
+        symlink("topics/meta.json", &meta).unwrap();
+        assert!(
+            matches!(compile(), Err(CompileError::Metadata { message, .. })
+            if message == "metadata must be a regular file")
+        );
     }
 
     #[test]
