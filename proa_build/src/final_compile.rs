@@ -1382,8 +1382,29 @@ fn validate_executable_snapshot_contract(
             reason: format!("the runtime dependency table could not be validated: {source}"),
         }
     })?;
-    if let Some(loader_path) = dependencies.loader_paths.into_iter().next() {
-        let loader_path = dependency_name(&loader_path).ok_or_else(|| {
+    validate_runtime_dependencies(
+        format,
+        executable,
+        target_directory,
+        dependencies,
+        Path::new("/nix/store"),
+    )
+}
+
+fn validate_runtime_dependencies(
+    format: BinaryFormat,
+    executable: &Path,
+    target_directory: &Path,
+    dependencies: ExecutableSnapshotDependencies,
+    store_root: &Path,
+) -> Result<(), FinalCargoError> {
+    let store = NixStore {
+        root: store_root,
+        target_directory,
+    };
+    let mut search_dirs = Vec::new();
+    if let Some(loader_path) = dependencies.loader_paths.first() {
+        let loader_path = dependency_name(loader_path).ok_or_else(|| {
             FinalCargoError::UnsupportedSnapshotExecutable {
                 path: executable.to_path_buf(),
                 reason: "a loader search path is not valid UTF-8".to_string(),
@@ -1397,11 +1418,26 @@ fn validate_executable_snapshot_contract(
                     "it uses a relative loader search path whose meaning changes after relocation",
             });
         }
-        return Err(FinalCargoError::UnsupportedSnapshotDependency {
-            path: executable.to_path_buf(),
-            dependency: loader_path.to_string(),
-            reason: "custom loader search paths are outside the system-only snapshot contract",
-        });
+        // Never combine distinct RPATH and RUNPATH lists. The dynamic
+        // loader can ignore one of them, so their union is not authoritative.
+        if format != BinaryFormat::Elf || dependencies.loader_paths.len() != 1 {
+            return Err(FinalCargoError::UnsupportedSnapshotDependency {
+                path: executable.to_path_buf(),
+                dependency: loader_path.to_string(),
+                reason: "custom loader search paths are outside the system-only snapshot contract",
+            });
+        }
+        for directory in loader_path.split(':') {
+            let path = Path::new(directory);
+            if !store.contains(path) || !path.is_dir() {
+                return Err(FinalCargoError::UnsupportedSnapshotDependency {
+                    path: executable.to_path_buf(),
+                    dependency: directory.to_string(),
+                    reason: "ELF loader search paths must be immutable Nix store directories",
+                });
+            }
+            search_dirs.push(path);
+        }
     }
 
     for interpreter in dependencies.interpreters {
@@ -1411,6 +1447,9 @@ fn validate_executable_snapshot_contract(
                 reason: "the program interpreter or dynamic loader is not valid UTF-8".to_string(),
             }
         })?;
+        if format == BinaryFormat::Elf && store.contains_file(Path::new(interpreter)) {
+            continue;
+        }
         validate_snapshot_interpreter(executable, target_directory, interpreter)?;
     }
 
@@ -1421,9 +1460,108 @@ fn validate_executable_snapshot_contract(
                 reason: "a dynamic-library dependency name is not valid UTF-8".to_string(),
             }
         })?;
+        if format == BinaryFormat::Elf
+            && store.resolves_library(executable, &search_dirs, dependency)?
+        {
+            continue;
+        }
         validate_snapshot_dependency(format, executable, target_directory, dependency)?;
     }
     Ok(())
+}
+
+/// Nix installs its dynamic loader and shared libraries in immutable store
+/// outputs. Both the embedded name and the symlink destination must stay in
+/// store outputs, independently of where the executable is copied.
+struct NixStore<'a> {
+    root: &'a Path,
+    target_directory: &'a Path,
+}
+
+impl NixStore<'_> {
+    fn resolves_library(
+        &self,
+        executable: &Path,
+        search_dirs: &[&Path],
+        dependency: &str,
+    ) -> Result<bool, FinalCargoError> {
+        let library = Path::new(dependency);
+        if library.is_absolute() {
+            return Ok(self.contains_file(library) && !rust_dynamic_dependency(dependency));
+        }
+        // A bare SONAME (for example libsqlite3.so.0) needs evidence from
+        // this executable's own search list. Preserve loader order and never
+        // skip an escaping symlink in favor of a later store output.
+        if search_dirs.is_empty()
+            || library.file_name() != Some(library.as_os_str())
+            || dependency.contains(['$', '\\'])
+            || dependency.starts_with('@')
+            || rust_dynamic_dependency(dependency)
+        {
+            return Ok(false);
+        }
+        for directory in search_dirs {
+            let candidate = directory.join(library);
+            match fs::symlink_metadata(&candidate) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(source) => {
+                    return Err(FinalCargoError::SnapshotArtifactIo {
+                        path: candidate,
+                        source,
+                    })
+                }
+                Ok(_) if self.contains_file(&candidate) => return Ok(true),
+                Ok(_) => return Err(FinalCargoError::UnsupportedSnapshotDependency {
+                    path: executable.to_path_buf(),
+                    dependency: dependency.to_string(),
+                    reason:
+                        "the resolved ELF library is not a regular file in the immutable Nix store",
+                }),
+            }
+        }
+        Ok(false)
+    }
+
+    fn contains_file(&self, path: &Path) -> bool {
+        self.contains(path) && path.is_file()
+    }
+
+    fn contains(&self, path: &Path) -> bool {
+        self.is_store_path(path)
+            && path
+                .canonicalize()
+                .is_ok_and(|resolved| self.is_store_path(&resolved))
+    }
+
+    fn is_store_path(&self, path: &Path) -> bool {
+        let Ok(relative) = path.strip_prefix(self.root) else {
+            return false;
+        };
+        if path.starts_with(self.target_directory)
+            || !path
+                .to_str()
+                .is_some_and(|s| has_clean_absolute_posix_path(s) && !s.contains(['$', ':', ';']))
+        {
+            return false;
+        }
+        let Some((hash, name)) = relative
+            .iter()
+            .next()
+            .and_then(|part| part.to_str())
+            .and_then(|output| output.split_once('-'))
+        else {
+            return false;
+        };
+        // Nix store path hashes use a 32-character base32 alphabet.
+        hash.len() == 32
+            && hash
+                .bytes()
+                .all(|b| b"0123456789abcdfghijklmnpqrsvwxyz".contains(&b))
+            && !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"+-._?=".contains(&b))
+    }
 }
 
 fn validate_snapshot_host_identity(
@@ -2765,6 +2903,126 @@ mod tests {
         writer.write_section_headers();
         writer.write_section(section.file_offset, &data);
         (bytes, section.file_offset as usize)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn elf_nix_search_paths_resolve_store_libraries_in_loader_order() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let store = root.join("nix/store");
+        let sqlite = store.join("ylydwkhiq08ipqmw3xwdd6zivd9vbr7p-sqlite-3.54.0/lib");
+        let glibc = store.join("754mnxiiif3q5jm5qvczm0a0d50bp9zf-glibc-2.44-57/lib");
+        fs::create_dir_all(&sqlite).unwrap();
+        fs::create_dir_all(&glibc).unwrap();
+        let loader = glibc.join("ld-linux-x86-64.so.2");
+        fs::write(&loader, []).unwrap();
+        let library = sqlite.join("libsqlite3.so.0");
+        fs::write(sqlite.join("libsqlite3.so.0.8.6"), []).unwrap();
+        symlink("libsqlite3.so.0.8.6", &library).unwrap();
+        let search = format!("{}:{}", glibc.display(), sqlite.display());
+        let validate = |format, paths: &str, lib: &str, interpreter: &Path, target: &Path| {
+            let dependencies = ExecutableSnapshotDependencies {
+                loader_paths: BTreeSet::from([paths.as_bytes().to_vec()]),
+                interpreters: BTreeSet::from([interpreter.as_os_str().as_encoded_bytes().to_vec()]),
+                libraries: BTreeSet::from([lib.as_bytes().to_vec()]),
+            };
+            validate_runtime_dependencies(format, &target.join("app"), target, dependencies, &store)
+        };
+        let target = root.join("target");
+        let elf =
+            |paths: &str, lib: &str| validate(BinaryFormat::Elf, paths, lib, &loader, &target);
+        elf(&search, "libsqlite3.so.0").unwrap();
+        elf(&search, library.to_str().unwrap()).unwrap();
+        elf(&search, "libc.so.6").unwrap();
+        assert!(elf(glibc.to_str().unwrap(), "libsqlite3.so.0").is_err());
+        assert!(elf(&search, "libmissing.so").is_err());
+        fs::write(sqlite.join("libstd-fixture.so"), []).unwrap();
+        assert!(elf(&search, "libstd-fixture.so").is_err());
+        assert!(elf(&search, "./libsqlite3.so.0").is_err());
+        assert!(validate(
+            BinaryFormat::MachO,
+            &search,
+            "/usr/lib/libSystem.B.dylib",
+            &loader,
+            &target
+        )
+        .is_err());
+        assert!(validate(BinaryFormat::Elf, &search, "libc.so.6", &loader, &sqlite).is_err());
+
+        for suffix in [
+            "",
+            ".",
+            "$ORIGIN",
+            "/usr/lib",
+            "/tmp",
+            "lib",
+            "${ORIGIN}/lib",
+        ] {
+            assert!(
+                elf(&format!("{search}:{suffix}"), "libc.so.6").is_err(),
+                "{suffix}"
+            );
+        }
+        let ambiguous = ExecutableSnapshotDependencies {
+            loader_paths: BTreeSet::from([
+                search.as_bytes().to_vec(),
+                glibc.as_os_str().as_encoded_bytes().to_vec(),
+            ]),
+            ..Default::default()
+        };
+        assert!(validate_runtime_dependencies(
+            BinaryFormat::Elf,
+            &target.join("app"),
+            &target,
+            ambiguous,
+            &store,
+        )
+        .is_err());
+
+        let outside = root.join("mutable.so");
+        fs::write(&outside, []).unwrap();
+        symlink(&outside, glibc.join("libsqlite3.so.0")).unwrap();
+        assert!(elf(&search, "libsqlite3.so.0").is_err());
+        let escaped_loader = glibc.join("loader");
+        symlink(&outside, &escaped_loader).unwrap();
+        assert!(validate(
+            BinaryFormat::Elf,
+            &search,
+            "libc.so.6",
+            &escaped_loader,
+            &target
+        )
+        .is_err());
+        let escaped_directory = sqlite.join("other");
+        symlink(&root, &escaped_directory).unwrap();
+        assert!(elf(escaped_directory.to_str().unwrap(), "libc.so.6").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nix_paths_require_an_exact_store_output_and_clean_components() {
+        let store = NixStore {
+            root: Path::new("/nix/store"),
+            target_directory: Path::new("/target"),
+        };
+        let lib = "/nix/store/4xqn7w1bzyqq6sbdwsa2kq6718vj9f6g-gcc-16.2.0-lib/lib";
+        assert!(store.is_store_path(Path::new(lib)));
+        for path in [
+            lib.replace("/store/", "/store-old/"),
+            lib.replace("4xqn", "4xqo"),
+            lib.replace("4xqn", "4"),
+            lib.replace("-gcc-16.2.0-lib", "-"),
+            format!("{lib}/./foo"),
+            format!("{lib}/../foo"),
+            format!("{lib}/$LIB"),
+            format!("{lib};/tmp"),
+            "/nix/store".to_string(),
+        ] {
+            assert!(!store.is_store_path(Path::new(&path)), "{path}");
+        }
     }
 
     #[test]
