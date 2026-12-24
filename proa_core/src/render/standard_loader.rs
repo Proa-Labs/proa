@@ -264,6 +264,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn lowering_capacity_clears_an_oversized_populated_cache() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let loader = StandardDataLoader::new(
+            CountingBytesLoader {
+                calls: Arc::clone(&calls),
+            },
+            Duration::from_secs(60),
+        );
+        let first = LoadKey::named("entry", "a");
+        let second = LoadKey::named("entry", "b");
+        loader.load_key(&first).await.unwrap();
+        loader.load_key(&second).await.unwrap();
+        let loader = loader.with_max_entries(2);
+        assert_eq!(loader.len(), 2);
+        let loader = loader.with_max_entries(1);
+        assert!(loader.is_empty());
+        for key in [&first, &second] {
+            loader.load_key(key).await.unwrap();
+            assert_eq!(loader.len(), 1);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+        let loader = loader.with_max_entries(0);
+        assert!(loader.is_empty());
+        loader.load_key(&first).await.unwrap();
+        assert!(loader.is_empty());
+    }
+
+    #[tokio::test]
     async fn refreshing_at_capacity_preserves_other_keys_and_respects_ttl() {
         let calls = Arc::new(AtomicUsize::new(0));
         let loader = StandardDataLoader::new(
@@ -296,10 +324,24 @@ mod tests {
         loader.load_key(&second).await.unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 3);
 
-        for ttl in [Duration::ZERO, Duration::MAX] {
-            loader.load(&refresh(ttl)).await.unwrap();
+        for (ttl, id) in [(Duration::ZERO, 4), (Duration::MAX, 6)] {
+            let fresh = loader
+                .load(&refresh(ttl))
+                .await
+                .unwrap()
+                .into_bytes()
+                .unwrap();
+            assert_eq!(fresh, format!("value-{id}"));
             assert_eq!(loader.len(), 1);
-            loader.load_key(&first).await.unwrap();
+            let retained = loader
+                .load_key(&second)
+                .await
+                .unwrap()
+                .into_bytes()
+                .unwrap();
+            assert_eq!(retained, "value-2");
+            let reloaded = loader.load_key(&first).await.unwrap().into_bytes().unwrap();
+            assert_eq!(reloaded, format!("value-{}", id + 1));
             assert_eq!(loader.len(), 2);
         }
     }

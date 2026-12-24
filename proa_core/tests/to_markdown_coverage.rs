@@ -510,6 +510,43 @@ fn images_without_src_keep_alt_text_and_unsafe_urls_are_neutralized() {
 }
 
 #[test]
+fn link_and_image_titles_preserve_punctuation_inside_and_outside_tables() {
+    let title = r"one <two> | three \ four";
+    let output = markdown(html_sync! {
+        <p>
+            <a href="/topic" title={title}>"link"</a>
+            <img src="/photo.png" title={title} alt="image" />
+        </p>
+        <table>
+            <tr><th>"Link"</th><th>"Image"</th></tr>
+            <tr>
+                <td><a href="/topic" title={title}>"link"</a></td>
+                <td><img src="/photo.png" title={title} alt="image" /></td>
+            </tr>
+        </table>
+    });
+    let parsed: Vec<_> = events(&output)
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Start(Tag::Link { title, .. }) => Some(("link", title.into_string())),
+            Event::Start(Tag::Image { title, .. }) => Some(("image", title.into_string())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        parsed,
+        ["link", "image", "link", "image"].map(|kind| (kind, title.to_owned())),
+        "{output}"
+    );
+    assert_eq!(
+        table_cells(&output),
+        [vec!["Link", "Image"], vec!["link", "image"]],
+        "{output}"
+    );
+    no_html(&output);
+}
+
+#[test]
 fn invalid_destinations_discard_titles_and_retain_escaped_labels() {
     let output = markdown(Html(
         r#"<a href="" title="&lt;span&gt;">label</a><img src="javascript:void(0)" alt="image" title="&lt;em&gt;">"#,
