@@ -119,16 +119,20 @@ document.addEventListener("proa:boundary-ready", (event) => {
   }
 });
 </script>
-${runtime}
 </head>
 <body>
+<a id="$proaBatch"></a>
+<template id="proa-tpl-1" data-proa-encoding="base64-v1">c2hhZG93</template>
+${runtime}
 <main id="boundary-root">
 ${[1, 2, 3, 4, 5].map(boundarySlot).join("\n")}
 <div id="slot-99"><!--proa:start:99--><p id="wrong-encoding-fallback">wrong encoding fallback</p><!--proa:end:99--></div>
+<!--proa:end:98--><!--proa:start:98-->
 <div id="outside-sentinel">outside remains stable</div>
 </main>
 <template id="proa-tpl-99" data-proa-encoding="base64-v0"><div id="wrong-encoding-live">must remain inert</div></template>
-<script nonce="${nonce}">$proa(99);</script>
+<template id="proa-tpl-98" data-proa-encoding="base64-v1">b3V0</template>
+<script nonce="${nonce}">$proa(99);$proa(98);$proa("1]");</script>
 `;
 }
 
@@ -317,7 +321,7 @@ async function main() {
     assert(
       result.wrongEncodingFallback === "wrong encoding fallback" &&
         result.wrongEncodingLive === false &&
-        JSON.stringify(result.remainingTransportIds) === JSON.stringify(["proa-tpl-99"]),
+        JSON.stringify(result.remainingTransportIds) === JSON.stringify(["proa-tpl-1", "proa-tpl-99", "proa-tpl-98"]),
       "the runtime accepted an unversioned transport or exposed its payload",
       result,
     );
