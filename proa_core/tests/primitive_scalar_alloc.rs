@@ -99,3 +99,27 @@ fn bool_and_char_render_paths_allocate_nothing() {
         "true&lt;😀false\\*&quot;étrue7-0.5"
     );
 }
+
+#[test]
+fn warmed_render_into_reuses_the_placeholder_and_output_pages() {
+    let mut buf = proa_core::RenderBuffer::new();
+    let text = "x".repeat(10_000);
+    proa_core::render_into(&mut buf, text.as_str());
+    proa_core::render_into(&mut buf, text.as_str());
+
+    // Each entry point still creates a context with request state and a loader.
+    // Measure those independently so this test counts only writer allocations.
+    start_counting();
+    for _ in 0..4 {
+        std::hint::black_box(WebContext::with_buffer(Vec::<u8>::new()));
+    }
+    let context_allocations = stop_counting();
+
+    start_counting();
+    for _ in 0..4 {
+        proa_core::render_into(&mut buf, text.as_str());
+    }
+    let allocations = stop_counting();
+    assert_eq!(allocations, context_allocations);
+    assert_eq!(buf.to_vec(), text.as_bytes());
+}
