@@ -220,13 +220,17 @@ fn find_changed_rust_files_in(
             ],
         )?
     } else {
+        let base_ref = base.unwrap_or("HEAD");
+        if base_ref.starts_with('-') || base_ref.is_empty() || base_ref.bytes().any(|b| b == 0) {
+            anyhow::bail!("invalid git base revision `{base_ref}`");
+        }
         let mut names = git_output(
             dir,
             &[
                 "diff",
                 "--name-only",
                 "--diff-filter=ACMRTUXB",
-                base.unwrap_or("HEAD"),
+                base_ref,
                 "--",
                 "*.rs",
             ],
@@ -1117,6 +1121,10 @@ mod tests {
         git(&root, &["add", "."]);
         git(&root, &["commit", "-qm", "init"]);
 
+        for base in ["", "--help", "-p", "HEAD\0"] {
+            let error = find_changed_rust_files_in(&root, Some(base), false).unwrap_err();
+            assert!(error.to_string().contains("invalid git base revision"));
+        }
         let error = find_changed_rust_files_in(&root, Some("no-such-ref"), false).unwrap_err();
         assert!(error.to_string().contains("git diff"), "{error}");
     }
