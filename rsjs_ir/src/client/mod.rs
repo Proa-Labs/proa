@@ -20,6 +20,7 @@ mod stmt;
 mod types;
 
 pub use builder::{ClientFunctionBuilder, ClientModuleBuilder};
+pub(crate) use emit_js::js_string_inner;
 pub use emit_js::{
     emit_block as emit_client_block_js,
     emit_block_with_context as emit_client_block_js_with_context,
