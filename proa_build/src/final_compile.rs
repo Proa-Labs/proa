@@ -1419,6 +1419,13 @@ fn validate_runtime_dependencies(
                 reason: "custom loader search paths are outside the system-only snapshot contract",
             });
         }
+        // Nix shells prepend an unbuilt $out/lib to the installed paths.
+        // Only ignore that prefix when a real store search list follows.
+        // Recheck on every wrapper reuse, including a warm CAS hit.
+        let loader_path = match loader_path.split_once(':') {
+            Some((first, rest)) if paths.missing_shell_output(first) => rest,
+            _ => loader_path,
+        };
         for directory in loader_path.split(':') {
             let path = Path::new(directory);
             if !paths.in_store(path) || !path.is_dir() {
@@ -1466,7 +1473,7 @@ fn validate_runtime_dependencies(
 /// outputs. Both the embedded name and the symlink destination must stay in
 /// store outputs, independently of where the executable is copied.
 struct SnapshotPaths<'a> {
-    nix_store: &'a Path,
+    nix_stores: &'a [&'a str],
     target_directory: &'a Path,
 }
 
@@ -1474,7 +1481,7 @@ impl<'a> SnapshotPaths<'a> {
     fn new(target_directory: &'a Path) -> Self {
         Self {
             target_directory,
-            nix_store: Path::new("/nix/store"),
+            nix_stores: &["/nix/store"],
         }
     }
 
@@ -1532,15 +1539,33 @@ impl<'a> SnapshotPaths<'a> {
                 .is_ok_and(|resolved| self.is_store_path(&resolved))
     }
 
-    fn is_store_path(&self, path: &Path) -> bool {
-        let Ok(relative) = path.strip_prefix(self.nix_store) else {
-            return false;
-        };
-        if path.starts_with(self.target_directory)
-            || !path
+    fn clean_path(&self, path: &Path) -> bool {
+        !path.starts_with(self.target_directory)
+            && path
                 .to_str()
                 .is_some_and(|s| has_clean_absolute_posix_path(s) && !s.contains(['$', ':', ';']))
-        {
+    }
+
+    fn missing_shell_output(&self, directory: &str) -> bool {
+        let path = Path::new(directory);
+        // `nix develop` uses the project output, while `nix-shell` names
+        // an unrealized store output. Keep rejecting existing directories,
+        // dangling links, permission errors and arbitrary absent paths.
+        let shell_output = (path.ends_with("outputs/out/lib") && self.clean_path(path))
+            || (path.ends_with("lib") && self.is_store_path(path));
+        shell_output
+            && matches!(fs::symlink_metadata(path), Err(e) if e.kind() == io::ErrorKind::NotFound)
+    }
+
+    fn is_store_path(&self, path: &Path) -> bool {
+        let Some(relative) = self
+            .nix_stores
+            .iter()
+            .find_map(|root| path.strip_prefix(root).ok())
+        else {
+            return false;
+        };
+        if !self.clean_path(path) {
             return false;
         }
         let Some((hash, name)) = relative
@@ -2961,16 +2986,24 @@ mod tests {
         symlink("libproa_fixture.so.1.0", lib.join("libproa_fixture.so.1")).unwrap();
 
         let executable = target.join("app");
-        for flag in ["--disable-new-dtags", "--enable-new-dtags"] {
+        let develop = root.join("outputs/out/lib");
+        let shell = store.join("4xqn7w1bzyqq6sbdwsa2kq6718vj9f6g-shell/lib");
+        for (flag, missing) in [
+            ("--disable-new-dtags", &shell),
+            ("--enable-new-dtags", &develop),
+        ] {
             compile(
                 Command::new("cc")
+                    // Supply the shell prefix ourselves. The Nix wrapper can
+                    // still add the real store paths for its native libc.
+                    .env_remove("NIX_LDFLAGS")
                     .arg("app.c")
                     .arg(&library)
                     .arg(format!("-Wl,{flag}"))
                     .args(["-Xlinker", "--dynamic-linker", "-Xlinker"])
                     .arg(&loader)
                     .args(["-Xlinker", "-rpath", "-Xlinker"])
-                    .arg(std::env::join_paths([&libc, &lib]).unwrap())
+                    .arg(std::env::join_paths([missing, &libc, &lib]).unwrap())
                     .arg("-o")
                     .arg(&executable),
             );
@@ -2980,7 +3013,7 @@ mod tests {
                 &executable,
                 Some(SnapshotPaths {
                     target_directory: &target,
-                    nix_store: &store,
+                    nix_stores: &[store.to_str().unwrap(), "/nix/store"],
                 }),
                 false,
             )
@@ -3023,7 +3056,7 @@ mod tests {
                 &target.join("app"),
                 SnapshotPaths {
                     target_directory: target,
-                    nix_store: &store,
+                    nix_stores: &[store.to_str().unwrap()],
                 },
                 dependencies,
             )
@@ -3032,6 +3065,48 @@ mod tests {
         let elf =
             |paths: &str, lib: &str| validate(BinaryFormat::Elf, paths, lib, &loader, &target);
         elf(&search, "libsqlite3.so.0").unwrap();
+        // Nix adds the shell's output before its installed dependencies.
+        // Neither form exists until there is an actual installation.
+        let develop = root.join("outputs/out/lib");
+        let shell = store.join("4xqn7w1bzyqq6sbdwsa2kq6718vj9f6g-shell/lib");
+        for missing in [&develop, &shell] {
+            let list = format!("{}:{search}", missing.display());
+            elf(&list, "libsqlite3.so.0").unwrap();
+            assert!(elf(missing.to_str().unwrap(), "libc.so.6").is_err());
+        }
+
+        let dev_search = format!("{}:{search}", develop.display());
+        assert!(validate(
+            BinaryFormat::Elf,
+            &dev_search,
+            "libc.so.6",
+            &loader,
+            &root.join("outputs")
+        )
+        .is_err());
+        for bad in [
+            "arbitrary/missing",
+            "target/outputs/out/lib",
+            "../outputs/out/lib",
+            "$LIB/outputs/out/lib",
+            "invalid;dir/outputs/out/lib",
+        ] {
+            assert!(
+                elf(
+                    &format!("{}:{search}", root.join(bad).display()),
+                    "libc.so.6"
+                )
+                .is_err(),
+                "{bad}"
+            );
+        }
+        fs::create_dir_all(develop.parent().unwrap()).unwrap();
+        symlink(root.join("missing"), &develop).unwrap();
+        assert!(elf(&dev_search, "libc.so.6").is_err());
+        fs::remove_file(&develop).unwrap();
+        fs::create_dir(&develop).unwrap();
+        assert!(elf(&dev_search, "libc.so.6").is_err());
+
         elf(&search, library.to_str().unwrap()).unwrap();
         elf(&search, "libc.so.6").unwrap();
         assert!(elf(glibc.to_str().unwrap(), "libsqlite3.so.0").is_err());
@@ -3075,7 +3150,7 @@ mod tests {
             &target.join("app"),
             SnapshotPaths {
                 target_directory: &target,
-                nix_store: &store
+                nix_stores: &[store.to_str().unwrap()]
             },
             ambiguous,
         )
