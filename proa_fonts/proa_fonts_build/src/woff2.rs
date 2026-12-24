@@ -241,6 +241,38 @@ fn read_u32(data: &[u8], at: usize) -> Result<u32, BuildError> {
 mod tests {
     use super::*;
 
+    // One untransformed head table. Only the directory length varies, so
+    // the oversized case needs no large allocation or system font.
+    fn font_with_head(length: &[u8]) -> Vec<u8> {
+        let mut compressed = Vec::new();
+        brotli::BrotliCompress(&mut &b"font"[..], &mut compressed, &Default::default()).unwrap();
+        let mut bytes = vec![0; HEADER_LEN];
+        bytes[..4].copy_from_slice(b"wOF2");
+        BigEndian::write_u32(&mut bytes[4..], 0x0001_0000);
+        BigEndian::write_u16(&mut bytes[12..], 1);
+        BigEndian::write_u32(&mut bytes[16..], 32);
+        BigEndian::write_u32(&mut bytes[20..], compressed.len() as u32);
+        bytes.push(1); // Known table tag for head.
+        bytes.extend_from_slice(length);
+        bytes.extend_from_slice(&compressed);
+        let size = bytes.len() as u32;
+        BigEndian::write_u32(&mut bytes[8..], size);
+        bytes
+    }
+
+    #[test]
+    fn directory_length_must_match_the_decoded_stream_and_fit_the_limit() {
+        let sfnt = to_sfnt_for_metrics(&font_with_head(&[4])).unwrap();
+        assert_eq!(&sfnt[12..16], b"head");
+        assert_eq!(&sfnt[28..], b"font");
+        assert!(matches!(to_sfnt_for_metrics(&font_with_head(&[5])),
+            Err(BuildError::Woff2(message)) if message == "unexpected font stream length"));
+        // UIntBase128 encoding of 32 MiB + 1.
+        let oversized = font_with_head(&[0x90, 0x80, 0x80, 0x01]);
+        assert!(matches!(to_sfnt_for_metrics(&oversized),
+            Err(BuildError::Woff2(message)) if message == "declared font stream exceeds the size limit"));
+    }
+
     #[test]
     fn decoded_bytes_must_fit_the_directory_budget() {
         let mut compressed = Vec::new();
