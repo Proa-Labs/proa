@@ -2614,6 +2614,53 @@ export function safe_url_attr_value(value) {
     return has_dangerous_url_scheme(text) ? '' : text;
 }
 
+const DANGEROUS_DATA_MIMES = new Set([
+    'text/html',
+    'text/xml',
+    'text/xsl',
+    'text/javascript',
+    'text/ecmascript',
+    'text/jscript',
+    'text/livescript',
+    'text/vbscript',
+    'text/x-javascript',
+    'text/x-ecmascript',
+    'text/javascript1.0',
+    'text/javascript1.1',
+    'text/javascript1.2',
+    'text/javascript1.3',
+    'text/javascript1.4',
+    'text/javascript1.5',
+    'application/xhtml',
+    'application/xml',
+    'application/javascript',
+    'application/x-javascript',
+    'application/ecmascript',
+    'application/x-ecmascript',
+]);
+
+const SCHEME_NAMED_ENTITIES = [
+    ['&Tab;', 0x09],
+    ['&NewLine;', 0x0a],
+    ['&colon;', 0x3a],
+    ['&sol;', 0x2f],
+    ['&semi;', 0x3b],
+    ['&comma;', 0x2c],
+    ['&plus;', 0x2b],
+    ['&period;', 0x2e],
+];
+
+function decode_scheme_named_entity_at(input, index) {
+    if (input.charCodeAt(index) !== 0x26) return null;
+    for (let i = 0; i < SCHEME_NAMED_ENTITIES.length; i += 1) {
+        const entry = SCHEME_NAMED_ENTITIES[i];
+        if (input.startsWith(entry[0], index)) {
+            return { code: entry[1], next: index + entry[0].length };
+        }
+    }
+    return null;
+}
+
 function has_dangerous_url_scheme(url) {
     const normalized = normalize_url_scheme_prefix(String(url ?? ''));
     if (normalized.startsWith('javascript:') || normalized.startsWith('vbscript:')) {
@@ -2623,18 +2670,20 @@ function has_dangerous_url_scheme(url) {
         return false;
     }
     const rest = normalized.slice('data:'.length);
-    return (
-        rest.startsWith('text/html') ||
-        rest.startsWith('application/xhtml+xml') ||
-        rest.startsWith('application/xml') ||
-        rest.startsWith('image/svg+xml')
-    );
+    let end = rest.length;
+    const semi = rest.indexOf(';');
+    const comma = rest.indexOf(',');
+    if (semi !== -1 && semi < end) end = semi;
+    if (comma !== -1 && comma < end) end = comma;
+    const mime = rest.slice(0, end);
+    // Match proa_html_policy and reject an incomplete MIME token.
+    return mime.length > 90 || DANGEROUS_DATA_MIMES.has(mime) || mime.endsWith('+xml');
 }
 
 function normalize_url_scheme_prefix(input) {
     let out = '';
     for (let i = 0; i < input.length && out.length < 96; ) {
-        const decoded = decode_numeric_entity_at(input, i);
+        const decoded = decode_numeric_entity_at(input, i) ?? decode_scheme_named_entity_at(input, i);
         let code;
         if (decoded) {
             code = decoded.code;
