@@ -8,6 +8,24 @@ const PROA_BASE_PATH = "";
 
 let proa_page_base_path;
 
+function is_trusted_json_script(element) {
+    return (
+        element != null &&
+        String(element.tagName).toUpperCase() === 'SCRIPT' &&
+        String(element.type ?? element.getAttribute?.('type')).toLowerCase() === 'application/json'
+    );
+}
+
+function is_safe_same_origin_path(value) {
+    if (typeof value !== 'string' || value.includes('?') || value.includes('#')) return false;
+    if (!value.startsWith('/') || value.startsWith('//') || value.startsWith('/\\')) return false;
+    for (let i = 0; i < value.length; i += 1) {
+        const c = value.charCodeAt(i);
+        if (c <= 0x20 || c === 0x7f || c === 0x5c) return false;
+    }
+    return true;
+}
+
 // The page names its base path in `<script type="application/json"
 // id="__proa">`, written ahead of the first runtime tag. No answer is kept
 // until the document exists, because a non-browser host can import this module
@@ -15,18 +33,17 @@ let proa_page_base_path;
 function proa_base_path() {
     if (PROA_BASE_PATH) return PROA_BASE_PATH;
     if (proa_page_base_path !== undefined) return proa_page_base_path;
-    if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return '';
+    if (typeof document === 'undefined' ||
+        (typeof document.querySelector !== 'function' && typeof document.getElementById !== 'function')) {
+        return '';
+    }
     let value = '';
     try {
-        // Only the framework's own data block counts: a JSON script element.
-        // Markup from anywhere else that carries this id (a sanitizer keeps
-        // ids and drops scripts) must not be able to redirect requests. The
-        // value has to be a path on this origin.
-        const config = document.getElementById('__proa');
-        const trusted = config && String(config.tagName).toUpperCase() === 'SCRIPT' &&
-            String(config.type).toLowerCase() === 'application/json';
-        const base = trusted ? JSON.parse(config.textContent || '{}').basePath : '';
-        if (typeof base === 'string' && base.startsWith('/') && !base.startsWith('//')) {
+        const config = typeof document.querySelector === 'function'
+            ? document.querySelector('script[type="application/json"]#__proa')
+            : document.getElementById('__proa');
+        const base = is_trusted_json_script(config) ? JSON.parse(config.textContent || '{}').basePath : '';
+        if (is_safe_same_origin_path(base)) {
             value = base;
         }
     } catch (_) {
@@ -39,8 +56,9 @@ function proa_base_path() {
 /** Resolve an application URL, preserving external and already-mounted URLs. */
 export function app_url(path) {
     const base = proa_base_path();
-    if (!base || typeof path !== 'string' ||
-        !path.startsWith('/') || path.startsWith('//')) return path;
+    // The root mount already prefixes every application path.
+    if (!base || base === '/' || typeof path !== 'string' ||
+        !path.startsWith('/') || path.startsWith('//') || path.startsWith('/\\')) return path;
     if (path === base || path.startsWith(base + '/') ||
         path.startsWith(base + '?') || path.startsWith(base + '#')) return path;
     return base + path;
@@ -321,12 +339,12 @@ function page_query_seed_tables() {
             found = null;
         }
         if (found != null && found.length > 0) {
-            return Array.from(found);
+            return Array.from(found).filter(is_trusted_json_script);
         }
     }
     if (typeof document.getElementById !== 'function') return [];
     const table = document.getElementById('rsjs-query-seed-table');
-    return table == null ? [] : [table];
+    return is_trusted_json_script(table) ? [table] : [];
 }
 
 function compare_utf8(left, right) {

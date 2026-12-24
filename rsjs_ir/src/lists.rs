@@ -73,9 +73,24 @@ impl ListItemExpr {
     pub fn js(&self) -> String {
         match self {
             ListItemExpr::Item => "item".to_string(),
-            ListItemExpr::ItemField(field) => format!("item.{field}"),
+            ListItemExpr::ItemField(field) => {
+                if is_safe_js_property_ident(field) {
+                    format!("item.{field}")
+                } else {
+                    format!("item[\"{}\"]", crate::client::js_string_inner(field))
+                }
+            }
         }
     }
+}
+
+fn is_safe_js_property_ident(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_' || first == b'$')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
 }
 
 /// One node of a keyed-list item template, mirrored on the client as
@@ -172,4 +187,13 @@ pub struct ListDecl {
     pub key_tokens: String,
     /// The client-side item template.
     pub item: ListTemplateNode,
+}
+
+#[test]
+fn list_field_is_one_escaped_property() {
+    assert_eq!(ListItemExpr::ItemField("a.b".into()).js(), r#"item["a.b"]"#);
+    assert_eq!(
+        ListItemExpr::ItemField("a\"<".into()).js(),
+        r#"item["a\"\u003c"]"#
+    );
 }

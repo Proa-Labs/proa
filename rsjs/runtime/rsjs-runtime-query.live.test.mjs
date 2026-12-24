@@ -438,7 +438,7 @@ test('a failed first fetch keeps its error when a later island brings an SSR see
     globalThis.fetch = async () => new Response(null, { status: 503 });
     const h = register_query(descriptor);
     await assert.rejects(h.refetch(), /503/);
-    const table = { textContent: JSON.stringify([{ key: cart, state: { data: 'late' } }]) };
+    const table = { tagName: 'SCRIPT', type: 'application/json', textContent: JSON.stringify([{ key: cart, state: { data: 'late' } }]) };
     globalThis.document = {
         querySelectorAll: selector => selector.includes('rsjs-query-seed-table') ? [table] : [],
     };
