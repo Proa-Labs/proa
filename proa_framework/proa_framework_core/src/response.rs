@@ -808,6 +808,15 @@ fn encode_client_payload(
                 );
                 finish_managed_response(&mut response);
             }
+            // Prevent shared caches from storing a JSON client-navigation payload
+            // under the HTML document URL (web cache poisoning).
+            response
+                .headers
+                .append(header::VARY, HeaderValue::from_static("X-Proa-Client"));
+            response
+                .headers
+                .entry(header::CACHE_CONTROL)
+                .or_insert_with(|| HeaderValue::from_static("private, no-store"));
             response
         }
         Err(_) => {

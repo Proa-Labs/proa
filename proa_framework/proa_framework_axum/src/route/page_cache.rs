@@ -747,28 +747,7 @@ fn cacheable_head(layer: &PageCacheLayer, response: &Response) -> bool {
             .map(|(name, value)| name.as_str().len().saturating_add(value.len()))
             .sum::<usize>()
             <= 64 * 1024
-        && [
-            header::CACHE_CONTROL,
-            HeaderName::from_static("cdn-cache-control"),
-            HeaderName::from_static("cloudflare-cdn-cache-control"),
-            HeaderName::from_static("vercel-cdn-cache-control"),
-        ]
-        .iter()
-        .all(|name| {
-            !has_directive(headers, name.clone(), "private")
-                && !has_directive(headers, name.clone(), "no-store")
-        })
-        && [
-            header::CONTENT_SECURITY_POLICY,
-            header::CONTENT_SECURITY_POLICY_REPORT_ONLY,
-        ]
-        .iter()
-        .all(|name| {
-            headers
-                .get_all(name)
-                .iter()
-                .all(|value| value.to_str().is_ok_and(|value| !value.contains("'nonce-")))
-        })
+        && super::cdn_cache::allows_shared_storage(headers)
         && headers.get_all(header::VARY).iter().all(|value| {
             value.to_str().is_ok_and(|value| {
                 value.split(',').all(|field| {
@@ -841,6 +820,28 @@ fn hash_field(hash: &mut Sha256, bytes: &[u8]) {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn page_and_edge_storage_honor_all_cache_and_nonce_headers() {
+        let layer = PageCacheLayer::new("build");
+        for (name, value) in [
+            ("surrogate-control", "max-age=120, No-Cache"),
+            ("cdn-cache-control", "no-cache=fields"),
+            ("cache-control", "No-Store"),
+            ("content-security-policy", "script-src 'NONCE-test'"),
+            (
+                "content-security-policy-report-only",
+                "style-src 'Nonce-test'",
+            ),
+        ] {
+            let mut response = Response::new(Body::from("html"));
+            assert!(cacheable_head(&layer, &response));
+            response
+                .headers_mut()
+                .append(name, HeaderValue::from_static(value));
+            assert!(!cacheable_head(&layer, &response), "{name}");
+        }
+    }
 
     /// Chunk bytes that report when the last copy is dropped.
     struct Tracked(Arc<AtomicBool>);

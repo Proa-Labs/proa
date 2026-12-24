@@ -1295,6 +1295,17 @@ async fn axum_context_layer_supplies_defaults_for_document_and_client_requests()
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::ACCEPTED);
+        assert!(response
+            .headers()
+            .get_all(http::header::VARY)
+            .iter()
+            .any(|value| value == "X-Proa-Client"));
+        if client {
+            assert_eq!(
+                response.headers()[http::header::CACHE_CONTROL],
+                "private, no-store"
+            );
+        }
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         if client {
             let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -1305,4 +1316,33 @@ async fn axum_context_layer_supplies_defaults_for_document_and_client_requests()
                 .contains("<head><title>configured title</title></head>"));
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn client_navigation_defers_pending_streams_on_a_multi_thread_runtime() {
+    use axum::response::IntoResponse;
+    use tower::ServiceExt;
+    let app = axum::Router::new()
+        .route(
+            "/",
+            axum::routing::get(|| async {
+                let response =
+                    RouteResponse::ssr_stream(proa_core::to_async("body")).into_response();
+                assert!(response.extensions().get::<DeferredRender>().is_some());
+                response
+            }),
+        )
+        .layer(crate::RouteContextLayer::new(Arc::new(Default::default())));
+    let request = http::Request::builder()
+        .uri("/")
+        .header("X-Proa-Client", "true")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[http::header::VARY], "X-Proa-Client");
+    assert_eq!(
+        response.headers()[http::header::CACHE_CONTROL],
+        "private, no-store"
+    );
 }

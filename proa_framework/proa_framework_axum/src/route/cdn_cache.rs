@@ -69,6 +69,26 @@ fn default_document_policy(mut response: Response, outer_cache: bool, probe: boo
         .extensions_mut()
         .remove::<FrameworkDocument>()
         .is_some();
+    // Both variants must vary, even if an application opts into public HTML.
+    if document
+        && is_html(response.headers())
+        && !response
+            .headers()
+            .get_all(header::VARY)
+            .iter()
+            .any(|value| {
+                value.to_str().is_ok_and(|fields| {
+                    fields.split(',').any(|field| {
+                        let field = field.trim();
+                        field == "*" || field.eq_ignore_ascii_case("x-proa-client")
+                    })
+                })
+            })
+    {
+        response
+            .headers_mut()
+            .append(header::VARY, HeaderValue::from_static("X-Proa-Client"));
+    }
     let policy = if document && !outer_cache {
         PRIVATE_NO_STORE
     } else if probe || response.status().is_server_error() {
@@ -377,6 +397,19 @@ const CDN_HEADERS: [&str; 4] = [
     "surrogate-control",
 ];
 
+fn is_html(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("text/html")
+        })
+}
+
 fn public_html(response: &Response) -> bool {
     let headers = response.headers();
     // Any other stream may carry Suspense fallbacks, or has no head here yet.
@@ -387,32 +420,11 @@ fn public_html(response: &Response) -> bool {
                 .size_hint()
                 .exact()
                 .is_some_and(|size| size > 0))
-        && headers
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| {
-                v.split(';')
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .eq_ignore_ascii_case("text/html")
-            })
+        && is_html(headers)
         && !["set-cookie", "trailer", "content-range"]
             .iter()
             .any(|name| headers.contains_key(*name))
-        && ![
-            "cache-control",
-            "cdn-cache-control",
-            "cloudflare-cdn-cache-control",
-            "vercel-cdn-cache-control",
-            "surrogate-control",
-        ]
-        .iter()
-        .any(|name| private_directive(headers, name))
-        && !headers
-            .get_all("content-security-policy")
-            .iter()
-            .any(|v| v.to_str().map_or(true, |v| v.contains("'nonce-")))
+        && allows_shared_storage(headers)
         && headers.get_all(header::VARY).iter().all(|v| {
             v.to_str().is_ok_and(|v| {
                 v.split(',').all(|name| {
@@ -429,12 +441,36 @@ fn public_html(response: &Response) -> bool {
         })
 }
 
+/// The page cache and the CDN must honor the same response restrictions.
+pub(super) fn allows_shared_storage(headers: &HeaderMap) -> bool {
+    !private_directive(headers, "cache-control")
+        && !CDN_HEADERS
+            .iter()
+            .any(|name| private_directive(headers, name))
+        && ![
+            "content-security-policy",
+            "content-security-policy-report-only",
+        ]
+        .iter()
+        .any(|name| {
+            headers.get_all(*name).iter().any(|v| {
+                v.to_str().map_or(true, |v| {
+                    v.as_bytes()
+                        .windows(7)
+                        .any(|w| w.eq_ignore_ascii_case(b"'nonce-"))
+                })
+            })
+        })
+}
+
 fn private_directive(headers: &HeaderMap, name: &str) -> bool {
     headers.get_all(name).iter().any(|v| {
         v.to_str().map_or(true, |v| {
             v.split(',').any(|directive| {
                 let name = directive.split('=').next().unwrap_or("").trim();
-                name.eq_ignore_ascii_case("private") || name.eq_ignore_ascii_case("no-store")
+                name.eq_ignore_ascii_case("private")
+                    || name.eq_ignore_ascii_case("no-store")
+                    || name.eq_ignore_ascii_case("no-cache")
             })
         })
     })
