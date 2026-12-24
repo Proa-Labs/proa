@@ -56,11 +56,20 @@ for (const prefix of ['', '/apps/demo', '/user/alice%40example/proxy/3000']) {
     }
 }
 
+for (const file of ['./rsjs-runtime.js', './rsjs-runtime-query.js']) {
+    const root = await load(file, '/');
+    assert.equal(root.app_url('/api/items'), '/api/items');
+}
+
 // The framework serves the file as written and names the base path in the
 // page, so the same bytes work under any mount.
 const block = (textContent) => ({ tagName: 'SCRIPT', type: 'application/json', textContent });
 for (const [config, expected] of [
     [block('{"basePath":"/apps/demo"}'), '/apps/demo/api/items'],
+    [block('{"basePath":"/"}'), '/api/items'],
+    [block('{"basePath":"/app?x"}'), '/api/items'],
+    [block('{"basePath":"/my app"}'), '/api/items'],
+    [block(JSON.stringify({ basePath: '/apps\\demo' })), '/api/items'],
     [block('{}'), '/api/items'],
     [block('not json'), '/api/items'],
     [null, '/api/items'],
@@ -75,11 +84,21 @@ for (const [config, expected] of [
         querySelectorAll: () => [],
         getElementById: (id) => (id === '__proa' ? config : null),
     };
-    const source = await readFile(new URL('./rsjs-runtime.js', import.meta.url), 'utf8');
-    // A comment makes each import a fresh module instance.
-    const label = JSON.stringify(config);
-    const core = await import(`data:text/javascript;base64,${Buffer.from(`${source}\n// ${label}`).toString('base64')}`);
-    assert.equal(core.app_url('/api/items'), expected, label);
-    assert.equal(core.app_url('https://api.test/items'), 'https://api.test/items');
+    for (const file of ['./rsjs-runtime.js', './rsjs-runtime-query.js']) {
+        const label = JSON.stringify(config);
+        const runtime = await import(file + '?config=' + encodeURIComponent(label));
+        assert.equal(runtime.app_url('/api/items'), expected, file + ' ' + label);
+        assert.equal(runtime.app_url('https://api.test/items'), 'https://api.test/items');
+    }
+}
+for (const file of ['./rsjs-runtime.js', './rsjs-runtime-query.js']) {
+    globalThis.document = {
+        getElementById: () => ({ tagName: 'META', textContent: '{"basePath":"/wrong"}' }),
+        querySelector: selector => selector === 'script[type="application/json"]#__proa'
+            ? block('{"basePath":"/app"}') : null,
+        querySelectorAll: () => [],
+    };
+    const runtime = await import(file + '?shadowed');
+    assert.equal(runtime.app_url('/items'), '/app/items');
 }
 console.log('runtime base-path tests passed');

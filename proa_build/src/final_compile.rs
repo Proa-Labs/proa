@@ -1780,7 +1780,17 @@ fn validate_snapshot_interpreter(
     Ok(())
 }
 
+fn has_clean_absolute_posix_path(path: &str) -> bool {
+    path.starts_with('/')
+        && !path.contains('\\')
+        && !path.bytes().any(|byte| byte == 0)
+        && !path.split('/').any(|segment| matches!(segment, "." | ".."))
+}
+
 fn platform_system_interpreter(interpreter: &str) -> bool {
+    if !has_clean_absolute_posix_path(interpreter) {
+        return false;
+    }
     interpreter.starts_with("/lib/")
         || interpreter.starts_with("/lib64/")
         || interpreter.starts_with("/usr/lib/")
@@ -1827,9 +1837,10 @@ fn rust_dynamic_dependency(dependency: &str) -> bool {
 fn platform_system_dependency(format: BinaryFormat, dependency: &str) -> bool {
     match format {
         BinaryFormat::MachO => {
-            dependency.starts_with("/usr/lib/")
-                || dependency.starts_with("/System/Library/")
-                || dependency.starts_with("/System/DriverKit/")
+            has_clean_absolute_posix_path(dependency)
+                && (dependency.starts_with("/usr/lib/")
+                    || dependency.starts_with("/System/Library/")
+                    || dependency.starts_with("/System/DriverKit/"))
         }
         BinaryFormat::Elf => matches!(
             dependency,
@@ -2237,6 +2248,26 @@ mod tests {
             helpers: Vec::new(),
             shared_state_definitions: Vec::new(),
             shared_state_acquisitions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn system_paths_require_clean_components() {
+        assert!(platform_system_interpreter("/lib64/ld-linux-x86-64.so.2"));
+        assert!(!platform_system_interpreter("/lib/../local/loader"));
+        assert!(platform_system_dependency(
+            BinaryFormat::MachO,
+            "/usr/lib/libSystem.B.dylib"
+        ));
+        for path in [
+            "/usr/lib/../../tmp/module",
+            "/System/Library/./module",
+            "/System/DriverKit/../module",
+        ] {
+            assert!(
+                !platform_system_dependency(BinaryFormat::MachO, path),
+                "{path}"
+            );
         }
     }
 

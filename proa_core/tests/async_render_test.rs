@@ -230,6 +230,24 @@ async fn cancelling_render_into_async_restores_the_owned_buffer() {
 }
 
 #[tokio::test]
+async fn leaking_polled_render_into_async_future_remains_memory_safe() {
+    let mut buf = RenderBuffer::new();
+    // A fresh buffer would already have an empty length, masking a stale slot.
+    buf.extend_static_str("previous render").unwrap();
+    assert!(!buf.is_empty());
+    let mut render = Box::pin(render_into_async(&mut buf, PendingAfterWrite));
+    let mut task_cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(render.as_mut().poll(&mut task_cx).is_pending());
+    // Forgetting the future ends the borrow without running the restore guard.
+    std::mem::forget(render);
+    assert!(buf.is_empty());
+
+    buf.clear();
+    buf.extend_static_str("safe after leak").unwrap();
+    assert_eq!(buf.to_vec(), b"safe after leak");
+}
+
+#[tokio::test]
 #[should_panic(expected = "OutOfCapacity")]
 async fn async_error_propagates_as_panic_for_vec_entry_points() {
     // Vec<u8>-backed entry points unwrap on write errors because Vec<u8>

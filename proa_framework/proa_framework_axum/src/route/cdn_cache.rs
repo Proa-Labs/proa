@@ -69,6 +69,29 @@ fn default_document_policy(mut response: Response, outer_cache: bool, probe: boo
         .extensions_mut()
         .remove::<FrameworkDocument>()
         .is_some();
+    // Middleware may have replaced Vary after a synchronous render. Check
+    // both representations here, preserving other fields and wildcards.
+    if document
+        && media_type(response.headers()).is_some_and(|ty| {
+            ty.eq_ignore_ascii_case("text/html") || ty.eq_ignore_ascii_case("application/json")
+        })
+        && !response
+            .headers()
+            .get_all(header::VARY)
+            .iter()
+            .any(|value| {
+                value.to_str().is_ok_and(|fields| {
+                    fields.split(',').any(|field| {
+                        let field = field.trim();
+                        field == "*" || field.eq_ignore_ascii_case("x-proa-client")
+                    })
+                })
+            })
+    {
+        response
+            .headers_mut()
+            .append(header::VARY, HeaderValue::from_static("X-Proa-Client"));
+    }
     let policy = if document && !outer_cache {
         PRIVATE_NO_STORE
     } else if probe || response.status().is_server_error() {
@@ -180,6 +203,14 @@ pub(super) fn prepared_cacheable_stream(response: &Response) -> bool {
 ///
 /// Pass `PageCache::new()` to `Route::with_page_cache`. Add `.revalidate(...)`
 /// for CDN-backed ISR. The CDN policy stores no HTML in the application process.
+///
+/// Use one policy per route. The origin [`PageCacheLayer`] requires downstream
+/// revalidation and sets `public, no-cache` on both hits and misses. A CDN
+/// policy layered outside it will therefore disable shared storage. A layer
+/// inside it cannot override the origin cache's downstream policy.
+///
+/// A `private`, `no-store` or `no-cache` directive on any cache-control or
+/// surrogate header rules out storage, even with a separate positive CDN TTL.
 ///
 /// CDN caching requires HTML cache eligibility and correct request variation at
 /// the CDN. Deployment invalidation belongs to the selected provider integration.
@@ -377,6 +408,11 @@ const CDN_HEADERS: [&str; 4] = [
     "surrogate-control",
 ];
 
+fn media_type(headers: &HeaderMap) -> Option<&str> {
+    let value = headers.get(header::CONTENT_TYPE)?.to_str().ok()?;
+    Some(value.split(';').next()?.trim())
+}
+
 fn public_html(response: &Response) -> bool {
     let headers = response.headers();
     // Any other stream may carry Suspense fallbacks, or has no head here yet.
@@ -387,32 +423,11 @@ fn public_html(response: &Response) -> bool {
                 .size_hint()
                 .exact()
                 .is_some_and(|size| size > 0))
-        && headers
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| {
-                v.split(';')
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .eq_ignore_ascii_case("text/html")
-            })
+        && media_type(headers).is_some_and(|ty| ty.eq_ignore_ascii_case("text/html"))
         && !["set-cookie", "trailer", "content-range"]
             .iter()
             .any(|name| headers.contains_key(*name))
-        && ![
-            "cache-control",
-            "cdn-cache-control",
-            "cloudflare-cdn-cache-control",
-            "vercel-cdn-cache-control",
-            "surrogate-control",
-        ]
-        .iter()
-        .any(|name| private_directive(headers, name))
-        && !headers
-            .get_all("content-security-policy")
-            .iter()
-            .any(|v| v.to_str().map_or(true, |v| v.contains("'nonce-")))
+        && allows_shared_storage(headers)
         && headers.get_all(header::VARY).iter().all(|v| {
             v.to_str().is_ok_and(|v| {
                 v.split(',').all(|name| {
@@ -429,13 +444,110 @@ fn public_html(response: &Response) -> bool {
         })
 }
 
+/// The page cache and the CDN must honor the same response restrictions.
+pub(super) fn allows_shared_storage(headers: &HeaderMap) -> bool {
+    !private_directive(headers, "cache-control")
+        && !CDN_HEADERS
+            .iter()
+            .any(|name| private_directive(headers, name))
+        && ![
+            "content-security-policy",
+            "content-security-policy-report-only",
+        ]
+        .iter()
+        .any(|name| {
+            headers.get_all(*name).iter().any(|v| {
+                v.to_str().map_or(true, |v| {
+                    v.as_bytes()
+                        .windows(7)
+                        .any(|w| w.eq_ignore_ascii_case(b"'nonce-"))
+                })
+            })
+        })
+}
+
 fn private_directive(headers: &HeaderMap, name: &str) -> bool {
     headers.get_all(name).iter().any(|v| {
         v.to_str().map_or(true, |v| {
             v.split(',').any(|directive| {
                 let name = directive.split('=').next().unwrap_or("").trim();
-                name.eq_ignore_ascii_case("private") || name.eq_ignore_ascii_case("no-store")
+                name.eq_ignore_ascii_case("private")
+                    || name.eq_ignore_ascii_case("no-store")
+                    || name.eq_ignore_ascii_case("no-cache")
             })
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn manual_layering_keeps_origin_pages_out_of_edge_storage() {
+        use axum::{response::Html, routing::get, Router};
+        use tower::ServiceExt;
+        for outer_cdn in [false, true] {
+            let route = get(|| async { Html("page") });
+            let origin = PageCacheLayer::new("build");
+            let cdn = PageCache::new();
+            let route = if outer_cdn {
+                cdn.apply_to(route.layer(origin))
+            } else {
+                cdn.apply_to(route).layer(origin)
+            };
+            let app = Router::new().route("/", route);
+            for expected in ["MISS", "HIT"] {
+                let response = app
+                    .clone()
+                    .oneshot(Request::new(Body::empty()))
+                    .await
+                    .unwrap();
+                let headers = response.headers();
+                assert_eq!(headers["x-proa-page-cache"], expected);
+                if outer_cdn {
+                    assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+                    assert_eq!(headers["cdn-cache-control"], "private, no-store");
+                } else {
+                    assert_eq!(headers[header::CACHE_CONTROL], "public, no-cache");
+                    assert_eq!(headers["cdn-cache-control"], "public, no-cache");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn public_html_accepts_shared_hash_policies_but_respects_later_restrictions() {
+        for (name, value) in [
+            ("surrogate-control", "max-age=120, No-Cache"),
+            ("cdn-cache-control", "no-cache=fields"),
+            ("cache-control", "No-Store"),
+            ("content-security-policy", "script-src 'NONCE-test'"),
+            (
+                "content-security-policy-report-only",
+                "style-src 'Nonce-test'",
+            ),
+        ] {
+            let mut response = Response::new(Body::from("html"));
+            let headers = response.headers_mut();
+            headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html"));
+            headers.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=60"),
+            );
+            headers.insert(
+                header::VARY,
+                HeaderValue::from_static("Accept, X-Proa-Client"),
+            );
+            headers.insert(
+                "content-security-policy",
+                HeaderValue::from_static("script-src 'sha256-dGVzdA=='"),
+            );
+            assert!(public_html(&response));
+            response
+                .headers_mut()
+                .append(name, HeaderValue::from_static(value));
+            assert!(!public_html(&response), "{name}");
+        }
+    }
 }

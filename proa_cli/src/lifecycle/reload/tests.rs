@@ -468,3 +468,12 @@ fn readiness_waits_for_a_listener_and_gives_up_on_a_dead_port() {
     .is_none());
     assert!(started.elapsed() < Duration::from_secs(2));
 }
+
+#[test]
+fn malformed_bracketed_hosts_are_rejected_without_panicking() {
+    for input in ["[", "[::1", "[é"] {
+        assert_eq!(host_name(input), input);
+        assert!(!is_loopback_name(host_name(input)));
+    }
+    assert_eq!(host_name("[::1]:8080"), "[::1]");
+}
