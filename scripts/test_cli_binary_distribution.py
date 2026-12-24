@@ -739,6 +739,137 @@ chmod +x "$root/bin/proa" "$root/bin/cargo-proa"
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("PROA_INSTALL_DIR", result.stdout)
 
+    def test_both_installers_advertise_checked_redirects_to_the_cli(self) -> None:
+        for name in ("install.sh", "install.ps1"):
+            self.assertIn("# PROA_PINNED_REDIRECTS_V1", (ROOT / "scripts" / name).read_text())
+
+    def test_unix_release_redirects_are_checked_before_each_request(self) -> None:
+        definitions = (ROOT / "scripts/install.sh").read_text().rsplit('\nmain "$@"', 1)[0]
+        harness = r'''
+IS_TTY=
+WGET_STRICT_TLS=yes
+WGET_PROGRESS=
+log_info() { :; }
+log_debug() { :; }
+log_warn() { :; }
+request() {
+    printf '%s\n' "$1" >> requests
+    case "$1" in
+        */start|*/start[?]old) code=302; location="$target" ;;
+        */middle) code=307; location=https://release-assets.githubusercontent.com/file ;;
+        */loop) code=301; location="$1" ;;
+        *) code=200; location=""; printf archive > file ;;
+    esac
+}
+curl() {
+    [ "$1" = -q ] || return 2
+    case " $* " in *" --location "*) return 2 ;; esac
+    for url_arg in "$@"; do :; done
+    request "$url_arg"
+    printf '%s 7 %s' "$code" "$location"
+}
+wget() {
+    case " $* " in *" --max-redirect=0 "*) ;; *) return 2 ;; esac
+    for url_arg in "$@"; do
+        case "$url_arg" in --output-file=*) header=${url_arg#*=} ;; esac
+    done
+    request "$url_arg"
+    printf '  HTTP/1.1 %s\n  Location: %s\n' "$code" "$location" > "$header"
+    [ "$code" = 200 ] || return 8
+}
+check_download() {
+    target="$2"
+    : > requests
+    if download_to "$1" file; then result=ok; else result=refused; fi
+    if [ "$result" != "$3" ] || [ "$(wc -l < requests)" -ne "$4" ]; then
+        echo "$DOWNLOADER $target produced $result" >&2
+        cat requests >&2
+        exit 1
+    fi
+}
+bridge=https://proa.so/downloads/cli/start
+for DOWNLOADER in curl wget; do
+    if [ "$DOWNLOADER" = wget ]; then
+        check_download 'https://mirror.example/releases/start?old' '?version=1' ok 2
+        [ "$(tail -n 1 requests)" = 'https://mirror.example/releases/start?version=1' ]
+        check_download https://mirror.example/releases/start file ok 2
+        [ "$(tail -n 1 requests)" = https://mirror.example/releases/file ]
+    fi
+    check_download "$bridge" https://github.com/middle ok 3
+    check_download "$bridge" https://PROA.so:443/file ok 2
+    check_download "$bridge" https://proa.so/loop refused 5
+    check_download https://mirror.example:8443/start https://mirror.example:8443/file ok 2
+    check_download https://mirror.example/start https://github.com/file refused 1
+    for destination in '' http://proa.so/file https://github.com.example/file \
+        https://proa.so:8443/file https://user@github.com/file; do
+        check_download "$bridge" "$destination" refused 1
+    done
+done
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(["sh"], input=definitions + harness, cwd=directory,
+                                    capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which("pwsh"), "requires PowerShell")
+    def test_windows_release_redirects_for_metadata_and_archives(self) -> None:
+        source = (ROOT / "scripts/install.ps1").read_text()
+        definitions = source[source.index("function Test-ReleaseRedirect "):
+                             source.index("function Get-ResponseStatusText ")]
+        harness = r'''
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+function Open-ReleaseResponse {
+    param($Uri, $TimeoutSec, $Metadata)
+    $script:requests++
+    $location = switch ($Uri.AbsolutePath) {
+        '/downloads/cli/start' { $script:target }
+        '/middle' { 'https://release-assets.githubusercontent.com/file' }
+        '/loop' { '/loop' }
+        default { '' }
+    }
+    $code = if ($Uri.AbsolutePath -eq '/file') { 200 } else { 302 }
+    $response = [pscustomobject]@{StatusCode=$code; Headers=@{Location=$location}}
+    $response | Add-Member ScriptMethod Dispose { $script:closed++ }
+    $response | Add-Member ScriptMethod GetResponseStream {
+        return [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes('content'))
+    }
+    return $response
+}
+function Check-Download($Start, $Destination, $Expected, $Count, $File = '') {
+    $script:target = $Destination
+    $script:requests = $script:closed = 0
+    $ok = $false
+    try {
+        $response = Invoke-ReleaseRequest $Start 30 $File
+        if ($File) { $ok = [IO.File]::ReadAllText($File) -eq 'content' }
+        else { $ok = $response.Content -eq 'content' }
+    } catch {
+        if ($Expected -or $_.Exception.Message -notmatch 'release redirect') { throw }
+    }
+    if ($Expected -ne $ok -or $Count -ne $script:requests -or $Count -ne $script:closed) {
+        throw "Unexpected result for $Destination after $script:requests requests"
+    }
+}
+$bridge = 'https://proa.so/downloads/cli/start'
+Check-Download $bridge 'https://github.com/middle' $true 3
+Check-Download $bridge '/file' $true 2 (Join-Path $PSScriptRoot 'archive')
+Check-Download $bridge '/loop' $false 5
+Check-Download 'https://mirror.example:8443/downloads/cli/start' '/file' $true 2
+Check-Download 'https://mirror.example/downloads/cli/start' 'https://github.com/file' $false 1
+foreach ($target in @('', 'http://proa.so/file', 'https://github.com.example/file',
+                      'https://proa.so:8443/file', 'https://user@github.com/file')) {
+    Check-Download $bridge $target $false 1
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "test.ps1"
+            path.write_text(definitions + harness)
+            result = subprocess.run(["pwsh", "-NoProfile", "-File", str(path)],
+                                    capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     @unittest.skipUnless(shutil.which("pwsh"), "requires PowerShell")
     def test_windows_source_install_uses_published_crates(self) -> None:
         # Load the real functions through the parser without running Invoke-Main;
