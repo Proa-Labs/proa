@@ -76,6 +76,10 @@ pub trait AttrValue {
     /// closes the gap where a static `href="javascript:..."` is a compile error
     /// but a dynamic `href={user_value}` would otherwise pass through unchecked.
     /// Mirrors the guard in `proa_core::shared::elem::write_attr`.
+    ///
+    /// Custom non-boolean values without a URL string are serialized once
+    /// through [`AttrValue::render_attr_value`]. Implement that method for
+    /// the value itself, even when overriding [`AttrValue::render_attr`].
     #[inline(always)]
     fn render_url_attr<B: WriteBuf, L: DataLoader>(
         &self,
@@ -83,6 +87,12 @@ pub trait AttrValue {
         name_bool: &'static str,
         cx: &mut WebContext<L, B>,
     ) -> Result<(), crate::shared::write_buf::WriteError> {
+        if !self.should_render() {
+            return Ok(());
+        }
+        if self.is_boolean_attr() {
+            return self.render_attr(name_prefix, name_bool, cx);
+        }
         if let Some(url) = self.url_str() {
             if crate::shared::attr::has_dangerous_url_scheme(url) {
                 debug_assert!(
@@ -92,14 +102,29 @@ pub trait AttrValue {
                      Cross-Site Scripting (XSS). Use a safe scheme (https:, /, #) or \
                      route the value through a typed helper."
                 );
-                if self.should_render() {
-                    cx.out.extend_static_str(name_prefix)?;
-                    cx.out.extend_static_str("\"")?;
-                }
-                return Ok(());
+                return render_empty_attr(name_prefix, cx);
             }
+            return self.render_attr(name_prefix, name_bool, cx);
         }
-        self.render_attr(name_prefix, name_bool, cx)
+
+        // A custom value can be stateful. Check exactly the bytes we emit,
+        // even when a scheme is split across writes or a long prefix.
+        let mut probe = UrlPrefixProbe::new();
+        cx.with_output(&mut probe, |nested| self.render_attr_value(nested))?;
+        let rendered =
+            core::str::from_utf8(probe.as_slice()).map_err(|_| WriteError::InvalidUtf8)?;
+        if crate::shared::attr::has_dangerous_url_scheme(rendered) {
+            debug_assert!(
+                false,
+                "dangerous URL scheme in a custom URL attribute value: `javascript:`, \
+                 `vbscript:`, and executable `data:` URIs are blocked to prevent \
+                 Cross-Site Scripting (XSS)."
+            );
+            return render_empty_attr(name_prefix, cx);
+        }
+        cx.out.extend_static_str(name_prefix)?;
+        cx.out.extend_str(rendered)?;
+        cx.out.extend_static_str("\"")
     }
 }
 
@@ -270,6 +295,16 @@ impl AttrValue for SafeAttr {
     ) -> Result<(), crate::shared::write_buf::WriteError> {
         cx.out.extend_static_str(self.0)
     }
+
+    #[inline(always)]
+    fn render_url_attr<B: WriteBuf, L: DataLoader>(
+        &self,
+        name_prefix: &'static str,
+        name_bool: &'static str,
+        cx: &mut WebContext<L, B>,
+    ) -> Result<(), crate::shared::write_buf::WriteError> {
+        self.render_attr(name_prefix, name_bool, cx)
+    }
 }
 
 /// Render a `Display` value as a normal quoted attribute value.
@@ -344,6 +379,10 @@ fn render_empty_attr<B: WriteBuf, L: DataLoader>(
     cx.out.extend_static_str(name_prefix)?;
     cx.out.extend_static_str("\"")
 }
+
+// Short custom URLs stay on the stack. Retain the entire value for long URLs
+// instead of trusting an incomplete scheme or invoking the renderer twice.
+type UrlPrefixProbe = super::write_buf::SmallBuf<256>;
 
 #[doc(hidden)]
 #[inline(always)]
@@ -444,6 +483,59 @@ mod tests {
         assert!(!empty.should_render());
         assert!(non_empty.should_render());
         assert!(!non_empty.is_boolean_attr());
+    }
+
+    #[test]
+    fn custom_attr_value_without_url_str_fails_closed_on_dangerous_url() {
+        struct CustomUrl<'a>(&'a str, core::cell::Cell<bool>);
+        impl AttrValue for CustomUrl<'_> {
+            fn should_render(&self) -> bool {
+                true
+            }
+            fn render_attr_value<B: WriteBuf, L: DataLoader>(
+                &self,
+                cx: &mut WebContext<L, B>,
+            ) -> Result<(), WriteError> {
+                assert!(!self.1.replace(true), "custom value rendered twice");
+                cx.out.extend_str(self.0)
+            }
+        }
+
+        // Safe custom URL passes through.
+        let mut cx = WebContext::new();
+        CustomUrl("https://example.com/ok", false.into())
+            .render_url_attr(" href=\"", " href", &mut cx)
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(cx.into_output().into_vec()).unwrap(),
+            " href=\"https://example.com/ok\""
+        );
+
+        // Dangerous custom URL is caught (panics debug_assert in debug, empties in release).
+        let caught = std::panic::catch_unwind(|| {
+            let mut cx = WebContext::new();
+            CustomUrl(
+                &format!("data:{}text/xml,content", "\t".repeat(300)),
+                false.into(),
+            )
+            .render_url_attr(" href=\"", " href", &mut cx)
+            .unwrap();
+            String::from_utf8(cx.into_output().into_vec()).unwrap()
+        });
+        if cfg!(debug_assertions) {
+            let error = caught.unwrap_err();
+            let message = error
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| error.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or_default();
+            assert!(
+                message.contains("dangerous URL scheme in a custom URL attribute value"),
+                "{message}"
+            );
+        } else {
+            assert_eq!(caught.unwrap(), " href=\"\"");
+        }
     }
 
     #[test]
