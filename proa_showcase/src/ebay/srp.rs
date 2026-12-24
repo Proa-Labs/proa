@@ -967,8 +967,10 @@ mod tests {
         let mut cx = WebContext::new();
         ImgUrl("a\"&b").render_attr_value(&mut cx).unwrap();
         let value = cx.into_output().into_string();
-        assert!(!value.contains('"'));
-        assert!(value.contains("&amp;"));
+        assert_eq!(
+            value,
+            "https://i.ebayimg.com/images/g/a&quot;&amp;b/s-l500.webp"
+        );
     }
 
     #[test]

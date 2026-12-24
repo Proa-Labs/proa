@@ -2986,6 +2986,41 @@ mod playground_console_tests {
     }
 
     #[tokio::test]
+    async fn image_responses_prefer_primary_files_and_keep_the_public_media_type() {
+        use axum::{body::to_bytes, http::StatusCode};
+        let tmp = tempfile::tempdir().unwrap();
+        let primary = tmp.path().join("images");
+        let fallback = tmp.path().join("fallback");
+        std::fs::create_dir_all(primary.join("espn")).unwrap();
+        std::fs::create_dir_all(fallback.join("espn")).unwrap();
+        let path = "espn/club.png";
+        let missing = image_response(&primary, &fallback, path).await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+        std::fs::write(fallback.join(path), b"secondary").unwrap();
+        let response = image_response(&primary, &fallback, path).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
+        assert_eq!(
+            to_bytes(response.into_body(), 32).await.unwrap(),
+            "secondary"
+        );
+
+        #[cfg(unix)]
+        {
+            std::fs::write(primary.join("blob"), b"primary").unwrap();
+            std::os::unix::fs::symlink("../blob", primary.join(path)).unwrap();
+        }
+        #[cfg(not(unix))]
+        std::fs::write(primary.join(path), b"primary").unwrap();
+
+        let response = image_response(&primary, &fallback, path).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
+        assert_eq!(to_bytes(response.into_body(), 32).await.unwrap(), "primary");
+    }
+
+    #[tokio::test]
     async fn legacy_ebay_urls_redirect_to_one_canonical_page() {
         for path in [
             "/playground/ebay-rsjs",
@@ -3750,18 +3785,22 @@ async fn serve_font(
 
 async fn serve_image(axum::extract::Path(path): axum::extract::Path<String>) -> impl IntoResponse {
     let images_dir = assets_root().join("images");
-    let file_path = if let Some(found) = resolve_confined_file(&images_dir, &path).await {
+    let espn_dir = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../proa_showcase/src/espn/data/images"
+    ));
+    image_response(&images_dir, espn_dir, &path).await
+}
+
+async fn image_response(
+    images_dir: &std::path::Path,
+    espn_dir: &std::path::Path,
+    path: &str,
+) -> axum::response::Response {
+    let file_path = if let Some(found) = resolve_confined_file(images_dir, path).await {
         found
     } else if path.starts_with("espn/") {
-        let espn_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .join("proa_showcase")
-            .join("src")
-            .join("espn")
-            .join("data")
-            .join("images");
-        let Some(found) = resolve_confined_file(&espn_dir, &path).await else {
+        let Some(found) = resolve_confined_file(espn_dir, path).await else {
             return (axum::http::StatusCode::NOT_FOUND, "Not found").into_response();
         };
         found
@@ -3769,7 +3808,12 @@ async fn serve_image(axum::extract::Path(path): axum::extract::Path<String>) -> 
         return (axum::http::StatusCode::NOT_FOUND, "Not found").into_response();
     };
 
-    let content_type = match file_path.extension().and_then(|e| e.to_str()) {
+    // An in-root link may point to an extensionless file. Use the public
+    // image name for its media type and the confined path for the read.
+    let content_type = match std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+    {
         Some("svg") => "image/svg+xml",
         Some("png") => "image/png",
         Some("jpg") | Some("jpeg") => "image/jpeg",
