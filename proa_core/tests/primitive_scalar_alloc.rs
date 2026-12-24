@@ -102,11 +102,6 @@ fn bool_and_char_render_paths_allocate_nothing() {
 
 #[test]
 fn warmed_render_into_reuses_the_placeholder_and_output_pages() {
-    let mut buf = proa_core::RenderBuffer::new();
-    let text = "x".repeat(10_000);
-    proa_core::render_into(&mut buf, text.as_str());
-    proa_core::render_into(&mut buf, text.as_str());
-
     // Each entry point still creates a context with request state and a loader.
     // Measure those independently so this test counts only writer allocations.
     start_counting();
@@ -115,11 +110,25 @@ fn warmed_render_into_reuses_the_placeholder_and_output_pages() {
     }
     let context_allocations = stop_counting();
 
-    start_counting();
-    for _ in 0..4 {
-        proa_core::render_into(&mut buf, text.as_str());
+    let long = "x".repeat(10_000);
+    for text in ["short", long.as_str()] {
+        let mut buf = proa_core::RenderBuffer::new();
+        proa_core::render_into(&mut buf, text);
+        // The first multi-page clear also warms the vector of spare pages.
+        if buf.page_count() > 1 {
+            proa_core::render_into(&mut buf, text);
+        }
+        start_counting();
+        for _ in 0..4 {
+            proa_core::render_into(&mut buf, text);
+        }
+        let allocations = stop_counting();
+        assert_eq!(
+            allocations,
+            context_allocations,
+            "input length {}",
+            text.len()
+        );
+        assert_eq!(buf.to_vec(), text.as_bytes());
     }
-    let allocations = stop_counting();
-    assert_eq!(allocations, context_allocations);
-    assert_eq!(buf.to_vec(), text.as_bytes());
 }

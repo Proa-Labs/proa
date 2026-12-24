@@ -1294,8 +1294,8 @@ impl<const N: usize> ChainedBumpWriter<N> {
     /// Take ownership of this writer for temporary transfer into a `WebContext`
     /// while leaving a valid, exclusively-owned empty writer in `self`.
     ///
-    /// Reuses an existing spare page when available so repeated renders on a
-    /// warmed buffer allocate nothing. Leaving a valid writer behind ensures
+    /// A warmed writer with a spare page needs no new page for the swap.
+    /// Leaving a valid writer behind ensures
     /// soundness even if the caller leaks an async render future via
     /// `std::mem::forget`.
     #[inline]
