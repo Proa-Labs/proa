@@ -1291,6 +1291,36 @@ impl<const N: usize> ChainedBumpWriter<N> {
         self.spare.pop().unwrap_or_default()
     }
 
+    /// Take ownership of this writer for temporary transfer into a `WebContext`
+    /// while leaving a valid, exclusively-owned empty writer in `self`.
+    ///
+    /// A warmed writer with a spare page needs no new page for the swap.
+    /// Leaving a valid writer behind ensures
+    /// soundness even if the caller leaks an async render future via
+    /// `std::mem::forget`.
+    #[inline]
+    pub(crate) fn take_for_reuse(&mut self) -> Self {
+        let placeholder_page = self.take_spare_page();
+        let placeholder = Self {
+            full: Vec::new(),
+            spare: Vec::new(),
+            current: placeholder_page,
+        };
+        let mut owned = std::mem::replace(self, placeholder);
+        owned.clear();
+        owned
+    }
+
+    /// Restore a writer previously taken by [`Self::take_for_reuse`], recycling
+    /// the temporary placeholder page into `spare` so subsequent reuses stay
+    /// allocation-free.
+    #[inline]
+    pub(crate) fn restore_from_reuse(&mut self, owned: Self) {
+        let mut displaced = std::mem::replace(self, owned);
+        displaced.current.clear();
+        self.spare.push(displaced.current);
+    }
+
     #[inline]
     fn recycle_full_pages(&mut self) {
         while let Some(mut page) = self.full.pop() {

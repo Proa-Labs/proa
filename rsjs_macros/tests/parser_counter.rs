@@ -2546,11 +2546,11 @@ fn rsjs_lowers_browser_api_effects() {
         "location hash should lower to a window.location write, got:\n{js}"
     );
     assert!(
-        js.contains("window.location.assign(String(\"/catalog/filters\"));"),
+        js.contains("window.location.assign(__rsjs_s); })(\"/catalog/filters\");"),
         "location assign should lower to window.location.assign, got:\n{js}"
     );
     assert!(
-        js.contains("window.location.replace(String(__sig_0.get()));"),
+        js.contains("window.location.replace(__rsjs_s); })(__sig_0.get());"),
         "location replace should lower to window.location.replace, got:\n{js}"
     );
     assert!(
