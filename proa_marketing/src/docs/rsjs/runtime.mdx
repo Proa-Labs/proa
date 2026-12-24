@@ -316,7 +316,25 @@ must have the exact final link plan. Building without it fails closed with an
 actionable `cargo proa build` diagnostic rather than emitting a descriptor-pass
 binary or silently consuming stale metadata.
 
-When a linked page still misbehaves, work through the checklist below.
+### Embed islands in a plain Cargo host
+
+If the host program must build with `cargo build`, put the islands in a
+separate UI program with Proa's `axum` feature. In its `main`, export a
+complete page into a new directory.
+
+```rust
+proa::axum::RouteResponse::ssr(document).export_embedded_ui("output/ui")?;
+```
+
+Run the UI program with `cargo proa run`. The host can embed `index.html` and
+the JavaScript tree under `_proa/immutable/rsjs/`. Serve the page at `/` and
+preserve the module paths from `manifest.json`. The
+[two-program example](https://github.com/Proa-Labs/proa/tree/main/examples/embedded-ui)
+builds the host without a Proa dependency.
+
+The initial HTML and hydration data are shared by every visitor. Fetch
+user-specific data from the host's API after hydration. For per-request
+rendering of islands, build the server with the linked pipeline.
 
 ## Debugging a page
 

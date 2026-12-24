@@ -205,9 +205,14 @@ cargo proa build
 cargo proa rsjs explain Counter
 ```
 
-Plain `cargo check` and rust-analyzer remain useful for ordinary Rust typing and
-provisional descriptor compilation. A deployable RSJS application must use a
-linked lifecycle command such as `cargo proa build`, `run`, `test`, or `dev`.
+Plain `cargo check` and rust-analyzer support ordinary Rust typing and
+provisional descriptor compilation. A binary that compiles RSJS components
+needs a linked lifecycle command such as `cargo proa build` or `cargo proa run`.
+
+If an existing Rust program needs to build with plain `cargo build`, you can
+[export an interactive page](../examples/embedded-ui/README.md) in a separate
+UI program. The host embeds the initial HTML and linked modules. The browser
+hydrates the islands and can call the host's APIs.
 
 ## Sync and async rendering
 

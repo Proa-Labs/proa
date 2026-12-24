@@ -188,6 +188,19 @@ let html = RouteResponse::ssr(RootDocument { children: HomePage })
 std::fs::write("output/index.html", html)?;
 ```
 
+To include the browser modules with the rendered HTML, run a separate UI
+program with `cargo proa run` and export into a fresh directory.
+
+```rust,ignore
+RouteResponse::ssr(document).export_embedded_ui("output/ui")?;
+```
+
+The [embedded UI example](../../examples/embedded-ui/README.md) serves the
+result from a separate binary built with plain Cargo. Its initial page is
+fixed at export time and its islands run in the browser.
+
+### Server shutdown
+
 `proa_framework_axum::serve` waits for Ctrl-C or SIGTERM, immediately stops
 accepting new connections, and starts the supplied drain deadline at that
 moment. Accepted connections may finish normally during the drain window. At

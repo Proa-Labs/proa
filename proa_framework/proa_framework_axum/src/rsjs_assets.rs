@@ -425,26 +425,99 @@ impl RsjsAssets {
 static EXPORT_MODULES: rsjs::export::Exporter = export_modules;
 
 fn export_modules(directory: &std::path::Path) -> Result<rsjs::export::Exported, String> {
-    let sources = Sources::linked(&rsjs::manifest()).map_err(|error| error.to_string())?;
+    let (assets, index) = prepare_export().map_err(|error| error.to_string())?;
+    assets
+        .write_modules(directory)
+        .map_err(|error| error.to_string())?;
+    Ok(index)
+}
+
+// The CLI and the embedded UI writer must publish exactly the same graph,
+// including the relative imports between content-hashed modules.
+fn prepare_export() -> Result<(RsjsAssets, rsjs::export::Exported), RsjsAssetsError> {
+    let sources = Sources::linked(&rsjs::manifest())?;
     let source = sources.digest(minify());
-    let assets = RsjsAssets::publish(sources, minify()).map_err(|error| error.to_string())?;
-    let mut index = Vec::with_capacity(assets.files.len());
-    for (name, published) in assets.published.iter() {
-        let file = assets
-            .files
-            .iter()
-            .find(|file| *file.path == *published.path)
-            .expect("every published name has a file");
-        let destination = directory.join(&file.path);
-        let io = |error: std::io::Error| format!("{}: {error}", destination.display());
-        std::fs::create_dir_all(destination.parent().expect("module directory")).map_err(io)?;
-        std::fs::write(&destination, &file.bytes).map_err(io)?;
-        index.push((name.to_owned(), file.path.clone()));
+    let assets = RsjsAssets::publish(sources, minify())?;
+    let files = assets
+        .published
+        .iter()
+        .map(|(name, published)| (name.to_owned(), published.path.to_string()))
+        .collect();
+    Ok((assets, rsjs::export::Exported { source, files }))
+}
+
+impl RsjsAssets {
+    fn write_modules(&self, directory: &std::path::Path) -> std::io::Result<()> {
+        for file in self.files() {
+            let destination = directory.join(&file.path);
+            let io = |error: std::io::Error| {
+                std::io::Error::new(error.kind(), format!("{}: {error}", destination.display()))
+            };
+            std::fs::create_dir_all(destination.parent().expect("module directory")).map_err(io)?;
+            std::fs::write(&destination, &file.bytes).map_err(io)?;
+        }
+        Ok(())
     }
-    Ok(rsjs::export::Exported {
+}
+
+/// Failure to render or publish a page and its linked browser modules.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum EmbeddedUiError {
+    #[error(transparent)]
+    Assets(#[from] RsjsAssetsError),
+    #[error(transparent)]
+    Render(#[from] proa_framework_core::FrameworkError),
+    #[error("could not encode the embedded UI manifest: {0}")]
+    Manifest(#[from] serde_json::Error),
+    #[error("could not write embedded UI to `{path}`: {source}")]
+    Write {
+        path: std::path::PathBuf,
+        source: std::io::Error,
+    },
+}
+
+pub(crate) fn export_embedded_ui<L: proa_core::DataLoader + 'static>(
+    page: proa_framework_core::RouteResponse<L>,
+    output: &std::path::Path,
+) -> Result<(), EmbeddedUiError> {
+    use std::{fs, io, path::Path};
+
+    let write_error = |source| EmbeddedUiError::Write {
+        path: output.to_owned(),
         source,
-        files: index,
-    })
+    };
+    match fs::symlink_metadata(output) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(write_error(error)),
+        Ok(_) => {
+            return Err(write_error(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "choose a new output directory",
+            )))
+        }
+    }
+    let (assets, index) = prepare_export()?;
+    let mut context = proa_framework_core::FrameworkRequestContext::default();
+    context
+        .request
+        .set_framework_assets(Some(assets.published().clone()));
+    let html = page.render_to_bytes_with_context(&context)?;
+    let manifest = serde_json::to_vec(&index)?;
+
+    // Stage alongside the output so a host can only pick up a complete
+    // generation. Never merge with stale files from a previous export.
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent).map_err(write_error)?;
+    let staging = tempfile::tempdir_in(parent).map_err(write_error)?;
+    assets.write_modules(staging.path()).map_err(write_error)?;
+    fs::write(staging.path().join("index.html"), html).map_err(write_error)?;
+    fs::write(staging.path().join("manifest.json"), manifest).map_err(write_error)?;
+    fs::rename(staging.path(), output).map_err(write_error)?;
+    Ok(())
 }
 
 struct Module<'a> {
@@ -885,6 +958,73 @@ mod tests {
     #[rsjs::linkme::distributed_slice(rsjs::ISLAND_REGISTRY)]
     #[linkme(crate = rsjs::linkme)]
     static REGISTER_HOSTED: &'static rsjs::IslandManifestEntry = &HOSTED;
+
+    struct RecordedIsland(&'static str);
+
+    impl proa_core::WebRenderSync for RecordedIsland {
+        fn render(self, cx: &mut proa_core::WebContext) -> Result<(), proa_core::WriteError> {
+            cx.rsjs_island_used(self.0);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn embedded_ui_links_the_published_files_and_preserves_existing_outputs() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("nested/ui");
+        let export = || {
+            crate::RouteResponse::ssr(RecordedIsland(HOSTED.asset_id)).export_embedded_ui(&output)
+        };
+        export().unwrap();
+
+        let html = std::fs::read_to_string(output.join("index.html")).unwrap();
+        let index: rsjs::export::Exported =
+            serde_json::from_slice(&std::fs::read(output.join("manifest.json")).unwrap()).unwrap();
+        let linked = RsjsAssets::prepare().unwrap();
+        assert_eq!(index.files.len(), linked.files().len());
+        assert_eq!(
+            index.source,
+            Sources::linked(&rsjs::manifest()).unwrap().digest(minify())
+        );
+        for (logical, path) in &index.files {
+            let expected = file(&linked, logical);
+            assert_eq!(path, &expected.path);
+            assert_eq!(std::fs::read(output.join(path)).unwrap(), expected.bytes);
+        }
+        for logical in [
+            rsjs::manifest::RUNTIME_PATH,
+            "rsjs/island/hosted_fixture.js",
+        ] {
+            let expected = file(&linked, logical);
+            assert!(
+                html.contains(&format!(r#"src="/{}""#, expected.path)),
+                "{html}"
+            );
+            assert!(html.contains(&format!(r#"integrity="{}""#, expected.integrity)));
+        }
+        let query = file(&linked, rsjs::manifest::QUERY_RUNTIME_PATH);
+        assert!(!html.contains(&query.path));
+
+        std::fs::write(output.join("index.html"), b"existing").unwrap();
+        assert!(
+            matches!(export(), Err(EmbeddedUiError::Write { source, .. })
+            if source.kind() == std::io::ErrorKind::AlreadyExists)
+        );
+        assert_eq!(
+            std::fs::read(output.join("index.html")).unwrap(),
+            b"existing"
+        );
+    }
+
+    #[test]
+    fn an_unresolved_island_does_not_publish_an_embedded_ui() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("ui");
+        let result =
+            crate::RouteResponse::ssr(RecordedIsland("absent_island")).export_embedded_ui(&output);
+        assert!(matches!(result, Err(EmbeddedUiError::Render(_))));
+        assert!(!output.exists());
+    }
 
     /// A bundle as `proa build` writes it for this test executable.
     fn bundle(directory: &std::path::Path, source: &str) -> std::path::PathBuf {

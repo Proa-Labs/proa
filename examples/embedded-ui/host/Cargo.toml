@@ -1,0 +1,16 @@
+# Copyright Proa Labs, Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+# A separate application with its own Cargo build and no Proa dependencies.
+[workspace]
+
+[package]
+name = "counter-host"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+axum = { version = "0.8" }
+include_dir = { version = "0.7" }
+tokio = { version = "1", features = ["macros", "net", "rt"] }

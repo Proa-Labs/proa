@@ -41,6 +41,7 @@ members = [
     "rsjs_macros",
     "rsjs_transport",
     "rsjs_web",
+    "examples/embedded-ui",
     "examples/facade",
     "examples/live-queries",
     "examples/webmcp-pizza",

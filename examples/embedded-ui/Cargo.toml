@@ -1,0 +1,17 @@
+# Copyright Proa Labs, Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "proa_embedded_ui"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+rust-version.workspace = true
+license-file.workspace = true
+description = "Export an interactive page for a separate Rust host"
+
+[dependencies]
+proa = { workspace = true, features = ["axum"] }
+
+[lints]
+workspace = true

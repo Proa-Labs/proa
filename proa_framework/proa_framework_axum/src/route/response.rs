@@ -237,6 +237,25 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
         self.0.render_to_bytes()
     }
 
+    /// Export a page with interactive islands for a separate Rust host.
+    ///
+    /// Run the UI program with `cargo proa run`. The host can then embed the
+    /// resulting directory and build with ordinary `cargo build`. Serve
+    /// `index.html` at `/` and the JavaScript files at their paths from the
+    /// origin root. `manifest.json` maps canonical module names to those paths
+    /// using [`rsjs::export::Exported`].
+    ///
+    /// Choose a new directory for each export. Rendering follows
+    /// [`render_to_bytes`](Self::render_to_bytes) and runs once at export time.
+    /// Only the page and linked RSJS modules are included. The host supplies
+    /// other public assets and any API endpoints the page calls.
+    pub fn export_embedded_ui(
+        self,
+        output: impl AsRef<std::path::Path>,
+    ) -> Result<(), crate::EmbeddedUiError> {
+        crate::rsjs_assets::export_embedded_ui(self.0, output.as_ref())
+    }
+
     /// Render a complete document using the catalog's public URLs and base path.
     /// This performs the same buffered render as [`render_to_bytes`](Self::render_to_bytes).
     ///

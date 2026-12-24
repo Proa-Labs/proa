@@ -3535,6 +3535,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "proa_embedded_ui"
+version = "0.1.0"
+dependencies = [
+ "proa",
+]
+
+[[package]]
 name = "proa_facade_example"
 version = "0.1.0"
 dependencies = [

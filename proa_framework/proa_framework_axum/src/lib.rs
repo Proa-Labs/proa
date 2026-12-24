@@ -54,7 +54,7 @@ pub use route::{
     ResolvedOpenGraphMedia, Route, RouteContextLayer, RouteMode, RouteResponse,
     RouteResponseFuture, RouteSpec, StaticPathsFn,
 };
-pub use rsjs_assets::{RsjsAssets, RsjsAssetsError, RsjsFile};
+pub use rsjs_assets::{EmbeddedUiError, RsjsAssets, RsjsAssetsError, RsjsFile};
 pub use security_headers::{FrameOptions, SecurityHeadersConfig, SecurityHeadersLayer};
 pub use server::{serve, serve_with_shutdown, ShutdownOutcome, DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT};
 pub use static_service::EmbeddedStaticService;
