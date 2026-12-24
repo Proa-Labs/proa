@@ -475,3 +475,43 @@ fn private_directive(headers: &HeaderMap, name: &str) -> bool {
         })
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn public_html_accepts_shared_hash_policies_but_respects_later_restrictions() {
+        for (name, value) in [
+            ("surrogate-control", "max-age=120, No-Cache"),
+            ("cdn-cache-control", "no-cache=fields"),
+            ("cache-control", "No-Store"),
+            ("content-security-policy", "script-src 'NONCE-test'"),
+            (
+                "content-security-policy-report-only",
+                "style-src 'Nonce-test'",
+            ),
+        ] {
+            let mut response = Response::new(Body::from("html"));
+            let headers = response.headers_mut();
+            headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html"));
+            headers.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=60"),
+            );
+            headers.insert(
+                header::VARY,
+                HeaderValue::from_static("Accept, X-Proa-Client"),
+            );
+            headers.insert(
+                "content-security-policy",
+                HeaderValue::from_static("script-src 'sha256-dGVzdA=='"),
+            );
+            assert!(public_html(&response));
+            response
+                .headers_mut()
+                .append(name, HeaderValue::from_static(value));
+            assert!(!public_html(&response), "{name}");
+        }
+    }
+}
