@@ -4,7 +4,7 @@
 //! Integration test for OG image rendering.
 //!
 //! Run inside the Docker container:
-//!   cargo test -p proa_og
+//!   PROA_OG_REQUIRE_NATIVE=1 xvfb-run -a cargo test -p proa_og --test render_test
 
 use proa_og::{OgImageError, OgRenderer, RenderOptions};
 use std::net::{Ipv4Addr, TcpListener};
@@ -13,14 +13,15 @@ use std::net::{Ipv4Addr, TcpListener};
 fn main() {
     let renderer = match OgRenderer::new() {
         Ok(renderer) => renderer,
-        Err(OgImageError::PlatformNotAvailable | OgImageError::GtkInit) => return,
+        Err(error @ (OgImageError::PlatformNotAvailable | OgImageError::GtkInit))
+            if std::env::var_os("PROA_OG_REQUIRE_NATIVE").is_none() =>
+        {
+            eprintln!("skipping native rendering tests: {error}");
+            return;
+        }
         Err(error) => panic!("renderer initialization failed: {error}"),
     };
-    std::thread::spawn(|| {
-        assert!(matches!(OgRenderer::new(), Err(OgImageError::WrongThread)));
-    })
-    .join()
-    .unwrap();
+    assert_other_thread_rejected();
     assert!(matches!(
         renderer.render_html("before\0after", &RenderOptions::default()),
         Err(OgImageError::LoadFailed(_))
@@ -37,6 +38,20 @@ fn main() {
         .expect("render a page longer than the viewport");
     assert_eq!((image.width, image.height), (options.width, options.height));
     render_after_timeout(&renderer);
+    drop(renderer);
+
+    // Dropping the final view must not relinquish the process-wide UI thread.
+    assert_other_thread_rejected();
+    let replacement = OgRenderer::new().expect("recreate on the original thread");
+    render_simple_og_image(&replacement);
+}
+
+fn assert_other_thread_rejected() {
+    std::thread::spawn(|| {
+        assert!(matches!(OgRenderer::new(), Err(OgImageError::WrongThread)));
+    })
+    .join()
+    .unwrap();
 }
 
 fn render_after_timeout(renderer: &OgRenderer) {

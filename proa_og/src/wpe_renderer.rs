@@ -30,7 +30,8 @@ pub struct WpeRenderer {
 impl WpeRenderer {
     /// Create a new WPE renderer with a persistent WebView.
     ///
-    /// Does not require a display server or Xvfb — WPE runs fully headless.
+    /// Call from the process main thread, including after dropping a previous
+    /// renderer. WPE runs headlessly without a display server or Xvfb.
     pub fn new() -> Result<Self, OgImageError> {
         #[cfg(wpe_stub)]
         {

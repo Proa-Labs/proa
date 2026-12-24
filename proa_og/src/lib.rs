@@ -28,8 +28,16 @@
 //!
 //! Create the first renderer on the process main thread. All subsequent
 //! constructors must run on that same thread, even after a view is dropped.
-//! Off-thread construction returns [`OgImageError::WrongThread`] before
-//! entering native code. Renderers cannot be moved or shared across threads.
+//! Native builds reject construction on a different thread with
+//! [`OgImageError::WrongThread`] before entering native code. Stub builds
+//! return [`OgImageError::PlatformNotAvailable`] on every thread.
+//! Renderers cannot be moved or shared across threads.
+//!
+//! ```no_run
+//! fn create() -> Result<proa_og::OgRenderer, proa_og::OgImageError> {
+//!     proa_og::OgRenderer::new()
+//! }
+//! ```
 //!
 //! ```compile_fail
 //! fn requires_send<T: Send>() {}
