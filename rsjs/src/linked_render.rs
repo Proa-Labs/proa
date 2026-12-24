@@ -80,6 +80,19 @@ impl<T: AttrValue> AttrValue for LinkedMarkerAttr<T> {
             None => Ok(()),
         }
     }
+
+    #[inline(always)]
+    fn render_url_attr<B: WriteBuf, L: DataLoader>(
+        &self,
+        name_prefix: &'static str,
+        name_bool: &'static str,
+        cx: &mut WebContext<L, B>,
+    ) -> Result<(), WriteError> {
+        match self.value.as_ref() {
+            Some(value) => value.render_url_attr(name_prefix, name_bool, cx),
+            None => Ok(()),
+        }
+    }
 }
 
 /// Build one browser-owner-only value without evaluating its factory for a

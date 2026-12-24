@@ -97,6 +97,11 @@ function make_element() {
         '&#x6a;avascript:alert(1)',
         'data:text/html,<script>alert(1)</script>',
         'data:image/svg+xml,<svg/>',
+        'data&colon;text&sol;xml&comma;x',
+        'java&NewLine;script&colon;x',
+        'data:text/x-javascript,x',
+        'data:application/mathml+xml,x',
+        `data:application/${'a'.repeat(100)}+xml,x`,
     ]) {
         url.set(dangerous);
         await tick();

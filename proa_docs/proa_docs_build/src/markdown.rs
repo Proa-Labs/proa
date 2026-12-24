@@ -531,13 +531,7 @@ fn append_search_text(search_text: &mut String, text: &str) {
 }
 
 fn safe_url(url: &str) -> &str {
-    let trimmed = url.trim_start();
-    let lower = trimmed
-        .bytes()
-        .take_while(|byte| *byte != b':')
-        .map(|byte| byte.to_ascii_lowercase())
-        .collect::<Vec<_>>();
-    if lower == b"javascript" || lower == b"vbscript" {
+    if proa_html_policy::has_dangerous_url_scheme(url) {
         ""
     } else {
         url

@@ -77,49 +77,82 @@ fn has_dangerous_url_scheme_walk(url: &str) -> bool {
         || is_dangerous_data_url(bytes)
 }
 
-/// Detect `data:` URLs whose MIME type is HTML-executable. These can
-/// host phishing pages on top-level navigation and execute scripts in
-/// older browsers / specific contexts (`<iframe srcdoc>`-adjacent
-/// renderings). Raster image / audio / video / font data URLs are not blocked
-/// because they have legitimate inline-content uses. SVG is blocked as an
-/// executable XML container even when the particular payload looks inert.
-///
-/// Specifically blocks:
-///   - `data:text/html` (and variants with charset / base64 params)
-///   - `data:application/xhtml+xml`
-///   - `data:application/xml` (rare but XML can host scripts via
-///     SVG / XSL)
-///   - `data:image/svg+xml`
-///
-/// The prior allowlist only blocked `javascript:` and `vbscript:`, leaving
-/// `data:text/html,
-/// <script>...</script>` as a viable XSS path.
+/// Detect `data:` URLs whose MIME type is executable in browsers (HTML, XML,
+/// SVG, MathML/RDF/RSS `*+xml`, XSL, JavaScript, ECMAScript, VBScript).
+/// Allow ordinary raster image, audio, video, font and plain-text data URLs.
+/// Reject MIME tokens longer than the shared 90-byte validation limit.
 fn is_dangerous_data_url(bytes: &[u8]) -> bool {
     let mut cursor = NormalizedAsciiCursor::new(bytes);
     if !cursor.consume_ascii_case_insensitive(b"data:") {
         return false;
     }
 
-    let dangerous_mimes: &[&[u8]] = &[
-        b"text/html",
-        b"application/xhtml+xml",
-        b"application/xhtml",
-        b"application/xml",
-        b"image/svg+xml", // svg can carry <script>; ban inline for v1
-    ];
-    for mime in dangerous_mimes {
-        let mut candidate = cursor;
-        let matches_mime = candidate.consume_ascii_case_insensitive(mime);
-        let boundary = candidate.next();
-        if matches_mime
-            && (boundary.is_none()
-                || boundary == Some(u32::from(b';'))
-                || boundary == Some(u32::from(b',')))
-        {
+    // Keep this limit in sync with the runtime's 96-character probe
+    // (including "data:" and one delimiter). Reject an incomplete token.
+    let mut mime = [0u8; 90];
+    let mut len = 0;
+    while let Some(cp) = cursor.next() {
+        if cp == u32::from(b';') || cp == u32::from(b',') {
+            break;
+        }
+        let Some(slot) = mime.get_mut(len) else {
             return true;
+        };
+        *slot = u8::try_from(cp).unwrap_or(0xff).to_ascii_lowercase();
+        len += 1;
+    }
+    let token = &mime[..len];
+    if token.ends_with(b"+xml") {
+        return true;
+    }
+    matches!(
+        token,
+        b"text/html"
+            | b"text/xml"
+            | b"text/xsl"
+            | b"text/javascript"
+            | b"text/ecmascript"
+            | b"text/jscript"
+            | b"text/livescript"
+            | b"text/vbscript"
+            | b"text/x-javascript"
+            | b"text/x-ecmascript"
+            | b"text/javascript1.0"
+            | b"text/javascript1.1"
+            | b"text/javascript1.2"
+            | b"text/javascript1.3"
+            | b"text/javascript1.4"
+            | b"text/javascript1.5"
+            | b"application/xhtml"
+            | b"application/xml"
+            | b"application/javascript"
+            | b"application/x-javascript"
+            | b"application/ecmascript"
+            | b"application/x-ecmascript"
+    )
+}
+
+/// Decode HTML5 named character references that can spell or disguise URL
+/// scheme/MIME syntax (`&Tab;`, `&NewLine;`, `&colon;`, `&sol;`, `&semi;`,
+/// `&comma;`, `&plus;`). Per HTML5, named references are case-sensitive and
+/// require a trailing `;` for these entries.
+#[inline]
+fn decode_scheme_named_entity(input: &[u8]) -> Option<(u32, usize)> {
+    const TABLE: &[(&[u8], u32)] = &[
+        (b"&Tab;", 0x09),
+        (b"&NewLine;", 0x0A),
+        (b"&colon;", b':' as u32),
+        (b"&sol;", b'/' as u32),
+        (b"&semi;", b';' as u32),
+        (b"&comma;", b',' as u32),
+        (b"&plus;", b'+' as u32),
+    ];
+    for &(entity, cp) in TABLE {
+        if input.starts_with(entity) {
+            return Some((cp, entity.len()));
         }
     }
-    false
+    None
 }
 
 /// Allocation-free cursor over the browser-relevant normalized ASCII stream.
@@ -151,9 +184,19 @@ impl<'a> NormalizedAsciiCursor<'a> {
                 continue;
             }
 
-            if b == b'&' && self.input.get(self.index + 1) == Some(&b'#') {
-                if let Some((code_point, consumed)) =
-                    decode_numeric_entity(&self.input[self.index..])
+            if b == b'&' {
+                if self.input.get(self.index + 1) == Some(&b'#') {
+                    if let Some((code_point, consumed)) =
+                        decode_numeric_entity(&self.input[self.index..])
+                    {
+                        self.index += consumed;
+                        if code_point <= 0x20 {
+                            continue;
+                        }
+                        return Some(code_point);
+                    }
+                } else if let Some((code_point, consumed)) =
+                    decode_scheme_named_entity(&self.input[self.index..])
                 {
                     self.index += consumed;
                     if code_point <= 0x20 {
@@ -372,7 +415,21 @@ mod tests {
             "data:application/xhtml+xml,<html/>",
             "data:application/xhtml,<html/>",
             "data:application/xml,<root/>",
+            "data:text/xml,<script xmlns=\"http://www.w3.org/1999/xhtml\"/>",
+            "data:text/xsl,<xsl/>",
+            "data:application/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa+xml,x",
+            "data:text/javascript,alert(1)",
+            "data:application/javascript,alert(1)",
+            "data:application/ecmascript,alert(1)",
+            "data:text/ecmascript,alert(1)",
+            "data:application/mathml+xml,<math/>",
+            "data:application/rdf+xml,<rdf/>",
             "data:image/svg+xml,<svg/>",
+            "javascript&colon;alert(1)",
+            "java&Tab;script&colon;alert(1)",
+            "java&NewLine;script&colon;alert(1)",
+            "data&colon;text&sol;html&comma;<script>alert(1)</script>",
+            "data&colon;image&sol;svg&plus;xml&semi;base64,PHN2Zz4=",
             " Data:\tText/HTML;base64,WA==",
             "d\0a\tt\ra:\ntext/html,x",
             "&#100;ata:text/html,x",
