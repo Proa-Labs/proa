@@ -5,6 +5,7 @@
 
 use std::future::Future;
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,8 +23,8 @@ use tower::ServiceExt as _;
 /// The generated production scaffold's graceful-drain deadline.
 pub const DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Default HTTP/1 header-read timeout to mitigate Slowloris connection holds.
-const DEFAULT_HTTP1_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(15);
+/// First request deadline (including protocol detection) and subsequent HTTP/1 header timeout.
+const DEFAULT_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Default ceiling on concurrent accepted TCP connections to prevent FD exhaustion.
 const DEFAULT_MAX_CONCURRENT_CONNECTIONS: usize = 10_000;
@@ -122,7 +123,14 @@ where
                     }
                     Err(error) => return Err(error),
                 };
-                let app = app.clone().map_request(|request: http::Request<Incoming>| {
+                // Hyper starts its HTTP/1 timer only after protocol detection.
+                // Bound that wait too, ending the deadline at the first complete
+                // request head so long responses and streams can still finish.
+                let deadline = tokio::time::Instant::now() + DEFAULT_HEADER_READ_TIMEOUT;
+                let received_headers = Arc::new(AtomicBool::new(false));
+                let received = Arc::clone(&received_headers);
+                let app = app.clone().map_request(move |request: http::Request<Incoming>| {
+                    received.store(true, Ordering::Relaxed);
                     request.map(Body::new)
                 });
                 let watcher = graceful.watcher();
@@ -135,10 +143,17 @@ where
                     builder
                         .http1()
                         .timer(TokioTimer::new())
-                        .header_read_timeout(DEFAULT_HTTP1_HEADER_READ_TIMEOUT);
+                        .header_read_timeout(DEFAULT_HEADER_READ_TIMEOUT);
                     let connection = builder.serve_connection_with_upgrades(io, service);
 
-                    if let Err(error) = watcher.watch(connection).await {
+                    let watched = watcher.watch(connection);
+                    tokio::pin!(watched);
+                    let result = match tokio::time::timeout_at(deadline, &mut watched).await {
+                        Ok(result) => result,
+                        Err(_) if received_headers.load(Ordering::Relaxed) => watched.await,
+                        Err(_) => return,
+                    };
+                    if let Err(error) = result {
                         tracing::debug!(?error, %remote_addr, "HTTP connection ended with an error");
                     }
                 });
@@ -263,32 +278,54 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn incomplete_http1_headers_time_out() {
+    async fn exchange(request: &[u8]) -> Vec<u8> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(serve_with_shutdown(
             listener,
-            Router::new(),
+            Router::new().route(
+                "/",
+                axum::routing::get(|| async {
+                    tokio::time::sleep(Duration::from_secs(20)).await;
+                    "finished"
+                }),
+            ),
             Duration::from_secs(1),
             async move {
                 stopped.await.unwrap();
             },
         ));
         let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
-        client
-            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n")
-            .await
-            .unwrap();
+        client.write_all(request).await.unwrap();
         let mut response = Vec::new();
-        tokio::time::timeout(Duration::from_secs(20), client.read_to_end(&mut response))
+        tokio::time::timeout(Duration::from_secs(25), client.read_to_end(&mut response))
             .await
             .unwrap()
             .unwrap();
-        assert!(response.is_empty() || response.starts_with(b"HTTP/1.1 408"));
         stop.send(()).unwrap();
         assert_eq!(server.await.unwrap().unwrap(), ShutdownOutcome::Drained);
+        response
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn first_request_timeout_includes_protocol_detection() {
+        assert!(exchange(b"").await.is_empty());
+        assert!(exchange(b"P").await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn incomplete_http1_headers_time_out() {
+        let response = exchange(b"GET / HTTP/1.1\r\nHost: localhost\r\n").await;
+        assert!(response.is_empty() || response.starts_with(b"HTTP/1.1 408"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn header_deadline_does_not_cancel_a_slow_response() {
+        let response =
+            exchange(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await;
+        assert!(response.starts_with(b"HTTP/1.1 200"));
+        assert!(response.ends_with(b"finished"));
     }
 }
