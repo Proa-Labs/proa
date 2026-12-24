@@ -858,7 +858,7 @@ mod shared_context_tests {
         assert_eq!(html.status(), StatusCode::OK);
         assert_eq!(
             html.headers().get_all(VARY).iter().collect::<Vec<_>>(),
-            ["Accept"]
+            ["Accept", "X-Proa-Client"]
         );
         assert!(html.headers()[LINK]
             .to_str()

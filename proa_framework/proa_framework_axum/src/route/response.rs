@@ -62,15 +62,20 @@ pub use proa_framework_core::{
 /// installs; without one the response is an HTTP 500, as with
 /// `into_response`.
 ///
-/// Returning a buffered async plan without `.await` still renders it. On a
-/// multi-thread runtime `into_response` blocks the handler's worker until
-/// the render finishes (`block_in_place`); under many concurrent renders
-/// that wait on timers or I/O this can exhaust Tokio's blocking pool. On a
-/// current-thread runtime, such as a plain `#[tokio::test]`, it cannot
-/// block, so it returns a placeholder that `RouteContextLayer` or a page
+/// Client navigation defers pending renders to the route layer on both
+/// runtimes. Returning a buffered document plan without `.await` still
+/// renders it. On a multi-thread runtime `into_response` blocks the
+/// handler's worker until the render finishes (`block_in_place`). Many
+/// concurrent renders that wait on timers or I/O can exhaust Tokio's
+/// blocking pool. A current-thread runtime, such as a plain `#[tokio::test]`,
+/// cannot block, so it returns a placeholder that `RouteContextLayer` or a page
 /// cache finishes before sending headers. Middleware between the handler
-/// and those layers sees the empty placeholder. Await the plan in the
-/// handler when middleware needs to inspect or transform the rendered body.
+/// and those layers sees the empty placeholder. A header inserted there
+/// takes precedence over the final response, even when inserted only if
+/// absent. Await the plan in the handler when middleware depends on the
+/// rendered body or headers, including the client JSON cache default.
+/// Deferred renders execute outside inner middleware task-local scopes.
+/// Pass required request data through the route context or component.
 pub struct RouteResponse<L: DataLoader = NoLoader>(CoreRouteResponse<L>);
 
 impl RouteResponse<NoLoader> {
@@ -667,6 +672,11 @@ impl<L: DataLoader + 'static> IntoResponse for RouteResponse<L> {
             Ok(response) => return response,
             Err(plan) => plan,
         };
+        // Client requests for streamed or buffered pages must not force
+        // block_in_place, which would bypass request timeouts and cancellation.
+        if matches!(mode, RouteFinalizeMode::ClientPayload { .. }) {
+            return defer(finalize_route_response_deferred(response, request, mode));
+        }
         match multi_thread_runtime() {
             // Block this worker until the render finishes, as before handlers
             // could await the response.
@@ -897,7 +907,7 @@ struct PendingRender {
 /// a page cache, or else `RouteContextLayer`, which always awaits it before
 /// returning response headers. Without that layer this is an HTTP 500.
 ///
-/// Only a current-thread runtime takes this path; see
+/// Pending client payloads and current-thread runtime renders use this path. See
 /// [awaiting buffered renders](RouteResponse#awaiting-buffered-renders).
 pub(super) fn defer(finalization: RouteFinalization) -> Response {
     let Ok((route, executor)) = ROUTE_CONTEXT.try_with(|ctx| ctx.borrow().detach()) else {

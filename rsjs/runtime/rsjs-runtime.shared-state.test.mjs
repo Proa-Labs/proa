@@ -352,6 +352,7 @@ globalThis.document = {
     getElementById(id) {
         if (id !== 'rsjs-shared-state-seed-table') return null;
         return {
+            tagName: 'SCRIPT', type: 'application/json',
             textContent: JSON.stringify({
                 abi_version: 1,
                 stores: [
