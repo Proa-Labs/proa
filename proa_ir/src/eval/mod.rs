@@ -83,7 +83,7 @@ impl<'a> ScopeStack<'a> {
 pub struct EvalBudget {
     /// Maximum expression nesting depth.
     pub max_depth: usize,
-    /// Maximum total combinator element visits (Map/Filter/Reduce/...).
+    /// Maximum total combinator visits, split parts, joined items and concatenation steps.
     pub max_iterations: u64,
 }
 
@@ -101,15 +101,41 @@ impl Default for EvalBudget {
     }
 }
 
+/// Maximum byte length of a string produced by an evaluation step.
+pub const MAX_STRING_BYTES: usize = 1024 * 1024;
+// Also cap aggregate intermediate values. Per-string limits alone cannot
+// bound a map that repeatedly returns the same large input.
+const MAX_EVALUATION_BYTES: usize = 16 * 1024 * 1024;
+const MAX_PATTERN_BYTES: usize = 1024 * 1024;
+// Keep the regex crate's compiled-size allowance. Unicode character
+// classes with bounded repeats (e.g. \w{1,32}) expand well beyond 1 MiB.
+const MAX_COMPILED_REGEX_BYTES: usize = 10 * 1024 * 1024;
+const MAX_DFA_CACHE_BYTES: usize = 1024 * 1024;
+
+fn check_string_size(bytes: usize) -> Result<(), EvalError> {
+    if bytes > MAX_STRING_BYTES {
+        return Err(EvalError::StringLimit {
+            limit: MAX_STRING_BYTES,
+        });
+    }
+    Ok(())
+}
+
 /// Evaluation failure. Evaluation never panics; malformed or over-budget
 /// input surfaces here.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EvalError {
-    #[error("expression depth limit of {limit} exceeded")]
+    #[error("expression or value depth limit of {limit} exceeded")]
     DepthLimit { limit: usize },
 
     #[error("combinator iteration budget of {limit} exceeded")]
     IterationLimit { limit: u64 },
+
+    #[error("evaluated string exceeds {limit} bytes")]
+    StringLimit { limit: usize },
+
+    #[error("evaluation exceeded its {limit} byte value budget")]
+    ValueLimit { limit: usize },
 
     #[error("unknown variable `{name}`")]
     UnknownVar { name: String },
@@ -151,14 +177,57 @@ pub fn eval_with_budget(
     scope: &ScopeStack<'_>,
     budget: &EvalBudget,
 ) -> Result<Value, EvalError> {
+    // Bound nested inputs before recursive cloning or JS coercion. Rejecting
+    // the input preserves semantics instead of truncating nested arrays.
+    let mut remaining = MAX_EVALUATION_BYTES;
+    charge_value(scope.root(), DEFAULT_MAX_DEPTH, &mut remaining)?;
+    for (_, value) in &scope.vars {
+        charge_value(value, DEFAULT_MAX_DEPTH, &mut remaining)?;
+    }
     let mut cx = Cx {
         scope,
         budget,
         locals: Vec::new(),
         depth: 0,
         iterations: 0,
+        remaining,
     };
     cx.eval(expr)
+}
+
+fn charge(remaining: &mut usize, bytes: usize) -> Result<(), EvalError> {
+    *remaining = remaining.checked_sub(bytes).ok_or(EvalError::ValueLimit {
+        limit: MAX_EVALUATION_BYTES,
+    })?;
+    Ok(())
+}
+
+fn charge_value(value: &Value, depth: usize, remaining: &mut usize) -> Result<(), EvalError> {
+    if depth == 0 {
+        return Err(EvalError::DepthLimit {
+            limit: DEFAULT_MAX_DEPTH,
+        });
+    }
+    charge(remaining, std::mem::size_of::<Value>())?;
+    match value {
+        Value::String(text) => {
+            check_string_size(text.len())?;
+            charge(remaining, text.len())?;
+        }
+        Value::Array(items) => {
+            for item in items {
+                charge_value(item, depth - 1, remaining)?;
+            }
+        }
+        Value::Object(fields) => {
+            for (key, item) in fields {
+                charge(remaining, key.len())?;
+                charge_value(item, depth - 1, remaining)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 struct Cx<'a, 'e> {
@@ -168,6 +237,7 @@ struct Cx<'a, 'e> {
     locals: Vec<(&'e str, Value)>,
     depth: usize,
     iterations: u64,
+    remaining: usize,
 }
 
 /// JS `typeof`-flavored name for error messages.
@@ -223,15 +293,15 @@ enum Prim<'v> {
     Str(Cow<'v, str>),
 }
 
-fn to_primitive(value: &Value) -> Prim<'_> {
-    match value {
+fn to_primitive(value: &Value) -> Result<Prim<'_>, EvalError> {
+    Ok(match value {
         Value::Null => Prim::Null,
         Value::Bool(b) => Prim::Bool(*b),
         Value::Int(i) => Prim::Num(*i as f64),
         Value::Float(f) => Prim::Num(*f),
         Value::String(s) => Prim::Str(Cow::Borrowed(s)),
-        Value::Array(_) | Value::Object(_) => Prim::Str(Cow::Owned(display(value))),
-    }
+        Value::Array(_) | Value::Object(_) => Prim::Str(Cow::Owned(display(value)?)),
+    })
 }
 
 fn prim_to_number(prim: &Prim<'_>) -> f64 {
@@ -260,30 +330,32 @@ fn prim_to_string(prim: &Prim<'_>) -> String {
 
 /// JS `+`: string concatenation if either primitive is a string, numeric
 /// addition otherwise.
-fn js_add(left: &Value, right: &Value) -> Value {
-    let (l, r) = (to_primitive(left), to_primitive(right));
+fn js_add(left: &Value, right: &Value) -> Result<Value, EvalError> {
+    let (l, r) = (to_primitive(left)?, to_primitive(right)?);
     if matches!(l, Prim::Str(_)) || matches!(r, Prim::Str(_)) {
         let mut s = prim_to_string(&l);
-        s.push_str(&prim_to_string(&r));
-        Value::String(Cow::Owned(s))
+        let right = prim_to_string(&r);
+        check_string_size(s.len().saturating_add(right.len()))?;
+        s.push_str(&right);
+        Ok(Value::String(Cow::Owned(s)))
     } else {
-        Value::Float(prim_to_number(&l) + prim_to_number(&r))
+        Ok(Value::Float(prim_to_number(&l) + prim_to_number(&r)))
     }
 }
 
 /// JS abstract relational comparison `left < right`.
 /// `None` means NaN was involved (every comparison yields false).
-fn js_lt(left: &Value, right: &Value) -> Option<bool> {
-    let (l, r) = (to_primitive(left), to_primitive(right));
+fn js_lt(left: &Value, right: &Value) -> Result<Option<bool>, EvalError> {
+    let (l, r) = (to_primitive(left)?, to_primitive(right)?);
     if let (Prim::Str(a), Prim::Str(b)) = (&l, &r) {
-        return Some(utf16_lt(a, b));
+        return Ok(Some(utf16_lt(a, b)));
     }
     let (a, b) = (prim_to_number(&l), prim_to_number(&r));
-    if a.is_nan() || b.is_nan() {
+    Ok(if a.is_nan() || b.is_nan() {
         None
     } else {
         Some(a < b)
-    }
+    })
 }
 
 /// JS strict equality (`===`) on primitives. Arrays/objects error because
@@ -378,13 +450,13 @@ fn prop_access(base: &Value, key: &str) -> Value {
 
 /// JS `ToPropertyKey` as a string. Numbers go through JS number
 /// stringification, so `arr[1.0]` hits index 1 and `arr[1.5]` misses.
-fn property_key(index: &Value) -> Cow<'_, str> {
-    match index {
+fn property_key(index: &Value) -> Result<Cow<'_, str>, EvalError> {
+    Ok(match index {
         Value::String(s) => Cow::Borrowed(s.as_ref()),
         Value::Int(i) => Cow::Owned(number_to_string(*i as f64)),
         Value::Float(f) => Cow::Owned(number_to_string(*f)),
-        other => Cow::Owned(display(other)),
-    }
+        other => Cow::Owned(display(other)?),
+    })
 }
 
 /// JS `ToIntegerOrInfinity` clamped into `[0, len]`, for substring/slice
@@ -433,16 +505,22 @@ impl<'a, 'e> Cx<'a, 'e> {
         self.depth += 1;
         let result = self.eval_inner(expr);
         self.depth -= 1;
+        if let Ok(value) = &result {
+            // Literals are charged before cloning and Split charges as it builds.
+            if !matches!(expr, Expr::Lit { .. } | Expr::Split { .. }) {
+                charge_value(value, DEFAULT_MAX_DEPTH, &mut self.remaining)?;
+            }
+        }
         result
     }
 
     fn charge_iteration(&mut self) -> Result<(), EvalError> {
-        self.iterations += 1;
-        if self.iterations > self.budget.max_iterations {
+        if self.iterations >= self.budget.max_iterations {
             return Err(EvalError::IterationLimit {
                 limit: self.budget.max_iterations,
             });
         }
+        self.iterations += 1;
         Ok(())
     }
 
@@ -483,7 +561,7 @@ impl<'a, 'e> Cx<'a, 'e> {
     }
 
     fn num(&mut self, expr: &'e Expr) -> Result<f64, EvalError> {
-        Ok(to_number(&self.eval(expr)?))
+        to_number(&self.eval(expr)?)
     }
 
     /// Dispatch on expression category. The match is exhaustive, so new
@@ -492,7 +570,10 @@ impl<'a, 'e> Cx<'a, 'e> {
         use Expr::*;
         match expr {
             // Roots
-            Lit { value } => Ok(value.clone()),
+            Lit { value } => {
+                charge_value(value, DEFAULT_MAX_DEPTH, &mut self.remaining)?;
+                Ok(value.clone())
+            }
             Var { id } => self.lookup_var(&id.0),
             Scope { path } => self.eval_scope(path),
 
@@ -616,7 +697,7 @@ impl<'a, 'e> Cx<'a, 'e> {
             Expr::Index { expr, index } => {
                 let base = self.eval(expr)?;
                 let index = self.eval(index)?;
-                Ok(prop_access(&base, &property_key(&index)))
+                Ok(prop_access(&base, &property_key(&index)?))
             }
             _ => Err(dispatch_mismatch("eval_access")),
         }
@@ -628,7 +709,7 @@ impl<'a, 'e> Cx<'a, 'e> {
             Expr::Add { left, right } => {
                 let l = self.eval(left)?;
                 let r = self.eval(right)?;
-                Ok(js_add(&l, &r))
+                js_add(&l, &r)
             }
             Expr::Sub { left, right } => {
                 let (l, r) = (self.num(left)?, self.num(right)?);
@@ -666,22 +747,22 @@ impl<'a, 'e> Cx<'a, 'e> {
             Expr::Lt { left, right } => {
                 let l = self.eval(left)?;
                 let r = self.eval(right)?;
-                Ok(Value::Bool(js_lt(&l, &r).unwrap_or(false)))
+                Ok(Value::Bool(js_lt(&l, &r)?.unwrap_or(false)))
             }
             Expr::Gt { left, right } => {
                 let l = self.eval(left)?;
                 let r = self.eval(right)?;
-                Ok(Value::Bool(js_lt(&r, &l).unwrap_or(false)))
+                Ok(Value::Bool(js_lt(&r, &l)?.unwrap_or(false)))
             }
             Expr::Le { left, right } => {
                 let l = self.eval(left)?;
                 let r = self.eval(right)?;
-                Ok(Value::Bool(js_lt(&r, &l).map(|b| !b).unwrap_or(false)))
+                Ok(Value::Bool(js_lt(&r, &l)?.map(|b| !b).unwrap_or(false)))
             }
             Expr::Ge { left, right } => {
                 let l = self.eval(left)?;
                 let r = self.eval(right)?;
-                Ok(Value::Bool(js_lt(&l, &r).map(|b| !b).unwrap_or(false)))
+                Ok(Value::Bool(js_lt(&l, &r)?.map(|b| !b).unwrap_or(false)))
             }
             _ => Err(dispatch_mismatch("eval_compare")),
         }
@@ -741,8 +822,10 @@ impl<'a, 'e> Cx<'a, 'e> {
                     // concatenation from there on.
                     let mut acc = self.eval(first)?;
                     for part in rest {
+                        self.charge_iteration()?;
                         let next = self.eval(part)?;
-                        acc = js_add(&acc, &next);
+                        acc = js_add(&acc, &next)?;
+                        charge_value(&acc, DEFAULT_MAX_DEPTH, &mut self.remaining)?;
                     }
                     Ok(acc)
                 }
@@ -789,14 +872,14 @@ impl<'a, 'e> Cx<'a, 'e> {
                 let s = self.eval(string)?;
                 let prefix = self.eval(prefix)?;
                 Ok(Value::Bool(
-                    as_str(&s, "StartsWith")?.starts_with(&display(&prefix)),
+                    as_str(&s, "StartsWith")?.starts_with(&display(&prefix)?),
                 ))
             }
             Expr::EndsWith { string, suffix } => {
                 let s = self.eval(string)?;
                 let suffix = self.eval(suffix)?;
                 Ok(Value::Bool(
-                    as_str(&s, "EndsWith")?.ends_with(&display(&suffix)),
+                    as_str(&s, "EndsWith")?.ends_with(&display(&suffix)?),
                 ))
             }
             Expr::Substring { string, start, end } => {
@@ -818,39 +901,57 @@ impl<'a, 'e> Cx<'a, 'e> {
                 // first occurrence only. `$` replacement patterns are NOT
                 // interpreted (divergence, see SEMANTICS.md).
                 let v = self.eval(string)?;
-                let s = as_str(&v, "Replace")?.to_string();
-                let from = display(&self.eval(from)?);
-                let to = display(&self.eval(to)?);
+                let s = as_str(&v, "Replace")?;
+                let from = display(&self.eval(from)?)?;
+                let to = display(&self.eval(to)?)?;
+                if s.contains(&from) {
+                    check_string_size((s.len() - from.len()).saturating_add(to.len()))?;
+                }
                 Ok(Value::String(Cow::Owned(s.replacen(&from, &to, 1))))
             }
             Expr::Split { string, delimiter } => {
                 let v = self.eval(string)?;
-                let delimiter = display(&self.eval(delimiter)?);
+                let delimiter = display(&self.eval(delimiter)?)?;
                 let s = as_str(&v, "Split")?;
-                let parts: Vec<Value> = if delimiter.is_empty() {
+                charge(&mut self.remaining, std::mem::size_of::<Value>())?;
+                let mut parts: Vec<Value> = Vec::new();
+                let mut push_part = |part: &str| -> Result<(), EvalError> {
+                    self.charge_iteration()?;
+                    // Substrings already fit the per-string limit. Charge the
+                    // value slot and its bytes before allocating either.
+                    charge(
+                        &mut self.remaining,
+                        std::mem::size_of::<Value>() + part.len(),
+                    )?;
+                    parts.push(Value::String(Cow::Owned(part.to_owned())));
+                    Ok(())
+                };
+                if delimiter.is_empty() {
                     // JS splits by UTF-16 units; we split by chars, which
                     // only differs for non-BMP input (see SEMANTICS.md).
-                    s.chars()
-                        .map(|c| Value::String(Cow::Owned(c.to_string())))
-                        .collect()
+                    for c in s.chars() {
+                        push_part(c.encode_utf8(&mut [0; 4]))?;
+                    }
                 } else {
-                    s.split(delimiter.as_str())
-                        .map(|part| Value::String(Cow::Owned(part.to_string())))
-                        .collect()
-                };
+                    for part in s.split(delimiter.as_str()) {
+                        push_part(part)?;
+                    }
+                }
                 Ok(Value::Array(parts))
             }
             Expr::Join { array, delimiter } => {
                 let v = self.eval(array)?;
-                let delimiter = display(&self.eval(delimiter)?);
+                let delimiter = display(&self.eval(delimiter)?)?;
                 let items = as_array(&v, "Join")?;
                 let mut out = String::new();
                 for (i, item) in items.iter().enumerate() {
+                    self.charge_iteration()?;
                     if i > 0 {
+                        check_string_size(out.len().saturating_add(delimiter.len()))?;
                         out.push_str(&delimiter);
                     }
                     if !matches!(item, Value::Null) {
-                        out.push_str(&display(item));
+                        jsnum::append_display(&mut out, item)?;
                     }
                 }
                 Ok(Value::String(Cow::Owned(out)))
@@ -858,11 +959,21 @@ impl<'a, 'e> Cx<'a, 'e> {
             Expr::Matches { string, pattern } => {
                 let v = self.eval(string)?;
                 // JS RegExp.prototype.test coerces via ToString.
-                let s = display(&v);
-                let re = regex::Regex::new(pattern).map_err(|error| EvalError::InvalidRegex {
-                    pattern: pattern.to_string(),
-                    message: error.to_string(),
-                })?;
+                let s = display(&v)?;
+                if pattern.len() > MAX_PATTERN_BYTES {
+                    return Err(EvalError::InvalidRegex {
+                        pattern: "<oversized>".into(),
+                        message: "pattern exceeds the regex size limit".into(),
+                    });
+                }
+                let re = regex::RegexBuilder::new(pattern)
+                    .size_limit(MAX_COMPILED_REGEX_BYTES)
+                    .dfa_size_limit(MAX_DFA_CACHE_BYTES)
+                    .build()
+                    .map_err(|error| EvalError::InvalidRegex {
+                        pattern: pattern.to_string(),
+                        message: error.to_string(),
+                    })?;
                 Ok(Value::Bool(re.is_match(&s)))
             }
             _ => Err(dispatch_mismatch("eval_string_op")),
@@ -1096,19 +1207,19 @@ impl<'a, 'e> Cx<'a, 'e> {
             Expr::IsArray { expr } => Ok(Value::Bool(matches!(self.eval(expr)?, Value::Array(_)))),
             Expr::ParseInt { expr } => {
                 let v = self.eval(expr)?;
-                Ok(Value::Float(parse_int_10(&display(&v))))
+                Ok(Value::Float(parse_int_10(&display(&v)?)))
             }
             Expr::ParseFloat { expr } => {
                 let v = self.eval(expr)?;
-                Ok(Value::Float(parse_float(&display(&v))))
+                Ok(Value::Float(parse_float(&display(&v)?)))
             }
             Expr::ToString { expr } => {
                 let v = self.eval(expr)?;
-                Ok(Value::String(Cow::Owned(display(&v))))
+                Ok(Value::String(Cow::Owned(display(&v)?)))
             }
             Expr::ToNumber { expr } => {
                 let v = self.eval(expr)?;
-                Ok(Value::Float(to_number(&v)))
+                Ok(Value::Float(to_number(&v)?))
             }
             _ => Err(dispatch_mismatch("eval_type_op")),
         }
@@ -1169,7 +1280,7 @@ impl<'a, 'e> Cx<'a, 'e> {
         op: &'static str,
     ) -> Result<Value, EvalError> {
         match haystack {
-            Value::String(s) => Ok(Value::Bool(s.contains(&display(needle)))),
+            Value::String(s) => Ok(Value::Bool(s.contains(&display(needle)?))),
             Value::Array(items) => Ok(Value::Bool(
                 items.iter().any(|item| same_value_zero(item, needle)),
             )),
