@@ -2956,6 +2956,36 @@ mod playground_console_tests {
     use super::*;
 
     #[tokio::test]
+    async fn static_files_stay_under_their_canonical_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("public");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("ok.txt"), "ok").unwrap();
+        std::fs::write(tmp.path().join("outside.txt"), "outside").unwrap();
+        assert_eq!(
+            super::resolve_confined_file(&root, "ok.txt").await,
+            Some(root.join("ok.txt").canonicalize().unwrap())
+        );
+        for path in [
+            "",
+            "../outside.txt",
+            "/outside.txt",
+            "C:outside.txt",
+            "..\\outside.txt",
+            ".",
+        ] {
+            assert!(super::resolve_confined_file(&root, path).await.is_none());
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(tmp.path(), root.join("link")).unwrap();
+            assert!(super::resolve_confined_file(&root, "link/outside.txt")
+                .await
+                .is_none());
+        }
+    }
+
+    #[tokio::test]
     async fn legacy_ebay_urls_redirect_to_one_canonical_page() {
         for path in [
             "/playground/ebay-rsjs",
@@ -3657,16 +3687,39 @@ async fn serve_rsjs_island(
     }
 }
 
+async fn resolve_confined_file(
+    base_dir: &std::path::Path,
+    rel: &str,
+) -> Option<std::path::PathBuf> {
+    use std::path::Component;
+    let rel_path = std::path::Path::new(rel);
+    if rel.is_empty()
+        || rel.contains(['\\', ':', '\0'])
+        || rel_path
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        return None;
+    }
+    let canon_base = tokio::fs::canonicalize(base_dir).await.ok()?;
+    let canon_file = tokio::fs::canonicalize(canon_base.join(rel_path))
+        .await
+        .ok()?;
+    if canon_file.starts_with(&canon_base) && tokio::fs::metadata(&canon_file).await.ok()?.is_file()
+    {
+        Some(canon_file)
+    } else {
+        None
+    }
+}
+
 async fn serve_asset(axum::extract::Path(path): axum::extract::Path<String>) -> impl IntoResponse {
     let assets_dir = assets_root().join("assets");
-    let file_path = assets_dir.join(&path);
+    let Some(file_path) = resolve_confined_file(&assets_dir, &path).await else {
+        return (axum::http::StatusCode::NOT_FOUND, "Not found").into_response();
+    };
 
-    // Security: ensure the resolved path stays within assets_dir
-    if !file_path.starts_with(&assets_dir) {
-        return (axum::http::StatusCode::FORBIDDEN, "Forbidden").into_response();
-    }
-
-    match std::fs::read(&file_path) {
+    match tokio::fs::read(&file_path).await {
         Ok(bytes) => {
             let content_type = if path.ends_with(".js") {
                 "application/javascript; charset=utf-8"
@@ -3685,11 +3738,9 @@ async fn serve_font(
     axum::extract::Path(filename): axum::extract::Path<String>,
 ) -> impl IntoResponse {
     let fonts_dir = assets_root().join("fonts");
-    let file_path = fonts_dir.join(&filename);
-
-    if !file_path.starts_with(&fonts_dir) {
-        return (axum::http::StatusCode::FORBIDDEN, "Forbidden").into_response();
-    }
+    let Some(file_path) = resolve_confined_file(&fonts_dir, &filename).await else {
+        return (axum::http::StatusCode::NOT_FOUND, "Not found").into_response();
+    };
 
     match tokio::fs::read(&file_path).await {
         Ok(bytes) => ([(header::CONTENT_TYPE, "font/woff2")], bytes).into_response(),
@@ -3699,26 +3750,23 @@ async fn serve_font(
 
 async fn serve_image(axum::extract::Path(path): axum::extract::Path<String>) -> impl IntoResponse {
     let images_dir = assets_root().join("images");
-    let file_path = images_dir.join(&path);
-
-    if !file_path.starts_with(&images_dir) {
-        return (axum::http::StatusCode::FORBIDDEN, "Forbidden").into_response();
-    }
-
-    let file_path = if file_path.is_file() {
-        file_path
+    let file_path = if let Some(found) = resolve_confined_file(&images_dir, &path).await {
+        found
     } else if path.starts_with("espn/") {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        let espn_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()
             .join("proa_showcase")
             .join("src")
             .join("espn")
             .join("data")
-            .join("images")
-            .join(&path)
+            .join("images");
+        let Some(found) = resolve_confined_file(&espn_dir, &path).await else {
+            return (axum::http::StatusCode::NOT_FOUND, "Not found").into_response();
+        };
+        found
     } else {
-        file_path
+        return (axum::http::StatusCode::NOT_FOUND, "Not found").into_response();
     };
 
     let content_type = match file_path.extension().and_then(|e| e.to_str()) {
