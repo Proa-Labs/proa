@@ -326,9 +326,11 @@ complete page into a new directory.
 proa::axum::RouteResponse::ssr(document).export_embedded_ui("output/ui")?;
 ```
 
-Run the UI program with `cargo proa run`. The host can embed `index.html` and
-the JavaScript tree under `_proa/immutable/rsjs/`. Serve the page at `/` and
-preserve the module paths from `manifest.json`. The
+Run the UI program with `cargo proa run`. The export includes the initial
+HTML, linked modules, and published public files. Link a stylesheet with
+`cx.url("public/styles.css")` as usual. The host embeds the directory,
+serves `index.html` at `/`, and uses the `routes` map in `manifest.json` for
+asset paths, content types, and cache policies. The
 [two-program example](https://github.com/Proa-Labs/proa/tree/main/examples/embedded-ui)
 builds the host without a Proa dependency.
 

@@ -1,0 +1,17 @@
+/* Copyright Proa Labs, Inc.
+ * SPDX-License-Identifier: Apache-2.0 */
+
+body {
+    font: 1.125rem system-ui, sans-serif;
+    margin: 3rem;
+}
+
+[data-counter] {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+}
+
+button {
+    font: inherit;
+}

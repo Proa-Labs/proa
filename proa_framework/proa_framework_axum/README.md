@@ -188,8 +188,10 @@ let html = RouteResponse::ssr(RootDocument { children: HomePage })
 std::fs::write("output/index.html", html)?;
 ```
 
-To include the browser modules with the rendered HTML, run a separate UI
-program with `cargo proa run` and export into a fresh directory.
+To include the browser modules and published public files with the rendered
+HTML, run a separate UI program with `cargo proa run` and export into a fresh
+directory. The exporter resolves `cx.url("public/...")` against that catalog.
+The host serves the paths listed in the `routes` map in `manifest.json`.
 
 ```rust,ignore
 RouteResponse::ssr(document).export_embedded_ui("output/ui")?;

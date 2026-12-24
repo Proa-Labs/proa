@@ -241,19 +241,22 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
     ///
     /// Run the UI program with `cargo proa run`. The host can then embed the
     /// resulting directory and build with ordinary `cargo build`. Serve
-    /// `index.html` at `/` and the JavaScript files at their paths from the
-    /// origin root. `manifest.json` maps canonical module names to those paths
-    /// using [`rsjs::export::Exported`].
+    /// `index.html` at `/`. The `routes` map in `manifest.json` gives the file,
+    /// content type, and cache policy for each asset URL. The manifest also
+    /// includes the module index from [`rsjs::export::Exported`].
     ///
     /// Choose a new directory for each export. Rendering follows
     /// [`render_to_bytes`](Self::render_to_bytes) and runs once at export time.
-    /// Only the page and linked RSJS modules are included. The host supplies
-    /// other public assets and any API endpoints the page calls.
+    /// The export includes the linked modules and the complete published
+    /// public catalog, including files linked with `cx.url("public/...")`.
+    /// URLs are local to the host, independent of the exporter’s asset prefix.
+    /// The host supplies any API endpoints the page calls.
     pub fn export_embedded_ui(
         self,
         output: impl AsRef<std::path::Path>,
     ) -> Result<(), crate::EmbeddedUiError> {
-        crate::rsjs_assets::export_embedded_ui(self.0, output.as_ref())
+        let public = crate::PublicAssets::for_export()?;
+        crate::rsjs_assets::export_embedded_ui(self, output.as_ref(), public.as_ref())
     }
 
     /// Render a complete document using the catalog's public URLs and base path.
@@ -278,14 +281,24 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
         assets: &crate::PublicAssets,
         rsjs: Option<&crate::RsjsAssets>,
     ) -> Result<bytes::Bytes, FrameworkError> {
+        self.render_with_catalogs(Some(assets), rsjs)
+    }
+
+    pub(crate) fn render_with_catalogs(
+        self,
+        public: Option<&crate::PublicAssets>,
+        rsjs: Option<&crate::RsjsAssets>,
+    ) -> Result<bytes::Bytes, FrameworkError> {
         let mut context = FrameworkRequestContext::default();
-        context.request.set_base_path(assets.base_path().clone());
-        context
-            .request
-            .set_public_asset_urls(Some(assets.render_urls()));
-        context
-            .request
-            .set_asset_prefix(assets.asset_prefix().map(crate::AssetPrefix::shared));
+        if let Some(assets) = public {
+            context.request.set_base_path(assets.base_path().clone());
+            context
+                .request
+                .set_public_asset_urls(Some(assets.render_urls()));
+            context
+                .request
+                .set_asset_prefix(assets.asset_prefix().map(crate::AssetPrefix::shared));
+        }
         context
             .request
             .set_framework_assets(rsjs.map(|rsjs| rsjs.published().clone()));

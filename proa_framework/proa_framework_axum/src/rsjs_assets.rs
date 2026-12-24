@@ -126,6 +126,7 @@ impl Sources {
 
 /// Directory of the published modules, below the immutable directory.
 const DIRECTORY: &str = "rsjs";
+const JS_CONTENT_TYPE: &str = "application/javascript; charset=utf-8";
 
 /// The RSJS modules linked into this executable, ready to serve.
 ///
@@ -467,6 +468,8 @@ pub enum EmbeddedUiError {
     #[error(transparent)]
     Assets(#[from] RsjsAssetsError),
     #[error(transparent)]
+    Public(#[from] crate::PublicAssetError),
+    #[error(transparent)]
     Render(#[from] proa_framework_core::FrameworkError),
     #[error("could not encode the embedded UI manifest: {0}")]
     Manifest(#[from] serde_json::Error),
@@ -477,9 +480,74 @@ pub enum EmbeddedUiError {
     },
 }
 
+#[derive(serde::Serialize)]
+struct EmbeddedManifest<'a> {
+    #[serde(flatten)]
+    modules: rsjs::export::Exported,
+    routes: BTreeMap<String, EmbeddedFile<'a>>,
+}
+
+#[derive(serde::Serialize)]
+struct EmbeddedFile<'a> {
+    path: String,
+    content_type: &'a str,
+    cache_control: &'static str,
+}
+
+impl<'a> EmbeddedManifest<'a> {
+    fn copy_public(
+        &mut self,
+        public: &'a crate::PublicAssets,
+        directory: &std::path::Path,
+    ) -> std::io::Result<()> {
+        use std::{fs, io};
+
+        // The catalog has already validated the paths and file digests.
+        // Copy its published bytes, including rewritten CSS references.
+        let catalog = public.catalog();
+        let manifest = catalog.manifest();
+        let prefix = PUBLIC_ROUTE.trim_start_matches('/');
+        for (logical, entry) in &manifest.assets {
+            let url = public.url(logical).expect("prepared public URL");
+            // Catalog validation allows two logical names for the same URL
+            // only if their bytes match. Never overwrite a staged module.
+            if self.routes.contains_key(url) {
+                continue;
+            }
+            let path = format!("{prefix}/{}", entry.url_path());
+            let destination = directory.join(&path);
+            fs::create_dir_all(destination.parent().expect("public directory"))?;
+            let source = catalog.object_path(logical).expect("catalog file");
+            let mut file = fs::File::create_new(&destination)?;
+            io::copy(&mut fs::File::open(source)?, &mut file)?;
+            self.routes.insert(
+                url.to_owned(),
+                EmbeddedFile {
+                    path,
+                    content_type: &entry.content_type,
+                    cache_control: entry.cache_policy.cache_control(),
+                },
+            );
+        }
+        for (root, logical) in &manifest.root {
+            let entry = &manifest.assets[logical];
+            self.routes.insert(
+                format!("/{root}"),
+                EmbeddedFile {
+                    path: format!("{prefix}/{}", entry.url_path()),
+                    content_type: &entry.content_type,
+                    cache_control: CachePolicy::Revalidate.cache_control(),
+                },
+            );
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn export_embedded_ui<L: proa_core::DataLoader + 'static>(
-    page: proa_framework_core::RouteResponse<L>,
+    page: crate::RouteResponse<L>,
     output: &std::path::Path,
+    public: Option<&crate::PublicAssets>,
 ) -> Result<(), EmbeddedUiError> {
     use std::{fs, io, path::Path};
 
@@ -497,14 +565,8 @@ pub(crate) fn export_embedded_ui<L: proa_core::DataLoader + 'static>(
             )))
         }
     }
-    let (assets, index) = prepare_export()?;
-    let mut context = proa_framework_core::FrameworkRequestContext::default();
-    context
-        .request
-        .set_framework_assets(Some(assets.published().clone()));
-    let html = page.render_to_bytes_with_context(&context)?;
-    let manifest = serde_json::to_vec(&index)?;
-
+    let (assets, modules) = prepare_export()?;
+    let html = page.render_with_catalogs(public, Some(&assets))?;
     // Stage alongside the output so a host can only pick up a complete
     // generation. Never merge with stale files from a previous export.
     let parent = output
@@ -514,6 +576,26 @@ pub(crate) fn export_embedded_ui<L: proa_core::DataLoader + 'static>(
     fs::create_dir_all(parent).map_err(write_error)?;
     let staging = tempfile::tempdir_in(parent).map_err(write_error)?;
     assets.write_modules(staging.path()).map_err(write_error)?;
+    let mut manifest = EmbeddedManifest {
+        modules,
+        routes: BTreeMap::new(),
+    };
+    if let Some(public) = public {
+        manifest
+            .copy_public(public, staging.path())
+            .map_err(write_error)?;
+    }
+    for file in assets.files() {
+        manifest.routes.insert(
+            format!("/{}", file.path),
+            EmbeddedFile {
+                path: file.path.clone(),
+                content_type: JS_CONTENT_TYPE,
+                cache_control: CachePolicy::Immutable.cache_control(),
+            },
+        );
+    }
+    let manifest = serde_json::to_vec(&manifest)?;
     fs::write(staging.path().join("index.html"), html).map_err(write_error)?;
     fs::write(staging.path().join("manifest.json"), manifest).map_err(write_error)?;
     fs::rename(staging.path(), output).map_err(write_error)?;
@@ -697,7 +779,7 @@ fn serve(file: &RsjsFile, headers: &HeaderMap) -> Response {
     let headers = response.headers_mut();
     headers.insert(
         header::CONTENT_TYPE,
-        HeaderValue::from_static("application/javascript; charset=utf-8"),
+        HeaderValue::from_static(JS_CONTENT_TYPE),
     );
     headers.insert(
         header::CACHE_CONTROL,
@@ -1017,6 +1099,80 @@ mod tests {
     }
 
     #[test]
+    fn embedded_ui_uses_published_public_paths_bytes_and_cache_policies() {
+        use proa_core::{WebContext, WebRenderSync, WriteError};
+        use proa_macros::html_sync;
+        use std::fs;
+
+        struct Page;
+        impl WebRenderSync for Page {
+            fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
+                cx.rsjs_island_used(HOSTED.asset_id);
+                html_sync! {
+                    <link rel="stylesheet" href={cx.url("public/site.css")} />
+                    <img src={cx.url("public/a b.png")} alt="" />
+                }
+                .render(cx)
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("public");
+        fs::create_dir(&source).unwrap();
+        fs::write(
+            source.join("site.css"),
+            "body { background: url('icon.png') }",
+        )
+        .unwrap();
+        for name in ["icon.png", "a b.png", "main.js", "favicon.ico"] {
+            fs::write(source.join(name), name).unwrap();
+        }
+        let bundle = temp.path().join("site.assets");
+        proa_assets::build::export(&bundle, Some(&source), &[]).unwrap();
+        let public = crate::PublicAssets::load(&bundle, &Default::default()).unwrap();
+        let output = temp.path().join("ui");
+        export_embedded_ui(crate::RouteResponse::ssr(Page), &output, Some(&public)).unwrap();
+
+        let html = fs::read_to_string(output.join("index.html")).unwrap();
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(output.join("manifest.json")).unwrap()).unwrap();
+        let routes = &manifest["routes"];
+        for name in ["site.css", "a b.png"] {
+            assert!(html.contains(public.url(name).unwrap()));
+        }
+        assert!(public.url("a b.png").unwrap().contains("%20"));
+        for (name, entry) in &public.catalog().manifest().assets {
+            let route = &routes[public.url(name).unwrap()];
+            let bytes = fs::read(output.join(route["path"].as_str().unwrap())).unwrap();
+            assert_eq!(proa_assets::sha256(&bytes), entry.sha256);
+            assert_eq!(route["content_type"], entry.content_type);
+            assert_eq!(route["cache_control"], entry.cache_policy.cache_control());
+        }
+        assert_eq!(
+            routes["/favicon.ico"]["path"],
+            routes[public.url("favicon.ico").unwrap()]["path"]
+        );
+        assert_eq!(
+            routes["/favicon.ico"]["cache_control"],
+            CachePolicy::Revalidate.cache_control()
+        );
+        assert_eq!(
+            routes["/_proa/mutable/main.js"]["cache_control"],
+            CachePolicy::Revalidate.cache_control()
+        );
+        assert!(routes.get("/manifest.json").is_none());
+
+        // Losing an object after loading the catalog leaves no partial export.
+        fs::remove_file(public.catalog().object_path("site.css").unwrap()).unwrap();
+        let missing = temp.path().join("missing");
+        assert!(matches!(
+            export_embedded_ui(crate::RouteResponse::ssr(Page), &missing, Some(&public)),
+            Err(EmbeddedUiError::Write { .. })
+        ));
+        assert!(!missing.exists());
+    }
+
+    #[test]
     fn an_unresolved_island_does_not_publish_an_embedded_ui() {
         let temp = tempfile::tempdir().unwrap();
         let output = temp.path().join("ui");
@@ -1267,7 +1423,10 @@ mod tests {
         impl WebRenderSync for IslandPage {
             fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
                 cx.rsjs_island_used("hosted_fixture");
-                html_sync! { <main>"Island"</main> }.render(cx)
+                html_sync! {
+                    <main>"Island"</main>
+                }
+                .render(cx)
             }
         }
 

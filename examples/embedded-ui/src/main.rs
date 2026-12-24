@@ -37,6 +37,7 @@ impl<L: DataLoader> WebRenderSync<L> for Document {
                 <head>
                     <meta charset="utf-8" />
                     <meta name="viewport" content="width=device-width, initial-scale=1" />
+                    <link rel="stylesheet" href={cx.url("public/styles.css")} />
                     <title>"Embedded counter"</title>
                 </head>
                 <body>

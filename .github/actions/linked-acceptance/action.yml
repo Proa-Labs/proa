@@ -92,6 +92,17 @@ runs:
         PROA_ACCEPTANCE_CLI: ${{ steps.cli.outputs.path }}
       run: scripts/run_proa_cli_acceptance.sh "$ACCEPTANCE_MODE"
 
+    - name: Export an embedded UI and hydrate it from a plain Cargo host
+      if: inputs.mode == 'first-island'
+      shell: bash
+      env:
+        PROA_ACCEPTANCE_CLI: ${{ steps.cli.outputs.path }}
+      run: |
+        corepack enable
+        pnpm install --frozen-lockfile --ignore-scripts
+        pnpm exec playwright install --with-deps chromium
+        scripts/check_embedded_ui.sh
+
     - name: Record source timestamps for the next build
       if: steps.cargo.outputs.save-build == 'true' && steps.build.outputs.cache-hit != 'true' && steps.build.outputs.cache-primary-key != ''
       id: sources

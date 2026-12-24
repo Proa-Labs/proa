@@ -364,6 +364,20 @@ impl PublicAssets {
         std::env::var_os(OUTPUT_ENV).is_some() || bundled_with_current_executable().is_some()
     }
 
+    fn configured_output() -> Option<PathBuf> {
+        std::env::var_os(OUTPUT_ENV)
+            .map(PathBuf::from)
+            .or_else(bundled_with_current_executable)
+    }
+
+    // Freeze one generation and link to the embedded host's origin even
+    // when the exporting process uses a CDN or follows live updates.
+    pub(crate) fn for_export() -> Result<Option<Self>, PublicAssetError> {
+        Self::configured_output()
+            .map(|path| Self::load(path, &BasePath::default()))
+            .transpose()
+    }
+
     /// The catalog this process was built or started with.
     ///
     /// `PROA_PUBLIC_ASSETS` names it when set, which is how `proa dev`,
@@ -378,10 +392,7 @@ impl PublicAssets {
     /// the reload client, so a stray `PROA_DEV_RELOAD_PORT` in a deployment
     /// environment cannot switch it on.
     pub fn from_env(base_path: &BasePath) -> Result<Option<Self>, PublicAssetError> {
-        let Some(path) = std::env::var_os(OUTPUT_ENV)
-            .map(PathBuf::from)
-            .or_else(bundled_with_current_executable)
-        else {
+        let Some(path) = Self::configured_output() else {
             return Ok(None);
         };
         // A development server serves the files it republishes itself.
