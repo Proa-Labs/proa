@@ -69,9 +69,12 @@ fn default_document_policy(mut response: Response, outer_cache: bool, probe: boo
         .extensions_mut()
         .remove::<FrameworkDocument>()
         .is_some();
-    // Both variants must vary, even if an application opts into public HTML.
+    // Middleware may have replaced Vary after a synchronous render. Check
+    // both representations here, preserving other fields and wildcards.
     if document
-        && is_html(response.headers())
+        && media_type(response.headers()).is_some_and(|ty| {
+            ty.eq_ignore_ascii_case("text/html") || ty.eq_ignore_ascii_case("application/json")
+        })
         && !response
             .headers()
             .get_all(header::VARY)
@@ -405,17 +408,9 @@ const CDN_HEADERS: [&str; 4] = [
     "surrogate-control",
 ];
 
-fn is_html(headers: &HeaderMap) -> bool {
-    headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| {
-            v.split(';')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .eq_ignore_ascii_case("text/html")
-        })
+fn media_type(headers: &HeaderMap) -> Option<&str> {
+    let value = headers.get(header::CONTENT_TYPE)?.to_str().ok()?;
+    Some(value.split(';').next()?.trim())
 }
 
 fn public_html(response: &Response) -> bool {
@@ -428,7 +423,7 @@ fn public_html(response: &Response) -> bool {
                 .size_hint()
                 .exact()
                 .is_some_and(|size| size > 0))
-        && is_html(headers)
+        && media_type(headers).is_some_and(|ty| ty.eq_ignore_ascii_case("text/html"))
         && !["set-cookie", "trailer", "content-range"]
             .iter()
             .any(|name| headers.contains_key(*name))

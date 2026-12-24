@@ -58,12 +58,13 @@ const LOCK_COUNT: usize = 64;
 ///
 /// Only opt in routes whose output is public. Authentication/authorization
 /// middleware must run outside this layer. Cookie and Authorization requests,
-/// per-request CSP nonces, errors, private/no-store responses, unknown Vary
-/// fields, and streaming bodies bypass storage. On requests the cache may
-/// store, a streamed RouteResponse streams in order, which ends in the same
-/// bytes as a buffered render. The cache sends it at once, as a MISS without
-/// an ETag, and stores it if the body ends within the body limit and the
-/// timeout. A streamed page whose head rules out storage bypasses at once.
+/// per-request CSP nonces, errors, responses marked `private`, `no-store` or
+/// `no-cache`, unknown Vary fields, and ordinary streams bypass storage.
+/// For eligible requests, a streamed RouteResponse sends its chunks in
+/// order and produces the same bytes as a buffered render. The cache sends
+/// it at once, as a MISS without an ETag, and stores it if the body ends
+/// within the body limit and the timeout. A streamed page whose head rules
+/// out storage bypasses at once.
 /// Concurrent misses for a streamed page each render.
 ///
 /// Responses use `public, no-cache` downstream and a generated ETag. This

@@ -74,6 +74,8 @@ pub use proa_framework_core::{
 /// takes precedence over the final response, even when inserted only if
 /// absent. Await the plan in the handler when middleware depends on the
 /// rendered body or headers, including the client JSON cache default.
+/// Deferred renders execute outside inner middleware task-local scopes.
+/// Pass required request data through the route context or component.
 pub struct RouteResponse<L: DataLoader = NoLoader>(CoreRouteResponse<L>);
 
 impl RouteResponse<NoLoader> {
@@ -670,9 +672,8 @@ impl<L: DataLoader + 'static> IntoResponse for RouteResponse<L> {
             Ok(response) => return response,
             Err(plan) => plan,
         };
-        // Never allow an untrusted `X-Proa-Client` header on a streaming route
-        // to force synchronous `block_in_place` execution, which bypasses
-        // request timeouts and client-disconnect cancellation.
+        // Client requests for streamed or buffered pages must not force
+        // block_in_place, which would bypass request timeouts and cancellation.
         if matches!(mode, RouteFinalizeMode::ClientPayload { .. }) {
             return defer(finalize_route_response_deferred(response, request, mode));
         }

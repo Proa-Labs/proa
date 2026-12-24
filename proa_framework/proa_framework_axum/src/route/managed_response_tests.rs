@@ -1355,8 +1355,8 @@ async fn client_navigation_defers_pending_streams_on_a_multi_thread_runtime() {
     assert_eq!(html.matches("rsjs-query-seed-table").count(), 1);
 }
 
-#[tokio::test]
-async fn middleware_cache_policy_replaces_the_client_default_once() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn public_client_responses_keep_both_vary_fields_after_header_replacement() {
     use axum::response::IntoResponse;
     use tower::ServiceExt;
     for deferred in [false, true] {
@@ -1365,7 +1365,7 @@ async fn middleware_cache_policy_replaces_the_client_default_once() {
                 "/",
                 axum::routing::get(move || async move {
                     let mut response = if deferred {
-                        RouteResponse::ssr_stream(SeedChild).into_response()
+                        RouteResponse::ssr_async(SeedChild).into_response()
                     } else {
                         RouteResponse::ssr_sync("sync").into_response()
                     };
@@ -1377,6 +1377,9 @@ async fn middleware_cache_policy_replaces_the_client_default_once() {
                         http::header::CACHE_CONTROL,
                         HeaderValue::from_static("public, max-age=60"),
                     );
+                    response
+                        .headers_mut()
+                        .insert(http::header::VARY, HeaderValue::from_static("Origin"));
                     response
                 }),
             )
@@ -1394,7 +1397,9 @@ async fn middleware_cache_policy_replaces_the_client_default_once() {
             .iter();
         assert_eq!(policies.next().unwrap(), "public, max-age=60");
         assert!(policies.next().is_none());
-        assert_eq!(response.headers()[http::header::VARY], "X-Proa-Client");
+        let vary = response.headers().get_all(http::header::VARY);
+        assert_eq!(vary.iter().filter(|v| *v == "Origin").count(), 1);
+        assert_eq!(vary.iter().filter(|v| *v == "X-Proa-Client").count(), 1);
     }
 }
 
