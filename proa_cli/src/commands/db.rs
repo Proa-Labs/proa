@@ -304,6 +304,7 @@ async fn applied_migrations(
 
 async fn rollback(args: RollbackArgs) -> Result<()> {
     let context = resolve(args.connection)?;
+    guard_destructive(&context, args.yes)?;
     let pool = pool(&context, false).await?;
     let applied = applied_versions(&pool).await?;
     let target = match args.to {
@@ -317,12 +318,6 @@ async fn rollback(args: RollbackArgs) -> Result<()> {
                 .unwrap_or(0)
         }
     };
-    if !args.yes {
-        bail!(
-            "rollback would move {} to version {target}; rerun with --yes",
-            display_path(&context)
-        );
-    }
     migrator(&context).await?.undo(&pool, target).await?;
     pool.close().await;
     println!("Rolled back database to version {target}");
@@ -349,6 +344,37 @@ fn drop_database(args: DropArgs) -> Result<()> {
     Ok(())
 }
 
+// A reset may create a missing data directory. Resolve the existing
+// ancestor first, then append only ordinary missing path components.
+fn checked_database_path(path: &Path) -> Result<PathBuf> {
+    if path.file_name().is_none()
+        || path
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    {
+        bail!("refusing ambiguous database path: {}", path.display());
+    }
+    let mut ancestor = path;
+    let mut missing = Vec::new();
+    loop {
+        match fs::symlink_metadata(ancestor) {
+            Ok(metadata) => {
+                if ancestor == path && !metadata.is_file() {
+                    bail!("expected a regular database file: {}", path.display());
+                }
+                let mut resolved = ancestor.canonicalize()?;
+                resolved.extend(missing.into_iter().rev());
+                return Ok(resolved);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                missing.push(ancestor.file_name().context("missing database directory")?);
+                ancestor = ancestor.parent().context("missing database root")?;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
 fn guard_destructive(context: &DatabaseContext, yes: bool) -> Result<()> {
     if ["PROA_ENV", "APP_ENV", "RUST_ENV"]
         .into_iter()
@@ -357,16 +383,8 @@ fn guard_destructive(context: &DatabaseContext, yes: bool) -> Result<()> {
     {
         bail!("refusing a destructive database command in a production environment");
     }
-    let root = context
-        .root
-        .canonicalize()
-        .unwrap_or_else(|_| context.root.clone());
-    let candidate = context
-        .path
-        .parent()
-        .and_then(|parent| parent.canonicalize().ok())
-        .map(|parent| parent.join(context.path.file_name().unwrap_or_default()))
-        .unwrap_or_else(|| context.path.clone());
+    let root = context.root.canonicalize()?;
+    let candidate = checked_database_path(&context.path)?;
     if !candidate.starts_with(&root) {
         bail!(
             "refusing database outside project root: {}",
@@ -528,4 +546,29 @@ fn display_path(context: &DatabaseContext) -> String {
         .unwrap_or(&context.path)
         .display()
         .to_string()
+}
+
+#[cfg(test)]
+mod destructive_tests {
+    use super::*;
+
+    #[test]
+    fn missing_directories_do_not_disable_project_confinement() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut context = DatabaseContext {
+            root: tmp.path().join("app"),
+            migrations: tmp.path().join("app/migrations"),
+            path: tmp.path().join("app/data/dev.db"),
+        };
+        fs::create_dir(&context.root).unwrap();
+        assert!(guard_destructive(&context, true).is_ok());
+        context.path = context.root.join("missing/../../other.db");
+        assert!(guard_destructive(&context, true).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(tmp.path(), context.root.join("link")).unwrap();
+            context.path = context.root.join("link/missing/other.db");
+            assert!(guard_destructive(&context, true).is_err());
+        }
+    }
 }
