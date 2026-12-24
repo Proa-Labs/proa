@@ -201,6 +201,14 @@ pub(super) fn prepared_cacheable_stream(response: &Response) -> bool {
 /// Pass `PageCache::new()` to `Route::with_page_cache`. Add `.revalidate(...)`
 /// for CDN-backed ISR. The CDN policy stores no HTML in the application process.
 ///
+/// Use one policy per route. The origin [`PageCacheLayer`] requires downstream
+/// revalidation and sets `public, no-cache` on both hits and misses. A CDN
+/// policy layered outside it will therefore disable shared storage. A layer
+/// inside it cannot override the origin cache's downstream policy.
+///
+/// A `private`, `no-store` or `no-cache` directive on any cache-control or
+/// surrogate header rules out storage, even with a separate positive CDN TTL.
+///
 /// CDN caching requires HTML cache eligibility and correct request variation at
 /// the CDN. Deployment invalidation belongs to the selected provider integration.
 /// A new executable alone cannot invalidate a remote CDN cache.
@@ -479,6 +487,39 @@ fn private_directive(headers: &HeaderMap, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn manual_layering_keeps_origin_pages_out_of_edge_storage() {
+        use axum::{response::Html, routing::get, Router};
+        use tower::ServiceExt;
+        for outer_cdn in [false, true] {
+            let route = get(|| async { Html("page") });
+            let origin = PageCacheLayer::new("build");
+            let cdn = PageCache::new();
+            let route = if outer_cdn {
+                cdn.apply_to(route.layer(origin))
+            } else {
+                cdn.apply_to(route).layer(origin)
+            };
+            let app = Router::new().route("/", route);
+            for expected in ["MISS", "HIT"] {
+                let response = app
+                    .clone()
+                    .oneshot(Request::new(Body::empty()))
+                    .await
+                    .unwrap();
+                let headers = response.headers();
+                assert_eq!(headers["x-proa-page-cache"], expected);
+                if outer_cdn {
+                    assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+                    assert_eq!(headers["cdn-cache-control"], "private, no-store");
+                } else {
+                    assert_eq!(headers[header::CACHE_CONTROL], "public, no-cache");
+                    assert_eq!(headers["cdn-cache-control"], "public, no-cache");
+                }
+            }
+        }
+    }
 
     #[test]
     fn public_html_accepts_shared_hash_policies_but_respects_later_restrictions() {

@@ -2680,6 +2680,23 @@ mod tests {
     use proa_macros::html_sync;
     use std::future::Future;
 
+    #[test]
+    fn client_json_defaults_to_private_even_with_other_cache_headers() {
+        for (name, value) in [
+            (header::EXPIRES, "Thu, 01 Jan 1970 00:00:00 GMT"),
+            (
+                http::HeaderName::from_static("cdn-cache-control"),
+                "max-age=60",
+            ),
+        ] {
+            let mut decisions = ResponseContext::new();
+            assert!(decisions.insert_header(name.clone(), HeaderValue::from_static(value)));
+            let response = encode_client_payload(String::new(), None, decisions);
+            assert_eq!(response.headers[header::CACHE_CONTROL], "private, no-store");
+            assert_eq!(response.headers[name], value);
+        }
+    }
+
     struct MigratingSendPage;
 
     struct MigratingRequestChild;

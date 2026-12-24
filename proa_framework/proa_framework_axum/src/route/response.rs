@@ -64,15 +64,16 @@ pub use proa_framework_core::{
 ///
 /// Client navigation defers pending renders to the route layer on both
 /// runtimes. Returning a buffered document plan without `.await` still
-/// renders it. On a
-/// multi-thread runtime `into_response` blocks the handler's worker until
-/// the render finishes (`block_in_place`); under many concurrent renders
-/// that wait on timers or I/O this can exhaust Tokio's blocking pool. On a
-/// current-thread runtime, such as a plain `#[tokio::test]`, it cannot
-/// block, so it returns a placeholder that `RouteContextLayer` or a page
+/// renders it. On a multi-thread runtime `into_response` blocks the
+/// handler's worker until the render finishes (`block_in_place`). Many
+/// concurrent renders that wait on timers or I/O can exhaust Tokio's
+/// blocking pool. A current-thread runtime, such as a plain `#[tokio::test]`,
+/// cannot block, so it returns a placeholder that `RouteContextLayer` or a page
 /// cache finishes before sending headers. Middleware between the handler
-/// and those layers sees the empty placeholder. Await the plan in the
-/// handler when middleware needs to inspect or transform the rendered body.
+/// and those layers sees the empty placeholder. A header inserted there
+/// takes precedence over the final response, even when inserted only if
+/// absent. Await the plan in the handler when middleware depends on the
+/// rendered body or headers, including the client JSON cache default.
 pub struct RouteResponse<L: DataLoader = NoLoader>(CoreRouteResponse<L>);
 
 impl RouteResponse<NoLoader> {

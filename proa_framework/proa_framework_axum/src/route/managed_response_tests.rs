@@ -1367,7 +1367,7 @@ async fn middleware_cache_policy_replaces_the_client_default_once() {
                     let mut response = if deferred {
                         RouteResponse::ssr_stream(SeedChild).into_response()
                     } else {
-                        RouteResponse::ssr::<&str>("sync").into_response()
+                        RouteResponse::ssr_sync("sync").into_response()
                     };
                     assert_eq!(
                         response.extensions().get::<DeferredRender>().is_some(),
@@ -1450,5 +1450,41 @@ async fn page_cache_separates_html_hits_from_client_navigation_in_both_layer_ord
                 response.into_body().collect().await.unwrap();
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn awaiting_client_response_exposes_cache_defaults_to_conditional_middleware() {
+    use tower::ServiceExt;
+    for streaming in [false, true] {
+        let app = axum::Router::new()
+            .route(
+                "/",
+                axum::routing::get(move || async move {
+                    let plan = if streaming {
+                        RouteResponse::ssr_stream(SeedChild)
+                    } else {
+                        RouteResponse::ssr_sync("sync")
+                    };
+                    let mut response = plan.await;
+                    response
+                        .headers_mut()
+                        .entry(http::header::CACHE_CONTROL)
+                        .or_insert(HeaderValue::from_static("public, max-age=60"));
+                    response
+                }),
+            )
+            .layer(crate::RouteContextLayer::new(Arc::new(Default::default())));
+        let request = http::Request::builder()
+            .uri("/")
+            .header("X-Proa-Client", "true")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[http::header::CACHE_CONTROL],
+            "private, no-store"
+        );
     }
 }
