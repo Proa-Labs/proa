@@ -683,6 +683,28 @@ mod tests {
     }
 
     #[test]
+    fn linked_url_attributes_delegate_to_the_inner_value_only_for_owners() {
+        use proa_core::shared::attr_value::display_attr;
+        let mut output = Vec::new();
+        let mut cx = WebContext::with_buffer(&mut output);
+        let text = crate::text_format::TextString("/docs?a=1&b=2".into());
+        let owner = LinkedMarkerAttr::new(&ROOT_SITE, text);
+        assert_eq!(owner.url_str(), Some("/docs?a=1&b=2"));
+        owner.render_url_attr(" href=\"", " href", &mut cx).unwrap();
+        LinkedMarkerAttr::new(&ROOT_SITE, display_attr("/images/a&b.png"))
+            .render_url_attr(" src=\"", " src", &mut cx)
+            .unwrap();
+        LinkedMarkerAttr::new(&SERVER_SITE, display_attr("/omitted"))
+            .render_url_attr(" src=\"", " src", &mut cx)
+            .unwrap();
+        drop(cx);
+        assert_eq!(
+            output,
+            br#" href="/docs?a=1&amp;b=2" src="/images/a&amp;b.png""#
+        );
+    }
+
+    #[test]
     fn marker_attributes_follow_the_exact_occurrence_owner() {
         let calls = core::cell::Cell::new(0_u32);
         let mut server_output = Vec::new();

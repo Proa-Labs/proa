@@ -134,7 +134,7 @@ fn is_dangerous_data_url(bytes: &[u8]) -> bool {
 
 /// Decode HTML5 named character references that can spell or disguise URL
 /// scheme/MIME syntax (`&Tab;`, `&NewLine;`, `&colon;`, `&sol;`, `&semi;`,
-/// `&comma;`, `&plus;`). Per HTML5, named references are case-sensitive and
+/// `&comma;`, `&plus;`, `&period;`). Per HTML5, named references are case-sensitive and
 /// require a trailing `;` for these entries.
 #[inline]
 fn decode_scheme_named_entity(input: &[u8]) -> Option<(u32, usize)> {
@@ -146,6 +146,7 @@ fn decode_scheme_named_entity(input: &[u8]) -> Option<(u32, usize)> {
         (b"&semi;", b';' as u32),
         (b"&comma;", b',' as u32),
         (b"&plus;", b'+' as u32),
+        (b"&period;", b'.' as u32),
     ];
     for &(entity, cp) in TABLE {
         if input.starts_with(entity) {
@@ -302,6 +303,21 @@ fn decode_numeric_entity(input: &[u8]) -> Option<(u32, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mime_token_limit_and_named_period_match_the_runtime() {
+        for (length, blocked) in [(90, false), (91, true)] {
+            let mut url = [b'a'; 97];
+            url[..10].copy_from_slice(b"data:text/");
+            url[5 + length] = b',';
+            assert_eq!(
+                has_dangerous_url_scheme(core::str::from_utf8(&url).unwrap()),
+                blocked
+            );
+        }
+        assert_eq!(decode_scheme_named_entity(b"&period;"), Some((46, 8)));
+        assert_eq!(decode_scheme_named_entity(b"&Period;"), None);
+    }
 
     #[test]
     fn dangerous_url_scheme_detection() {

@@ -76,6 +76,10 @@ pub trait AttrValue {
     /// closes the gap where a static `href="javascript:..."` is a compile error
     /// but a dynamic `href={user_value}` would otherwise pass through unchecked.
     /// Mirrors the guard in `proa_core::shared::elem::write_attr`.
+    ///
+    /// Custom non-boolean values without a URL string are serialized once
+    /// through [`AttrValue::render_attr_value`]. Implement that method for
+    /// the value itself, even when overriding [`AttrValue::render_attr`].
     #[inline(always)]
     fn render_url_attr<B: WriteBuf, L: DataLoader>(
         &self,
@@ -519,7 +523,16 @@ mod tests {
             String::from_utf8(cx.into_output().into_vec()).unwrap()
         });
         if cfg!(debug_assertions) {
-            assert!(caught.is_err());
+            let error = caught.unwrap_err();
+            let message = error
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| error.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or_default();
+            assert!(
+                message.contains("dangerous URL scheme in a custom URL attribute value"),
+                "{message}"
+            );
         } else {
             assert_eq!(caught.unwrap(), " href=\"\"");
         }

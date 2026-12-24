@@ -2624,6 +2624,7 @@ const SCHEME_NAMED_ENTITIES = [
     ['&semi;', 0x3b],
     ['&comma;', 0x2c],
     ['&plus;', 0x2b],
+    ['&period;', 0x2e],
 ];
 
 function decode_scheme_named_entity_at(input, index) {

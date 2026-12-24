@@ -591,6 +591,20 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn documentation_urls_follow_the_shared_mime_policy() {
+        for url in [
+            "/docs/api",
+            "https://example.org",
+            "data:image/png;base64,AA==",
+        ] {
+            assert_eq!(safe_url(url), url);
+        }
+        for url in ["data:text/xml,", "data:image/svg+xml,"] {
+            assert_eq!(safe_url(url), "");
+        }
+    }
+
+    #[test]
     fn renders_heading_ids_and_toc() {
         let rendered = render_markdown(
             "# Intro\n\n## Install\n\nHello",

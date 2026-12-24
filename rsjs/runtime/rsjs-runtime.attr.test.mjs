@@ -108,6 +108,13 @@ function make_element() {
         assert(el.getAttribute('href') === '', `url attr neutralizes ${dangerous}`);
     }
 
+    for (const length of [90, 91]) {
+        const value = `data:text/${'a'.repeat(length - 5)},ok`;
+        url.set(value);
+        await tick();
+        assert(el.getAttribute('href') === (length === 90 ? value : ''), `MIME token length ${length}`);
+    }
+
     url.set('data:image/png;base64,iVBORw0KGgo=');
     await tick();
     assert(el.getAttribute('href') === 'data:image/png;base64,iVBORw0KGgo=', 'url attr allows image data URL');
