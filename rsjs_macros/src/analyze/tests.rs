@@ -5092,6 +5092,42 @@ fn component_callback_hir_fixture() -> Vec<HandlerHirStmt> {
         .unwrap()
 }
 
+#[test]
+fn node_ref_attribute_writes_are_checked_during_analysis() {
+    let scope = HandlerScope {
+        handler_param: None,
+        event_param: None,
+        handler_locals: Vec::new(),
+        event_node: Some(NodeId(7)),
+    };
+    for name in ["style", "srcdoc", "OnClick", "srcset"] {
+        let mut analyzer = test_analyzer();
+        analyzer.node_refs.insert("input".to_owned(), NodeRefId(0));
+        let closure: ExprClosure = syn::parse_quote!(|_| {
+            input.set_attribute(#name, "value");
+        });
+        let error = analyzer
+            .lower_handler_closure_hir_body(&closure, &scope)
+            .err()
+            .expect("forbidden attribute must fail during analysis");
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("cannot set the dynamic attribute `{name}`")),
+            "{error}"
+        );
+    }
+    let mut analyzer = test_analyzer();
+    analyzer.node_refs.insert("input".to_owned(), NodeRefId(0));
+    let closure: ExprClosure = syn::parse_quote!(|_| {
+        input.set_attribute("aria-label", "title");
+        input.remove_attribute("style");
+    });
+    analyzer
+        .lower_handler_closure_hir_body(&closure, &scope)
+        .unwrap();
+}
+
 fn node_refs_hir_fixture() -> Vec<HandlerHirStmt> {
     let mut analyzer = test_analyzer();
     analyzer.signals.insert("current".to_string(), SignalId(0));
