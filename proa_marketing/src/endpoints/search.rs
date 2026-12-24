@@ -6,11 +6,14 @@ use crate::data::routes;
 use std::sync::OnceLock;
 
 use axum::extract::Query;
-use axum::http::header;
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Serialize;
 
 use crate::pages::docs;
+
+const MAX_LEGACY_QUERY_CHARS: usize = 256;
 
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -53,7 +56,7 @@ static SEARCH_INDEX: OnceLock<Vec<SearchRecord>> = OnceLock::new();
 #[utoipa::path(get, path = routes::LEGACY_SEARCH, operation_id = "searchProaDocumentation",
     params(SearchQuery), responses(super::api::ApiError,
         (status = 200, description = "Up to eight search matches.", body = SearchResponse),
-        (status = 400, description = "Malformed query parameters.", body = String, content_type = "text/plain"),
+        (status = 400, description = "Malformed query or more than 256 characters.", body = String, content_type = "text/plain"),
         (status = 405, description = "Unsupported HTTP method.", headers(("Allow" = String, description = "GET,HEAD,POST")))
     ))]
 pub async fn handler(Query(query): Query<SearchQuery>) -> impl axum::response::IntoResponse {
@@ -67,7 +70,7 @@ pub async fn handler(Query(query): Query<SearchQuery>) -> impl axum::response::I
 #[utoipa::path(post, path = routes::LEGACY_SEARCH, operation_id = "searchProaDocumentationPost",
     request_body(content = String, content_type = "application/json"), responses(super::api::ApiError,
         (status = 200, description = "Up to eight search matches.", body = SearchResponse),
-        (status = 400, description = "Malformed JSON.", body = String, content_type = "text/plain"),
+        (status = 400, description = "Malformed JSON or more than 256 characters.", body = String, content_type = "text/plain"),
         (status = 405, description = "Unsupported HTTP method.", headers(("Allow" = String, description = "GET,HEAD,POST"))),
         (status = 413, description = "Request body too large.", body = String, content_type = "text/plain"),
         (status = 415, description = "Expected application/json.", body = String, content_type = "text/plain"),
@@ -77,7 +80,16 @@ pub async fn post_handler(Json(query): Json<String>) -> impl axum::response::Int
     search_response(query)
 }
 
-fn search_response(query: String) -> impl axum::response::IntoResponse {
+fn search_response(query: String) -> Response {
+    if query.chars().nth(MAX_LEGACY_QUERY_CHARS).is_some() {
+        return (
+            StatusCode::BAD_REQUEST,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            "Search query must be 256 characters or fewer.",
+        )
+            .into_response();
+    }
+
     let needle = query.trim().to_ascii_lowercase();
     let mut results = Vec::new();
 
@@ -99,6 +111,7 @@ fn search_response(query: String) -> impl axum::response::IntoResponse {
         [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
         body,
     )
+        .into_response()
 }
 
 fn collect_matches(results: &mut Vec<SearchResult>, needle: &str) {
@@ -169,5 +182,24 @@ fn push_lowercase_segment(out: &mut String, value: &str) {
     }
     for ch in value.chars() {
         out.push(ch.to_ascii_lowercase());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_search_rejects_overlong_queries() {
+        let overlong = "a".repeat(MAX_LEGACY_QUERY_CHARS + 1);
+        let resp = search_response(overlong);
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn legacy_search_accepts_max_length_query() {
+        let exact = "é".repeat(MAX_LEGACY_QUERY_CHARS);
+        let resp = search_response(exact);
+        assert_eq!(resp.status(), StatusCode::OK);
     }
 }
