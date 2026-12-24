@@ -24,6 +24,23 @@
 //! lack the Cairo snapshot API. On those SDKs and on hosts without WebKitGTK,
 //! renderer construction returns [`OgImageError::PlatformNotAvailable`].
 //!
+//! ## Thread ownership
+//!
+//! Create the first renderer on the process main thread. All subsequent
+//! constructors must run on that same thread, even after a view is dropped.
+//! Off-thread construction returns [`OgImageError::WrongThread`] before
+//! entering native code. Renderers cannot be moved or shared across threads.
+//!
+//! ```compile_fail
+//! fn requires_send<T: Send>() {}
+//! requires_send::<proa_og::OgRenderer>();
+//! ```
+//!
+//! ```compile_fail
+//! fn requires_sync<T: Sync>() {}
+//! requires_sync::<proa_og::OgRenderer>();
+//! ```
+//!
 //! ## Security
 //!
 //! Rendering runs the real WebKit engine. JavaScript is disabled (no scripting,

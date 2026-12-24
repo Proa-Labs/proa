@@ -16,6 +16,11 @@ fn main() {
         Err(OgImageError::PlatformNotAvailable | OgImageError::GtkInit) => return,
         Err(error) => panic!("renderer initialization failed: {error}"),
     };
+    std::thread::spawn(|| {
+        assert!(matches!(OgRenderer::new(), Err(OgImageError::WrongThread)));
+    })
+    .join()
+    .unwrap();
     assert!(matches!(
         renderer.render_html("before\0after", &RenderOptions::default()),
         Err(OgImageError::LoadFailed(_))
