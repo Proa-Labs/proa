@@ -5,21 +5,31 @@
 
 use std::future::Future;
 use std::io;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::{body::Body, Router};
 use futures::FutureExt;
 use hyper::body::Incoming;
 use hyper_util::{
-    rt::{TokioExecutor, TokioIo},
+    rt::{TokioExecutor, TokioIo, TokioTimer},
     server::{conn::auto::Builder, graceful::GracefulShutdown},
     service::TowerToHyperService,
 };
-use tokio::{net::TcpListener, task::JoinSet};
+use tokio::{net::TcpListener, sync::Semaphore, task::JoinSet};
 use tower::ServiceExt as _;
 
 /// The generated production scaffold's graceful-drain deadline.
 pub const DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Default HTTP/1 header-read timeout to mitigate Slowloris connection holds.
+const DEFAULT_HTTP1_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Default ceiling on concurrent accepted TCP connections to prevent FD exhaustion.
+const DEFAULT_MAX_CONCURRENT_CONNECTIONS: usize = 10_000;
+
+/// Backoff applied after a transient `accept()` error such as `EMFILE` or `ECONNABORTED`.
+const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(50);
 
 /// How a signal-aware server finished draining its accepted connections.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +92,7 @@ where
         .map_response(move |response| crate::query_events::end_on_shutdown(response, stopped));
     let graceful = GracefulShutdown::new();
     let mut connections = JoinSet::new();
+    let connection_permits = Arc::new(Semaphore::new(DEFAULT_MAX_CONCURRENT_CONNECTIONS));
     tokio::pin!(shutdown);
     crate::DevServerStartup::http_listener_ready(&listener)?;
 
@@ -92,17 +103,39 @@ where
             completed = connections.join_next(), if !connections.is_empty() => {
                 report_connection_task(completed);
             }
-            accepted = listener.accept() => {
-                let (stream, remote_addr) = accepted?;
+            (permit, accepted) = async {
+                // Acquire before accepting so the kernel applies backpressure.
+                // Keep both waits cancellable by shutdown and task completion.
+                let permit = connection_permits.clone().acquire_owned().await
+                    .expect("server never closes the connection semaphore");
+                (permit, listener.accept().await)
+            } => {
+                let (stream, remote_addr) = match accepted {
+                    Ok(pair) => pair,
+                    Err(error) if is_transient_accept_error(&error) => {
+                        tracing::warn!(?error, "transient accept error; backing off");
+                        tokio::select! {
+                            biased;
+                            () = &mut shutdown => break,
+                            () = tokio::time::sleep(ACCEPT_ERROR_BACKOFF) => continue,
+                        }
+                    }
+                    Err(error) => return Err(error),
+                };
                 let app = app.clone().map_request(|request: http::Request<Incoming>| {
                     request.map(Body::new)
                 });
                 let watcher = graceful.watcher();
 
                 connections.spawn(async move {
+                    let _permit = permit;
                     let io = TokioIo::new(stream);
                     let service = TowerToHyperService::new(app);
-                    let builder = Builder::new(TokioExecutor::new());
+                    let mut builder = Builder::new(TokioExecutor::new());
+                    builder
+                        .http1()
+                        .timer(TokioTimer::new())
+                        .header_read_timeout(DEFAULT_HTTP1_HEADER_READ_TIMEOUT);
                     let connection = builder.serve_connection_with_upgrades(io, service);
 
                     if let Err(error) = watcher.watch(connection).await {
@@ -148,6 +181,38 @@ where
     }
 }
 
+fn is_transient_accept_error(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionRefused
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::Interrupted
+            | io::ErrorKind::WouldBlock
+            | io::ErrorKind::TimedOut
+            | io::ErrorKind::OutOfMemory
+    ) || resource_exhausted(error.raw_os_error())
+}
+
+#[cfg(unix)]
+fn resource_exhausted(errno: Option<i32>) -> bool {
+    matches!(
+        errno,
+        Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::EPROTO)
+    )
+}
+
+#[cfg(windows)]
+fn resource_exhausted(errno: Option<i32>) -> bool {
+    // WSAEMFILE, WSAENOBUFS.
+    matches!(errno, Some(10024 | 10055))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn resource_exhausted(_: Option<i32>) -> bool {
+    false
+}
+
 fn report_connection_task(completed: Option<Result<(), tokio::task::JoinError>>) {
     if let Some(Err(error)) = completed {
         tracing::error!(?error, "HTTP connection task failed");
@@ -175,5 +240,55 @@ async fn shutdown_signal() {
     tokio::select! {
         () = ctrl_c => {}
         () = terminate => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accept_retries_resource_pressure_and_connection_errors() {
+        assert!(is_transient_accept_error(
+            &io::ErrorKind::ConnectionAborted.into()
+        ));
+        assert!(!is_transient_accept_error(
+            &io::ErrorKind::InvalidInput.into()
+        ));
+        #[cfg(unix)]
+        for code in [libc::EMFILE, libc::ENFILE, libc::ENOBUFS] {
+            assert!(is_transient_accept_error(&io::Error::from_raw_os_error(
+                code
+            )));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn incomplete_http1_headers_time_out() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(serve_with_shutdown(
+            listener,
+            Router::new(),
+            Duration::from_secs(1),
+            async move {
+                stopped.await.unwrap();
+            },
+        ));
+        let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n")
+            .await
+            .unwrap();
+        let mut response = Vec::new();
+        tokio::time::timeout(Duration::from_secs(20), client.read_to_end(&mut response))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(response.is_empty() || response.starts_with(b"HTTP/1.1 408"));
+        stop.send(()).unwrap();
+        assert_eq!(server.await.unwrap().unwrap(), ShutdownOutcome::Drained);
     }
 }

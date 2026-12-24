@@ -3603,6 +3603,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "include_dir",
+ "libc",
  "mime",
  "oxc_allocator",
  "oxc_ast",
