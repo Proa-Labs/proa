@@ -503,11 +503,18 @@ fn images_without_src_keep_alt_text_and_unsafe_urls_are_neutralized() {
         text(&output),
         "Literal [label] &copy;No destinationUnsafe linkUnsafe image"
     );
-    for event in events(&output) {
-        if let Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) = event {
-            assert_eq!(dest_url.as_ref(), "", "{output}");
-        }
-    }
+    assert!(!events(&output)
+        .iter()
+        .any(|event| matches!(event, Event::Start(Tag::Link { .. } | Tag::Image { .. }))));
+    no_html(&output);
+}
+
+#[test]
+fn invalid_destinations_discard_titles_and_retain_escaped_labels() {
+    let output = markdown(Html(
+        r#"<a href="" title="&lt;span&gt;">label</a><img src="javascript:void(0)" alt="image" title="&lt;em&gt;">"#,
+    ));
+    assert_eq!(text(&output), "labelimage");
     no_html(&output);
 }
 

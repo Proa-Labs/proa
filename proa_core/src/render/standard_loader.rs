@@ -11,7 +11,7 @@
 //! deserialization, or typed downcasting to `WebContext`.
 
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
@@ -20,13 +20,17 @@ use crate::render::{
     CacheMode, DataLoader, DynDataLoader, LoadError, LoadKey, LoadRequest, LoadValue,
 };
 
+/// Default upper bound on cached entries in [`StandardDataLoader`] to prevent
+/// unbounded memory growth from attacker-controlled cache keys.
+const DEFAULT_MAX_ENTRIES: usize = 10_000;
+
 /// Cached entry with expiry.
 struct CachedEntry {
     value: LoadValue,
     expires_at: Instant,
 }
 
-/// In-memory caching `DataLoader` with TTL eviction.
+/// In-memory caching `DataLoader` with TTL eviction and bounded capacity.
 ///
 /// Wraps any upstream `DataLoader` and adds a DashMap-backed cache keyed by
 /// [`LoadKey`]. Each cached entry has its own expiry computed from the
@@ -40,6 +44,8 @@ pub struct StandardDataLoader {
     cache: Arc<DashMap<LoadKey, CachedEntry>>,
     upstream: Arc<dyn DynDataLoader>,
     default_ttl: Duration,
+    max_entries: usize,
+    admission: Arc<Mutex<()>>,
 }
 
 impl StandardDataLoader {
@@ -49,6 +55,8 @@ impl StandardDataLoader {
             cache: Arc::new(DashMap::new()),
             upstream: Arc::new(upstream),
             default_ttl,
+            max_entries: DEFAULT_MAX_ENTRIES,
+            admission: Arc::default(),
         }
     }
 
@@ -58,7 +66,20 @@ impl StandardDataLoader {
             cache: Arc::new(DashMap::new()),
             upstream,
             default_ttl,
+            max_entries: DEFAULT_MAX_ENTRIES,
+            admission: Arc::default(),
         }
+    }
+
+    /// Override the maximum number of cached entries retained in memory.
+    /// Setting zero disables storage. Lowering the limit below the current
+    /// size clears existing entries. At capacity, a new key evicts one entry.
+    pub fn with_max_entries(mut self, max_entries: usize) -> Self {
+        if self.cache.len() > max_entries {
+            self.cache.clear();
+        }
+        self.max_entries = max_entries;
+        self
     }
 
     /// Drop a single cached entry (manual invalidation).
@@ -92,6 +113,8 @@ impl DataLoader for StandardDataLoader {
         let upstream = Arc::clone(&self.upstream);
         let cache = Arc::clone(&self.cache);
         let default_ttl = self.default_ttl;
+        let max_entries = self.max_entries;
+        let admission = Arc::clone(&self.admission);
 
         async move {
             let now = Instant::now();
@@ -102,10 +125,15 @@ impl DataLoader for StandardDataLoader {
                 .unwrap_or(CacheMode::UseLoaderDefault);
 
             if !matches!(cache_mode, CacheMode::Bypass | CacheMode::Refresh) {
+                let mut expired = false;
                 if let Some(entry) = cache.get(&key) {
                     if entry.expires_at > now {
                         return Ok(entry.value.clone());
                     }
+                    expired = true;
+                }
+                if expired {
+                    cache.remove_if(&key, |_, entry| entry.expires_at <= now);
                 }
             }
 
@@ -115,7 +143,7 @@ impl DataLoader for StandardDataLoader {
 
             let value = upstream.load_boxed(&request_owned).await?;
 
-            if matches!(cache_mode, CacheMode::Bypass) {
+            if matches!(cache_mode, CacheMode::Bypass) || max_entries == 0 {
                 return Ok(value);
             }
 
@@ -124,11 +152,25 @@ impl DataLoader for StandardDataLoader {
                 .cache()
                 .and_then(|c| c.ttl_hint())
                 .unwrap_or(default_ttl);
+            let Some(expires_at) = Instant::now().checked_add(ttl).filter(|_| !ttl.is_zero())
+            else {
+                cache.remove(&key);
+                return Ok(value);
+            };
+            // Only writers serialize. Never await under the lock or hold an
+            // iterator's shard guard across removal.
+            let _guard = admission.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.len() >= max_entries && !cache.contains_key(&key) {
+                let victim = cache.iter().next().map(|entry| entry.key().clone());
+                if let Some(victim) = victim {
+                    cache.remove(&victim);
+                }
+            }
             cache.insert(
                 key,
                 CachedEntry {
                     value: value.clone(),
-                    expires_at: Instant::now() + ttl,
+                    expires_at,
                 },
             );
             Ok(value)
@@ -182,6 +224,36 @@ mod tests {
                 let id = calls.fetch_add(1, Ordering::SeqCst) + 1;
                 Ok(LoadValue::bytes(Bytes::from(format!("value-{id}"))))
             }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_misses_respect_the_limit_including_zero() {
+        for limit in [0, 3] {
+            let loader = Arc::new(
+                StandardDataLoader::new(
+                    CountingBytesLoader {
+                        calls: Arc::default(),
+                    },
+                    Duration::from_secs(60),
+                )
+                .with_max_entries(limit),
+            );
+            let mut tasks = tokio::task::JoinSet::new();
+            for i in 0..64 {
+                let loader = Arc::clone(&loader);
+                tasks.spawn(async move {
+                    loader
+                        .load_key(&LoadKey::named("id", i.to_string()))
+                        .await
+                        .unwrap();
+                    assert!(loader.len() <= limit);
+                });
+            }
+            while let Some(result) = tasks.join_next().await {
+                result.unwrap();
+            }
+            assert_eq!(loader.len(), limit);
         }
     }
 

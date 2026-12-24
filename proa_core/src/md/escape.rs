@@ -282,7 +282,7 @@ fn fence_info_encoding(ch: char) -> CharacterEncoding {
 fn destination_encoding(ch: char, following: &[u8]) -> CharacterEncoding {
     if ch.is_control() || ch.is_whitespace() || matches!(ch, '<' | '>' | '"' | '`') {
         CharacterEncoding::PercentEncode
-    } else if matches!(ch, '\\' | '(' | ')') || (ch == '&' && looks_like_entity(following)) {
+    } else if matches!(ch, '\\' | '(' | ')' | '|') || (ch == '&' && looks_like_entity(following)) {
         CharacterEncoding::BackslashEscape
     } else {
         CharacterEncoding::Copy
