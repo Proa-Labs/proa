@@ -258,6 +258,84 @@ class ReleaseAssetVerificationTests(unittest.TestCase):
 
 
 class InstallerContractTests(unittest.TestCase):
+    def test_unix_log_redaction_and_exclusive_creation(self) -> None:
+        definitions = (ROOT / "scripts/install.sh").read_text().rsplit('\nmain "$@"', 1)[0]
+        harness = r'''
+set_defaults
+setup_colors
+setup_glyphs
+init_log --download-base "$PROA_DOWNLOAD_BASE" "--download-base=$PROA_DOWNLOAD_BASE"
+log_inputs
+printf '%s\n' "$LOG_FILE"
+create_default_log
+'''
+        with tempfile.TemporaryDirectory() as home:
+            result = subprocess.run(
+                ["sh"], input=definitions + harness, capture_output=True, text=True,
+                env={"HOME": home, "PATH": os.environ["PATH"],
+                     "PROA_DOWNLOAD_BASE": "https://sample:private@example.test/a@b"},
+                timeout=10, check=True,
+            )
+            paths = [Path(line) for line in result.stdout.splitlines()]
+            self.assertEqual(len(paths), 2)
+            for path in paths:
+                self.assertRegex(str(path), r"^/tmp/proa-install\.[a-zA-Z0-9]+$")
+            try:
+                self.assertEqual(len(set(paths)), 2)
+                for path in paths:
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                log = paths[0].read_text()
+                self.assertNotIn("sample:private", log + result.stderr)
+                self.assertIn("https://<redacted>@example.test/a@b", log)
+            finally:
+                for path in paths:
+                    path.unlink(missing_ok=True)
+
+    def test_unix_profile_treats_install_directory_as_literal_data(self) -> None:
+        definitions = (ROOT / "scripts/install.sh").read_text().rsplit('\nmain "$@"', 1)[0]
+        harness = r'''
+set_defaults
+setup_colors
+setup_glyphs
+resolve_bin_dir
+update_path
+update_path
+. "$HOME/.profile"
+test "${PATH%%:*}" = "$BIN_DIR"
+'''
+        with tempfile.TemporaryDirectory() as home:
+            profile = Path(home) / ".profile"
+            profile.touch()
+            fish_config = Path(home) / ".config/fish/config.fish"
+            fish_config.parent.mkdir(parents=True)
+            fish_config.touch()
+            directory = Path(home) / 'bin "$HOME" \\ `echo test` $(echo test)'
+            result = subprocess.run(
+                ["sh"], input=definitions + harness, capture_output=True, text=True,
+                env={"HOME": home, "PATH": os.environ["PATH"], "PROA_INSTALL_DIR": str(directory)},
+                timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(profile.read_text().count("export PATH="), 1)
+            fish_line = fish_config.read_text()
+            self.assertEqual(fish_line.count("set -gx PATH"), 1)
+            self.assertIn("`echo test`", fish_line)
+            self.assertIn(r"\$(echo test)", fish_line)
+
+    def test_unix_profile_rejects_line_breaks_in_install_directory(self) -> None:
+        definitions = (ROOT / "scripts/install.sh").read_text().rsplit('\nmain "$@"', 1)[0]
+        with tempfile.TemporaryDirectory() as home:
+            for suffix in ("\n", "\r"):
+                directory = Path(home) / ("bin" + suffix)
+                directory.mkdir()
+                result = subprocess.run(
+                    ["sh"], input=definitions + "\nset_defaults\nsetup_colors\nsetup_glyphs\nresolve_bin_dir\n",
+                    capture_output=True, text=True, timeout=10,
+                    env={"HOME": home, "PATH": os.environ["PATH"], "PROA_INSTALL_DIR": str(directory)},
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("installation directory must not contain", result.stderr)
+
     def test_unix_partial_download_does_not_start_installation(self) -> None:
         lines = (ROOT / "scripts/install.sh").read_text().rstrip().splitlines()
         self.assertEqual(lines[-1], 'main "$@"')
