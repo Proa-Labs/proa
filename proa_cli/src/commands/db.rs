@@ -143,8 +143,35 @@ pub(crate) fn run(args: DbArgs) -> Result<()> {
     })
 }
 
+// Preserve URL components for the destructive guard. PathBuf::push can
+// normalize `..` when the canonical Windows root has a verbatim prefix.
+fn database_path(root: &Path, path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        return path.to_owned();
+    }
+    #[cfg(windows)]
+    if !path.has_root()
+        && !matches!(
+            path.components().next(),
+            Some(std::path::Component::Prefix(_))
+        )
+    {
+        let mut joined = root.as_os_str().to_owned();
+        joined.push(std::path::MAIN_SEPARATOR_STR);
+        joined.push(path);
+        return joined.into();
+    }
+    root.join(path)
+}
+
+fn resolve_database_root(root: Option<PathBuf>) -> Result<PathBuf> {
+    resolve_config_root(root)?
+        .canonicalize()
+        .context("resolve database project root")
+}
+
 fn resolve(args: ConnectionArgs) -> Result<DatabaseContext> {
-    let root = resolve_config_root(args.root)?;
+    let root = resolve_database_root(args.root)?;
     let project = config::load_project_config(&root)?;
     if project.database.as_ref().map(|database| database.driver)
         != Some(crate::config::DatabaseDriver::Sqlite)
@@ -170,12 +197,7 @@ fn resolve(args: ConnectionArgs) -> Result<DatabaseContext> {
     if relative.is_empty() || relative == ":memory:" {
         bail!("database commands require a file-backed SQLite URL");
     }
-    let raw_path = PathBuf::from(relative);
-    let path = if raw_path.is_absolute() {
-        raw_path
-    } else {
-        root.join(raw_path)
-    };
+    let path = database_path(&root, Path::new(relative));
     let migrations = project
         .database
         .as_ref()
@@ -551,6 +573,25 @@ fn display_path(context: &DatabaseContext) -> String {
 #[cfg(test)]
 mod destructive_tests {
     use super::*;
+
+    #[test]
+    fn project_root_parents_are_resolved_separately_from_database_url_parents() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tmp.path().join("app");
+        let sibling = tmp.path().join("other");
+        fs::create_dir(&app).unwrap();
+        fs::create_dir(&sibling).unwrap();
+        let root = resolve_database_root(Some(sibling.join("../app"))).unwrap();
+        assert_eq!(root, app.canonicalize().unwrap());
+        let mut context = DatabaseContext {
+            path: database_path(&root, Path::new("data/app.db")),
+            migrations: root.join("migrations"),
+            root,
+        };
+        guard_destructive(&context, true).unwrap();
+        context.path = database_path(&context.root, Path::new("data/../app.db"));
+        assert!(guard_destructive(&context, true).is_err());
+    }
 
     #[test]
     fn missing_directories_do_not_disable_project_confinement() {

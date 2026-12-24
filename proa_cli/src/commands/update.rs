@@ -232,8 +232,10 @@ fn run_installer(
     );
     let script = staging.path().join(filename);
     let script_body = read_response(response)?;
-    ensure!(std::str::from_utf8(&script_body)?.contains("PROA_BUNDLE_INSTALLER_V1"),
-        "the published installer is older than this CLI's bundle format; retry after the Proa installer has been updated");
+    ensure!(
+        supports_release_downloads(std::str::from_utf8(&script_body)?),
+        "the published installer lacks verified download redirects. Retry after the Proa installer has been updated"
+    );
     fs::write(&script, script_body)?;
     let program = if cfg!(windows) {
         "powershell.exe"
@@ -310,6 +312,19 @@ fn installer_log_setting(root: &Path, requested: Option<OsString>) -> Result<OsS
     }
     // Resolve caller-supplied relative paths before entering private staging.
     Ok(std::path::absolute(requested)?.into_os_string())
+}
+
+fn supports_release_downloads(installer: &str) -> bool {
+    installer.contains("PROA_BUNDLE_INSTALLER_V1") && installer.contains("PROA_PINNED_REDIRECTS_V1")
+}
+
+#[test]
+fn older_installers_must_be_updated_before_use() {
+    assert!(!supports_release_downloads("# PROA_BUNDLE_INSTALLER_V1"));
+    assert!(!supports_release_downloads("# PROA_PINNED_REDIRECTS_V1"));
+    assert!(supports_release_downloads(
+        "# PROA_BUNDLE_INSTALLER_V1\n# PROA_PINNED_REDIRECTS_V1"
+    ));
 }
 
 #[test]
