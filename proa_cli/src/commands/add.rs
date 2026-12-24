@@ -343,7 +343,7 @@ fn deployment_files(
         ),
         (
             PathBuf::from(".dockerignore"),
-            "target\n.git\ndata/*.db*\n.env\n".to_string(),
+            "target\n.git\ndata/*.db*\n.env\n.env.*\n!.env.example\n".to_string(),
         ),
     ];
     if matches!(provider, Deployment::Railway) {

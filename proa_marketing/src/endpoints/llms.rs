@@ -1,12 +1,16 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+use std::sync::OnceLock;
+
 use crate::data::routes;
 
 use axum::http::header;
 use proa_docs::{DocPage, Docs};
 
 use crate::pages::docs;
+
+static LLMS_FULL_TEXT: OnceLock<String> = OnceLock::new();
 
 /// Read the complete public Proa documentation corpus.
 ///
@@ -15,11 +19,23 @@ use crate::pages::docs;
 #[utoipa::path(get, path = routes::DOCS_CORPUS, operation_id = "getDocumentationCorpus",
     responses((status = 200, description = "Complete public documentation corpus.", body = String, content_type = "text/plain")))]
 pub async fn site_handler() -> impl axum::response::IntoResponse {
-    let collections = [("Docs", docs::docs())];
-    llms_full_text(&collections)
+    let body = corpus();
+    (
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=300"),
+        ],
+        body,
+    )
 }
 
-fn llms_full_text(collections: &[(&str, &'static Docs)]) -> impl axum::response::IntoResponse {
+fn corpus() -> &'static str {
+    LLMS_FULL_TEXT
+        .get_or_init(|| build_llms_full_text(&[("Docs", docs::docs())]))
+        .as_str()
+}
+
+fn build_llms_full_text(collections: &[(&str, &'static Docs)]) -> String {
     let mut body = String::new();
 
     body.push_str("# Proa documentation corpus\n\n");
@@ -36,13 +52,7 @@ fn llms_full_text(collections: &[(&str, &'static Docs)]) -> impl axum::response:
         }
     }
 
-    (
-        [
-            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
-            (header::CACHE_CONTROL, "public, max-age=300"),
-        ],
-        body,
-    )
+    body
 }
 
 fn push_page(body: &mut String, collection: &str, page: &DocPage) {
@@ -62,4 +72,11 @@ fn push_page(body: &mut String, collection: &str, page: &DocPage) {
     body.push('\n');
     body.push_str(page.markdown.trim());
     body.push('\n');
+}
+
+#[test]
+fn corpus_reuses_the_published_document_buffer() {
+    let first = corpus();
+    assert!(!first.is_empty());
+    assert!(std::ptr::eq(first, corpus()));
 }

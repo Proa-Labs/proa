@@ -29,6 +29,7 @@ function install_document_shim(blobs, page_query_seed_table = null) {
     const page_query_seeds = [];
     const append_page_query_seed = (payload) => {
         const element = {
+            tagName: 'SCRIPT', type: 'application/json',
             textContent: JSON.stringify(payload),
         };
         page_query_seeds.push(element);

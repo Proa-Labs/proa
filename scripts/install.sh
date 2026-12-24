@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # PROA_BUNDLE_INSTALLER_V1
+# PROA_PINNED_REDIRECTS_V1
 
 # Proa CLI installer for Linux and macOS.
 #
@@ -1111,6 +1112,9 @@ usage() {
 "    <base>/<version>/proa-cli-<version>-SHA256SUMS. The default," \
 "    https://proa.so/downloads/cli, is a bridge in front of GitHub Releases," \
 "    which is where those archives actually live and stay." \
+"    Downloads follow up to four approved HTTPS redirects. Mirrors must" \
+"    stay on their original host and port. Curl ignores .curlrc so that" \
+"    local defaults cannot turn automatic redirects back on." \
 "" \
 "    Source builds always download proa-cli from crates.io. Main snapshots" \
 "    require a prebuilt archive; select a published version to build from source." \
@@ -1553,6 +1557,37 @@ file_size_of() {
     printf '%s' "$out"
 }
 
+# Check each hop before contacting it. Compare with the original request so a
+# mirror cannot acquire the download bridge's permissions halfway through.
+release_authority() {
+    local authority
+    case "$1" in
+        *\\*|*[[:space:]]*|*[[:cntrl:]]*) return 1 ;;
+        https://?*) ;;
+        *) return 1 ;;
+    esac
+    authority=${1#https://}
+    authority=${authority%%[/?#]*}
+    case "$authority" in ""|*@*) return 1 ;; esac
+    printf '%s' "${authority%:443}" | LC_ALL=C tr '[:upper:]' '[:lower:]'
+}
+
+allow_release_redirect() {
+    local initial next
+    initial=$(release_authority "$1") || return 1
+    next=$(release_authority "$2") || return 1
+    [ -n "$next" ] || return 1
+    if [ "$initial" = "$next" ]; then return 0; fi
+    case "$initial/${1#https://*/}" in
+        proa.so/downloads/cli/*|github.com/tailwindlabs/tailwindcss/releases/download/*)
+            case "$next" in
+                github.com|objects.githubusercontent.com|release-assets.githubusercontent.com) return 0 ;;
+            esac
+            ;;
+    esac
+    return 1
+}
+
 # $1 url, $2 destination path, $3 any non-empty value to keep transport errors
 # off the screen, $4 any non-empty value to ask for a progress bar. Returns
 # non-zero on any HTTP or transport error so callers can decide between falling
@@ -1599,82 +1634,87 @@ download_to() {
     log_info "GET $safe_url"
     log_debug "  destination: $dest"
 
-    case "$DOWNLOADER" in
-        curl)
-            # --proto '=https' and --tlsv1.2 refuse a downgrade, --fail turns an
-            # HTML error page into a non-zero exit, --location follows the
-            # redirect chain. That chain can be two hops now: the download
-            # bridge either streams the bytes itself or answers 302 to
-            # github.com, which then redirects again to the asset CDN.
-            # --proto '=https' applies to every hop, so a redirect cannot
-            # downgrade the transfer. --show-error is what makes a silent curl
-            # explain itself, so it is exactly what quiet drops.
-            #
-            # --write-out prints the status code and the transferred size on
-            # stdout, which is otherwise unused here because the body goes to
-            # --output. Capturing it keeps stdout clean for the caller and
-            # gives the log the one field it cannot get any other way. curl
-            # still prints the string when --fail rejects a 4xx, so a 404 is
-            # logged as a 404 rather than as an anonymous failure.
-            #
-            # --progress-bar and --silent cancel each other out: --silent turns
-            # the progress meter off, so the bar branch drops it and keeps
-            # --show-error for the diagnostics --silent would have taken with
-            # it. The bar is drawn on stderr, which leaves the --write-out
-            # string on stdout for the substitution below.
-            if [ -n "$progress" ]; then
-                info=$(curl --proto '=https' --tlsv1.2 --location --fail --show-error \
-                    --progress-bar \
+    local first="$url" hops=0 next="" headers="" origin=""
+    while :; do
+        rc=0
+        bytes=""
+        next=""
+        case "$DOWNLOADER" in
+            curl)
+                # Disable curlrc and automatic redirects. redirect_url resolves
+                # relative Location headers without issuing a second request.
+                set -- --silent
+                if [ -n "$progress" ]; then
+                    set -- --progress-bar
+                elif [ -z "$quiet" ] && [ "$hops" -eq 0 ]; then
+                    set -- --silent --show-error
+                fi
+                info=$(curl -q --globoff --proto '=https' --tlsv1.2 --fail "$@" \
                     --retry 3 --connect-timeout 20 \
-                    --write-out '%{http_code} %{size_download}' \
+                    --write-out '%{http_code} %{size_download} %{redirect_url}' \
                     --output "$dest" "$url") || rc=$?
-            elif [ -n "$quiet" ]; then
-                info=$(curl --proto '=https' --tlsv1.2 --location --fail --silent \
-                    --retry 3 --connect-timeout 20 \
-                    --write-out '%{http_code} %{size_download}' \
-                    --output "$dest" "$url") || rc=$?
-            else
-                info=$(curl --proto '=https' --tlsv1.2 --location --fail --silent --show-error \
-                    --retry 3 --connect-timeout 20 \
-                    --write-out '%{http_code} %{size_download}' \
-                    --output "$dest" "$url") || rc=$?
-            fi
+                code=${info%% *}
+                info=${info#* }
+                bytes=${info%% *}
+                case "$info" in *' '*) next=${info#* } ;; esac
+                case "$bytes" in *[!0-9]*) bytes="" ;; esac
+                [ "$rc" -eq 0 ] || break
+                ;;
+            wget)
+                if [ -z "$WGET_STRICT_TLS" ]; then
+                    err "this wget cannot enforce HTTPS-only transfers. Install curl and run this installer again."
+                fi
+                # Keep signed URLs out of the console and installer log. The
+                # header file is beside the download in our private temp dir.
+                headers="$dest.headers"
+                set --
+                if [ -n "$progress" ] && [ -n "$WGET_PROGRESS" ]; then
+                    set -- --show-progress
+                fi
+                LC_ALL=C wget --https-only --secure-protocol=TLSv1_2 --tries=3 --timeout=20 \
+                    --max-redirect=0 --server-response --no-verbose --output-file="$headers" \
+                    "$@" --output-document="$dest" "$url" || rc=$?
+                info=$(LC_ALL=C awk '
+                    /^  HTTP\// { code=$2; location="" }
+                    tolower($1) == "location:" && /^  / { location=$2 }
+                    END { print code, location }
+                ' "$headers") || info=""
+                rm -f "$headers"
+                code=${info%% *}
+                next=${info#* }
+                # GNU wget stops with a nonzero exit at --max-redirect=0.
+                # Resolve ordinary relative paths against the current URL.
+                case "$next" in
+                    //*) next="https:$next" ;;
+                    /*) origin=${url#https://}; next="https://${origin%%[/?#]*}$next" ;;
+                    [?]*) next="${url%%[?#]*}$next" ;;
+                    [#]*) next="${url%%#*}$next" ;;
+                    ""|*:*) ;;
+                    *)
+                        origin=${url%%[?#]*}
+                        case "${origin#https://}" in
+                            */*) next="${origin%/*}/$next" ;;
+                            *) next="$origin/$next" ;;
+                        esac
+                        ;;
+                esac
+                ;;
+            *) err "no downloader selected, this is an installer bug" ;;
+        esac
 
-            code="${info%% *}"
-            bytes="${info##* }"
-            case "$code" in
-                # curl writes 000 when it never got as far as a response,
-                # which reads as a status code and is not one.
-                000) code="none, the request never reached a server" ;;
-                "" | *[!0-9]*) code="" ;;
-            esac
-            case "$bytes" in
-                "" | *[!0-9]*) bytes="" ;;
-            esac
-            ;;
-        wget)
-            if [ -z "$WGET_STRICT_TLS" ]; then
-                err "the only wget on this system cannot enforce HTTPS-only transfers (it is probably the BusyBox build). Install curl, for example 'apk add curl', and run this installer again."
-            fi
-            # --https-only is wget's equivalent of curl --proto '=https'. wget
-            # already follows redirects and already exits non-zero on 4xx/5xx.
-            #
-            # There is no wget equivalent of --write-out, and --server-response
-            # would put the whole header exchange on the console, so the status
-            # code is simply unavailable on this path. The exit status and the
-            # byte count still make the outcome clear.
-            if [ -n "$progress" ] && [ -n "$WGET_PROGRESS" ]; then
-                wget --https-only --secure-protocol=TLSv1_2 --tries=3 --timeout=20 \
-                    --quiet --show-progress --output-document="$dest" "$url" || rc=$?
-            else
-                wget --https-only --secure-protocol=TLSv1_2 --tries=3 --timeout=20 \
-                    --quiet --output-document="$dest" "$url" || rc=$?
-            fi
-            ;;
-        *)
-            err "no downloader selected, this is an installer bug"
-            ;;
-    esac
+        case "$code" in
+            2[0-9][0-9]) break ;;
+            301|302|303|307|308)
+                if [ "$hops" -ge 4 ] || ! allow_release_redirect "$first" "$next"; then
+                    log_warn "  -> refused release redirect"
+                    return 1
+                fi
+                url="$next"
+                hops=$((hops + 1))
+                ;;
+            *) rc=1; break ;;
+        esac
+    done
 
     if [ -z "$bytes" ] && [ -f "$dest" ]; then
         bytes=$(file_size_of "$dest") || bytes=""

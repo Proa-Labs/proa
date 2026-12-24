@@ -913,6 +913,12 @@ impl Analyzer {
                     "set_attribute",
                     "node_ref.set_attribute(\"aria-expanded\", value)",
                 )?;
+                if is_dynamic_attr_rejected_for_safety(&name) {
+                    return Err(syn::Error::new(
+                        mc.args[0].span(),
+                        format!("node_ref.set_attribute cannot set the dynamic attribute `{name}`"),
+                    ));
+                }
                 let value = self.lower_handler_payload_hir_expr(&mc.args[1], scope)?;
                 Ok(HandlerHirNodeRefEffect::SetAttribute { name, value })
             }

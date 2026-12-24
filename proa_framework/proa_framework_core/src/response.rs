@@ -808,6 +808,15 @@ fn encode_client_payload(
                 );
                 finish_managed_response(&mut response);
             }
+            // Prevent shared caches from storing a JSON client-navigation payload
+            // under the HTML document URL (web cache poisoning).
+            response
+                .headers
+                .append(header::VARY, HeaderValue::from_static("X-Proa-Client"));
+            response
+                .headers
+                .entry(header::CACHE_CONTROL)
+                .or_insert_with(|| HeaderValue::from_static("private, no-store"));
             response
         }
         Err(_) => {
@@ -2670,6 +2679,23 @@ mod tests {
     use proa_core::{RenderBuffer, RenderOutcome, StreamChunkView, WriteBuf};
     use proa_macros::html_sync;
     use std::future::Future;
+
+    #[test]
+    fn client_json_defaults_to_private_even_with_other_cache_headers() {
+        for (name, value) in [
+            (header::EXPIRES, "Thu, 01 Jan 1970 00:00:00 GMT"),
+            (
+                http::HeaderName::from_static("cdn-cache-control"),
+                "max-age=60",
+            ),
+        ] {
+            let mut decisions = ResponseContext::new();
+            assert!(decisions.insert_header(name.clone(), HeaderValue::from_static(value)));
+            let response = encode_client_payload(String::new(), None, decisions);
+            assert_eq!(response.headers[header::CACHE_CONTROL], "private, no-store");
+            assert_eq!(response.headers[name], value);
+        }
+    }
 
     struct MigratingSendPage;
 

@@ -100,6 +100,11 @@ pub fn to_sfnt_for_metrics(data: &[u8]) -> Result<Vec<u8>, BuildError> {
         running = running
             .checked_add(stream_length)
             .ok_or(BuildError::Woff2("stream length overflow".into()))?;
+        if running > MAX_WOFF2_DECOMPRESSED_BYTES {
+            return Err(BuildError::Woff2(
+                "declared font stream exceeds the size limit".into(),
+            ));
+        }
         entries.push(DirEntry {
             tag,
             orig_length,
@@ -109,10 +114,14 @@ pub fn to_sfnt_for_metrics(data: &[u8]) -> Result<Vec<u8>, BuildError> {
     }
 
     // The Brotli-compressed font data block follows the directory.
-    let compressed = data
-        .get(pos..pos + total_compressed_size)
+    let compressed_end = pos
+        .checked_add(total_compressed_size)
         .ok_or(BuildError::Truncated)?;
-    let stream = brotli_decompress(compressed)?;
+    let compressed = data.get(pos..compressed_end).ok_or(BuildError::Truncated)?;
+    let stream = brotli_decompress(compressed, running)?;
+    if stream.len() != running {
+        return Err(BuildError::Woff2("unexpected font stream length".into()));
+    }
 
     // Extract the untransformed tables we need for metrics.
     const WANTED: [&[u8; 4]; 6] = [b"head", b"hhea", b"OS/2", b"maxp", b"hmtx", b"cmap"];
@@ -123,11 +132,12 @@ pub fn to_sfnt_for_metrics(data: &[u8]) -> Result<Vec<u8>, BuildError> {
         if entry.transformed || !wanted.contains(&entry.tag) {
             continue;
         }
+        let end = offset
+            .checked_add(entry.stream_length)
+            .ok_or_else(|| BuildError::Woff2("table offset overflow".into()))?;
         let slice = stream
-            .get(offset..offset + entry.stream_length)
-            .ok_or(BuildError::Woff2(
-                "table exceeds decompressed stream".into(),
-            ))?;
+            .get(offset..end)
+            .ok_or_else(|| BuildError::Woff2("table exceeds decompressed stream".into()))?;
         // stream_length == orig_length for untransformed tables.
         debug_assert_eq!(entry.stream_length, entry.orig_length);
         tables.push((entry.tag, slice.to_vec()));
@@ -175,11 +185,21 @@ fn build_sfnt(flavor: u32, mut tables: Vec<(u32, Vec<u8>)>) -> Vec<u8> {
     out
 }
 
-fn brotli_decompress(compressed: &[u8]) -> Result<Vec<u8>, BuildError> {
+/// Cap decompressed WOFF2 stream size to prevent Brotli decompression bombs.
+const MAX_WOFF2_DECOMPRESSED_BYTES: usize = 32 * 1024 * 1024;
+
+fn brotli_decompress(compressed: &[u8], declared: usize) -> Result<Vec<u8>, BuildError> {
+    let limit = declared.min(MAX_WOFF2_DECOMPRESSED_BYTES);
     let mut out = Vec::new();
     brotli::Decompressor::new(compressed, 4096)
+        .take((limit + 1) as u64)
         .read_to_end(&mut out)
         .map_err(|e| BuildError::Woff2(format!("brotli: {e}")))?;
+    if out.len() > limit {
+        return Err(BuildError::Woff2(format!(
+            "decompressed font stream exceeds {limit} byte limit"
+        )));
+    }
     Ok(out)
 }
 
@@ -220,6 +240,46 @@ fn read_u32(data: &[u8], at: usize) -> Result<u32, BuildError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // One untransformed head table. Only the directory length varies, so
+    // the oversized case needs no large allocation or system font.
+    fn font_with_head(length: &[u8]) -> Vec<u8> {
+        let mut compressed = Vec::new();
+        brotli::BrotliCompress(&mut &b"font"[..], &mut compressed, &Default::default()).unwrap();
+        let mut bytes = vec![0; HEADER_LEN];
+        bytes[..4].copy_from_slice(b"wOF2");
+        BigEndian::write_u32(&mut bytes[4..], 0x0001_0000);
+        BigEndian::write_u16(&mut bytes[12..], 1);
+        BigEndian::write_u32(&mut bytes[16..], 32);
+        BigEndian::write_u32(&mut bytes[20..], compressed.len() as u32);
+        bytes.push(1); // Known table tag for head.
+        bytes.extend_from_slice(length);
+        bytes.extend_from_slice(&compressed);
+        let size = bytes.len() as u32;
+        BigEndian::write_u32(&mut bytes[8..], size);
+        bytes
+    }
+
+    #[test]
+    fn directory_length_must_match_the_decoded_stream_and_fit_the_limit() {
+        let sfnt = to_sfnt_for_metrics(&font_with_head(&[4])).unwrap();
+        assert_eq!(&sfnt[12..16], b"head");
+        assert_eq!(&sfnt[28..], b"font");
+        assert!(matches!(to_sfnt_for_metrics(&font_with_head(&[5])),
+            Err(BuildError::Woff2(message)) if message == "unexpected font stream length"));
+        // UIntBase128 encoding of 32 MiB + 1.
+        let oversized = font_with_head(&[0x90, 0x80, 0x80, 0x01]);
+        assert!(matches!(to_sfnt_for_metrics(&oversized),
+            Err(BuildError::Woff2(message)) if message == "declared font stream exceeds the size limit"));
+    }
+
+    #[test]
+    fn decoded_bytes_must_fit_the_directory_budget() {
+        let mut compressed = Vec::new();
+        brotli::BrotliCompress(&mut &b"font"[..], &mut compressed, &Default::default()).unwrap();
+        assert_eq!(brotli_decompress(&compressed, 4).unwrap(), b"font");
+        assert!(brotli_decompress(&compressed, 3).is_err());
+    }
 
     #[test]
     fn detects_woff2_signature() {

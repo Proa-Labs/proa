@@ -135,50 +135,43 @@ impl<T: WebRenderSync> Render for T {
     }
 }
 
-/// Temporarily moves a caller-owned writer into a standard context without
-/// constructing a replacement writer in the vacated slot.
+/// Temporarily moves a caller-owned writer into a standard context while
+/// leaving a valid empty placeholder behind in the caller's slot.
 ///
 /// The guard restores the writer on ordinary return, error propagation,
-/// panic, or async cancellation. This is important for `RenderBuffer`:
-/// `mem::take` would allocate a fresh 4 KiB page merely to leave a valid
-/// placeholder behind while the context owns the warmed buffer.
+/// panic, or async cancellation, and recycles the placeholder page into the
+/// writer's `spare` pool so a warmed buffer needs no additional page allocations.
+/// Because the vacated slot always holds a valid,
+/// independently owned `ChainedBumpWriter`, leaking a polled
+/// [`render_into_async`] future via `std::mem::forget` cannot cause
+/// use-after-free or double-free.
 struct ReusableWebContext<'target, const N: usize> {
-    target: *mut ChainedBumpWriter<N>,
-    cx: std::mem::ManuallyDrop<WebContext<NoLoader, ChainedBumpWriter<N>>>,
-    _target: std::marker::PhantomData<&'target mut ChainedBumpWriter<N>>,
+    target: &'target mut ChainedBumpWriter<N>,
+    cx: Option<WebContext<NoLoader, ChainedBumpWriter<N>>>,
 }
 
 impl<'target, const N: usize> ReusableWebContext<'target, N> {
-    #[allow(unsafe_code)]
     fn new(target: &'target mut ChainedBumpWriter<N>) -> Self {
-        let target_ptr = std::ptr::from_mut(target);
-        // SAFETY: the guard holds the source's exclusive borrow for its full
-        // lifetime and writes the exact owned value back from `Drop`. No code
-        // can observe or drop the temporarily uninitialized slot.
-        let mut output = unsafe { target_ptr.read() };
-        output.clear();
+        let output = target.take_for_reuse();
         Self {
-            target: target_ptr,
-            cx: std::mem::ManuallyDrop::new(WebContext::with_buffer(output)),
-            _target: std::marker::PhantomData,
+            target,
+            cx: Some(WebContext::with_buffer(output)),
         }
     }
 
     fn context(&mut self) -> &mut WebContext<NoLoader, ChainedBumpWriter<N>> {
-        &mut self.cx
+        self.cx
+            .as_mut()
+            .expect("ReusableWebContext::cx is present until Drop")
     }
 }
 
 impl<const N: usize> Drop for ReusableWebContext<'_, N> {
-    #[allow(unsafe_code)]
     fn drop(&mut self) {
-        // SAFETY: `cx` is taken exactly once here, and `target` still points to
-        // the exclusively borrowed slot from `new`. Restoring with `write`
-        // initializes that slot without attempting to drop its moved-out
-        // former value.
-        let cx = unsafe { std::mem::ManuallyDrop::take(&mut self.cx) };
-        let output = cx.into_output();
-        unsafe { self.target.write(output) };
+        if let Some(cx) = self.cx.take() {
+            let output = cx.into_output();
+            self.target.restore_from_reuse(output);
+        }
     }
 }
 
