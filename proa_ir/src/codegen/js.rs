@@ -14,9 +14,9 @@ impl ExpressionWriter {
     fn emit_expr(&mut self, expr: &Expr) {
         match expr {
             Expr::Lit { value } => self.emit_value(value),
-            Expr::Signal { id } => self.write(&format!("$s.{}", id.0)),
-            Expr::Field { id } => self.write(&format!("$f.{}", id.0)),
-            Expr::Var { id } => self.write(&id.0),
+            Expr::Signal { id } => self.emit_member("$s", &id.0),
+            Expr::Field { id } => self.emit_member("$f", &id.0),
+            Expr::Var { id } => self.write(&variable_name(&id.0)),
             // Server data scope. Client runtimes that mirror server data
             // must define `$scope`; see SEMANTICS.md.
             Expr::Scope { path } => {
@@ -34,7 +34,8 @@ impl ExpressionWriter {
             Expr::Prop { expr, prop } => {
                 self.write("(");
                 self.emit_expr(expr);
-                self.write(&format!(").{}", prop));
+                self.write(")");
+                self.emit_prop_access(prop);
             }
             Expr::Index { expr, index } => {
                 self.write("(");
@@ -138,7 +139,10 @@ impl ExpressionWriter {
                 self.write(")");
             }
             Expr::Matches { string, pattern } => {
-                self.write(&format!("/{}/u.test(", pattern));
+                self.write(&format!(
+                    "new RegExp(\"{}\", \"u\").test(",
+                    escape_string(pattern)
+                ));
                 self.emit_expr(string);
                 self.write(")");
             }
@@ -194,7 +198,7 @@ impl ExpressionWriter {
                     if i > 0 {
                         self.write(", ");
                     }
-                    self.write(&format!("{}: ", key));
+                    self.write(&format!("[\"{}\"]: ", escape_string(key)));
                     self.emit_expr(value);
                 }
                 self.write(" }");
@@ -202,7 +206,7 @@ impl ExpressionWriter {
             Expr::Map { array, var, body } => {
                 self.write("(");
                 self.emit_expr(array);
-                self.write(&format!(").map({} => ", var.0));
+                self.write(&format!(").map({} => ", variable_name(&var.0)));
                 self.emit_expr(body);
                 self.write(")");
             }
@@ -213,7 +217,7 @@ impl ExpressionWriter {
             } => {
                 self.write("(");
                 self.emit_expr(array);
-                self.write(&format!(").filter({} => ", var.0));
+                self.write(&format!(").filter({} => ", variable_name(&var.0)));
                 self.emit_expr(predicate);
                 self.write(")");
             }
@@ -224,7 +228,7 @@ impl ExpressionWriter {
             } => {
                 self.write("(");
                 self.emit_expr(array);
-                self.write(&format!(").find({} => ", var.0));
+                self.write(&format!(").find({} => ", variable_name(&var.0)));
                 self.emit_expr(predicate);
                 self.write(")");
             }
@@ -235,7 +239,7 @@ impl ExpressionWriter {
             } => {
                 self.write("(");
                 self.emit_expr(array);
-                self.write(&format!(").findIndex({} => ", var.0));
+                self.write(&format!(").findIndex({} => ", variable_name(&var.0)));
                 self.emit_expr(predicate);
                 self.write(")");
             }
@@ -246,7 +250,7 @@ impl ExpressionWriter {
             } => {
                 self.write("(");
                 self.emit_expr(array);
-                self.write(&format!(").some({} => ", var.0));
+                self.write(&format!(").some({} => ", variable_name(&var.0)));
                 self.emit_expr(predicate);
                 self.write(")");
             }
@@ -257,7 +261,7 @@ impl ExpressionWriter {
             } => {
                 self.write("(");
                 self.emit_expr(array);
-                self.write(&format!(").every({} => ", var.0));
+                self.write(&format!(").every({} => ", variable_name(&var.0)));
                 self.emit_expr(predicate);
                 self.write(")");
             }
@@ -270,7 +274,11 @@ impl ExpressionWriter {
             } => {
                 self.write("(");
                 self.emit_expr(array);
-                self.write(&format!(").reduce(({}, {}) => ", acc_var.0, item_var.0));
+                self.write(&format!(
+                    ").reduce(({}, {}) => ",
+                    variable_name(&acc_var.0),
+                    variable_name(&item_var.0)
+                ));
                 self.emit_expr(body);
                 self.write(", ");
                 self.emit_expr(initial);
@@ -420,10 +428,18 @@ impl ExpressionWriter {
             Expr::FormValid => self.write("isFormValid()"),
             Expr::FormDirty => self.write("Object.keys($f).some(k => $f[k] !== '')"),
             Expr::FormData => self.write("{...$f}"),
-            Expr::FieldHasError { id } => self.write(&format!("($e.{} !== null)", id.0)),
-            Expr::FieldError { id } => self.write(&format!("$e.{}", id.0)),
-            Expr::FieldTouched { id } => self.write(&format!("$t.{}", id.0)),
-            Expr::FieldDirty { id } => self.write(&format!("($f.{} !== '')", id.0)),
+            Expr::FieldHasError { id } => {
+                self.write("(");
+                self.emit_member("$e", &id.0);
+                self.write(" !== null)");
+            }
+            Expr::FieldError { id } => self.emit_member("$e", &id.0),
+            Expr::FieldTouched { id } => self.emit_member("$t", &id.0),
+            Expr::FieldDirty { id } => {
+                self.write("(");
+                self.emit_member("$f", &id.0);
+                self.write(" !== '')");
+            }
 
             // Validation helpers
             Expr::IsEmail { expr } => {
@@ -474,7 +490,7 @@ impl ExpressionWriter {
                     if i > 0 {
                         self.write(", ");
                     }
-                    self.write(&format!("{}: ", key));
+                    self.write(&format!("[\"{}\"]: ", escape_string(key)));
                     self.emit_value(val);
                 }
                 self.write("}");
@@ -482,9 +498,48 @@ impl ExpressionWriter {
         }
     }
 
+    fn emit_member(&mut self, root: &str, name: &str) {
+        self.write(root);
+        self.emit_prop_access(name);
+    }
+
+    fn emit_prop_access(&mut self, prop: &str) {
+        if is_safe_js_ident(prop) {
+            self.write(".");
+            self.write(prop);
+        } else {
+            self.write("[\"");
+            self.write(&escape_string(prop));
+            self.write("\"]");
+        }
+    }
+
     fn write(&mut self, s: &str) {
         self.output.push_str(s);
     }
+}
+
+// Encode invalid binding names consistently at both declaration and use.
+// Escape the prefix itself so two different IR variables never alias.
+fn variable_name(name: &str) -> String {
+    if is_safe_js_ident(name) && !name.starts_with("$proa_var_") {
+        return name.to_owned();
+    }
+    use std::fmt::Write as _;
+    let mut out = String::from("$proa_var_");
+    for byte in name.bytes() {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn is_safe_js_ident(s: &str) -> bool {
+    let mut bytes = s.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_' || first == b'$')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
 }
 
 /// Render a single [`Expr`] as a standalone JavaScript expression string.
@@ -525,6 +580,21 @@ fn escape_string(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn patterns_and_property_names_are_emitted_as_data() {
+        let expr = Expr::Matches {
+            string: Box::new(Expr::lit("text")),
+            pattern: "a/b</script>".into(),
+        };
+        let js = expr_to_js(&expr);
+        assert!(js.starts_with(r#"new RegExp("a/b\x3C/script>", "u").test("#));
+        let prop = expr_to_js(&Expr::scope("item").prop("a.b"));
+        assert!(prop.ends_with(r#"["a.b"]"#));
+        let object = expr_to_js(&Expr::lit(Value::object([("__proto__", Value::Int(5))])));
+        assert!(object.contains(r#"["__proto__"]: 5"#));
+        assert!(!expr_to_js(&Expr::var("two words")).contains(' '));
+    }
 
     #[test]
     fn escape_string_keeps_existing_escapes() {

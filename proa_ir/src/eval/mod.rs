@@ -101,6 +101,22 @@ impl Default for EvalBudget {
     }
 }
 
+/// Maximum byte length of a string produced by an evaluation step.
+pub const MAX_STRING_BYTES: usize = 1024 * 1024;
+// Also cap aggregate intermediate values. Per-string limits alone cannot
+// bound a map that repeatedly returns the same large input.
+const MAX_EVALUATION_BYTES: usize = 16 * 1024 * 1024;
+const MAX_REGEX_BYTES: usize = 1024 * 1024;
+
+fn check_string_size(bytes: usize) -> Result<(), EvalError> {
+    if bytes > MAX_STRING_BYTES {
+        return Err(EvalError::StringLimit {
+            limit: MAX_STRING_BYTES,
+        });
+    }
+    Ok(())
+}
+
 /// Evaluation failure. Evaluation never panics; malformed or over-budget
 /// input surfaces here.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -110,6 +126,12 @@ pub enum EvalError {
 
     #[error("combinator iteration budget of {limit} exceeded")]
     IterationLimit { limit: u64 },
+
+    #[error("evaluated string exceeds {limit} bytes")]
+    StringLimit { limit: usize },
+
+    #[error("evaluation exceeded its {limit} byte value budget")]
+    ValueLimit { limit: usize },
 
     #[error("unknown variable `{name}`")]
     UnknownVar { name: String },
@@ -151,14 +173,56 @@ pub fn eval_with_budget(
     scope: &ScopeStack<'_>,
     budget: &EvalBudget,
 ) -> Result<Value, EvalError> {
+    // Bound nested inputs before recursive cloning or JS coercion. Rejecting
+    // the input preserves semantics instead of truncating nested arrays.
+    let mut remaining = MAX_EVALUATION_BYTES;
+    charge_value(scope.root(), DEFAULT_MAX_DEPTH, &mut remaining)?;
+    for (_, value) in &scope.vars {
+        charge_value(value, DEFAULT_MAX_DEPTH, &mut remaining)?;
+    }
     let mut cx = Cx {
         scope,
         budget,
         locals: Vec::new(),
         depth: 0,
         iterations: 0,
+        remaining,
     };
     cx.eval(expr)
+}
+
+fn charge_value(value: &Value, depth: usize, remaining: &mut usize) -> Result<(), EvalError> {
+    if depth == 0 {
+        return Err(EvalError::DepthLimit {
+            limit: DEFAULT_MAX_DEPTH,
+        });
+    }
+    let charge = |remaining: &mut usize, bytes: usize| -> Result<(), EvalError> {
+        *remaining = remaining.checked_sub(bytes).ok_or(EvalError::ValueLimit {
+            limit: MAX_EVALUATION_BYTES,
+        })?;
+        Ok(())
+    };
+    charge(remaining, std::mem::size_of::<Value>())?;
+    match value {
+        Value::String(text) => {
+            check_string_size(text.len())?;
+            charge(remaining, text.len())?;
+        }
+        Value::Array(items) => {
+            for item in items {
+                charge_value(item, depth - 1, remaining)?;
+            }
+        }
+        Value::Object(fields) => {
+            for (key, item) in fields {
+                charge(remaining, key.len())?;
+                charge_value(item, depth - 1, remaining)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 struct Cx<'a, 'e> {
@@ -168,6 +232,7 @@ struct Cx<'a, 'e> {
     locals: Vec<(&'e str, Value)>,
     depth: usize,
     iterations: u64,
+    remaining: usize,
 }
 
 /// JS `typeof`-flavored name for error messages.
@@ -433,16 +498,21 @@ impl<'a, 'e> Cx<'a, 'e> {
         self.depth += 1;
         let result = self.eval_inner(expr);
         self.depth -= 1;
+        if let Ok(value) = &result {
+            if !matches!(expr, Expr::Lit { .. }) {
+                charge_value(value, DEFAULT_MAX_DEPTH, &mut self.remaining)?;
+            }
+        }
         result
     }
 
     fn charge_iteration(&mut self) -> Result<(), EvalError> {
-        self.iterations += 1;
-        if self.iterations > self.budget.max_iterations {
+        if self.iterations >= self.budget.max_iterations {
             return Err(EvalError::IterationLimit {
                 limit: self.budget.max_iterations,
             });
         }
+        self.iterations += 1;
         Ok(())
     }
 
@@ -492,7 +562,10 @@ impl<'a, 'e> Cx<'a, 'e> {
         use Expr::*;
         match expr {
             // Roots
-            Lit { value } => Ok(value.clone()),
+            Lit { value } => {
+                charge_value(value, DEFAULT_MAX_DEPTH, &mut self.remaining)?;
+                Ok(value.clone())
+            }
             Var { id } => self.lookup_var(&id.0),
             Scope { path } => self.eval_scope(path),
 
@@ -741,8 +814,10 @@ impl<'a, 'e> Cx<'a, 'e> {
                     // concatenation from there on.
                     let mut acc = self.eval(first)?;
                     for part in rest {
+                        self.charge_iteration()?;
                         let next = self.eval(part)?;
                         acc = js_add(&acc, &next);
+                        charge_value(&acc, DEFAULT_MAX_DEPTH, &mut self.remaining)?;
                     }
                     Ok(acc)
                 }
@@ -818,26 +893,32 @@ impl<'a, 'e> Cx<'a, 'e> {
                 // first occurrence only. `$` replacement patterns are NOT
                 // interpreted (divergence, see SEMANTICS.md).
                 let v = self.eval(string)?;
-                let s = as_str(&v, "Replace")?.to_string();
+                let s = as_str(&v, "Replace")?;
                 let from = display(&self.eval(from)?);
                 let to = display(&self.eval(to)?);
+                if s.contains(&from) {
+                    check_string_size((s.len() - from.len()).saturating_add(to.len()))?;
+                }
                 Ok(Value::String(Cow::Owned(s.replacen(&from, &to, 1))))
             }
             Expr::Split { string, delimiter } => {
                 let v = self.eval(string)?;
                 let delimiter = display(&self.eval(delimiter)?);
                 let s = as_str(&v, "Split")?;
-                let parts: Vec<Value> = if delimiter.is_empty() {
+                let mut parts: Vec<Value> = Vec::new();
+                if delimiter.is_empty() {
                     // JS splits by UTF-16 units; we split by chars, which
                     // only differs for non-BMP input (see SEMANTICS.md).
-                    s.chars()
-                        .map(|c| Value::String(Cow::Owned(c.to_string())))
-                        .collect()
+                    for c in s.chars() {
+                        self.charge_iteration()?;
+                        parts.push(Value::String(Cow::Owned(c.to_string())));
+                    }
                 } else {
-                    s.split(delimiter.as_str())
-                        .map(|part| Value::String(Cow::Owned(part.to_string())))
-                        .collect()
-                };
+                    for part in s.split(delimiter.as_str()) {
+                        self.charge_iteration()?;
+                        parts.push(Value::String(Cow::Owned(part.to_string())));
+                    }
+                }
                 Ok(Value::Array(parts))
             }
             Expr::Join { array, delimiter } => {
@@ -846,11 +927,15 @@ impl<'a, 'e> Cx<'a, 'e> {
                 let items = as_array(&v, "Join")?;
                 let mut out = String::new();
                 for (i, item) in items.iter().enumerate() {
+                    self.charge_iteration()?;
                     if i > 0 {
+                        check_string_size(out.len().saturating_add(delimiter.len()))?;
                         out.push_str(&delimiter);
                     }
                     if !matches!(item, Value::Null) {
-                        out.push_str(&display(item));
+                        let piece = display(item);
+                        check_string_size(out.len().saturating_add(piece.len()))?;
+                        out.push_str(&piece);
                     }
                 }
                 Ok(Value::String(Cow::Owned(out)))
@@ -859,10 +944,20 @@ impl<'a, 'e> Cx<'a, 'e> {
                 let v = self.eval(string)?;
                 // JS RegExp.prototype.test coerces via ToString.
                 let s = display(&v);
-                let re = regex::Regex::new(pattern).map_err(|error| EvalError::InvalidRegex {
-                    pattern: pattern.to_string(),
-                    message: error.to_string(),
-                })?;
+                if pattern.len() > MAX_REGEX_BYTES {
+                    return Err(EvalError::InvalidRegex {
+                        pattern: "<oversized>".into(),
+                        message: "pattern exceeds the regex size limit".into(),
+                    });
+                }
+                let re = regex::RegexBuilder::new(pattern)
+                    .size_limit(MAX_REGEX_BYTES)
+                    .dfa_size_limit(MAX_REGEX_BYTES)
+                    .build()
+                    .map_err(|error| EvalError::InvalidRegex {
+                        pattern: pattern.to_string(),
+                        message: error.to_string(),
+                    })?;
                 Ok(Value::Bool(re.is_match(&s)))
             }
             _ => Err(dispatch_mismatch("eval_string_op")),

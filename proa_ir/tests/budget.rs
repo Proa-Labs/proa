@@ -145,3 +145,54 @@ fn deep_deserialized_expression_does_not_overflow_the_stack() {
         Err(EvalError::DepthLimit { .. })
     ));
 }
+
+#[test]
+fn string_operations_share_iteration_and_output_limits() {
+    let root = empty();
+    let scope = ScopeStack::new(&root);
+    let split = Expr::Split {
+        string: Box::new(Expr::lit("a,b,c")),
+        delimiter: Box::new(Expr::lit(",")),
+    };
+    let joined = Expr::Join {
+        array: Box::new(split),
+        delimiter: Box::new(Expr::lit("-")),
+    };
+    let budget = EvalBudget {
+        max_iterations: 5,
+        ..EvalBudget::default()
+    };
+    assert!(matches!(
+        eval_with_budget(&joined, &scope, &budget),
+        Err(EvalError::IterationLimit { .. })
+    ));
+    assert_eq!(eval(&joined, &scope).unwrap(), Value::from("a-b-c"));
+    let long = Expr::lit("x".repeat(proa_ir::eval::MAX_STRING_BYTES));
+    assert!(matches!(
+        eval(&long.add(Expr::lit("x")), &scope),
+        Err(EvalError::StringLimit { .. })
+    ));
+}
+
+#[test]
+fn nested_values_and_repeated_large_results_fail_explicitly() {
+    let mut nested = Value::Null;
+    for _ in 0..70 {
+        nested = Value::Array(vec![nested]);
+    }
+    let root = empty();
+    let scope = ScopeStack::new(&root);
+    assert!(matches!(
+        eval(&Expr::lit(nested), &scope),
+        Err(EvalError::DepthLimit { .. })
+    ));
+    let repeated = Expr::Map {
+        array: Box::new(Expr::lit(Value::Array(vec![Value::Null; 40]))),
+        var: proa_ir::VarId::new("n"),
+        body: Box::new(Expr::lit("x".repeat(512 * 1024))),
+    };
+    assert!(matches!(
+        eval(&repeated, &scope),
+        Err(EvalError::ValueLimit { .. })
+    ));
+}
