@@ -133,8 +133,10 @@ pub(crate) fn run(args: DbArgs) -> Result<()> {
         .context("construct database runtime")?;
     runtime.block_on(async move {
         match args.command {
-            DbCommand::Create(args) => create(resolve(args)?).await,
-            DbCommand::Migrate(args) => migrate(resolve(args.connection)?, args.target).await,
+            DbCommand::Create(args) => create(resolve(args, Access::Regular)?).await,
+            DbCommand::Migrate(args) => {
+                migrate(resolve(args.connection, Access::Regular)?, args.target).await
+            }
             DbCommand::Rollback(args) => rollback(args).await,
             DbCommand::Reset(args) => reset(args).await,
             DbCommand::Drop(args) => drop_database(args),
@@ -143,35 +145,15 @@ pub(crate) fn run(args: DbArgs) -> Result<()> {
     })
 }
 
-// Preserve URL components for the destructive guard. PathBuf::push can
-// normalize `..` when the canonical Windows root has a verbatim prefix.
-fn database_path(root: &Path, path: &Path) -> PathBuf {
-    if path.is_absolute() {
-        return path.to_owned();
-    }
-    #[cfg(windows)]
-    if !path.has_root()
-        && !matches!(
-            path.components().next(),
-            Some(std::path::Component::Prefix(_))
-        )
-    {
-        let mut joined = root.as_os_str().to_owned();
-        joined.push(std::path::MAIN_SEPARATOR_STR);
-        joined.push(path);
-        return joined.into();
-    }
-    root.join(path)
+enum Access {
+    Regular,
+    Destructive { yes: bool },
 }
 
-fn resolve_database_root(root: Option<PathBuf>) -> Result<PathBuf> {
-    resolve_config_root(root)?
+fn resolve(args: ConnectionArgs, access: Access) -> Result<DatabaseContext> {
+    let root = resolve_config_root(args.root)?
         .canonicalize()
-        .context("resolve database project root")
-}
-
-fn resolve(args: ConnectionArgs) -> Result<DatabaseContext> {
-    let root = resolve_database_root(args.root)?;
+        .context("resolve database project root")?;
     let project = config::load_project_config(&root)?;
     if project.database.as_ref().map(|database| database.driver)
         != Some(crate::config::DatabaseDriver::Sqlite)
@@ -197,18 +179,28 @@ fn resolve(args: ConnectionArgs) -> Result<DatabaseContext> {
     if relative.is_empty() || relative == ":memory:" {
         bail!("database commands require a file-backed SQLite URL");
     }
-    let path = database_path(&root, Path::new(relative));
+    let raw = Path::new(relative);
+    // Joining onto a canonical Windows path can normalize away parent
+    // components. Check the URL before joining, independently of --root.
+    if matches!(access, Access::Destructive { .. }) {
+        check_path_components(raw)?;
+    }
+    let path = root.join(raw);
     let migrations = project
         .database
         .as_ref()
         .and_then(|database| database.migrations.as_deref())
         .map(|value| root.join(value))
         .unwrap_or_else(|| root.join("migrations"));
-    Ok(DatabaseContext {
+    let context = DatabaseContext {
         root,
         path,
         migrations,
-    })
+    };
+    if let Access::Destructive { yes } = access {
+        guard_destructive(&context, yes)?;
+    }
+    Ok(context)
 }
 
 fn env_file_value(path: &Path, name: &str) -> Option<String> {
@@ -325,8 +317,7 @@ async fn applied_migrations(
 }
 
 async fn rollback(args: RollbackArgs) -> Result<()> {
-    let context = resolve(args.connection)?;
-    guard_destructive(&context, args.yes)?;
+    let context = resolve(args.connection, Access::Destructive { yes: args.yes })?;
     let pool = pool(&context, false).await?;
     let applied = applied_versions(&pool).await?;
     let target = match args.to {
@@ -347,15 +338,18 @@ async fn rollback(args: RollbackArgs) -> Result<()> {
 }
 
 async fn reset(args: DestructiveArgs) -> Result<()> {
-    let context = resolve(args.connection)?;
-    guard_destructive(&context, args.yes)?;
+    let context = resolve(args.connection, Access::Destructive { yes: args.yes })?;
     remove_database_files(&context.path)?;
     migrate(context, None).await
 }
 
 fn drop_database(args: DropArgs) -> Result<()> {
-    let context = resolve(args.destructive.connection)?;
-    guard_destructive(&context, args.destructive.yes)?;
+    let context = resolve(
+        args.destructive.connection,
+        Access::Destructive {
+            yes: args.destructive.yes,
+        },
+    )?;
     if !args.force
         && (companion(&context.path, "-wal").exists() || companion(&context.path, "-shm").exists())
     {
@@ -366,9 +360,7 @@ fn drop_database(args: DropArgs) -> Result<()> {
     Ok(())
 }
 
-// A reset may create a missing data directory. Resolve the existing
-// ancestor first, then append only ordinary missing path components.
-fn checked_database_path(path: &Path) -> Result<PathBuf> {
+fn check_path_components(path: &Path) -> Result<()> {
     if path.file_name().is_none()
         || path
             .components()
@@ -376,6 +368,13 @@ fn checked_database_path(path: &Path) -> Result<PathBuf> {
     {
         bail!("refusing ambiguous database path: {}", path.display());
     }
+    Ok(())
+}
+
+// A reset may create a missing data directory. Resolve the existing
+// ancestor first, then append only ordinary missing path components.
+fn checked_database_path(path: &Path) -> Result<PathBuf> {
+    check_path_components(path)?;
     let mut ancestor = path;
     let mut missing = Vec::new();
     loop {
@@ -481,7 +480,7 @@ pub(crate) fn remove_test_database(path: &Path) -> Result<()> {
 }
 
 async fn status(args: StatusArgs) -> Result<()> {
-    let context = resolve(args.connection)?;
+    let context = resolve(args.connection, Access::Regular)?;
     let migrator = migrator(&context).await?;
     let mut applied = if context.path.exists() {
         let pool = pool(&context, false).await?;
@@ -574,23 +573,65 @@ fn display_path(context: &DatabaseContext) -> String {
 mod destructive_tests {
     use super::*;
 
-    #[test]
-    fn project_root_parents_are_resolved_separately_from_database_url_parents() {
-        let tmp = tempfile::tempdir().unwrap();
+    #[tokio::test]
+    async fn project_root_parents_are_resolved_separately_from_database_url_parents() -> Result<()>
+    {
+        let tmp = tempfile::tempdir()?;
         let app = tmp.path().join("app");
         let sibling = tmp.path().join("other");
-        fs::create_dir(&app).unwrap();
-        fs::create_dir(&sibling).unwrap();
-        let root = resolve_database_root(Some(sibling.join("../app"))).unwrap();
-        assert_eq!(root, app.canonicalize().unwrap());
-        let mut context = DatabaseContext {
-            path: database_path(&root, Path::new("data/app.db")),
-            migrations: root.join("migrations"),
-            root,
+        fs::create_dir_all(app.join("migrations"))?;
+        fs::create_dir(&sibling)?;
+        fs::write(
+            app.join(config::CONFIG_FILE),
+            config::generated_rust_config(&config::ProjectConfig {
+                database: Some(config::DatabaseConfig {
+                    driver: config::DatabaseDriver::Sqlite,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })?,
+        )?;
+        fs::write(
+            app.join("migrations/1_demo.up.sql"),
+            "CREATE TABLE demo(id INTEGER);",
+        )?;
+        fs::write(app.join("migrations/1_demo.down.sql"), "DROP TABLE demo;")?;
+        let connection = |path: &str| ConnectionArgs {
+            root: Some(sibling.join("../app")),
+            database_url: Some(format!("sqlite://{path}")),
         };
-        guard_destructive(&context, true).unwrap();
-        context.path = database_path(&context.root, Path::new("data/../app.db"));
-        assert!(guard_destructive(&context, true).is_err());
+        let normal = || resolve(connection("data/app.db"), Access::Regular);
+        let context = normal()?;
+        assert_eq!(context.root, app.canonicalize()?);
+        assert_eq!(context.path.file_name().unwrap(), "app.db");
+        create(normal()?).await?;
+        assert!(app.join("data/app.db").is_file());
+        migrate(normal()?, None).await?;
+        let rollback_args = |yes| RollbackArgs {
+            connection: connection("data/app.db"),
+            steps: 1,
+            to: None,
+            yes,
+        };
+        assert!(rollback(rollback_args(false))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("--yes"));
+        let db = pool(&context, false).await?;
+        assert_eq!(applied_versions(&db).await?, vec![1]);
+        db.close().await;
+        rollback(rollback_args(true)).await?;
+        let db = pool(&context, false).await?;
+        assert!(applied_versions(&db).await?.is_empty());
+        db.close().await;
+        let error = resolve(
+            connection("data/../app.db"),
+            Access::Destructive { yes: true },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("ambiguous database path"));
+        Ok(())
     }
 
     #[test]

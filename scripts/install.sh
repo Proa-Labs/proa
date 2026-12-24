@@ -1092,6 +1092,9 @@ usage() {
 "    <base>/<version>/proa-cli-<version>-SHA256SUMS. The default," \
 "    https://proa.so/downloads/cli, is a bridge in front of GitHub Releases," \
 "    which is where those archives actually live and stay." \
+"    Downloads follow up to four approved HTTPS redirects. Mirrors must" \
+"    stay on their original host and port. Curl ignores .curlrc so that" \
+"    local defaults cannot turn automatic redirects back on." \
 "" \
 "    Source builds always download proa-cli from crates.io. Main snapshots" \
 "    require a prebuilt archive; select a published version to build from source." \
