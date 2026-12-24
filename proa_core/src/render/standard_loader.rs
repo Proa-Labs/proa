@@ -36,6 +36,9 @@ struct CachedEntry {
 /// [`LoadKey`]. Each cached entry has its own expiry computed from the
 /// request's cache TTL hint (if set) or the loader's `default_ttl`.
 ///
+/// A zero TTL or a duration that cannot be represented as a future instant
+/// disables storage and removes the old entry on a successful refresh.
+///
 /// Concurrent requests for the same key currently each trigger an upstream
 /// fetch on cache miss (no in-flight dedupe — see `DataResolver` for
 /// request-local single-flight). This is intentional: app-global dedupe
@@ -94,12 +97,15 @@ impl StandardDataLoader {
 
     /// Number of currently-cached entries (may include expired ones not yet evicted).
     pub fn len(&self) -> usize {
+        // DashMap samples shards separately. Keep an eviction and replacement
+        // from being counted in different shards during the same scan.
+        let _guard = self.admission.lock().unwrap_or_else(|e| e.into_inner());
         self.cache.len()
     }
 
     /// Returns true if the cache currently holds no entries.
     pub fn is_empty(&self) -> bool {
-        self.cache.is_empty()
+        self.len() == 0
     }
 }
 
@@ -254,6 +260,47 @@ mod tests {
                 result.unwrap();
             }
             assert_eq!(loader.len(), limit);
+        }
+    }
+
+    #[tokio::test]
+    async fn refreshing_at_capacity_preserves_other_keys_and_respects_ttl() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let loader = StandardDataLoader::new(
+            CountingBytesLoader {
+                calls: Arc::clone(&calls),
+            },
+            Duration::from_secs(60),
+        )
+        .with_max_entries(2);
+        let first = LoadKey::named("entry", "a");
+        let second = LoadKey::named("entry", "b");
+        let refresh = |ttl| {
+            LoadRequest::with_hints(
+                first.clone(),
+                LoadHints::new().with_cache(CacheHint::ttl(ttl).with_mode(CacheMode::Refresh)),
+            )
+        };
+
+        loader.load_key(&first).await.unwrap();
+        loader.load_key(&second).await.unwrap();
+        let updated = loader
+            .load(&refresh(Duration::from_secs(60)))
+            .await
+            .unwrap();
+        assert_eq!(loader.len(), 2);
+        assert_eq!(
+            loader.load_key(&first).await.unwrap().into_bytes().unwrap(),
+            updated.into_bytes().unwrap()
+        );
+        loader.load_key(&second).await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+        for ttl in [Duration::ZERO, Duration::MAX] {
+            loader.load(&refresh(ttl)).await.unwrap();
+            assert_eq!(loader.len(), 1);
+            loader.load_key(&first).await.unwrap();
+            assert_eq!(loader.len(), 2);
         }
     }
 

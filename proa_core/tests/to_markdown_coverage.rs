@@ -515,6 +515,9 @@ fn invalid_destinations_discard_titles_and_retain_escaped_labels() {
         r#"<a href="" title="&lt;span&gt;">label</a><img src="javascript:void(0)" alt="image" title="&lt;em&gt;">"#,
     ));
     assert_eq!(text(&output), "labelimage");
+    assert!(!events(&output)
+        .iter()
+        .any(|event| matches!(event, Event::Start(Tag::Link { .. } | Tag::Image { .. }))));
     no_html(&output);
 }
 
