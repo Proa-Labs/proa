@@ -55,7 +55,7 @@ set_defaults() {
     # Bump this when the installer itself changes. It is the only thing in a
     # pasted log that identifies which installer produced it, since the script
     # is served from a URL and carries no other version.
-    INSTALLER_REVISION="2026-11-27"
+    INSTALLER_REVISION="2026-12-23"
 
     # Tailwind is an optional companion install. Keep the version and hashes
     # pinned together: changing the version without updating every hash below
@@ -134,7 +134,6 @@ set_defaults() {
     # so a log that cannot be created degrades to console-only rather than
     # taking the install down with it.
     LOG_FILE=""
-    DEFAULT_LOG_FILE=""
     LOG_ENABLED=""
     LOG_SOURCE="default"
     LOG_SECTION=""
@@ -347,6 +346,32 @@ redact_url_userinfo() {
         *@*) printf '%s://<redacted>@%s%s' "$scheme" "${authority##*@}" "$rest" ;;
         *) printf '%s' "$url" ;;
     esac
+}
+
+# Escape characters that expand within double quotes. In fish a backtick
+# is already literal, and adding a backslash would change the directory.
+escape_double_quoted() {
+    local rest="$1"
+    local out=""
+    local ch
+
+    while [ -n "$rest" ]; do
+        ch="${rest%"${rest#?}"}"
+        rest="${rest#?}"
+        case "$ch" in
+            "\\" | '"' | '$') out="$out\\$ch" ;;
+            '`')
+                if [ "${2:-}" = fish ]; then
+                    out="$out$ch"
+                else
+                    out="$out\\$ch"
+                fi
+                ;;
+            *) out="$out$ch" ;;
+        esac
+    done
+
+    printf '%s' "$out"
 }
 
 # $1 level, rest message. Every line in the file is "<timestamp> <LEVEL> <text>",
@@ -693,9 +718,10 @@ tilde_path() {
     esac
 }
 
-# Drops the scheme from a URL for the facts block. The full URL is logged.
+# Drops the scheme from a URL for the facts block, redacting any userinfo.
 display_url() {
-    local url="$1"
+    local url
+    url=$(redact_url_userinfo "$1")
     printf '%s' "${url#https://}"
 }
 
@@ -769,21 +795,6 @@ elapsed_seconds() {
 # Log file lifecycle
 # ---------------------------------------------------------------------------
 
-# $1 directory. Prints the default log path inside it.
-default_log_path() {
-    local stamp=""
-
-    if [ -n "$LOG_HAVE_DATE" ]; then
-        stamp=$(date -u +%Y%m%dT%H%M%SZ 2> /dev/null) || stamp=""
-    fi
-
-    if [ -n "$stamp" ]; then
-        printf '%s/proa-install-%s-%s.log' "$1" "$stamp" "$$"
-    else
-        printf '%s/proa-install-%s.log' "$1" "$$"
-    fi
-}
-
 # Creates (or opens for append) the log file. Returns non-zero if it cannot.
 open_log() {
     local path="$1"
@@ -818,14 +829,24 @@ prescan_verbose() {
     done
 }
 
+# mktemp creates the file atomically. If neither directory can provide
+# a private log, keep the installer usable with console output only.
+create_default_log() {
+    check_cmd mktemp || return 1
+    (
+        umask 077
+        mktemp /tmp/proa-install.XXXXXXXXXX 2> /dev/null && exit 0
+        [ -n "${TMPDIR:-}" ] && [ "${TMPDIR%/}" != "/tmp" ] || exit 1
+        mktemp "${TMPDIR%/}/proa-install.XXXXXXXXXX" 2> /dev/null
+    )
+}
+
 init_log() {
     local requested="${PROA_LOG:-}"
 
     if check_cmd date && date -u +%Y-%m-%dT%H:%M:%SZ > /dev/null 2>&1; then
         LOG_HAVE_DATE="yes"
     fi
-
-    DEFAULT_LOG_FILE=$(default_log_path /tmp)
 
     case "$requested" in
         [Oo][Ff][Ff])
@@ -837,29 +858,22 @@ init_log() {
             return 0
             ;;
         "")
-            LOG_FILE="$DEFAULT_LOG_FILE"
             LOG_SOURCE="default"
+            if LOG_FILE=$(create_default_log); then
+                LOG_ENABLED="yes"
+            fi
             ;;
         *)
             LOG_FILE="$requested"
             LOG_SOURCE="environment"
+            if open_log "$LOG_FILE"; then
+                LOG_ENABLED="yes"
+            fi
             ;;
     esac
 
-    if open_log "$LOG_FILE"; then
-        LOG_ENABLED="yes"
-    elif [ "$LOG_SOURCE" = "default" ] && [ -n "${TMPDIR:-}" ] && [ "${TMPDIR%/}" != "/tmp" ]; then
-        # A read-only or full /tmp is worth one retry in TMPDIR before giving
-        # up, but only when the caller did not name a path themselves.
-        LOG_FILE=$(default_log_path "${TMPDIR%/}")
-        DEFAULT_LOG_FILE="$LOG_FILE"
-        if open_log "$LOG_FILE"; then
-            LOG_ENABLED="yes"
-        fi
-    fi
-
     if [ -z "$LOG_ENABLED" ]; then
-        warn "could not create a log file at $LOG_FILE, continuing with console output only"
+        warn "could not create a log file${LOG_FILE:+ at $LOG_FILE}, continuing with console output only"
         LOG_FILE=""
         return 0
     fi
@@ -869,11 +883,17 @@ init_log() {
 
 log_header() {
     local stamp
+    local sanitized_args=""
+    local arg
 
     log_info "=== proa installer ==="
     log_info "script: install.sh (revision $INSTALLER_REVISION)"
     if [ $# -gt 0 ]; then
-        log_info "invocation: $0 $*"
+        # The part before :// is preserved, including a --flag= prefix.
+        for arg in "$@"; do
+            sanitized_args="${sanitized_args:+$sanitized_args }$(redact_url_userinfo "$arg")"
+        done
+        log_info "invocation: $0 $sanitized_args"
     else
         log_info "invocation: $0 (no arguments)"
     fi
@@ -920,7 +940,7 @@ log_inputs() {
     log_input "PROA_VERSION" "$VERSION" "$SRC_VERSION"
     log_input "PROA_HOME" "$PROA_ROOT" "$SRC_HOME"
     log_input "PROA_INSTALL_DIR" "$INSTALL_DIR" "$SRC_INSTALL_DIR"
-    log_input "PROA_DOWNLOAD_BASE" "$DOWNLOAD_BASE" "$SRC_DOWNLOAD_BASE"
+    log_input "PROA_DOWNLOAD_BASE" "$(redact_url_userinfo "$DOWNLOAD_BASE")" "$SRC_DOWNLOAD_BASE"
     log_input "PROA_NO_MODIFY_PATH" "$NO_MODIFY_PATH" "$SRC_NO_MODIFY_PATH"
     log_input "PROA_BUILD_FROM_SOURCE" "$BUILD_FROM_SOURCE" "$SRC_BUILD_FROM_SOURCE"
     log_input "PROA_PREBUILT_ONLY" "$PREBUILT_ONLY" "$SRC_PREBUILT_ONLY"
@@ -1100,9 +1120,9 @@ usage() {
 "    require a prebuilt archive; select a published version to build from source." \
 "" \
 "LOGGING" \
-"    Every run writes a log to:" \
+"    The installer uses mktemp to create a private log when available." \
 "" \
-"        /tmp/proa-install-<UTC timestamp>-<pid>.log" \
+"        /tmp/proa-install.<random suffix>" \
 "" \
 "    It holds every URL fetched and its result, the expected and computed" \
 "    checksums, the detected platform and toolchain, which shell profiles were" \
@@ -1111,8 +1131,8 @@ usage() {
 "" \
 "    The log never dumps your environment. It records the PROA_* and NO_COLOR" \
 "    settings listed above by name, and on a source build the cargo registry" \
-"    index with any credentials in it redacted, so it cannot carry a token or" \
-"    a password." \
+"    index with URL user information redacted. Check the file for sensitive" \
+"    query strings before sharing." \
 "    If the log cannot be created the install continues without it." \
 "" \
 "WHAT IT DOES" \
@@ -1281,10 +1301,10 @@ ${NL}  PROA_INSTALL_DIR=<DIR> ./install.sh"
     case "$DOWNLOAD_BASE" in
         https://?*) ;;
         http://*)
-            err "--download-base must be an https:// URL. This installer refuses plain HTTP for downloads, so '$DOWNLOAD_BASE' could never be fetched."
+            err "--download-base must be an https:// URL. This installer refuses plain HTTP for downloads, so '$(redact_url_userinfo "$DOWNLOAD_BASE")' could never be fetched."
             ;;
         *)
-            err "--download-base expects an https:// URL such as https://proa.so/downloads/cli, got '$DOWNLOAD_BASE'"
+            err "--download-base expects an https:// URL such as https://proa.so/downloads/cli, got '$(redact_url_userinfo "$DOWNLOAD_BASE")'"
             ;;
     esac
 
@@ -1301,7 +1321,7 @@ ${NL}  PROA_INSTALL_DIR=<DIR> ./install.sh"
     done
     case "$DOWNLOAD_BASE" in
         https://?*) ;;
-        *) err "--download-base needs a host after https://, got only '$DOWNLOAD_BASE'" ;;
+        *) err "--download-base needs a host after https://, got only '$(redact_url_userinfo "$DOWNLOAD_BASE")'" ;;
     esac
 
     # Accept the tag, the tag without the prefix, or a bare version.
@@ -1604,7 +1624,14 @@ download_to() {
         progress=""
     fi
 
-    log_info "GET $url"
+    local safe_url
+    safe_url=$(redact_url_userinfo "$url")
+    if [ "$safe_url" != "$url" ]; then
+        # A downloader diagnostic may print the original URL.
+        quiet="yes"
+        progress=""
+    fi
+    log_info "GET $safe_url"
     log_debug "  destination: $dest"
 
     local first="$url" hops=0 next="" headers="" origin=""
@@ -1739,9 +1766,8 @@ check_log_outside_tmp() {
     case "$LOG_FILE" in
         "$TMP_DIR" | "$TMP_DIR"/*)
             warn "the log path $LOG_FILE is inside the temporary directory this script deletes on exit"
-            if [ -n "$DEFAULT_LOG_FILE" ] && open_log "$DEFAULT_LOG_FILE"; then
-                say "Writing the log to $DEFAULT_LOG_FILE instead."
-                LOG_FILE="$DEFAULT_LOG_FILE"
+            if LOG_FILE=$(create_default_log); then
+                say "Writing the log to $LOG_FILE instead."
                 LOG_SOURCE="relocated out of the temporary directory"
                 # This file starts mid-run, so it repeats enough of the header
                 # to stand on its own in a bug report.
@@ -1965,12 +1991,21 @@ ${NL}  . \"\$HOME/.cargo/env\""
 # Install directory and existing installs
 # ---------------------------------------------------------------------------
 
+validate_profile_path() {
+    case "$1" in
+        *"$NL"* | *"$(printf '\r')"*)
+            err "installation directory must not contain newline or carriage-return characters"
+            ;;
+    esac
+}
+
 resolve_bin_dir() {
     if [ -n "$INSTALL_DIR" ]; then
         BIN_DIR="$INSTALL_DIR"
     else
         BIN_DIR="$PROA_ROOT/bin"
     fi
+    validate_profile_path "$BIN_DIR"
 
     # The bundle root is a sibling of this directory. Resolve equivalent path
     # spellings before adding .proa, including a relative path or final '/.'.
@@ -1989,6 +2024,7 @@ resolve_bin_dir() {
         BIN_DIR=$(CDPATH='' cd "$BIN_DIR" && pwd -P) || err "could not resolve the installation directory"
     fi
     [ -n "${BIN_DIR##*/}" ] || err "choose a dedicated installation directory below the filesystem root"
+    validate_profile_path "$BIN_DIR"
 
     if [ -n "$DIR_WAS_EXPLICIT" ]; then
         log_info "install directory: $BIN_DIR (named explicitly)"
@@ -2032,7 +2068,7 @@ resolve_latest_version() {
     local version
 
     need_cmd sed "used to read the version out of the latest.json response"
-    log_info "resolving the latest release from $url"
+    log_info "resolving the latest release from $(redact_url_userinfo "$url")"
 
     # The downloader is asked to be quiet because a 404 from this endpoint is an
     # expected answer ("no proa-cli release published yet") rather than a
@@ -2502,14 +2538,22 @@ update_path() {
     log_info "PATH does not contain $BIN_DIR, examining shell profiles"
 
     # Write $HOME rather than the expanded path when possible, so the profile
-    # stays portable across machines and users.
+    # stays portable across machines and users. Escape characters active inside
+    # double quotes so a directory name cannot inject shell syntax into profiles.
     if [ -n "$USER_HOME" ]; then
         case "$BIN_DIR" in
-            "$USER_HOME"/*) display="\$HOME${BIN_DIR#"$USER_HOME"}" ;;
+            "$USER_HOME"/*)
+                display="\$HOME$(escape_double_quoted "${BIN_DIR#"$USER_HOME"}")"
+                ;;
+            *)
+                display=$(escape_double_quoted "$BIN_DIR")
+                ;;
         esac
+    else
+        display=$(escape_double_quoted "$BIN_DIR")
     fi
     posix_line="export PATH=\"$display:\$PATH\""
-    fish_line="set -gx PATH \"$BIN_DIR\" \$PATH"
+    fish_line="set -gx PATH \"$(escape_double_quoted "$BIN_DIR" fish)\" \$PATH"
     # The $HOME form is what the closing block offers to paste, so a reader who
     # copies it into a second machine copies something portable.
     PATH_EXPORT_LINE="$posix_line"
@@ -2550,7 +2594,8 @@ update_path() {
 
     if [ -f "$fish_config" ]; then
         found_profile="yes"
-        if grep -Fq -- "$BIN_DIR" "$fish_config" 2> /dev/null; then
+        if grep -Fq -- "$fish_line" "$fish_config" 2> /dev/null ||
+            grep -Fq -- "$BIN_DIR" "$fish_config" 2> /dev/null; then
             log_info "profile $fish_config: already correct, left alone"
         else
             printf '\n# Added by the Proa installer\n%s\n' "$fish_line" >> "$fish_config" ||
@@ -2770,6 +2815,7 @@ install_from_source() {
         # Any existing install that matters here is cargo's, so re-read the
         # previous version from there before the build overwrites it.
         log_info "install directory switched to $cargo_bin because cargo install decides its own destination"
+        validate_profile_path "$cargo_bin"
         BIN_DIR="$cargo_bin"
         PREVIOUS_VERSION=""
         record_previous_version
@@ -2857,7 +2903,7 @@ install_prebuilt() {
     need_cmd tar "used to unpack the release archive"
 
     log_section "download"
-    log_info "download base URL: $base"
+    log_info "download base URL: $(redact_url_userinfo "$base")"
     log_info "archive: $archive"
     log_info "checksum file: $sums"
 
@@ -2867,7 +2913,7 @@ install_prebuilt() {
     # not known until the bytes land, so it rides on the checksum row instead.
     step_run "downloading" "$archive"
     if ! download_to "$base/$archive" "$archive_path" quiet progress; then
-        step_fail "download" "no archive at $base/$archive"
+        step_fail "download" "no archive at $(redact_url_userinfo "$base")/$archive"
         if [ -n "$PREBUILT_ONLY" ]; then
             log_write ERROR "decision: no prebuilt archive for $TARGET and source fallback is disabled"
             err "no prebuilt proa-cli $VERSION archive exists for $TARGET at $(display_url "$base"); remove --prebuilt-only to allow a source build"
@@ -2970,7 +3016,7 @@ choose_install_mode() {
     fi
 
     INSTALL_MODE="source"
-    log_info "decision: building from source because $DOWNLOAD_BASE/latest.json returned no usable version"
+    log_info "decision: building from source because $(redact_url_userinfo "$DOWNLOAD_BASE")/latest.json returned no usable version"
     MODE_NOTE="Could not find a published proa-cli release at $(display_url "$DOWNLOAD_BASE")."
     MODE_NOTE="$MODE_NOTE${NL}Either none has been published yet, or the download host is unreachable."
 }
