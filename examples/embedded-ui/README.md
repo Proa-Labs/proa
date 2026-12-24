@@ -14,6 +14,7 @@ page into it.
 ```sh
 demo=$(mktemp -d)
 cp -R examples/embedded-ui/host "$demo/host"
+cp rust-toolchain.toml "$demo/host/"
 cargo proa run --locked --root examples/embedded-ui \
   -p proa_embedded_ui --bin proa_embedded_ui -- "$demo/host/ui"
 ```
@@ -24,7 +25,7 @@ launching to check that the executable contains everything it needs.
 ```sh
 (
   cd "$demo/host"
-  cargo build --release
+  cargo build --locked --release
   mv ui ../export
   ./target/release/counter-host
 )

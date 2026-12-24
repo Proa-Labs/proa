@@ -16,11 +16,12 @@ trap '
 ' EXIT
 
 cp -R examples/embedded-ui/host "$demo/host"
+cp rust-toolchain.toml "$demo/host/"
 "${PROA_ACCEPTANCE_CLI:-target/debug/proa}" run --locked --root examples/embedded-ui \
   -p proa_embedded_ui --bin proa_embedded_ui -- "$demo/host/ui"
 (
   cd "$demo/host"
-  cargo build --release --target-dir "$demo/target"
+  cargo build --locked --release --target-dir "$demo/target"
   mv ui ../export
 )
 # The port belongs to this process, even during concurrent smoke tests.
