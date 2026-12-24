@@ -3190,7 +3190,7 @@ pub(crate) fn validate_descriptor_observed_inputs(
     Ok(())
 }
 
-fn validate_portable_relative_path(path: &str) -> Result<(), String> {
+pub(crate) fn validate_portable_relative_path(path: &str) -> Result<(), String> {
     if path.is_empty() {
         return Err("path is empty".to_string());
     }
@@ -3198,7 +3198,7 @@ fn validate_portable_relative_path(path: &str) -> Result<(), String> {
         if component.is_empty() || matches!(component, "." | "..") {
             return Err(format!("invalid path component `{component}`"));
         }
-        if component.contains('\\')
+        if component.contains(['\\', ':'])
             || component.bytes().any(|byte| byte == 0)
             || component
                 .chars()

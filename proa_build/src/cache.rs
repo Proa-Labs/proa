@@ -1359,7 +1359,7 @@ fn validate_cached_sidecar_semantics(
         validate_cache_hash(value)
             .map_err(|reason| invalid(format!("invalid {name} `{value}`: {reason}")))?;
     }
-    validate_cached_relative_path(&sidecar.dep_info_path)
+    crate::build::validate_portable_relative_path(&sidecar.dep_info_path)
         .map_err(|reason| invalid(format!("invalid target-relative dep-info path: {reason}")))?;
     if !sidecar.dep_info_working_directory.is_absolute() {
         return Err(invalid(
@@ -1367,7 +1367,7 @@ fn validate_cached_sidecar_semantics(
         ));
     }
     match &sidecar.out_dir {
-        Some(out_dir) => validate_cached_relative_path(out_dir)
+        Some(out_dir) => crate::build::validate_portable_relative_path(out_dir)
             .map_err(|reason| invalid(format!("invalid OUT_DIR path `{out_dir}`: {reason}")))?,
         None if !sidecar.out_dir_dependencies.is_empty() => {
             return Err(invalid(
@@ -1379,12 +1379,14 @@ fn validate_cached_sidecar_semantics(
 
     let mut previous_out_dir = None::<&str>;
     for dependency in &sidecar.out_dir_dependencies {
-        validate_cached_relative_path(&dependency.relative_path).map_err(|reason| {
-            invalid(format!(
-                "invalid OUT_DIR dependency path `{}`: {reason}",
-                dependency.relative_path
-            ))
-        })?;
+        crate::build::validate_portable_relative_path(&dependency.relative_path).map_err(
+            |reason| {
+                invalid(format!(
+                    "invalid OUT_DIR dependency path `{}`: {reason}",
+                    dependency.relative_path
+                ))
+            },
+        )?;
         validate_cache_hash(&dependency.content_hash).map_err(|reason| {
             invalid(format!(
                 "invalid OUT_DIR dependency hash for `{}`: {reason}",
@@ -1485,26 +1487,6 @@ fn validate_cached_sidecar_semantics(
         return Err(invalid(
             "descriptor retention/codegen policy is incompatible".to_string(),
         ));
-    }
-    Ok(())
-}
-
-fn validate_cached_relative_path(path: &str) -> Result<(), String> {
-    if path.is_empty() {
-        return Err("path is empty".to_string());
-    }
-    for component in path.split('/') {
-        if component.is_empty() || matches!(component, "." | "..") {
-            return Err(format!("invalid path component `{component}`"));
-        }
-        if component.contains('\\')
-            || component.bytes().any(|byte| byte == 0)
-            || component
-                .chars()
-                .any(|character| character.is_whitespace() && character != ' ')
-        {
-            return Err(format!("non-portable path component `{component}`"));
-        }
     }
     Ok(())
 }
