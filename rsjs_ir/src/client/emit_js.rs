@@ -2544,6 +2544,82 @@ mod safety_tests {
     use super::*;
 
     #[test]
+    fn emitted_url_writes_and_navigation_evaluate_each_argument_once() {
+        let ctx = ClientEmitContext::default();
+        let signal = SignalId(0);
+        let node = NodeRefId(0);
+        let mut js = String::new();
+        emit_node_ref_effect(
+            &mut js,
+            node,
+            &ClientNodeRefEffect::SetAttribute {
+                name: "href".into(),
+                value: ClientExpr::SignalRead(signal),
+            },
+            &ctx,
+        )
+        .unwrap();
+        for effect in [
+            ClientBrowserEffect::LocationAssign {
+                url: ClientExpr::SignalRead(signal),
+            },
+            ClientBrowserEffect::LocationReplace {
+                url: ClientExpr::SignalRead(signal),
+            },
+        ] {
+            emit_browser_effect(&mut js, &effect, &ctx).unwrap();
+        }
+
+        let script = format!(
+            r#"
+            import assert from "node:assert/strict";
+            for (const [value, allowed] of [
+                ["/catalog?q=1&sort=asc", true],
+                ["https://example.com/", true],
+                ["data:image/png;base64,AA==", true],
+                ["JaVaScRiPt:", false],
+                ["java\tscript:", false],
+                ["data:text/xml,", false],
+                ["data:image/svg+xml,", false],
+            ]) {{
+                let reads = 0;
+                const calls = [];
+                const {signal_name} = {{ get() {{ reads++; return value; }} }};
+                const {node_name} = {{ current: {{
+                    setAttribute: (k, v) => calls.push([k, v, reads]),
+                }} }};
+                const window = {{ location: {{
+                    assign: v => calls.push(["assign", v, reads]),
+                    replace: v => calls.push(["replace", v, reads]),
+                }} }};
+                {js}
+                assert.equal(reads, 3, value);
+                assert.deepEqual(calls, allowed
+                    ? [["href", value, 1], ["assign", value, 2], ["replace", value, 3]]
+                    : [["href", "", 1]], value);
+            }}
+        "#,
+            signal_name = ctx.signal_name(signal),
+            node_name = ctx.node_ref_name(node)
+        );
+        let output = match std::process::Command::new("node")
+            .args(["--input-type=module", "-e", &script])
+            .output()
+        {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("skipping emitted URL checks because Node is unavailable");
+                return;
+            }
+            result => result.unwrap(),
+        };
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
     fn node_attributes_use_the_binding_policy() {
         let ctx = ClientEmitContext::default();
         let emit = |name: &str| {
