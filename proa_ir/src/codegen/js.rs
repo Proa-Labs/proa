@@ -207,7 +207,7 @@ impl ExpressionWriter {
                 self.write("(");
                 self.emit_expr(array);
                 self.write(&format!(").map({} => ", variable_name(&var.0)));
-                self.emit_expr(body);
+                self.emit_arrow_body(body);
                 self.write(")");
             }
             Expr::Filter {
@@ -218,7 +218,7 @@ impl ExpressionWriter {
                 self.write("(");
                 self.emit_expr(array);
                 self.write(&format!(").filter({} => ", variable_name(&var.0)));
-                self.emit_expr(predicate);
+                self.emit_arrow_body(predicate);
                 self.write(")");
             }
             Expr::Find {
@@ -229,7 +229,7 @@ impl ExpressionWriter {
                 self.write("(");
                 self.emit_expr(array);
                 self.write(&format!(").find({} => ", variable_name(&var.0)));
-                self.emit_expr(predicate);
+                self.emit_arrow_body(predicate);
                 self.write(")");
             }
             Expr::FindIndex {
@@ -240,7 +240,7 @@ impl ExpressionWriter {
                 self.write("(");
                 self.emit_expr(array);
                 self.write(&format!(").findIndex({} => ", variable_name(&var.0)));
-                self.emit_expr(predicate);
+                self.emit_arrow_body(predicate);
                 self.write(")");
             }
             Expr::Some {
@@ -251,7 +251,7 @@ impl ExpressionWriter {
                 self.write("(");
                 self.emit_expr(array);
                 self.write(&format!(").some({} => ", variable_name(&var.0)));
-                self.emit_expr(predicate);
+                self.emit_arrow_body(predicate);
                 self.write(")");
             }
             Expr::Every {
@@ -262,7 +262,7 @@ impl ExpressionWriter {
                 self.write("(");
                 self.emit_expr(array);
                 self.write(&format!(").every({} => ", variable_name(&var.0)));
-                self.emit_expr(predicate);
+                self.emit_arrow_body(predicate);
                 self.write(")");
             }
             Expr::Reduce {
@@ -279,7 +279,7 @@ impl ExpressionWriter {
                     variable_name(&acc_var.0),
                     variable_name(&item_var.0)
                 ));
-                self.emit_expr(body);
+                self.emit_arrow_body(body);
                 self.write(", ");
                 self.emit_expr(initial);
                 self.write(")");
@@ -498,6 +498,23 @@ impl ExpressionWriter {
         }
     }
 
+    fn emit_arrow_body(&mut self, expr: &Expr) {
+        // A leading object literal would be parsed as a statement block.
+        if matches!(
+            expr,
+            Expr::Object { .. }
+                | Expr::Lit {
+                    value: Value::Object(_)
+                }
+        ) {
+            self.write("(");
+            self.emit_expr(expr);
+            self.write(")");
+        } else {
+            self.emit_expr(expr);
+        }
+    }
+
     fn emit_member(&mut self, root: &str, name: &str) {
         self.write(root);
         self.emit_prop_access(name);
@@ -522,7 +539,62 @@ impl ExpressionWriter {
 // Encode invalid binding names consistently at both declaration and use.
 // Escape the prefix itself so two different IR variables never alias.
 fn variable_name(name: &str) -> String {
-    if is_safe_js_ident(name) && !name.starts_with("$proa_var_") {
+    // In modules, reserved words and strict-mode names cannot be bound as
+    // arrow parameters. They are still valid names after a property dot.
+    const RESERVED_BINDINGS: &[&str] = &[
+        "arguments",
+        "await",
+        "break",
+        "case",
+        "catch",
+        "class",
+        "const",
+        "continue",
+        "debugger",
+        "default",
+        "delete",
+        "do",
+        "else",
+        "enum",
+        "eval",
+        "export",
+        "extends",
+        "false",
+        "finally",
+        "for",
+        "function",
+        "if",
+        "implements",
+        "import",
+        "in",
+        "instanceof",
+        "interface",
+        "let",
+        "new",
+        "null",
+        "package",
+        "private",
+        "protected",
+        "public",
+        "return",
+        "static",
+        "super",
+        "switch",
+        "this",
+        "throw",
+        "true",
+        "try",
+        "typeof",
+        "var",
+        "void",
+        "while",
+        "with",
+        "yield",
+    ];
+    if is_safe_js_ident(name)
+        && !name.starts_with("$proa_var_")
+        && !RESERVED_BINDINGS.contains(&name)
+    {
         return name.to_owned();
     }
     use std::fmt::Write as _;
@@ -594,6 +666,27 @@ mod tests {
         let object = expr_to_js(&Expr::lit(Value::object([("__proto__", Value::Int(5))])));
         assert!(object.contains(r#"["__proto__"]: 5"#));
         assert!(!expr_to_js(&Expr::var("two words")).contains(' '));
+    }
+
+    #[test]
+    fn module_bindings_and_property_names_use_different_rules() {
+        for name in [
+            "class",
+            "await",
+            "eval",
+            "arguments",
+            "null",
+            "this",
+            "yield",
+            "two words",
+        ] {
+            let encoded = variable_name(name);
+            assert!(encoded.starts_with("$proa_var_"));
+            assert_ne!(variable_name(&encoded), encoded);
+            assert_eq!(expr_to_js(&Expr::var(name)), encoded);
+        }
+        assert!(expr_to_js(&Expr::scope("item").prop("class")).ends_with(".class"));
+        assert_eq!(variable_name("item"), "item");
     }
 
     #[test]

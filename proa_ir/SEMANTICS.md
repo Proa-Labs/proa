@@ -257,8 +257,9 @@ compiled RSJS pipeline.
   size plus string and key lengths, including values inside collections.
   It returns `StringLimit` or `ValueLimit` when a limit is exceeded.
   Input and intermediate values must fit 64 levels of nesting.
-- Pattern length, compiled regex size and DFA cache size are each limited
-  to 1 MiB. Invalid and oversized patterns return `InvalidRegex`.
+- Pattern length and DFA cache size are each limited to 1 MiB. Compiled
+  regexes retain the 10 MiB limit to allow bounded repeats of Unicode
+  classes. Invalid and oversized patterns return `InvalidRegex`.
 
 Evaluation never panics on malformed input; every failure is a typed
 `EvalError`. Keep serde's recursion limit (default 128) in front of

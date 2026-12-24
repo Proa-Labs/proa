@@ -83,7 +83,7 @@ impl<'a> ScopeStack<'a> {
 pub struct EvalBudget {
     /// Maximum expression nesting depth.
     pub max_depth: usize,
-    /// Maximum total combinator element visits (Map/Filter/Reduce/...).
+    /// Maximum total combinator visits, split parts, joined items and concatenation steps.
     pub max_iterations: u64,
 }
 
@@ -106,7 +106,11 @@ pub const MAX_STRING_BYTES: usize = 1024 * 1024;
 // Also cap aggregate intermediate values. Per-string limits alone cannot
 // bound a map that repeatedly returns the same large input.
 const MAX_EVALUATION_BYTES: usize = 16 * 1024 * 1024;
-const MAX_REGEX_BYTES: usize = 1024 * 1024;
+const MAX_PATTERN_BYTES: usize = 1024 * 1024;
+// Keep the regex crate's compiled-size allowance. Unicode character
+// classes with bounded repeats (e.g. \w{1,32}) expand well beyond 1 MiB.
+const MAX_COMPILED_REGEX_BYTES: usize = 10 * 1024 * 1024;
+const MAX_DFA_CACHE_BYTES: usize = 1024 * 1024;
 
 fn check_string_size(bytes: usize) -> Result<(), EvalError> {
     if bytes > MAX_STRING_BYTES {
@@ -121,7 +125,7 @@ fn check_string_size(bytes: usize) -> Result<(), EvalError> {
 /// input surfaces here.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EvalError {
-    #[error("expression depth limit of {limit} exceeded")]
+    #[error("expression or value depth limit of {limit} exceeded")]
     DepthLimit { limit: usize },
 
     #[error("combinator iteration budget of {limit} exceeded")]
@@ -944,15 +948,15 @@ impl<'a, 'e> Cx<'a, 'e> {
                 let v = self.eval(string)?;
                 // JS RegExp.prototype.test coerces via ToString.
                 let s = display(&v);
-                if pattern.len() > MAX_REGEX_BYTES {
+                if pattern.len() > MAX_PATTERN_BYTES {
                     return Err(EvalError::InvalidRegex {
                         pattern: "<oversized>".into(),
                         message: "pattern exceeds the regex size limit".into(),
                     });
                 }
                 let re = regex::RegexBuilder::new(pattern)
-                    .size_limit(MAX_REGEX_BYTES)
-                    .dfa_size_limit(MAX_REGEX_BYTES)
+                    .size_limit(MAX_COMPILED_REGEX_BYTES)
+                    .dfa_size_limit(MAX_DFA_CACHE_BYTES)
                     .build()
                     .map_err(|error| EvalError::InvalidRegex {
                         pattern: pattern.to_string(),
