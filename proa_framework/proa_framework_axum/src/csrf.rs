@@ -147,7 +147,12 @@ where
             return ResponseFuture::Inner(self.inner.call(req));
         }
 
-        match evaluate_cross_origin(req.method(), req.headers(), &self.config.trusted_origins) {
+        match evaluate_cross_origin(
+            req.method(),
+            req.headers(),
+            req.uri().authority().map(|a| a.as_str()),
+            &self.config.trusted_origins,
+        ) {
             CrossOriginVerdict::Allow => ResponseFuture::Inner(self.inner.call(req)),
             verdict @ (CrossOriginVerdict::RejectSecFetchSite
             | CrossOriginVerdict::RejectOriginMismatch) => {
@@ -211,6 +216,7 @@ enum CrossOriginVerdict {
 fn evaluate_cross_origin(
     method: &Method,
     headers: &HeaderMap,
+    uri_authority: Option<&str>,
     trusted_origins: &HashSet<String>,
 ) -> CrossOriginVerdict {
     // Safe methods are always allowed.
@@ -245,12 +251,11 @@ fn evaluate_cross_origin(
         return CrossOriginVerdict::Allow;
     }
 
-    if let Some(host) = header_str(headers, &header::HOST) {
+    // HTTP/1.1 sends `Host`; HTTP/2 sends `:authority` (populated on `req.uri().authority()`).
+    let request_host = header_str(headers, &header::HOST).or(uri_authority);
+    if let Some(host) = request_host {
         if origin_host_matches(origin, host) {
-            // The Origin host matches the Host header. The Host header
-            // carries no scheme, so an HTTP page posting to its HTTPS
-            // twin passes here; modern browsers send Sec-Fetch-Site and
-            // never reach this fallback, and HSTS closes the rest.
+            // The Origin host matches the Host/:authority header.
             return CrossOriginVerdict::Allow;
         }
     }
@@ -419,7 +424,7 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(SEC_FETCH_SITE, "same-site".parse().unwrap());
         assert_eq!(
-            evaluate_cross_origin(&Method::POST, &headers, &HashSet::new()),
+            evaluate_cross_origin(&Method::POST, &headers, None, &HashSet::new()),
             CrossOriginVerdict::RejectSecFetchSite
         );
     }
@@ -430,7 +435,31 @@ mod tests {
         headers.insert(header::ORIGIN, "null".parse().unwrap());
         headers.insert(header::HOST, "example.com".parse().unwrap());
         assert_eq!(
-            evaluate_cross_origin(&Method::POST, &headers, &HashSet::new()),
+            evaluate_cross_origin(&Method::POST, &headers, None, &HashSet::new()),
+            CrossOriginVerdict::RejectOriginMismatch
+        );
+    }
+
+    #[test]
+    fn http2_authority_fallback_allows_same_origin_and_rejects_cross_origin() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "https://example.com".parse().unwrap());
+        assert_eq!(
+            evaluate_cross_origin(
+                &Method::POST,
+                &headers,
+                Some("example.com"),
+                &HashSet::new()
+            ),
+            CrossOriginVerdict::Allow
+        );
+        assert_eq!(
+            evaluate_cross_origin(
+                &Method::POST,
+                &headers,
+                Some("other.example"),
+                &HashSet::new()
+            ),
             CrossOriginVerdict::RejectOriginMismatch
         );
     }
