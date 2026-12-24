@@ -19,7 +19,7 @@ const MAX_LEGACY_QUERY_CHARS: usize = 256;
 #[into_params(parameter_in = Query)]
 pub struct SearchQuery {
     #[serde(default)]
-    #[param(default = "")]
+    #[param(default = "", max_length = 256)]
     q: String,
 }
 
