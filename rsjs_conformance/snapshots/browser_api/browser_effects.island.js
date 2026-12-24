@@ -14,8 +14,8 @@ hydrate("browsereffectssnapshot_62b4041a", (root, __rsjs_disposers = []) => {
         window.scrollBy?.(Number(0), Number(20));
         window.print?.();
         window.location.hash = String(__sig_0.get());
-        window.location.assign(String("/catalog/filters"));
-        window.location.replace(String(__sig_0.get()));
+        ((__rsjs_u) => { const __rsjs_s = String(__rsjs_u ?? ""); const __rsjs_n = __rsjs_s.replace(/[\x00-\x20]+/g, "").toLowerCase(); if (!/^(?:javascript:|vbscript:|data:(?:[^;,]{91}|(?:text\/(?:html|xml|xsl|(?:x-)?(?:javascript|ecmascript)|javascript1\.[0-5]|jscript|livescript|vbscript)|application\/(?:xhtml|xml|(?:x-)?(?:javascript|ecmascript))|[^;,]*\+xml)(?:[;,]|$)))/.test(__rsjs_n)) window.location.assign(__rsjs_s); })("/catalog/filters");
+        ((__rsjs_u) => { const __rsjs_s = String(__rsjs_u ?? ""); const __rsjs_n = __rsjs_s.replace(/[\x00-\x20]+/g, "").toLowerCase(); if (!/^(?:javascript:|vbscript:|data:(?:[^;,]{91}|(?:text\/(?:html|xml|xsl|(?:x-)?(?:javascript|ecmascript)|javascript1\.[0-5]|jscript|livescript|vbscript)|application\/(?:xhtml|xml|(?:x-)?(?:javascript|ecmascript))|[^;,]*\+xml)(?:[;,]|$)))/.test(__rsjs_n)) window.location.replace(__rsjs_s); })(__sig_0.get());
         window.location.reload();
         window.history?.pushState?.(null, "", String("/catalog#filters"));
         window.history?.replaceState?.(null, "", String(((typeof window !== "undefined" && window.location) ? (window.location.pathname ?? "") : "")));

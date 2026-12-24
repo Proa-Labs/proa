@@ -78,6 +78,9 @@ jobs:
       - name: Test Cargo subcommand argument handling
         if: matrix.suite == 'cli'
         run: cargo test --locked -p proa-cli --lib cli::tests
+      - name: Test SQLite project paths and rollback
+        if: matrix.suite == 'cli'
+        run: cargo test --locked -p proa-cli --lib commands::db::destructive_tests
       - name: Test artifact replacement
         if: matrix.suite == 'cli'
         run: cargo test --locked -p proa-cli --lib artifact_export_replaces_the_destination_and_preserves_permissions
