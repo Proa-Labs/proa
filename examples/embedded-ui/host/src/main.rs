@@ -9,16 +9,11 @@ use axum::{
 };
 use include_dir::{include_dir, Dir};
 
-static INDEX: &str = include_str!("../ui/index.html");
-static MODULES: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/ui/_proa/immutable/rsjs");
+static UI: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/ui");
 
 async fn module(uri: Uri) -> Response {
     // Deferred imports can have a query string. Only the path identifies the file.
-    let Some(file) = uri
-        .path()
-        .strip_prefix("/_proa/immutable/rsjs/")
-        .and_then(|name| MODULES.get_file(name))
-    else {
+    let Some(file) = UI.get_file(uri.path().trim_start_matches('/')) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     (
@@ -33,8 +28,12 @@ async fn module(uri: Uri) -> Response {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::io::Result<()> {
+    let index = UI
+        .get_file("index.html")
+        .ok_or_else(|| std::io::Error::other("missing exported index.html"))?
+        .contents();
     let app = Router::new()
-        .route("/", get(|| async { Html(INDEX) }))
+        .route("/", get(move || async move { Html(index) }))
         .route("/_proa/immutable/rsjs/{*path}", get(module));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:5563").await?;
     println!("Open http://{}/", listener.local_addr()?);

@@ -56,8 +56,8 @@ one artifact.
 | `_proa/immutable/rsjs/**/*.js` | Serve each file at its root-relative path as JavaScript. Use the request path without the query string. Keep the directory structure and bytes intact for imports and integrity checks. |
 | `manifest.json` | Optional input for a host that registers individual routes. Each entry in `files` pairs the canonical module name with its published relative path. `source` identifies the linked JavaScript sources. |
 
-The host can use any HTTP server. This example embeds the HTML with
-`include_str!` and the module tree with `include_dir!`. The manifest stays
+The host can use any HTTP server. This example embeds the export with
+`include_dir!` and serves only the page and module routes. The manifest stays
 private. A change to the UI requires a fresh export and host build.
 
 Rendering happens once during export. Everyone receives the same initial
