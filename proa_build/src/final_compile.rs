@@ -9,6 +9,8 @@
 //! namespace; generated RSJS witnesses expose the exact plan/map fingerprints
 //! to Cargo so only plan-sensitive units are invalidated.
 
+mod nix;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -1216,29 +1218,20 @@ fn snapshot_final_file(
             path: temporary.clone(),
             source: source_error,
         })?;
-    let mut hash = Sha256::new();
-    let mut buffer = [0_u8; 64 * 1024];
-    let copy_result = (|| -> io::Result<()> {
-        loop {
-            let read = input.read(&mut buffer)?;
-            if read == 0 {
-                break;
-            }
-            hash.update(&buffer[..read]);
-            output.write_all(&buffer[..read])?;
-        }
+    let copy_result = (|| -> io::Result<[u8; 32]> {
+        let digest = copy_snapshot_content(&mut input, &mut output, launch_paths)?;
         output.sync_all()?;
         drop(output);
         fs::set_permissions(&temporary, permissions)?;
-        Ok(())
+        Ok(digest)
     })();
-    if let Err(source_error) = copy_result {
+    let digest = copy_result.map_err(|source| {
         let _ = fs::remove_file(&temporary);
-        return Err(FinalCargoError::SnapshotArtifactIo {
-            path: temporary,
-            source: source_error,
-        });
-    }
+        FinalCargoError::SnapshotArtifactIo {
+            path: temporary.clone(),
+            source,
+        }
+    })?;
 
     if let Some(paths) = launch_paths {
         if let Err(error) = validate_executable_snapshot_contract(&temporary, source, paths) {
@@ -1247,7 +1240,6 @@ fn snapshot_final_file(
         }
     }
 
-    let digest: [u8; 32] = hash.finalize().into();
     let identity = format!("{}-{permission_identity}", hex_sha256(&digest));
     let destination_directory = snapshot_root.join(identity);
     // Lease before publishing or reusing the entry so a concurrent prune
@@ -1276,7 +1268,8 @@ fn snapshot_final_file(
         }
         Err(source_error) if source_error.kind() == io::ErrorKind::AlreadyExists => {
             let _ = fs::remove_file(&temporary);
-            let (existing_digest, existing_permissions) = snapshot_file_identity(&destination)?;
+            let (existing_digest, existing_permissions) =
+                snapshot_file_identity(&destination, None)?;
             if existing_digest != digest || existing_permissions != permission_identity {
                 return Err(FinalCargoError::ConflictingSnapshotArtifact(destination));
             }
@@ -1293,8 +1286,9 @@ fn snapshot_final_file(
     Ok((destination, lease))
 }
 
-/// Publish the exact wrapper bytes into the generated-output CAS before Cargo
-/// is allowed to reopen an executable path.
+/// Publish the wrapper into the generated-output CAS before Cargo is allowed
+/// to reopen an executable path. Its identity covers the exact launch bytes,
+/// after removing an unrealized Nix shell output from the ELF search list.
 ///
 /// This uses the same lstat, one-open-file copy, relocation/dependency check,
 /// atomic publication, and existing-entry verification contract as final
@@ -1310,7 +1304,8 @@ pub fn snapshot_wrapper_executable(
     // A warm wrapper snapshot is already immutable. Verify fresh source and
     // destination bytes/mode before reusing it, rather than writing and
     // syncing another identical temporary executable on every dev cycle.
-    let (digest, permissions) = snapshot_file_identity(source)?;
+    let (digest, permissions) =
+        snapshot_file_identity(source, Some(SnapshotPaths::new(source_exclusion)))?;
     let file_name = source
         .file_name()
         .ok_or_else(|| FinalCargoError::SnapshotArtifactWithoutFilename(source.to_path_buf()))?;
@@ -1320,7 +1315,8 @@ pub fn snapshot_wrapper_executable(
     match fs::symlink_metadata(&destination) {
         Ok(_) => {
             ensure_plain_managed_file(source_exclusion, &destination)?;
-            let (existing_digest, existing_permissions) = snapshot_file_identity(&destination)?;
+            let (existing_digest, existing_permissions) =
+                snapshot_file_identity(&destination, None)?;
             if existing_digest != digest || existing_permissions != permissions {
                 return Err(FinalCargoError::ConflictingSnapshotArtifact(destination));
             }
@@ -1419,13 +1415,6 @@ fn validate_runtime_dependencies(
                 reason: "custom loader search paths are outside the system-only snapshot contract",
             });
         }
-        // Nix shells prepend an unbuilt $out/lib to the installed paths.
-        // Only ignore that prefix when a real store search list follows.
-        // Recheck on every wrapper reuse, including a warm CAS hit.
-        let loader_path = match loader_path.split_once(':') {
-            Some((first, rest)) if paths.missing_shell_output(first) => rest,
-            _ => loader_path,
-        };
         for directory in loader_path.split(':') {
             let path = Path::new(directory);
             if !paths.in_store(path) || !path.is_dir() {
@@ -1472,6 +1461,7 @@ fn validate_runtime_dependencies(
 /// Nix installs its dynamic loader and shared libraries in immutable store
 /// outputs. Both the embedded name and the symlink destination must stay in
 /// store outputs, independently of where the executable is copied.
+#[derive(Clone, Copy)]
 struct SnapshotPaths<'a> {
     nix_stores: &'a [&'a str],
     target_directory: &'a Path,
@@ -2061,7 +2051,42 @@ fn platform_system_dependency(format: BinaryFormat, dependency: &str) -> bool {
     }
 }
 
-fn snapshot_file_identity(path: &Path) -> Result<([u8; 32], String), FinalCargoError> {
+// A warm lookup and a cold publication must hash the same bytes. Existing
+// snapshots are always hashed verbatim, including during collision checks.
+fn copy_snapshot_content(
+    input: &mut File,
+    mut output: impl Write,
+    launch_paths: Option<SnapshotPaths<'_>>,
+) -> io::Result<[u8; 32]> {
+    let mut hash = Sha256::new();
+    // Keep the streaming copy on hosts without a Nix store.
+    if let Some(paths) = launch_paths.filter(|paths| {
+        host_executable_format() == BinaryFormat::Elf
+            && paths.nix_stores.iter().any(|root| Path::new(root).is_dir())
+    }) {
+        let mut bytes = Vec::new();
+        input.read_to_end(&mut bytes)?;
+        nix::remove_shell_prefix(&mut bytes, paths);
+        hash.update(&bytes);
+        output.write_all(&bytes)?;
+    } else {
+        let mut buffer = [0_u8; 64 * 1024];
+        loop {
+            let read = input.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            hash.update(&buffer[..read]);
+            output.write_all(&buffer[..read])?;
+        }
+    }
+    Ok(hash.finalize().into())
+}
+
+fn snapshot_file_identity(
+    path: &Path,
+    launch_paths: Option<SnapshotPaths<'_>>,
+) -> Result<([u8; 32], String), FinalCargoError> {
     let metadata =
         fs::symlink_metadata(path).map_err(|source| FinalCargoError::SnapshotArtifactIo {
             path: path.to_path_buf(),
@@ -2074,22 +2099,14 @@ fn snapshot_file_identity(path: &Path) -> Result<([u8; 32], String), FinalCargoE
         path: path.to_path_buf(),
         source,
     })?;
-    let mut hash = Sha256::new();
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        let read =
-            file.read(&mut buffer)
-                .map_err(|source| FinalCargoError::SnapshotArtifactIo {
-                    path: path.to_path_buf(),
-                    source,
-                })?;
-        if read == 0 {
-            break;
+    let digest = copy_snapshot_content(&mut file, io::sink(), launch_paths).map_err(|source| {
+        FinalCargoError::SnapshotArtifactIo {
+            path: path.to_path_buf(),
+            source,
         }
-        hash.update(&buffer[..read]);
-    }
+    })?;
     Ok((
-        hash.finalize().into(),
+        digest,
         snapshot_permission_identity(&metadata.permissions()),
     ))
 }
@@ -3007,17 +3024,28 @@ mod tests {
                     .arg("-o")
                     .arg(&executable),
             );
-            let (snapshot, _lease) = snapshot_final_file(
-                &generated,
-                &snapshots,
-                &executable,
-                Some(SnapshotPaths {
-                    target_directory: &target,
-                    nix_stores: &[store.to_str().unwrap(), "/nix/store"],
-                }),
-                false,
-            )
-            .unwrap();
+            let paths = SnapshotPaths {
+                target_directory: &target,
+                nix_stores: &[store.to_str().unwrap(), "/nix/store"],
+            };
+            let original = fs::read(&executable).unwrap();
+            let expected = snapshot_file_identity(&executable, Some(paths)).unwrap();
+            let (snapshot, _lease) =
+                snapshot_final_file(&generated, &snapshots, &executable, Some(paths), false)
+                    .unwrap();
+            assert_eq!(fs::read(&executable).unwrap(), original);
+            assert_eq!(snapshot_file_identity(&snapshot, None).unwrap(), expected);
+            assert_ne!(snapshot_file_identity(&executable, None).unwrap(), expected);
+
+            // Realizing the output after publication must not put it back
+            // on the loader's search list, even on a cached dev launch.
+            fs::create_dir_all(missing).unwrap();
+            let staged = fs::read(&snapshot).unwrap();
+            let object = object::File::parse(staged.as_slice()).unwrap();
+            let deps = executable_snapshot_dependencies(&object).unwrap();
+            let search = dependency_name(deps.loader_paths.first().unwrap()).unwrap();
+            assert!(!std::env::split_paths(search).any(|dir| dir == *missing));
+            validate_executable_snapshot_contract(&snapshot, &executable, paths).unwrap();
             fs::remove_file(&executable).unwrap();
             let output = Command::new(snapshot)
                 .env_remove("LD_LIBRARY_PATH")
@@ -3065,48 +3093,6 @@ mod tests {
         let elf =
             |paths: &str, lib: &str| validate(BinaryFormat::Elf, paths, lib, &loader, &target);
         elf(&search, "libsqlite3.so.0").unwrap();
-        // Nix adds the shell's output before its installed dependencies.
-        // Neither form exists until there is an actual installation.
-        let develop = root.join("outputs/out/lib");
-        let shell = store.join("4xqn7w1bzyqq6sbdwsa2kq6718vj9f6g-shell/lib");
-        for missing in [&develop, &shell] {
-            let list = format!("{}:{search}", missing.display());
-            elf(&list, "libsqlite3.so.0").unwrap();
-            assert!(elf(missing.to_str().unwrap(), "libc.so.6").is_err());
-        }
-
-        let dev_search = format!("{}:{search}", develop.display());
-        assert!(validate(
-            BinaryFormat::Elf,
-            &dev_search,
-            "libc.so.6",
-            &loader,
-            &root.join("outputs")
-        )
-        .is_err());
-        for bad in [
-            "arbitrary/missing",
-            "target/outputs/out/lib",
-            "../outputs/out/lib",
-            "$LIB/outputs/out/lib",
-            "invalid;dir/outputs/out/lib",
-        ] {
-            assert!(
-                elf(
-                    &format!("{}:{search}", root.join(bad).display()),
-                    "libc.so.6"
-                )
-                .is_err(),
-                "{bad}"
-            );
-        }
-        fs::create_dir_all(develop.parent().unwrap()).unwrap();
-        symlink(root.join("missing"), &develop).unwrap();
-        assert!(elf(&dev_search, "libc.so.6").is_err());
-        fs::remove_file(&develop).unwrap();
-        fs::create_dir(&develop).unwrap();
-        assert!(elf(&dev_search, "libc.so.6").is_err());
-
         elf(&search, library.to_str().unwrap()).unwrap();
         elf(&search, "libc.so.6").unwrap();
         assert!(elf(glibc.to_str().unwrap(), "libsqlite3.so.0").is_err());
@@ -3173,6 +3159,42 @@ mod tests {
         let escaped_directory = sqlite.join("other");
         symlink(&root, &escaped_directory).unwrap();
         assert!(elf(escaped_directory.to_str().unwrap(), "libc.so.6").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_absent_nix_shell_output_directories_are_removable() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let store = root.join("nix/store");
+        let target = root.join("target");
+        let paths = SnapshotPaths {
+            target_directory: &target,
+            nix_stores: &[store.to_str().unwrap()],
+        };
+        let missing = |path: &Path| paths.missing_shell_output(path.to_str().unwrap());
+        let develop = root.join("outputs/out/lib");
+        assert!(missing(&develop));
+        assert!(missing(
+            &store.join("4xqn7w1bzyqq6sbdwsa2kq6718vj9f6g-shell/lib")
+        ));
+        for bad in [
+            "arbitrary/missing",
+            "target/outputs/out/lib",
+            "../outputs/out/lib",
+            "$LIB/outputs/out/lib",
+            "invalid;dir/outputs/out/lib",
+        ] {
+            assert!(!missing(&root.join(bad)), "{bad}");
+        }
+        fs::create_dir_all(develop.parent().unwrap()).unwrap();
+        symlink(root.join("missing"), &develop).unwrap();
+        assert!(!missing(&develop));
+        fs::remove_file(&develop).unwrap();
+        fs::create_dir(&develop).unwrap();
+        assert!(!missing(&develop));
     }
 
     #[cfg(unix)]
