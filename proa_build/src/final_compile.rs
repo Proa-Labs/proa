@@ -1288,7 +1288,7 @@ fn snapshot_final_file(
 
 /// Publish the wrapper into the generated-output CAS before Cargo is allowed
 /// to reopen an executable path. Its identity covers the exact launch bytes,
-/// after removing an unrealized Nix shell output from the ELF search list.
+/// after removing a missing Nix shell library directory from the ELF search list.
 ///
 /// This uses the same lstat, one-open-file copy, relocation/dependency check,
 /// atomic publication, and existing-entry verification contract as final
@@ -1536,15 +1536,20 @@ impl<'a> SnapshotPaths<'a> {
                 .is_some_and(|s| has_clean_absolute_posix_path(s) && !s.contains(['$', ':', ';']))
     }
 
-    fn missing_shell_output(&self, directory: &str) -> bool {
+    fn missing_shell_lib(&self, directory: &str) -> bool {
         let path = Path::new(directory);
-        // `nix develop` uses the project output, while `nix-shell` names
-        // an unrealized store output. Keep rejecting existing directories,
-        // dangling links, permission errors and arbitrary absent paths.
         let shell_output = (path.ends_with("outputs/out/lib") && self.clean_path(path))
             || (path.ends_with("lib") && self.is_store_path(path));
+        // Before the shell is built, $out/lib is absent. A built mkShell
+        // can make $out a regular file, so looking up lib returns ENOTDIR.
+        // Keep the final symlink visible, even if its target is missing.
         shell_output
-            && matches!(fs::symlink_metadata(path), Err(e) if e.kind() == io::ErrorKind::NotFound)
+            && fs::symlink_metadata(path).is_err_and(|error| {
+                matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                )
+            })
     }
 
     fn is_store_path(&self, path: &Path) -> bool {
@@ -3174,12 +3179,14 @@ mod tests {
             target_directory: &target,
             nix_stores: &[store.to_str().unwrap()],
         };
-        let missing = |path: &Path| paths.missing_shell_output(path.to_str().unwrap());
+        let missing = |path: &Path| paths.missing_shell_lib(path.to_str().unwrap());
         let develop = root.join("outputs/out/lib");
         assert!(missing(&develop));
-        assert!(missing(
-            &store.join("4xqn7w1bzyqq6sbdwsa2kq6718vj9f6g-shell/lib")
-        ));
+        let shell = store.join("4xqn7w1bzyqq6sbdwsa2kq6718vj9f6g-nix-shell");
+        assert!(missing(&shell.join("lib")));
+        fs::create_dir_all(&store).unwrap();
+        fs::write(&shell, b"built mkShell output").unwrap();
+        assert!(missing(&shell.join("lib")));
         for bad in [
             "arbitrary/missing",
             "target/outputs/out/lib",
@@ -3191,6 +3198,9 @@ mod tests {
         }
         fs::create_dir_all(develop.parent().unwrap()).unwrap();
         symlink(root.join("missing"), &develop).unwrap();
+        assert!(!missing(&develop));
+        fs::remove_file(&develop).unwrap();
+        fs::write(&develop, []).unwrap();
         assert!(!missing(&develop));
         fs::remove_file(&develop).unwrap();
         fs::create_dir(&develop).unwrap();

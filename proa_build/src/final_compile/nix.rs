@@ -1,7 +1,7 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Remove a Nix shell's unrealized output from the snapshot before hashing.
+//! Remove a missing Nix shell library directory from the snapshot before hashing.
 //! Leave the original file and the shared ELF string table untouched.
 
 use object::read::elf::{Dyn as _, ElfFile, FileHeader, ProgramHeader as _};
@@ -9,7 +9,7 @@ use object::{elf, pod, Endianness};
 
 use super::SnapshotPaths;
 
-/// A shell prepends its missing output to the store paths. Advance only
+/// A shell prepends `$out/lib` to the store paths. Advance only
 /// the loader's string offset to the first installed directory. Changing
 /// the string itself could affect other entries that share its suffix.
 ///
@@ -63,7 +63,7 @@ fn shell_prefix<Elf: FileHeader>(
     let strings = sections.strings(endian, data, strings).ok()?;
     let name = std::str::from_utf8(entry.string(endian, strings).ok()?).ok()?;
     let (first, rest) = name.split_once(':')?;
-    if rest.is_empty() || !paths.missing_shell_output(first) {
+    if rest.is_empty() || !paths.missing_shell_lib(first) {
         return None;
     }
 
