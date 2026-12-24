@@ -2835,3 +2835,17 @@ fn accelerated_hashing_preserves_existing_artifact_domains_and_chunk_boundaries(
         assert_eq!(snapshot.link_hash, legacy(LINK_ARTIFACT_HASH_DOMAIN));
     }
 }
+
+#[test]
+fn descriptor_paths_are_portable_on_every_host() {
+    for path in [
+        "C:/out/file",
+        "C:file",
+        "out/file:stream",
+        "out/../file",
+        "dir\\file",
+    ] {
+        assert!(validate_portable_relative_path(path).is_err(), "{path}");
+    }
+    assert!(validate_portable_relative_path("build dir/crate/file.d").is_ok());
+}
