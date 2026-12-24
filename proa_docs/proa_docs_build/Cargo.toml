@@ -14,6 +14,7 @@ homepage.workspace = true
 
 [dependencies]
 proa_dsl = { workspace = true, features = ["markdown"] }
+proa_html_policy = { workspace = true }
 syn = { workspace = true }
 base16ct = { workspace = true }
 latex2mathml = { version = "0.2" }
