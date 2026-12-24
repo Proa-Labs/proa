@@ -82,4 +82,14 @@ for (const [config, expected] of [
     assert.equal(core.app_url('/api/items'), expected, label);
     assert.equal(core.app_url('https://api.test/items'), 'https://api.test/items');
 }
+for (const file of ['./rsjs-runtime.js', './rsjs-runtime-query.js']) {
+    globalThis.document = {
+        getElementById: () => ({ tagName: 'META', textContent: '{"basePath":"/wrong"}' }),
+        querySelector: selector => selector === 'script[type="application/json"]#__proa'
+            ? block('{"basePath":"/app"}') : null,
+        querySelectorAll: () => [],
+    };
+    const runtime = await import(file + '?shadowed');
+    assert.equal(runtime.app_url('/items'), '/app/items');
+}
 console.log('runtime base-path tests passed');

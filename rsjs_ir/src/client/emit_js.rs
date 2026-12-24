@@ -1176,14 +1176,10 @@ fn emit_browser_effect(
             out.push_str(");\n");
         }
         ClientBrowserEffect::LocationAssign { url } => {
-            out.push_str("window.location.assign(String(");
-            emit_expr_with_context(out, url, ctx)?;
-            out.push_str("));\n");
+            emit_safe_location_nav(out, "assign", url, ctx)?;
         }
         ClientBrowserEffect::LocationReplace { url } => {
-            out.push_str("window.location.replace(String(");
-            emit_expr_with_context(out, url, ctx)?;
-            out.push_str("));\n");
+            emit_safe_location_nav(out, "replace", url, ctx)?;
         }
         ClientBrowserEffect::LocationReload => {
             out.push_str("window.location.reload();\n");
@@ -1483,12 +1479,23 @@ fn emit_node_ref_effect(
             out.push_str("));\n");
         }
         ClientNodeRefEffect::SetAttribute { name, value } => {
+            if crate::bindings::is_dynamic_attr_rejected_for_safety(name) {
+                return Err(ClientEmitError::UnsupportedStmt(
+                    "unsafe dynamic attribute in node_ref.set_attribute",
+                ));
+            }
             out.push_str(&var);
             out.push_str(".current?.setAttribute?.(");
             emit_value(out, &Value::String(name.clone()));
-            out.push_str(", String(");
-            emit_expr_with_context(out, value, ctx)?;
-            out.push_str("));\n");
+            out.push_str(", ");
+            if crate::bindings::is_dynamic_url_attr(name) {
+                emit_safe_url_expr(out, value, ctx)?;
+            } else {
+                out.push_str("String(");
+                emit_expr_with_context(out, value, ctx)?;
+                out.push(')');
+            }
+            out.push_str(");\n");
         }
         ClientNodeRefEffect::RemoveAttribute { name } => {
             out.push_str(&var);
@@ -2475,12 +2482,47 @@ fn client_module_namespace(module: &str) -> String {
     format!("__rsjs_client_module_{}", module.replace("::", "__"))
 }
 
-fn js_string_inner(value: &str) -> String {
+// Client modules may be emitted standalone without a runtime import.
+// DOM APIs receive text directly (no HTML character-reference decoding).
+const SAFE_URL_SCHEME_GUARD_REGEX: &str = r#"/^(?:javascript:|vbscript:|data:(?:[^;,]{91}|(?:text\/(?:html|xml|xsl|(?:x-)?(?:javascript|ecmascript)|javascript1\.[0-5]|jscript|livescript|vbscript)|application\/(?:xhtml|xml|(?:x-)?(?:javascript|ecmascript))|[^;,]*\+xml)(?:[;,]|$)))/"#;
+
+fn emit_safe_url_expr(
+    out: &mut String,
+    value: &ClientExpr,
+    ctx: &ClientEmitContext,
+) -> Result<(), ClientEmitError> {
+    out.push_str("((__rsjs_u) => { const __rsjs_s = String(__rsjs_u ?? \"\"); const __rsjs_n = __rsjs_s.replace(/[\\x00-\\x20]+/g, \"\").toLowerCase(); return ");
+    out.push_str(SAFE_URL_SCHEME_GUARD_REGEX);
+    out.push_str(".test(__rsjs_n) ? \"\" : __rsjs_s; })(");
+    emit_expr_with_context(out, value, ctx)?;
+    out.push(')');
+    Ok(())
+}
+
+fn emit_safe_location_nav(
+    out: &mut String,
+    method: &str,
+    url: &ClientExpr,
+    ctx: &ClientEmitContext,
+) -> Result<(), ClientEmitError> {
+    out.push_str("((__rsjs_u) => { const __rsjs_s = String(__rsjs_u ?? \"\"); const __rsjs_n = __rsjs_s.replace(/[\\x00-\\x20]+/g, \"\").toLowerCase(); if (!");
+    out.push_str(SAFE_URL_SCHEME_GUARD_REGEX);
+    out.push_str(".test(__rsjs_n)) window.location.");
+    out.push_str(method);
+    out.push_str("(__rsjs_s); })(");
+    emit_expr_with_context(out, url, ctx)?;
+    out.push_str(");\n");
+    Ok(())
+}
+
+pub(crate) fn js_string_inner(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for ch in value.chars() {
         match ch {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
+            '\'' => out.push_str("\\'"),
+            '<' => out.push_str("\\u003c"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
@@ -2495,4 +2537,33 @@ fn js_string_inner(value: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod safety_tests {
+    use super::*;
+
+    #[test]
+    fn node_attributes_use_the_binding_policy() {
+        let ctx = ClientEmitContext::default();
+        let emit = |name: &str| {
+            let mut js = String::new();
+            emit_node_ref_effect(
+                &mut js,
+                NodeRefId(0),
+                &ClientNodeRefEffect::SetAttribute {
+                    name: name.into(),
+                    value: ClientExpr::string("value"),
+                },
+                &ctx,
+            )?;
+            Ok::<_, ClientEmitError>(js)
+        };
+        for name in ["OnClick", "SRCDOC", "srcset", "style"] {
+            assert!(emit(name).is_err());
+        }
+        assert!(emit("href").unwrap().contains(SAFE_URL_SCHEME_GUARD_REGEX));
+        assert!(!emit("title").unwrap().contains(SAFE_URL_SCHEME_GUARD_REGEX));
+        assert_eq!(js_string_inner("a'b<"), r"a\'b\u003c");
+    }
 }
