@@ -307,6 +307,15 @@ fn corpus() -> Vec<Expr> {
             min: Box::new(lit(2)),
             max: Box::new(lit(5)),
         },
+        // A loop binding cannot shadow the matching helper.
+        Expr::Map {
+            array: Box::new(Expr::scope("items")),
+            var: proa_ir::VarId::new("RegExp"),
+            body: Box::new(Expr::Matches {
+                string: Box::new(Expr::var("RegExp")),
+                pattern: "^1$".into(),
+            }),
+        },
         // Matches
         Expr::Matches {
             string: Box::new(lit("abc1")),

@@ -196,3 +196,46 @@ fn nested_values_and_repeated_large_results_fail_explicitly() {
         Err(EvalError::ValueLimit { .. })
     ));
 }
+
+#[test]
+fn coercion_limits_apply_even_when_the_result_is_a_boolean() {
+    let root = empty();
+    let scope = ScopeStack::new(&root);
+    let matches = |len| Expr::Matches {
+        string: Box::new(Expr::lit(Value::Array(vec![
+            Value::from("x".repeat(len)),
+            Value::from("y"),
+        ]))),
+        pattern: "y$".into(),
+    };
+    // Array conversion inserts one comma before the final character.
+    let limit = proa_ir::eval::MAX_STRING_BYTES;
+    assert_eq!(
+        eval(&matches(limit - 2), &scope).unwrap(),
+        Value::Bool(true)
+    );
+    assert!(matches!(
+        eval(&matches(limit - 1), &scope),
+        Err(EvalError::StringLimit { .. })
+    ));
+}
+
+#[test]
+fn split_charges_parts_before_the_iteration_budget_is_exhausted() {
+    let root = empty();
+    let scope = ScopeStack::new(&root);
+    let budget = EvalBudget {
+        max_iterations: 900_000,
+        ..Default::default()
+    };
+    for (input, delimiter) in [("a", ""), (",", ",")] {
+        let split = Expr::Split {
+            string: Box::new(Expr::lit(input.repeat(proa_ir::eval::MAX_STRING_BYTES))),
+            delimiter: Box::new(Expr::lit(delimiter)),
+        };
+        assert!(matches!(
+            eval_with_budget(&split, &scope, &budget),
+            Err(EvalError::ValueLimit { .. })
+        ));
+    }
+}

@@ -252,8 +252,9 @@ compiled RSJS pipeline.
   `Flat`) across the whole evaluation, so nested loops multiply against
   one shared budget. Split parts, joined items and concatenation steps
   count toward this limit.
-- Strings are limited to 1 MiB and input and intermediate values share a
-  16 MiB accounting budget. The evaluator counts each value's in-memory
+- Strings, including temporary conversions, are limited to 1 MiB. Input
+  and intermediate values share a 16 MiB accounting budget. Split charges
+  each part before inserting it into the result. The evaluator counts each value's in-memory
   size plus string and key lengths, including values inside collections.
   It returns `StringLimit` or `ValueLimit` when a limit is exceeded.
   Input and intermediate values must fit 64 levels of nesting.

@@ -541,7 +541,28 @@ impl ExpressionWriter {
 fn variable_name(name: &str) -> String {
     // In modules, reserved words and strict-mode names cannot be bound as
     // arrow parameters. They are still valid names after a property dot.
+    // Keep loop parameters distinct from all globals and runtime roots
+    // referenced by the emitter, even in nested callbacks.
     const RESERVED_BINDINGS: &[&str] = &[
+        "RegExp",
+        "String",
+        "Number",
+        "Math",
+        "Date",
+        "Array",
+        "Object",
+        "URL",
+        "parseInt",
+        "parseFloat",
+        "isFormValid",
+        "$scope",
+        "$response",
+        "$error",
+        "$s",
+        "$f",
+        "$e",
+        "$t",
+        "e",
         "arguments",
         "await",
         "break",
