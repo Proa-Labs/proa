@@ -17,7 +17,7 @@ pub struct DocsNav<'a> {
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsNav<'_> {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), proa_core::WriteError> {
         html_sync! {
-            <nav data-component="docs-nav" class="proa-docs-nav">
+            <nav data-component="docs-nav" class="proa-docs-nav" aria-label="Documentation">
                 <ul>
                     {for item in self.items {
                         DocsNavItem {

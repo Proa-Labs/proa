@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0](https://github.com/Proa-Labs/proa/compare/rsjs_macros-v0.3.4...rsjs_macros-v0.4.0) - 2026-12-25
+
+### Other
+
+- Guard client navigation and DOM attributes and validate JSON seeds ([#194](https://github.com/Proa-Labs/proa/pull/194))
+- Add live RSJS queries and streaming mutations with Axum ([#185](https://github.com/Proa-Labs/proa/pull/185))
+
+## [0.3.4](https://github.com/Proa-Labs/proa/compare/rsjs_macros-v0.3.3...rsjs_macros-v0.3.4) - 2026-12-15
+
+### Other
+
+- updated the following local packages: proa_core, proa_macros
+
+## [0.3.3](https://github.com/Proa-Labs/proa/compare/rsjs_macros-v0.3.2...rsjs_macros-v0.3.3) - 2026-11-29
+
+### Other
+
+- Land the 0.4.2 batch: #130, #133 to #144, and origin offline fonts ([#145](https://github.com/Proa-Labs/proa/pull/145))
+
+## [0.3.2](https://github.com/Proa-Labs/proa/compare/rsjs_macros-v0.3.1...rsjs_macros-v0.3.2) - 2026-11-27
+
+### Fixed
+
+- *(lint)* let documented RSJS islands pass the proa build check ([#124](https://github.com/Proa-Labs/proa/pull/124))
+
+### Other
+
+- Clear Proa CLI and workspace manifest lint warnings ([#120](https://github.com/Proa-Labs/proa/pull/120))
+
 ## [0.3.1](https://github.com/Proa-Labs/proa/compare/rsjs_macros-v0.3.0...rsjs_macros-v0.3.1) - 2026-11-26
 
 ### Other

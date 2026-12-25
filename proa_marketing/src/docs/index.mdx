@@ -4,27 +4,35 @@ description: Create a Proa site, run it, and edit your first route in five minut
 sidebar_title: Quickstart
 ---
 
-This quickstart gets you from an empty directory to a hello world Proa. It should take about five minutes once Rust and the Proa CLI are ready.
+<Callout>
 
-<Callout type="info">
-Building with an AI agent? The complete documentation is served at [/llms-full.txt](/llms-full.txt) for agent consumption. [LLM docs](/docs/llms) lists the other machine-readable interfaces.
+**Using a coding agent?**
+
+Coding agents can start at the [documentation index](/docs/llms.txt).
+
 </Callout>
 
 ## 1. Install Proa
 
-Requires Rust `1.98` or newer. Install the CLI and standalone Tailwind CSS binary:
+Install Rust 1.98 or newer with `rustfmt` and a C linker. On macOS, Xcode Command Line Tools provides `cc`. On Linux, install your distribution’s C build tools. On Windows, use Visual Studio Build Tools with the C++ workload.
+
+On macOS and Linux, install Proa with:
 
 ```bash
-curl -fsSL https://proa.so/install.sh | sh -s -- --with-tailwind
+curl -fsSL https://proa.so/install.sh | sh
 ```
 
-Or install the CLI directly from crates.io:
+The installer reuses Tailwind CSS v4 from your `PATH` when available. If it's missing, interactive installs prompt and non-interactive installs include the standalone binary. That download accounts for most of the installer payload. Pass `--no-tailwind` for a CLI-only install if your site uses plain CSS.
+
+You can also install the CLI from crates.io:
 
 ```bash
 cargo install proa-cli --locked
 ```
 
-Proa is public; no GitHub credential or Cargo token is needed. On Windows or if you installed via Cargo, see [Tailwind prerequisite](/docs/cli/new-site#tailwind-prerequisite) and [Troubleshooting](/docs/guides/troubleshooting).
+On Windows, or after a Cargo install, install Tailwind separately: see [Tailwind prerequisite](/docs/cli/new-site#tailwind-prerequisite).
+
+See [Troubleshooting](/docs/guides/troubleshooting) for toolchain setup.
 
 ## 2. Create A Site
 
@@ -35,7 +43,7 @@ Proa is public; no GitHub credential or Cargo token is needed. On Windows or if 
 A minimal Axum-backed application with the core boundaries in place:
 
 ```bash
-proa new site hello-proa --yes
+proa new site hello-proa
 ```
 
 ```proa-filetree
@@ -49,6 +57,7 @@ src/
   layouts/
   pages/
   app.rs
+  lib.rs
   main.rs
   routes.rs
 migrations/
@@ -60,7 +69,7 @@ styles/
 tests/
 ```
 
-Checkpoint: `Cargo.toml`, `src/main.rs`, `src/pages/home.rs`, and
+Checkpoint: `Cargo.toml`, `src/lib.rs`, `src/pages/home.rs`, and
 `src/layouts/root.rs` should exist.
 
 </Tab>
@@ -71,7 +80,7 @@ The kitchen-sink starter, and the fastest way to see a production Proa app
 fit together:
 
 ```bash
-proa new site origin-atlas --template origin --yes
+proa new site origin-atlas --template origin
 ```
 
 This scaffolds ORIGIN, a live routing atlas that exercises the whole
@@ -115,6 +124,11 @@ cd hello-proa && proa run dev --open
 `proa dev` builds configured assets, runs the linked RSJS pipeline, starts the
 Axum server on [http://localhost:3000](http://localhost:3000), and restarts
 when Rust, style, or config files change.
+
+It compiles the site with your local Rust toolchain, and the generated
+`Cargo.toml` declares `rust-version = "1.98"`. If the build stops with a Cargo
+error about the Rust version, check `rustc --version` and run
+`rustup update stable`.
 
 The first build downloads dependencies and compiles the Rust crates, which can
 take several minutes. The terminal reports each build stage; `--open` waits
@@ -171,7 +185,7 @@ use proa::html_sync;
 use crate::layouts::RootDocument;
 
 pub async fn handler() -> impl IntoResponse {
-    RouteResponse::ssr_async(RootDocument {
+    RouteResponse::ssr_stream(RootDocument {
         content: to_async(AboutPage {
             heading: "About",
             body: "This route renders from src/pages/about.rs.",
@@ -257,6 +271,11 @@ intermediate rendered strings, avoidable allocations, and async renderers that
 never await. Once those focused checks are clean, `proa build` validates the
 complete linked application. `proa test` also checks both page representations
 and that the two database components share one origin query.
+
+To run the release you just built, stop the development server and run
+`proa start` from the project directory. It finds the executable and serves
+its matching public assets automatically. To move the app to another machine,
+[export a deployment bundle](/docs/framework/deployment).
 
 ## Next steps
 

@@ -1,6 +1,8 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+#[cfg(not(feature = "wpe"))]
+use std::marker::PhantomData;
 #[cfg(all(not(wpe_stub), not(feature = "wpe")))]
 use std::ptr;
 #[cfg(all(not(wpe_stub), not(feature = "wpe")))]
@@ -22,6 +24,8 @@ pub enum OgImageError {
     PngEncode(String),
     #[error("render timed out after {0} seconds")]
     Timeout(u32),
+    #[error("renderer must only be constructed and used on its WebKit/GTK UI thread")]
+    WrongThread,
 }
 
 /// Hard upper bound on render dimensions.
@@ -114,17 +118,34 @@ static GTK_INIT: Once = Once::new();
 #[cfg(all(not(wpe_stub), not(feature = "wpe")))]
 static GTK_INIT_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Claim the process-wide UI thread before the first call into either native
+/// backend. Dropping a view does not tear down WebKit's global state.
+#[cfg(any(not(wpe_stub), test))]
+pub(crate) fn require_ui_thread() -> Result<(), OgImageError> {
+    static OWNER: std::sync::OnceLock<std::thread::ThreadId> = std::sync::OnceLock::new();
+    let current = std::thread::current().id();
+    if *OWNER.get_or_init(|| current) != current {
+        return Err(OgImageError::WrongThread);
+    }
+    Ok(())
+}
+
 /// WebKit headless renderer for OG image generation.
 ///
 /// Keeps a persistent WebView and offscreen window alive between renders.
 /// Reuse a single `OgRenderer` for best performance — subsequent renders
 /// skip WebView/window creation and just swap HTML content.
+///
+/// `OgRenderer` is unconditionally `!Send` and `!Sync` because GTK and
+/// WebKitGTK widgets must only be touched from the single thread that
+/// initialized GTK.
 #[cfg(not(feature = "wpe"))]
 pub struct OgRenderer {
     #[cfg(not(wpe_stub))]
     window: *mut crate::ffi::GtkWidget,
     #[cfg(not(wpe_stub))]
     web_view: *mut crate::ffi::WebKitWebView,
+    _not_send_sync: PhantomData<*const ()>,
 }
 
 #[cfg(not(feature = "wpe"))]
@@ -145,6 +166,7 @@ impl OgRenderer {
 
             use std::sync::atomic::Ordering;
 
+            require_ui_thread()?;
             GTK_INIT.call_once(|| {
                 let ok = unsafe { ffi::gtk_init_check(ptr::null_mut(), ptr::null_mut()) };
                 GTK_INIT_OK.store(ok != 0, Ordering::SeqCst);
@@ -156,15 +178,27 @@ impl OgRenderer {
 
             unsafe {
                 let window = ffi::gtk_offscreen_window_new();
+                if window.is_null() {
+                    return Err(OgImageError::GtkInit);
+                }
                 ffi::gtk_window_set_default_size(window as *mut ffi::GtkWindow, 1200, 630);
 
                 let settings = ffi::webkit_settings_new();
+                if settings.is_null() {
+                    ffi::gtk_widget_destroy(window);
+                    return Err(OgImageError::GtkInit);
+                }
                 ffi::webkit_settings_set_hardware_acceleration_policy(
                     settings, 2, // WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER
                 );
                 ffi::webkit_settings_set_enable_javascript(settings, 0);
 
                 let web_view = ffi::webkit_web_view_new_with_settings(settings);
+                ffi::g_object_unref(settings.cast());
+                if web_view.is_null() {
+                    ffi::gtk_widget_destroy(window);
+                    return Err(OgImageError::GtkInit);
+                }
                 ffi::gtk_widget_set_size_request(web_view as *mut ffi::GtkWidget, 1200, 630);
                 ffi::gtk_container_add(
                     window as *mut ffi::GtkContainer,
@@ -175,6 +209,7 @@ impl OgRenderer {
                 Ok(Self {
                     window,
                     web_view: web_view as *mut ffi::WebKitWebView,
+                    _not_send_sync: PhantomData,
                 })
             }
         }
@@ -283,5 +318,13 @@ mod tests {
             ..RenderOptions::default()
         };
         assert_eq!(opts.effective_timeout_secs(), 3);
+    }
+
+    #[test]
+    fn owner_can_reenter_but_another_thread_is_rejected() {
+        require_ui_thread().unwrap();
+        let result = std::thread::spawn(require_ui_thread).join().unwrap();
+        assert!(matches!(result, Err(OgImageError::WrongThread)));
+        require_ui_thread().unwrap();
     }
 }

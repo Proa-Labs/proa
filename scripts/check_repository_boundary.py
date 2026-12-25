@@ -225,6 +225,9 @@ def check_markdown_links(
     problems: list[str] = []
     searchable = markdown_without_fenced_code(text)
     relative = path.relative_to(REPO_ROOT)
+    marketing_article = relative.is_relative_to("proa_marketing/src/blog") or (
+        relative.is_relative_to("proa_marketing/src/docs")
+    )
     for pattern in (INLINE_MARKDOWN_LINK, REFERENCE_MARKDOWN_LINK):
         for match in pattern.finditer(searchable):
             target = match.group("target").strip("<>")
@@ -233,7 +236,11 @@ def check_markdown_links(
             target = unquote(target.split("#", 1)[0].split("?", 1)[0])
             if not target or any(marker in target for marker in ("{", "}", "<", ">")):
                 continue
-            resolved = (path.parent / target).resolve(strict=False)
+            # The marketing collections resolve public/... against the app's
+            # asset catalog. Ordinary links stay relative to their document.
+            managed = marketing_article and target.startswith("public/")
+            base = REPO_ROOT / "proa_marketing" if managed else path.parent
+            resolved = (base / target).resolve(strict=False)
             if is_local_only(resolved):
                 line = searchable.count("\n", 0, match.start()) + 1
                 problems.append(
@@ -248,7 +255,14 @@ def check_markdown_links(
                     "escapes the repository"
                 )
                 continue
-            if resolved in repository_paths:
+            if managed and not resolved.is_relative_to(base / "public"):
+                line = searchable.count("\n", 0, match.start()) + 1
+                problems.append(
+                    f"{relative}:{line}: local documentation link {target!r} "
+                    "escapes the marketing public directory"
+                )
+                continue
+            if resolved in repository_paths and (not managed or resolved.is_file()):
                 continue
             line = searchable.count("\n", 0, match.start()) + 1
             problems.append(

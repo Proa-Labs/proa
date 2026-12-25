@@ -217,6 +217,9 @@ pub enum ClientStmt {
         callback: CallbackSlotId,
         payload: ClientExpr,
     },
+    CancelMutation {
+        mutation: MutationId,
+    },
     RunMutation {
         mutation: MutationId,
         args: Vec<ClientExpr>,

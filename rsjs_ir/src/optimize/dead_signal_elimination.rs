@@ -229,6 +229,7 @@ fn record_client_statement_refs(
         ClientStmt::EventPreventDefault
         | ClientStmt::EventStopPropagation
         | ClientStmt::QueryRefetch { .. }
+        | ClientStmt::CancelMutation { .. }
         | ClientStmt::QueryInvalidate { .. } => {}
         ClientStmt::Console { args, .. } => {
             for arg in args {

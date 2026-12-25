@@ -76,10 +76,7 @@ impl<Text: ConfigText> RegistriesConfig<Text> {
 
 impl<Text: ConfigText> Default for RegistriesConfig<Text> {
     fn default() -> Self {
-        Self {
-            proa_pro: Some("https://console.proa.so/r/{name}.json".into()),
-            ..Self::public_only()
-        }
+        Self::public_only()
     }
 }
 
@@ -177,13 +174,32 @@ impl<Text: ConfigText> ScriptHooks<Text> {
 #[serde(default, rename_all = "camelCase")]
 pub struct ScriptConfig<Text: ConfigText = &'static str, Path: ConfigPath = Text> {
     pub description: Text,
+    /// Executable and literal arguments. Mutually exclusive with `shell`.
     pub command: Vec<Text>,
+    /// Shell script using the same quoting and forwarding as `scripts.dev`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shell: Option<Text>,
     pub cwd: Path,
     #[serde(alias = "dependencies")]
     pub depends_on: Vec<Text>,
     pub inputs: Vec<Text>,
     pub outputs: Vec<Path>,
     pub env: BTreeMap<Text, Text>,
+}
+
+impl<Text: ConfigText, Path: ConfigPath> From<Text> for ScriptConfig<Text, Path> {
+    fn from(source: Text) -> Self {
+        Self {
+            shell: Some(source),
+            ..Self::default()
+        }
+    }
+}
+
+impl<Path: ConfigPath> From<&str> for ScriptConfig<String, Path> {
+    fn from(source: &str) -> Self {
+        Self::from(source.to_owned())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -256,6 +272,7 @@ impl<Text: ConfigText, Path: ConfigPath> Default for ScriptConfig<Text, Path> {
         Self {
             description: Text::default(),
             command: Vec::new(),
+            shell: None,
             cwd: ".".into(),
             depends_on: Vec::new(),
             inputs: Vec::new(),

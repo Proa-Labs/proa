@@ -183,6 +183,9 @@ fn walk_element<S: ConsolidationSink>(
     }
 
     static_run.push('>');
+    if super::emits_textarea_newline(&tag, el, dialect) {
+        static_run.push('\n');
+    }
 
     // Children (if not self-closing)
     if !el.self_closing {

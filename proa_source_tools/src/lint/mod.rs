@@ -31,6 +31,7 @@ pub mod content;
 mod head_lifecycle;
 pub mod live;
 mod predicates;
+mod route_paths;
 mod rsjs_strategy;
 mod scope;
 mod suppression;
@@ -89,7 +90,45 @@ pub fn lint_file_with_options(path: &Path, source: &str, options: LintOptions) -
         options.include_tests,
     ));
     dedupe_diagnostics(&mut diagnostics);
+    link_docs(&mut diagnostics);
     diagnostics
+}
+
+/// The public guide for a rule, where one explains it.
+fn docs_url(code: &str) -> Option<&'static str> {
+    match code {
+        "render/head-page-missing"
+        | "render/head-role-required"
+        | "render/head-mutation-in-body"
+        | "render/head-role-in-suspense"
+        | "render/head-role-in-page" => {
+            Some("https://proa.so/docs/framework/layouts-and-pages#roles-are-explicit")
+        }
+        "rsjs/fetch-base-path" | "rsjs/query-key-static-url" => {
+            Some("https://proa.so/docs/rsjs/queries-mutations#describing-fetch-requests")
+        }
+        "route/express-path-syntax" => {
+            Some("https://proa.so/docs/framework/routing#register-a-route")
+        }
+        // Discovery status only reports which views exist.
+        "render/content-status" => None,
+        code if code.starts_with("render/content-") => {
+            Some("https://proa.so/docs/cli/format-lint-check#content-coverage")
+        }
+        _ => None,
+    }
+}
+
+/// End every diagnostic of a documented rule with a link to its guide. Each
+/// lint entry point calls this once, after its passes have been merged.
+pub(super) fn link_docs(diagnostics: &mut [Diagnostic]) {
+    for diagnostic in diagnostics {
+        if let Some(url) = docs_url(diagnostic.code) {
+            diagnostic
+                .notes
+                .push(format!("for more information, see {url}"));
+        }
+    }
 }
 
 fn lint_file_with_cache(
@@ -195,11 +234,20 @@ fn lint_file_with_cache(
             &test_ranges,
             &mut diagnostics,
         );
+        route_paths::lint_route_paths(
+            path,
+            &display,
+            &file,
+            source,
+            &test_ranges,
+            &mut diagnostics,
+        );
         lint_render_impls(
             &display,
             &file,
             &suppressions,
             &test_ranges,
+            &rsjs_ranges,
             &mut diagnostics,
         );
         lint_render_functions(
@@ -207,6 +255,7 @@ fn lint_file_with_cache(
             &file,
             &suppressions,
             &test_ranges,
+            &rsjs_ranges,
             &mut diagnostics,
         );
         lint_render_helper_definitions(
@@ -252,9 +301,24 @@ fn lint_file_with_cache(
 }
 
 pub fn lint_paths(paths: &[std::path::PathBuf], options: LintOptions) -> Result<Vec<Diagnostic>> {
+    lint_files(&crate::source::find_rust_files(paths)?, options)
+}
+
+/// How many of `files` lint checks. Test code counts only with `include_tests`.
+pub fn checked_file_count(files: &[std::path::PathBuf], include_tests: bool) -> usize {
+    files
+        .iter()
+        .filter(|path| include_tests || !is_test_path(path))
+        .count()
+}
+
+/// Lint an already discovered file list. An empty list checks no files.
+pub fn lint_files(files: &[std::path::PathBuf], options: LintOptions) -> Result<Vec<Diagnostic>> {
     use rayon::prelude::*;
 
-    let files = crate::source::find_rust_files(paths)?;
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
     // The sidecar cache is loaded once and shared read-only across workers;
     // loading it per file would re-read and re-parse every sidecar JSON for
     // every source file.
@@ -283,7 +347,7 @@ pub fn lint_paths(paths: &[std::path::PathBuf], options: LintOptions) -> Result<
     for result in per_file {
         diagnostics.extend(result?);
     }
-    let sources = content::snapshot_sources(&files, &options.content)?;
+    let sources = content::snapshot_sources(files, &options.content)?;
     let reporting: std::collections::BTreeSet<_> =
         files.iter().map(|p| content::absolute(p)).collect();
     let parsed = parse_sources(&sources);
@@ -308,6 +372,7 @@ pub fn lint_paths(paths: &[std::path::PathBuf], options: LintOptions) -> Result<
         options.include_tests,
     ));
     dedupe_diagnostics(&mut diagnostics);
+    link_docs(&mut diagnostics);
     Ok(diagnostics)
 }
 
@@ -562,13 +627,21 @@ fn lint_render_impls(
     file: &File,
     suppressions: &SuppressionComments,
     ignored_ranges: &[RangeInclusive<usize>],
+    rsjs_ranges: &[RangeInclusive<usize>],
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     if is_formatter_source_generation_file(path) {
         return;
     }
 
-    lint_render_impl_items(path, &file.items, suppressions, ignored_ranges, diagnostics);
+    lint_render_impl_items(
+        path,
+        &file.items,
+        suppressions,
+        ignored_ranges,
+        rsjs_ranges,
+        diagnostics,
+    );
 }
 
 fn lint_render_impl_items(
@@ -576,6 +649,7 @@ fn lint_render_impl_items(
     items: &[Item],
     suppressions: &SuppressionComments,
     ignored_ranges: &[RangeInclusive<usize>],
+    rsjs_ranges: &[RangeInclusive<usize>],
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     let helpers = HelperIndex::new(items);
@@ -600,6 +674,7 @@ fn lint_render_impl_items(
                     &structs,
                     suppressions,
                     ignored_ranges,
+                    rsjs_ranges,
                     diagnostics,
                 );
                 lint_markdown_render_impl(
@@ -613,7 +688,14 @@ fn lint_render_impl_items(
             }
             Item::Mod(item_mod) => {
                 if let Some((_, items)) = &item_mod.content {
-                    lint_render_impl_items(path, items, suppressions, ignored_ranges, diagnostics);
+                    lint_render_impl_items(
+                        path,
+                        items,
+                        suppressions,
+                        ignored_ranges,
+                        rsjs_ranges,
+                        diagnostics,
+                    );
                 }
             }
             _ => {}
@@ -689,6 +771,7 @@ fn explicit_component_role(expr: &Expr) -> bool {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lint_render_impl(
     path: &Path,
     item_impl: &ItemImpl,
@@ -696,6 +779,7 @@ fn lint_render_impl(
     structs: &StructIndex,
     suppressions: &SuppressionComments,
     ignored_ranges: &[RangeInclusive<usize>],
+    rsjs_ranges: &[RangeInclusive<usize>],
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     match &item_impl.trait_ {
@@ -714,7 +798,15 @@ fn lint_render_impl(
         if line_in_ranges(line, ignored_ranges) {
             continue;
         }
-        check_render_block_perf(path, &method.block, suppressions, diagnostics, true);
+        let in_rsjs_item = line_in_ranges(line, rsjs_ranges);
+        check_render_block_perf(
+            path,
+            &method.block,
+            suppressions,
+            diagnostics,
+            true,
+            in_rsjs_item,
+        );
         check_render_api_perf(path, item_impl, method, suppressions, diagnostics);
         check_owned_view_model_perf(path, &method.block, structs, suppressions, diagnostics);
         check_large_render_clone_perf(path, &method.block, suppressions, diagnostics);
@@ -845,7 +937,7 @@ fn check_async_md_static_body(
                     node.mac.path.span(),
                     "perf/async-md-static-subtree",
                     "async md! template has no async interpolation",
-                    "use md_sync! here; wrap the result with proa_core::to_md_async(...) if it is composed into an async tree",
+                    "use md_sync! here; wrap the result with proa::to_md_async(...) if it is composed into an async tree",
                 );
             }
             visit::visit_expr_macro(self, node);
@@ -1461,13 +1553,21 @@ fn lint_render_functions(
     file: &File,
     suppressions: &SuppressionComments,
     ignored_ranges: &[RangeInclusive<usize>],
+    rsjs_ranges: &[RangeInclusive<usize>],
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     if is_formatter_source_generation_file(path) {
         return;
     }
 
-    lint_render_function_items(path, &file.items, suppressions, ignored_ranges, diagnostics);
+    lint_render_function_items(
+        path,
+        &file.items,
+        suppressions,
+        ignored_ranges,
+        rsjs_ranges,
+        diagnostics,
+    );
 }
 
 fn lint_render_function_items(
@@ -1475,6 +1575,7 @@ fn lint_render_function_items(
     items: &[Item],
     suppressions: &SuppressionComments,
     ignored_ranges: &[RangeInclusive<usize>],
+    rsjs_ranges: &[RangeInclusive<usize>],
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     let helpers = HelperIndex::new(items);
@@ -1486,7 +1587,14 @@ fn lint_render_function_items(
                     continue;
                 }
                 let html = standalone_renders_html(item_fn);
-                check_render_block_perf(path, &item_fn.block, suppressions, diagnostics, html);
+                check_render_block_perf(
+                    path,
+                    &item_fn.block,
+                    suppressions,
+                    diagnostics,
+                    html,
+                    line_in_ranges(line, rsjs_ranges),
+                );
                 check_direct_helper_perf(
                     path,
                     &item_fn.block,
@@ -1504,6 +1612,7 @@ fn lint_render_function_items(
                         items,
                         suppressions,
                         ignored_ranges,
+                        rsjs_ranges,
                         diagnostics,
                     );
                 }
@@ -3485,10 +3594,27 @@ fn check_render_api_perf(
     }
 
     if !has_async_child_bound {
-        check_async_html_static_subtree(path, &method.block, suppressions, diagnostics);
+        let rsjs_tail = has_attr(&item_impl.attrs, &["rsjs"])
+            .then(|| rsjs_pending_tail_template(&method.block))
+            .flatten()
+            .map(|(prelude, template)| RsjsAsyncTail {
+                template,
+                requires_async: stmts_await_outside_nested_futures(prelude)
+                    || stmts_declare_rsjs_mutation(prelude),
+            });
+        check_async_html_static_subtree(path, &method.block, rsjs_tail, suppressions, diagnostics);
     }
 
     check_sync_child_in_async_template(path, &method.block, suppressions, diagnostics);
+}
+
+/// The analyzed tail template of an async `#[rsjs(...)]` island.
+#[derive(Clone, Copy)]
+struct RsjsAsyncTail<'a> {
+    template: &'a syn::Macro,
+    /// The island awaits server work before its template (for example an
+    /// awaited `query_with_initial` value) or declares a mutation.
+    requires_async: bool,
 }
 
 /// Flag `html!` invocations whose whole subtree is synchronous.
@@ -3496,14 +3622,19 @@ fn check_render_api_perf(
 /// Both async and sync macro output is monomorphized and unboxed. Prefer
 /// `html_sync!` when no child needs to await, keeping the synchronous contract
 /// explicit and avoiding unnecessary future construction.
+///
+/// RSJS requires `html!` as the tail of an async island, so that template is
+/// reported only when the island itself could implement `WebRenderSync`.
 fn check_async_html_static_subtree(
     path: &Path,
     block: &Block,
+    rsjs_tail: Option<RsjsAsyncTail<'_>>,
     suppressions: &SuppressionComments,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     struct Visitor<'a> {
         path: &'a Path,
+        rsjs_tail: Option<RsjsAsyncTail<'a>>,
         suppressions: &'a SuppressionComments,
         diagnostics: &'a mut Vec<Diagnostic>,
     }
@@ -3531,6 +3662,14 @@ fn check_async_html_static_subtree(
             if root.nodes.iter().any(html_node_has_async_child) {
                 return;
             }
+            let rsjs_tail = self
+                .rsjs_tail
+                .filter(|tail| std::ptr::eq(tail.template, &node.mac));
+            let help = match rsjs_tail {
+                Some(tail) if tail.requires_async => return,
+                Some(_) => "this RSJS island neither awaits nor declares a mutation; implement WebRenderSync and render with html_sync!, because RSJS requires html! in a WebRender island",
+                None => "use html_sync! here; wrap the result with proa::to_async(...) if it is composed into an async tree",
+            };
             push_expr_diag(
                 self.path,
                 SpanOrigin::File,
@@ -3539,13 +3678,14 @@ fn check_async_html_static_subtree(
                 node.mac.path.span(),
                 "perf/async-html-static-subtree",
                 "async html! template has no async children",
-                "use html_sync! here; wrap the result with proa_core::to_async(...) if it is composed into an async tree",
+                help,
             );
         }
     }
 
     let mut visitor = Visitor {
         path,
+        rsjs_tail,
         suppressions,
         diagnostics,
     };
@@ -3781,7 +3921,7 @@ fn check_sync_child_in_async_template(
                     Severity::Info,
                     "render/sync-child-in-async",
                     "component-like child is embedded directly in async html! output",
-                    "wrap sync children with proa_core::to_async(...) when composing inside async html!",
+                    "wrap sync children with proa::to_async(...) when composing inside async html!",
                 );
             }
         }
@@ -3863,6 +4003,7 @@ fn check_render_block_perf(
     suppressions: &SuppressionComments,
     diagnostics: &mut Vec<Diagnostic>,
     html: bool,
+    in_rsjs_item: bool,
 ) {
     let mut visitor = PerfVisitor {
         path,
@@ -3874,6 +4015,7 @@ fn check_render_block_perf(
         static_markup_locals: HashSet::new(),
         handled_spans: HashSet::new(),
         html,
+        in_rsjs_item,
     };
     visitor.visit_block(block);
 }
@@ -3926,7 +4068,9 @@ fn check_direct_helper_perf_inner(
             check_manual_escape_helper_perf(path, &helper_call, helper, suppressions, diagnostics);
         }
         check_string_display_helper_perf(path, &helper_call, helper, suppressions, diagnostics);
-        check_render_block_perf(path, helper.block, suppressions, diagnostics, html);
+        // RSJS analyzes only the item it is attached to, never a helper the
+        // item calls.
+        check_render_block_perf(path, helper.block, suppressions, diagnostics, html, false);
         check_direct_helper_perf_inner(
             path,
             helper.block,
@@ -4335,6 +4479,7 @@ fn lint_node_perf(
                         path,
                         SpanOrigin::Macro(inv),
                         expr,
+                        in_rsjs_item,
                         suppressions,
                         diagnostics,
                     );
@@ -4351,7 +4496,7 @@ fn lint_node_perf(
             }
 
             for attr in &el.attrs {
-                lint_attr_perf(path, inv, attr, suppressions, diagnostics);
+                lint_attr_perf(path, inv, attr, in_rsjs_item, suppressions, diagnostics);
             }
         }
         Node::Fragment(children) => {
@@ -4372,6 +4517,7 @@ fn lint_node_perf(
                 path,
                 SpanOrigin::Macro(inv),
                 expr,
+                in_rsjs_item,
                 suppressions,
                 diagnostics,
             );
@@ -4541,6 +4687,7 @@ fn lint_attr_perf(
     path: &Path,
     inv: &MacroInvocation,
     attr: &Attribute,
+    in_rsjs_item: bool,
     suppressions: &SuppressionComments,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -4562,6 +4709,14 @@ fn lint_attr_perf(
         Attribute::Dynamic { name, value } => {
             let value = value.as_ref();
             if is_perf_suppressed(value) {
+                return;
+            }
+            // RSJS removes event attributes from the server output of the
+            // items it analyzes; an inline handler body there is browser code.
+            if in_rsjs_item
+                && rsjs_event_attr_name(name.as_markup_str())
+                && matches!(value, Expr::Closure(_))
+            {
                 return;
             }
 
@@ -4612,6 +4767,7 @@ fn lint_attr_perf(
                 path,
                 SpanOrigin::Macro(inv),
                 value,
+                in_rsjs_item,
                 suppressions,
                 diagnostics,
             );
@@ -4769,6 +4925,7 @@ fn check_expr_perf(
     path: &Path,
     origin: SpanOrigin<'_>,
     expr: &Expr,
+    in_rsjs_item: bool,
     suppressions: &SuppressionComments,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -4782,6 +4939,7 @@ fn check_expr_perf(
         static_markup_locals: HashSet::new(),
         handled_spans: HashSet::new(),
         html: true,
+        in_rsjs_item,
     };
     visitor.visit_expr(expr);
 }
@@ -4803,6 +4961,58 @@ struct RsjsVisitor<'a> {
 }
 
 impl RsjsVisitor<'_> {
+    fn check_request(&mut self, call: &ExprCall) {
+        let Some(kind) = (match call.func.as_ref() {
+            Expr::Path(path) => path.path.segments.last().map(|s| s.ident.to_string()),
+            _ => None,
+        }) else {
+            return;
+        };
+        let request_arg = match kind.as_str() {
+            "query_with_initial" => 2,
+            "mutation" | "mutation_with_options" => 1,
+            _ => return,
+        };
+        let Some(Expr::Struct(request)) = call.args.get(request_arg) else {
+            return;
+        };
+        if !request
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| s.ident == "FetchRequest")
+        {
+            return;
+        }
+        let field = |name: &str| {
+            request
+                .fields
+                .iter()
+                .find(|f| matches!(&f.member, syn::Member::Named(id) if id == name))
+        };
+        let Some(url) = field("url").and_then(|f| expr_string_literal(&f.expr)) else {
+            return;
+        };
+        let path = url.value();
+        // A custom struct-update base can opt in to the mount itself.
+        if path.starts_with('/')
+            && !path.starts_with("//")
+            && field("apply_base_path").is_none()
+            && matches!(request.rest.as_deref(), Some(Expr::Call(c)) if call_path_ends(c, &["default"]) && c.args.is_empty())
+        {
+            push_expr_diag_with_severity(self.path, SpanOrigin::File, self.diagnostics, self.suppressions, url.span(), Severity::Info,
+                "rsjs/fetch-base-path", "this request stays at the origin root when the site is mounted at a prefix",
+                "set `apply_base_path: true` for an application endpoint, or explicitly choose `false` for an origin-wide endpoint");
+        }
+        if kind == "query_with_initial"
+            && matches!(call.args.first(), Some(Expr::Call(key)) if call_path_ends(key, &["QueryKey", "new"]) && key.args.iter().any(query_key_reads_input))
+        {
+            push_expr_diag_with_severity(self.path, SpanOrigin::File, self.diagnostics, self.suppressions, url.span(), Severity::Info,
+                "rsjs/query-key-static-url", "changing this input selects a new cache entry but fetches the same literal URL",
+                "check that the endpoint returns the resource for each key; key parts are never substituted into the URL");
+        }
+    }
+
     /// Name of a shared-state field local read in this expression, if any.
     fn shared_field_operand(&self, expr: &Expr) -> Option<String> {
         match expr {
@@ -4819,6 +5029,19 @@ impl RsjsVisitor<'_> {
             Expr::Unary(unary) => self.shared_field_operand(&unary.expr),
             _ => None,
         }
+    }
+}
+
+fn query_key_reads_input(expr: &Expr) -> bool {
+    match expr {
+        Expr::MethodCall(call) => call.method == "get" && call.args.is_empty(),
+        Expr::Field(field) => {
+            matches!(field.base.as_ref(), Expr::Path(p) if p.path.is_ident("self"))
+        }
+        Expr::Tuple(tuple) => tuple.elems.iter().any(query_key_reads_input),
+        Expr::Array(array) => array.elems.iter().any(query_key_reads_input),
+        Expr::Paren(paren) => query_key_reads_input(&paren.expr),
+        _ => false,
     }
 }
 
@@ -4916,6 +5139,7 @@ impl<'ast> Visit<'ast> for RsjsVisitor<'_> {
     }
 
     fn visit_expr_call(&mut self, node: &'ast ExprCall) {
+        self.check_request(node);
         if call_path_is_raw_browser_global(node) {
             push_expr_diag(
                 self.path,
@@ -5314,9 +5538,30 @@ struct PerfVisitor<'a> {
     /// Call spans already reported through a more specific rule (for
     /// example `return String::new()` sentinels), keyed by (line, column).
     handled_spans: HashSet<(usize, usize)>,
+    /// The code sits inside an item RSJS analyzes, so RSJS browser-closure
+    /// primitives there compile to browser code only.
+    in_rsjs_item: bool,
 }
 
 impl<'ast> Visit<'ast> for PerfVisitor<'_> {
+    fn visit_expr_struct(&mut self, node: &'ast syn::ExprStruct) {
+        if path_ends(&node.path, &["SharedStateProvider"]) && path_is_rsjs_dialect_call(&node.path)
+        {
+            for field in &node.fields {
+                if matches!(&field.member, syn::Member::Named(name) if name == "state") {
+                    self.visit_shared_state_seed(&field.expr);
+                } else {
+                    self.visit_field_value(field);
+                }
+            }
+            if let Some(rest) = &node.rest {
+                self.visit_expr(rest);
+            }
+            return;
+        }
+        visit::visit_expr_struct(self, node);
+    }
+
     fn visit_expr_return(&mut self, node: &'ast syn::ExprReturn) {
         // `return String::new()` / `return Vec::new()` sentinels are usually
         // deliberate empty-result fast paths, not per-render allocation
@@ -5367,6 +5612,20 @@ impl<'ast> Visit<'ast> for PerfVisitor<'_> {
     fn visit_expr_call(&mut self, node: &'ast ExprCall) {
         if is_perf_suppressed_call(node) {
             return;
+        }
+
+        if self.in_rsjs_item && call_path_is_rsjs_dialect(node, RSJS_BROWSER_CLOSURE_PRIMITIVES) {
+            for arg in &node.args {
+                if !matches!(arg, Expr::Closure(_)) {
+                    self.visit_expr(arg);
+                }
+            }
+            return;
+        }
+
+        if let Some(seed) = rsjs_signal_empty_owned_seed(node) {
+            let start = seed.span().start();
+            self.handled_spans.insert((start.line, start.column));
         }
 
         if matches!(self.origin, SpanOrigin::Macro(inv) if inv.dialect == MacroDialect::Html)
@@ -5748,6 +6007,28 @@ impl<'ast> Visit<'ast> for PerfVisitor<'_> {
 }
 
 impl PerfVisitor<'_> {
+    /// Visit a `SharedStateProvider { state: .. }` seed.
+    ///
+    /// `#[derive(rsjs::SharedState)]` rejects borrowed fields, so only owned
+    /// literal or empty field initializers (`"mode".to_string()`,
+    /// `String::new()`, `Vec::new()`) are skipped, in the seed struct and any
+    /// nested struct literal. Everything else in the seed runs on every SSR
+    /// render and stays linted.
+    fn visit_shared_state_seed(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Struct(seed) => {
+                for field in &seed.fields {
+                    self.visit_shared_state_seed(&field.expr);
+                }
+                if let Some(rest) = &seed.rest {
+                    self.visit_expr(rest);
+                }
+            }
+            expr if expr_is_shared_state_owned_seed(expr) => {}
+            expr => self.visit_expr(expr),
+        }
+    }
+
     fn check_template_static_markup_raw(&mut self, node: &ExprMacro) {
         if self.static_markup_locals.is_empty() || template_macro_dialect(node).is_none() {
             return;

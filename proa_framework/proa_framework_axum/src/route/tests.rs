@@ -32,7 +32,7 @@ async fn endpoint_runs_under_metadata_layout() {
         &PassthroughLayout,
         vec![Route::endpoint(
             "dashboard",
-            get(|| async { RouteResponse::ssr(StaticRaw("ok")) }),
+            get(|| async { RouteResponse::ssr_sync(StaticRaw("ok")) }),
         )],
     )];
 

@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.5](https://github.com/Proa-Labs/proa/compare/proa-cli-v0.2.4...proa-cli-v0.2.5) - 2026-12-25
+
+### Breaking changes
+
+If you use the linked build API from Rust, upgrade direct dependencies
+on `rsjs_ir` and `rsjs_transport` to 0.4.0. The public pipeline types now
+use these versions, including `LinkedCargoRequest::invocation`.
+
+### Other
+
+- Constrain CLI update origins and destructive database operations ([#197](https://github.com/Proa-Labs/proa/pull/197))
+- Reuse matching native Rust libraries and verify environment reads across RSJS passes ([#180](https://github.com/Proa-Labs/proa/pull/180))
+- Keep macOS debug bundles in the Cargo target when snapshotting linked builds ([#179](https://github.com/Proa-Labs/proa/pull/179))
+- Reuse ordinary Rust libraries across RSJS compiler passes ([#178](https://github.com/Proa-Labs/proa/pull/178))
+
+## [0.2.4](https://github.com/Proa-Labs/proa/compare/proa-cli-v0.2.3...proa-cli-v0.2.4) - 2026-12-15
+
+### Other
+
+- Reuse the Rust config runtime across independent Proa projects ([#162](https://github.com/Proa-Labs/proa/pull/162))
+- Apply the Calm reading design to the docs and blog ([#153](https://github.com/Proa-Labs/proa/pull/153))
+- Stream async pages by default with RouteResponse::ssr ([#151](https://github.com/Proa-Labs/proa/pull/151))
+- Support the free Apache-2.0 UI catalog in the Proa CLI ([#149](https://github.com/Proa-Labs/proa/pull/149))
+
+## [0.2.3](https://github.com/Proa-Labs/proa/compare/proa-cli-v0.2.2...proa-cli-v0.2.3) - 2026-11-29
+
+### Other
+
+- *(cli)* read the full error chain in the linked diagnostic assertions ([#147](https://github.com/Proa-Labs/proa/pull/147))
+- Land the 0.4.2 batch: #130, #133 to #144, and origin offline fonts ([#145](https://github.com/Proa-Labs/proa/pull/145))
+
+## [0.2.2](https://github.com/Proa-Labs/proa/compare/proa-cli-v0.2.1...proa-cli-v0.2.2) - 2026-11-27
+
+### Fixed
+
+- *(framework)* default uncached documents to no-store, stream page-cached documents in order ([#127](https://github.com/Proa-Labs/proa/pull/127))
+- *(cli)* make fresh sites deployable and opt them into managed head ([#126](https://github.com/Proa-Labs/proa/pull/126))
+
+### Other
+
+- Clear Proa CLI and workspace manifest lint warnings ([#120](https://github.com/Proa-Labs/proa/pull/120))
+
 ## [0.2.1](https://github.com/Proa-Labs/proa/compare/proa-cli-v0.2.0...proa-cli-v0.2.1) - 2026-11-26
 
 ### Fixed

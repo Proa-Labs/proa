@@ -15,7 +15,7 @@ hydrate("reactivetextsnapshot_731dff91", (root, __rsjs_disposers = []) => {
 
     function __handler_0(event) {
         __sig_0.update((__c0) => checked_int_add(__sig_0.get(), 1, "u32"));
-        __sig_1.set("<new & value>");
+        __sig_1.set("\u003cnew & value>");
         __sig_2.update((__c0) => (__sig_2.get() === false));
         __sig_9.set(__sig_2.get());
         __sig_6.set((__sig_2.get() ? ((__sig_5.get() / __sig_4.get()) * -1.0) : (__sig_5.get() / __sig_4.get())));

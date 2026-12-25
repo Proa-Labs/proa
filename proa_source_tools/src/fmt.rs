@@ -33,15 +33,24 @@ pub fn format_paths_with_options(
     check: bool,
     verify: bool,
 ) -> Result<FormatSummary> {
+    format_files_with_options(&find_rust_files(paths)?, check, verify)
+}
+
+/// Format an already discovered file list. An empty list checks no files.
+pub fn format_files_with_options(
+    files: &[PathBuf],
+    check: bool,
+    verify: bool,
+) -> Result<FormatSummary> {
     let mut summary = FormatSummary::default();
     let mut pending_writes = Vec::new();
-    for path in find_rust_files(paths)? {
-        let source = std::fs::read_to_string(&path)
+    for path in files {
+        let source = std::fs::read_to_string(path)
             .with_context(|| format!("failed to read {}", path.display()))?;
-        let mut formatted = format_file(&path, &source)?;
+        let mut formatted = format_file(path, &source)?;
         if verify {
             formatted.diagnostics.extend(verify_render_preserving(
-                &path,
+                path,
                 &source,
                 &formatted.output,
             ));
@@ -52,11 +61,11 @@ pub fn format_paths_with_options(
             .any(|diag| diag.severity == Severity::Error);
 
         if formatted.output != source && !has_errors {
-            summary.changed.push(display_path(&path));
+            summary.changed.push(display_path(path));
             if check {
                 summary.diagnostics.push(
                     Diagnostic::new(
-                        display_path(&path),
+                        display_path(path),
                         1,
                         1,
                         Severity::Warning,
@@ -65,10 +74,9 @@ pub fn format_paths_with_options(
                     )
                     .with_help("run `cargo proa fmt` to rewrite Proa macro bodies"),
                 );
-                summary.diffs.push((
-                    display_path(&path),
-                    unified_diff(&source, &formatted.output),
-                ));
+                summary
+                    .diffs
+                    .push((display_path(path), unified_diff(&source, &formatted.output)));
             } else {
                 pending_writes.push((path, formatted.output));
             }
@@ -83,7 +91,7 @@ pub fn format_paths_with_options(
         .any(|diagnostic| diagnostic.severity == Severity::Error);
     if !check && !has_errors {
         for (path, output) in pending_writes {
-            std::fs::write(&path, output)
+            std::fs::write(path, output)
                 .with_context(|| format!("failed to write {}", path.display()))?;
         }
     }

@@ -264,8 +264,36 @@ impl RouteResponse<DynLoaderHandle> {
     }
 }
 
+/// Selects the route plan from a page's render trait at compile time.
+/// The renderer parameter is inferred by [`RouteResponse::ssr`].
+pub trait IntoSsrResponse<Renderer: ?Sized> {
+    #[doc(hidden)]
+    fn into_ssr_response(self) -> RouteResponse;
+}
+
+// Keep the original explicit call `ssr::<Page>(page)` on the sync path.
+impl<T: proa_core::WebRenderSync + Send + 'static> IntoSsrResponse<T> for T {
+    fn into_ssr_response(self) -> RouteResponse {
+        RouteResponse::ssr_sync(self)
+    }
+}
+
+impl<T: proa_core::WebRender + Send + 'static> IntoSsrResponse<dyn DynWebRender> for T {
+    fn into_ssr_response(self) -> RouteResponse {
+        RouteResponse::ssr_stream(self)
+    }
+}
+
 impl RouteResponse<NoLoader> {
-    pub fn ssr<T>(component: T) -> Self
+    /// Stream a [`WebRender`](proa_core::WebRender) page out of order or render
+    /// a sync-only page directly into one buffer. For a root implementing both
+    /// traits, select [`ssr_stream`](Self::ssr_stream) or [`ssr_sync`](Self::ssr_sync).
+    pub fn ssr<Renderer: ?Sized>(component: impl IntoSsrResponse<Renderer>) -> Self {
+        component.into_ssr_response()
+    }
+
+    /// Render a synchronous page directly into a buffered response.
+    pub fn ssr_sync<T>(component: T) -> Self
     where
         T: proa_core::WebRenderSync<NoLoader, RenderBuffer> + Send + 'static,
     {
@@ -280,8 +308,7 @@ impl RouteResponse<NoLoader> {
     /// Rendering completes before the response is emitted, so root errors and
     /// response metadata are known before body delivery begins. Use this when
     /// the component never calls `cx.load_json(...)`. To install a
-    /// typed loader, use [`ssr_async_with_loader`](RouteResponse::<L>::ssr_async_with_loader)
-    /// or the type-changing builder [`with_loader`](RouteResponse::<L>::with_loader).
+    /// typed loader, use [`ssr_async_with_loader`](RouteResponse::<L>::ssr_async_with_loader).
     pub fn ssr_async<T>(component: T) -> Self
     where
         T: proa_core::WebRender<NoLoader, RenderBuffer> + Send + 'static,
@@ -302,15 +329,7 @@ impl RouteResponse<NoLoader> {
     where
         T: proa_core::WebRender<NoLoader, RenderBuffer> + Send + 'static,
     {
-        Self {
-            plan: RoutePlan::Async {
-                component: Box::new(component),
-                loader: Arc::new(NoLoader),
-                delivery: AsyncDelivery::StreamOutOfOrder,
-                preload_keys: Vec::new(),
-            },
-            head: None,
-        }
+        Self::ssr_with_loader(component, Arc::new(NoLoader))
     }
 
     /// Construct a buffered route whose active render future is `Send`.
@@ -367,8 +386,8 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
         }
     }
 
-    /// Construct a typed-loader streamed async route response.
-    pub fn ssr_stream_with_loader<T>(component: T, loader: Arc<L>) -> Self
+    /// Stream a page out of order with a typed data loader.
+    pub fn ssr_with_loader<T>(component: T, loader: Arc<L>) -> Self
     where
         T: proa_core::WebRender<L, RenderBuffer> + Send + 'static,
     {
@@ -381,6 +400,14 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
             },
             head: None,
         }
+    }
+
+    /// Explicit streaming spelling of [`ssr_with_loader`](Self::ssr_with_loader).
+    pub fn ssr_stream_with_loader<T>(component: T, loader: Arc<L>) -> Self
+    where
+        T: proa_core::WebRender<L, RenderBuffer> + Send + 'static,
+    {
+        Self::ssr_with_loader(component, loader)
     }
 
     /// Construct a buffered send-capable route with a typed loader.
@@ -439,6 +466,16 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
             RoutePlan::Sync(_) => {}
         }
         self
+    }
+
+    /// Finish rendering the whole document before sending status, headers and body.
+    /// Keep the selected render mode when the response is already buffered.
+    pub fn buffered(self) -> Self {
+        if self.is_streaming() {
+            self.with_render_mode(RenderMode::Static)
+        } else {
+            self
+        }
     }
 
     /// Select the route's render and delivery mode.
@@ -771,6 +808,15 @@ fn encode_client_payload(
                 );
                 finish_managed_response(&mut response);
             }
+            // Prevent shared caches from storing a JSON client-navigation payload
+            // under the HTML document URL (web cache poisoning).
+            response
+                .headers
+                .append(header::VARY, HeaderValue::from_static("X-Proa-Client"));
+            response
+                .headers
+                .entry(header::CACHE_CONTROL)
+                .or_insert_with(|| HeaderValue::from_static("private, no-store"));
             response
         }
         Err(_) => {
@@ -2164,6 +2210,8 @@ pub(crate) const FRAMEWORK_SINK_PAGE_SIZE: usize = 4096;
 /// mpsc channel.
 pub(crate) struct ChannelSink<const N: usize> {
     tx: mpsc::UnboundedSender<Result<Bytes, FrameworkError>>,
+    /// Whether any item, the head commit included, has been sent.
+    shipped: std::sync::atomic::AtomicBool,
     _page_size: std::marker::PhantomData<[u8; N]>,
 }
 
@@ -2178,13 +2226,34 @@ impl<const N: usize> ChannelSink<N> {
     ) -> Self {
         Self {
             tx,
+            shipped: std::sync::atomic::AtomicBool::new(false),
             _page_size: std::marker::PhantomData,
         }
     }
 
     fn send_bytes(&self, bytes: Bytes) -> Result<(), WriteError> {
+        self.shipped
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         self.tx
             .unbounded_send(Ok(bytes))
+            .map_err(|_| WriteError::StreamClosed)
+    }
+
+    /// Commit the response head when the render reaches a boundary before
+    /// any bytes. A non-managed stream's head is fixed when it starts, so an
+    /// empty first item lets the transport send it now instead of waiting for
+    /// the boundary to resolve. Render errors before this point still fail
+    /// the response before its head, as they do when a shell precedes the
+    /// boundary.
+    fn commit_head(&self) -> Result<(), WriteError> {
+        if self
+            .shipped
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            return Ok(());
+        }
+        self.tx
+            .unbounded_send(Ok(Bytes::new()))
             .map_err(|_| WriteError::StreamClosed)
     }
 }
@@ -2193,11 +2262,19 @@ impl<const N: usize> StreamChunkFlusher for ChannelSink<N> {
     fn flush_chunk(&self, chunk: Vec<u8>) -> Result<(), WriteError> {
         self.send_bytes(Bytes::from(chunk))
     }
+
+    fn flush_empty(&self) -> Result<(), WriteError> {
+        self.commit_head()
+    }
 }
 
 impl<const N: usize> SendStreamChunkFlusher for ChannelSink<N> {
     fn flush_chunk(&self, chunk: Vec<u8>) -> Result<(), WriteError> {
         self.send_bytes(Bytes::from(chunk))
+    }
+
+    fn flush_empty(&self) -> Result<(), WriteError> {
+        self.commit_head()
     }
 }
 
@@ -2603,6 +2680,23 @@ mod tests {
     use proa_macros::html_sync;
     use std::future::Future;
 
+    #[test]
+    fn client_json_defaults_to_private_even_with_other_cache_headers() {
+        for (name, value) in [
+            (header::EXPIRES, "Thu, 01 Jan 1970 00:00:00 GMT"),
+            (
+                http::HeaderName::from_static("cdn-cache-control"),
+                "max-age=60",
+            ),
+        ] {
+            let mut decisions = ResponseContext::new();
+            assert!(decisions.insert_header(name.clone(), HeaderValue::from_static(value)));
+            let response = encode_client_payload(String::new(), None, decisions);
+            assert_eq!(response.headers[header::CACHE_CONTROL], "private, no-store");
+            assert_eq!(response.headers[name], value);
+        }
+    }
+
     struct MigratingSendPage;
 
     struct MigratingRequestChild;
@@ -2721,9 +2815,12 @@ mod tests {
             };
             (send, bytes)
         };
-        assert_eq!(render(RouteResponse::ssr("sync")), (true, "sync".into()));
         assert_eq!(
-            render(RouteResponse::ssr_async(proa_core::to_async("local"))),
+            render(RouteResponse::ssr::<&str>("sync")),
+            (true, "sync".into())
+        );
+        assert_eq!(
+            render(RouteResponse::ssr(proa_core::to_async("local")).buffered()),
             (false, "local".into())
         );
         assert_eq!(
@@ -2731,7 +2828,7 @@ mod tests {
             (true, "send".into())
         );
         let streamed = finalize_route_response_deferred(
-            RouteResponse::ssr_stream(proa_core::to_async("streamed")),
+            RouteResponse::ssr(proa_core::to_async("streamed")),
             FrameworkRequestContext::default(),
             RouteFinalizeMode::Document,
         );
@@ -2913,6 +3010,34 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(buffered.body, FrameworkBody::Full(_)));
+    }
+
+    #[test]
+    fn buffering_preserves_agent_rendering_and_converts_streams_to_static() {
+        struct ModePage;
+        impl proa_core::WebRenderSync for ModePage {
+            fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
+                cx.out.extend_static_str(cx.render_mode().as_str())
+            }
+        }
+
+        for (selected, expected) in [
+            (RenderMode::Agent, RenderMode::Agent),
+            (RenderMode::Static, RenderMode::Static),
+            (RenderMode::ChunkedInOrder, RenderMode::Static),
+            (RenderMode::ChunkedOutOfOrder, RenderMode::Static),
+        ] {
+            let plan = RouteResponse::ssr(proa_core::to_async(ModePage))
+                .with_render_mode(selected)
+                .buffered();
+            let response =
+                futures::executor::block_on(plan.into_framework_response(&Default::default()))
+                    .unwrap();
+            let FrameworkBody::Full(bytes) = response.body else {
+                panic!("expected a buffered document");
+            };
+            assert_eq!(bytes, expected.as_str(), "selected {selected:?}");
+        }
     }
 
     #[test]

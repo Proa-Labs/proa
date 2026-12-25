@@ -1,19 +1,14 @@
 # Proa UI component registry protocol v1
 
 `proa ui add <slug>` resolves source components and blocks through the registry templates
-in `proa.config.rs`. A bare slug checks `@proa` first and checks `@proa-pro`
-only when the public registry returns `404 Not Found`. Callers can select a
-registry explicitly with `@proa/button`, `@proa-pro/calendar`, or
-`--registry`.
+in `proa.config.rs`. Bare slugs resolve in the public `@proa` catalog. All components and
+blocks can be installed without credentials. Existing installations can select a
+configured historical registry explicitly with `@proa-pro/calendar` or `--registry`.
 
 The installer is implemented independently of the hosted registry. Local
 registry fixtures can use an absolute path, a `file://` URL, or a path relative
 to the project root. Hosted registries must use HTTPS; HTTP is accepted only
 for localhost development.
-
-The hosted Free artifact publication pipeline and the authenticated Pro
-artifact service are separate deployment prerequisites. A missing endpoint,
-missing component, or authentication failure never creates project files.
 
 ## Manifest
 
@@ -29,7 +24,7 @@ strict JSON document:
   "registry": "@proa",
   "kind": "component",
   "tier": "free",
-  "license": "MIT OR Apache-2.0",
+  "license": "Apache-2.0",
   "dependencies": ["@proa/foundation", "spinner"],
   "files": [
     {
@@ -68,7 +63,7 @@ They never create a nested Cargo package and never install source tests.
 - `name` is a lowercase component or block slug and must match the requested slug.
 - `kind` is `component` or `block`; omitted legacy values default to `component`.
 - Free components come only from `@proa` and declare
-  `MIT OR Apache-2.0`. Pro components come only from `@proa-pro`.
+  `Apache-2.0`. Older public manifests can declare `MIT OR Apache-2.0`. Historical commercial manifests use `@proa-pro`.
 - `source` is a relative artifact reference. The installer resolves it against
   the manifest URL and does not accept an arbitrary absolute artifact URL.
 - `target` and dependency `path` use the built-in `@components` or `@assets`
@@ -109,7 +104,7 @@ or user-owned.
 `proa.lock.json` records each resolved item, registry, version, source hash,
 installed files, dependencies, managed modules, and Cargo dependency options.
 
-## Pro authentication
+## Archived registry authentication
 
 These are HTTP component catalogs, separate from Cargo package distribution.
 The public `@proa` catalog never receives an authentication header. Requests
@@ -120,8 +115,5 @@ installations, the client falls back to `CARGO_REGISTRIES_PROA_TOKEN`, then
 index configuration is required. The retired `proa auth login` command is no
 longer needed; Git dependencies use your Git credential helper.
 
-The default Pro manifest endpoint is
-`https://console.proa.so/r/{name}.json`. Authentication failures do not create
-or modify project files. A bare slug that is absent from the public registry
-falls back to the Pro registry; its error reports both lookups and explicitly
-notes that Free registry access does not require a bearer token.
+Existing projects can configure `https://console.proa.so/r/{name}.json` for
+historical manifests. New projects configure only the public registry.

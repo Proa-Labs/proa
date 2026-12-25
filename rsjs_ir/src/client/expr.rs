@@ -905,12 +905,16 @@ pub enum QueryAccessor {
 #[non_exhaustive]
 pub enum MutationAccessor {
     /// `mutation.status()`: one of `idle`, `pending`, `success`,
-    /// `error`.
+    /// `error`, or `cancelled`.
     Status,
     /// `mutation.is_idle()`: true before any `run()` has fired.
     IsIdle,
     /// `mutation.is_pending()`: true while a `run()` is in flight.
     IsPending,
+    /// The most recent run was cancelled.
+    IsCancelled,
+    /// Percent complete, from 0 through 100.
+    Progress,
     /// `mutation.is_success()`: true once a successful `run()` has
     /// completed (until the next `run()` is fired).
     IsSuccess,

@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use __CRATE_IDENT__::loader::FixtureLoader;
+use ::__CRATE_IDENT__::loader::FixtureLoader;
 
 #[tokio::test]
 async fn seven_pane_requests_collapse_to_one_origin_load() {

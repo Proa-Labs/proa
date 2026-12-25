@@ -6,20 +6,20 @@ use crate::data::{routes, site};
 use crate::utils::document::Url;
 use axum::{
     extract::Path,
-    http::HeaderMap,
+    http::{HeaderMap, HeaderValue},
     response::{IntoResponse, Redirect, Response},
 };
 use proa_core::{DataLoader, MdRenderSync, WebContext, WriteBuf, WriteError};
 use proa_docs::Docs;
 use proa_macros::md_sync;
 
-use super::collection::response_for_collection_path;
+use super::collection::{response_for_collection_path, Collection};
 use crate::utils::routes::collection_route_path;
 
-static DOCS: Docs = proa_docs::include_docs!("docs");
+static DOCS: Collection = Collection::new(proa_docs::include_docs!("docs"));
 
 pub(crate) fn docs() -> &'static Docs {
-    &DOCS
+    DOCS.published()
 }
 
 pub async fn handler(headers: HeaderMap) -> Response {
@@ -36,7 +36,7 @@ fn response_for_path(path: &str, headers: &HeaderMap) -> Response {
         return Redirect::permanent(&destination).into_response();
     }
 
-    response_for_collection_path(&DOCS, path, "Docs", headers)
+    response_for_collection_path(docs(), path, "Docs", headers)
 }
 
 fn proa_ui_redirect_url(path: &str) -> Option<String> {
@@ -44,8 +44,32 @@ fn proa_ui_redirect_url(path: &str) -> Option<String> {
         return Some(site::UI_DOCS_URL.to_string());
     }
 
-    path.strip_prefix("/docs/ui/")
-        .map(|suffix| format!("{}/{suffix}", site::UI_DOCS_URL))
+    let suffix = path.strip_prefix("/docs/ui/")?;
+    if !is_safe_redirect_suffix(suffix) {
+        return None;
+    }
+
+    let destination = format!("{}/{suffix}", site::UI_DOCS_URL);
+    HeaderValue::from_str(&destination).ok()?;
+    Some(destination)
+}
+
+fn is_safe_redirect_suffix(suffix: &str) -> bool {
+    if suffix.is_empty() {
+        return false;
+    }
+    for segment in suffix.split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return false;
+        }
+        if !segment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
+        {
+            return false;
+        }
+    }
+    true
 }
 
 pub struct Authentication<'a> {
@@ -128,5 +152,36 @@ impl<L: DataLoader, B: WriteBuf> MdRenderSync<L, B> for DocumentationIndex<'_> {
                 md_sync! { "- [{page.title}]({Url(self.origin)}{Url(page.markdown_path)}): {description}\n" }
             }}"###
         }.render_md(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::proa_ui_redirect_url;
+
+    #[test]
+    fn ui_redirect_allows_safe_paths() {
+        assert!(proa_ui_redirect_url("/docs/ui").is_some());
+        assert_eq!(
+            proa_ui_redirect_url("/docs/ui/components/button").as_deref(),
+            Some(format!("{}/components/button", super::site::UI_DOCS_URL).as_str())
+        );
+    }
+
+    #[test]
+    fn ui_redirect_rejects_header_injection_and_traversal() {
+        assert_eq!(
+            proa_ui_redirect_url("/docs/ui/button\r\nSet-Cookie: a=1"),
+            None
+        );
+        assert_eq!(
+            proa_ui_redirect_url("/docs/ui/button?next=https://evil.test"),
+            None
+        );
+        assert_eq!(proa_ui_redirect_url("/docs/ui/button#frag"), None);
+        assert_eq!(proa_ui_redirect_url("/docs/ui/../admin"), None);
+        assert_eq!(proa_ui_redirect_url("/docs/ui//evil.test"), None);
+        assert_eq!(proa_ui_redirect_url("/docs/ui/foo\\bar"), None);
+        assert_eq!(proa_ui_redirect_url("/docs/ui/"), None);
     }
 }

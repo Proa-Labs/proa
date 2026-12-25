@@ -31,6 +31,389 @@ async fn fetch(app: &Router, path: &str, accept: &str) -> (StatusCode, HeaderMap
 }
 
 #[tokio::test]
+async fn legacy_docs_redirects_preserve_normalized_paths() {
+    let app = super::app();
+    let base = crate::data::site::UI_DOCS_URL;
+    for (path, suffix) in [
+        ("/docs/ui/", ""),
+        ("/docs/ui/components/button/", "/components/button"),
+        ("/docs/ui/components/button?tab=api", "/components/button"),
+    ] {
+        let (status, headers, _) = fetch(&app, path, "text/html").await;
+        assert_eq!(status, StatusCode::PERMANENT_REDIRECT, "{path}");
+        assert_eq!(headers[header::LOCATION], format!("{base}{suffix}"));
+    }
+    for path in ["/docs/ui/button%0A", "/docs/ui/button%3Ftab=api"] {
+        let (status, headers, _) = fetch(&app, path, "text/html").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        assert!(!headers.contains_key(header::LOCATION));
+    }
+}
+
+#[tokio::test]
+async fn legacy_search_limits_get_and_post_by_unicode_characters() {
+    let app = super::app();
+    for (length, expected) in [(256, StatusCode::OK), (257, StatusCode::BAD_REQUEST)] {
+        let query = "é".repeat(length);
+        let mut url = reqwest::Url::parse("http://localhost/api/search").unwrap();
+        url.query_pairs_mut().append_pair("q", &query);
+        let path = format!("/api/search?{}", url.query().unwrap());
+        assert_eq!(fetch(&app, &path, "application/json").await.0, expected);
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post("/api/search")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&query).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+    }
+}
+
+#[tokio::test]
+async fn documentation_corpus_has_plain_text_and_public_caching() {
+    let (status, headers, body) = fetch(&super::app(), "/llms-full.txt", "text/plain").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_TYPE], "text/plain; charset=utf-8");
+    assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=300");
+    assert!(!body.is_empty());
+}
+
+#[tokio::test]
+async fn public_page_layouts_render_their_expected_header_and_footer() {
+    use crate::components::landing_shell::SiteFooter;
+    use crate::data::routes;
+
+    let app = super::app();
+    let search = crate::static_assets::get().url("search.mjs").unwrap();
+    let footer = proa_core::render_to_string(SiteFooter::default());
+    for path in [
+        routes::HOME,
+        routes::DOCS,
+        "/docs/guides/tutorial",
+        routes::BLOG,
+        routes::APPS,
+        routes::TEAM,
+        "/missing-page",
+    ] {
+        let (status, _, html) = fetch(&app, path, "text/html").await;
+        assert_eq!(
+            status,
+            if path == "/missing-page" {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::OK
+            }
+        );
+        let docs = path == routes::DOCS || path.starts_with(routes::DOCS_PREFIX);
+        assert_eq!(html.matches("data-site-header").count(), 1, "{path}");
+        assert_eq!(
+            html.matches("data-site-footer").count(),
+            usize::from(!docs),
+            "{path}"
+        );
+        let (_, after_main) = html.rsplit_once("</main>").unwrap();
+        assert_eq!(after_main.starts_with(&footer), !docs, "{path}");
+        let (_, header) = html.split_once("data-site-header").unwrap();
+        let (header, after_header) = header.split_once("</header>").unwrap();
+        if docs {
+            let social_link = r#"data-component="social-link""#;
+            assert!(header.contains(social_link), "{path}");
+            assert!(!after_header.contains(social_link), "{path}");
+        }
+        assert_eq!(header.matches("data-search-open").count(), 1, "{path}");
+        assert_eq!(header.matches("data-theme-toggle").count(), 1, "{path}");
+        for destination in [routes::HOME, routes::DOCS, routes::BLOG, routes::APPS] {
+            assert!(
+                header.contains(&format!(r#"href="{destination}""#)),
+                "{path}"
+            );
+        }
+        let drawer_id = if docs {
+            "docs-mobile-navigation"
+        } else {
+            "site-mobile-navigation"
+        };
+        let target = format!(r#"popovertarget="{drawer_id}""#);
+        let id = format!(r#"id="{drawer_id}""#);
+        assert_eq!(header.matches(&target).count(), 1, "{path}");
+        assert_eq!(html.matches("data-site-drawer").count(), 1, "{path}");
+        assert_eq!(after_header.matches(&id).count(), 1, "{path}");
+        let (_, drawer) = after_header.split_once(&id).unwrap();
+        let (drawer, _) = drawer.split_once("</aside>").unwrap();
+        assert!(drawer.contains(r#"popover="auto""#), "{path}");
+        assert!(drawer.contains(&target), "{path}");
+        assert!(drawer.contains(r#"popovertargetaction="hide""#), "{path}");
+        assert_eq!(drawer.matches("data-theme-toggle").count(), 1, "{path}");
+        assert!(!drawer.contains("data-search-open"), "{path}");
+        assert_eq!(
+            html.matches(&format!(r#"src="{search}""#)).count(),
+            1,
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn marketing_drawer_exposes_site_and_social_links_without_nested_menus() {
+    use crate::data::{routes, site};
+
+    let app = super::app();
+    let post = crate::pages::blog::docs()
+        .pages
+        .iter()
+        .find(|page| !page.frontmatter.hidden)
+        .unwrap();
+    for (path, current) in [
+        (routes::HOME, None),
+        (post.route_path, Some(routes::BLOG)),
+        (routes::ECOSYSTEM, Some(routes::APPS)),
+        (routes::DEVELOPER_TOOLS, Some(routes::DEVELOPER_TOOLS)),
+    ] {
+        let (_, _, html) = fetch(&app, path, "text/html").await;
+        let (_, drawer) = html.split_once(r#"id="site-mobile-navigation""#).unwrap();
+        let (drawer, _) = drawer.split_once("</aside>").unwrap();
+        assert!(
+            !drawer.contains(r#"data-component="docs-sidebar""#),
+            "{path}"
+        );
+        assert!(!drawer.contains("data-dropdown-trigger"), "{path}");
+        assert_eq!(
+            html.matches(r#"id="site-ecosystem-links""#).count(),
+            1,
+            "{path}"
+        );
+        for destination in [
+            routes::HOME,
+            routes::DOCS,
+            routes::BLOG,
+            site::UI_URL,
+            routes::APPS,
+            routes::DEVELOPER_TOOLS,
+            site::GITHUB_URL,
+            site::DISCORD_URL,
+            site::REDDIT_URL,
+        ] {
+            let href = format!(r#"href="{destination}""#);
+            assert_eq!(drawer.matches(&href).count(), 1, "{path} → {destination}");
+            let link = drawer
+                .split_once(&href)
+                .unwrap()
+                .1
+                .split_once('>')
+                .unwrap()
+                .0;
+            assert_eq!(
+                link.contains(r#"aria-current="location""#),
+                current == Some(destination),
+                "{path} → {destination}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn docs_drawer_links_to_documentation_and_actions_use_the_pages_markdown() {
+    use crate::data::routes;
+
+    let app = super::app();
+    let page = crate::pages::docs::docs()
+        .page_for_path("/docs/guides/tutorial")
+        .unwrap();
+    let (status, _, html) = fetch(&app, page.route_path, "text/html").await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, drawer) = html.split_once(r#"id="docs-mobile-navigation""#).unwrap();
+    let (drawer, _) = drawer.split_once("</aside>").unwrap();
+    assert!(drawer.contains(r#"aria-label="Documentation""#));
+    assert!(drawer.contains(&format!(r#"href="{}""#, page.route_path)));
+    for link in drawer.split(r#"href=""#).skip(1) {
+        let (href, _) = link.split_once('"').unwrap();
+        assert!(
+            href == routes::DOCS || href.starts_with(routes::DOCS_PREFIX),
+            "{href}"
+        );
+    }
+    assert!(drawer.contains("data-theme-toggle"));
+    assert_eq!(html.matches("data-search-open").count(), 1);
+
+    let (_, actions) = html
+        .split_once(r#"data-component="docs-article-actions""#)
+        .unwrap();
+    let (actions, _) = actions.split_once("</div>").unwrap();
+    assert_eq!(actions.matches("<a ").count(), 1);
+    assert!(actions.contains(&format!(r#"href="{}""#, page.markdown_path)));
+    assert!(actions.contains(&format!(
+        r#"data-docs-markdown-src="{}""#,
+        page.markdown_path
+    )));
+}
+
+#[tokio::test]
+async fn articles_link_directly_to_catalog_assets_in_html_and_markdown() {
+    let app = super::app();
+    let assets = crate::static_assets::get();
+    let post = "/blog/proa-0-5-0";
+    let (_, _, html) = fetch(&app, post, "text/html").await;
+    let (_, _, md) = fetch(&app, post, "text/markdown").await;
+    for body in [&html, &md] {
+        assert!(!body.contains("/static/blog/"));
+        assert!(!body.contains("public/blog/"));
+    }
+    for file in ["quickstart", "page-metadata"] {
+        let poster = assets
+            .url(&format!("blog/proa-0-5/{file}-poster.png"))
+            .unwrap();
+        let video = assets
+            .url(&format!("blog/proa-0-5/videos/{file}.mp4"))
+            .unwrap();
+        for body in [&html, &md] {
+            assert!(body.contains(&format!(r#"poster="{poster}""#)));
+            assert!(body.contains(&format!(r#"src="{video}""#)));
+        }
+        assert!(html.contains(&format!(r#"href="{video}""#)));
+        assert!(md.contains(&format!("]({video})")));
+    }
+    for file in [
+        "github-pr-render.png",
+        "quickstart-replay.html",
+        "file-trees.mdx",
+    ] {
+        let url = assets.url(&format!("blog/proa-0-5/{file}")).unwrap();
+        assert!(html.contains(&format!(r#"href="{url}""#)));
+        assert!(md.contains(&format!("]({url})")));
+    }
+    let diagram = assets.url("images/docs/nested-layouts.svg").unwrap();
+    let route = "/docs/framework/routing";
+    let (_, _, html) = fetch(&app, route, "text/html").await;
+    let (_, _, md) = fetch(&app, &format!("{route}.md"), "*/*").await;
+    assert!(html.contains(&format!(r#"<img src="{diagram}""#)));
+    assert!(md.contains(&format!("]({diagram})")));
+}
+
+#[tokio::test]
+async fn blog_videos_keep_the_same_bytes_for_cdn_fills_and_safari_range_requests() {
+    let app = super::app();
+    for file in ["quickstart.mp4", "page-metadata.mp4"] {
+        let source = format!("blog/proa-0-5/videos/{file}");
+        let url = crate::static_assets::get().url(&source).unwrap();
+        let old = format!("/static/blog/proa-0-5/{file}");
+        let (status, legacy, _) = fetch(&app, &old, "video/mp4").await;
+        assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(legacy[header::LOCATION], url);
+
+        // A CDN can fetch the full file with compression enabled even when
+        // the browser requested just the first two bytes.
+        let request = || Request::get(url).header(header::ACCEPT_ENCODING, "br, gzip");
+        let full = app
+            .clone()
+            .oneshot(request().body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(full.status(), StatusCode::OK);
+        let headers = full.headers();
+        assert_eq!(headers[header::CONTENT_TYPE], "video/mp4");
+        assert_eq!(headers[header::ACCEPT_RANGES], "bytes");
+        assert!(!headers.contains_key(header::CONTENT_ENCODING));
+        assert!(headers
+            .get_all(header::CACHE_CONTROL)
+            .iter()
+            .any(|h| h == "no-transform"));
+        let size = headers[header::CONTENT_LENGTH]
+            .to_str()
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        let bytes = to_bytes(full.into_body(), size).await.unwrap();
+        assert_eq!(bytes.len(), size);
+
+        let probe = request()
+            .header(header::RANGE, "bytes=0-1")
+            .body(Body::empty())
+            .unwrap();
+        let partial = app.clone().oneshot(probe).await.unwrap();
+        assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            partial.headers()[header::CONTENT_RANGE],
+            format!("bytes 0-1/{size}")
+        );
+        assert_eq!(partial.headers()[header::CONTENT_LENGTH], "2");
+        assert_eq!(to_bytes(partial.into_body(), 2).await.unwrap(), &bytes[..2]);
+    }
+}
+
+#[tokio::test]
+async fn blog_links_compiled_posts_and_negotiates_their_representations() {
+    let app = super::app();
+    let collection = crate::pages::blog::docs();
+    assert!(collection.pages.iter().any(|page| !page.frontmatter.hidden));
+    let (status, headers, archive) = fetch(&app, "/blog", "text/html").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::VARY], "Accept");
+    assert!(archive.contains("data-component=\"blog-archive\""));
+    assert!(archive.contains("href=\"/blog\" aria-current=\"location\""));
+    let (_, _, archive_markdown) = fetch(&app, "/blog", "text/markdown").await;
+    assert_eq!(
+        archive_markdown,
+        fetch(&app, "/blog/index.md", "*/*").await.2
+    );
+
+    let (_, _, sitemap) = fetch(&app, "/sitemap.xml", "*/*").await;
+    for page in collection
+        .pages
+        .iter()
+        .filter(|page| !page.frontmatter.hidden)
+    {
+        let href = format!("href=\"{}\"", page.route_path);
+        assert!(archive.contains(&href));
+        assert!(archive_markdown.contains(&format!("]({})", page.route_path)));
+        assert!(sitemap.contains(&format!("{}</loc>", page.route_path)));
+
+        let (status, headers, article) = fetch(&app, page.route_path, "text/html").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[header::VARY], "Accept");
+        assert!(headers[header::LINK]
+            .to_str()
+            .unwrap()
+            .contains(page.markdown_path));
+        assert!(article.contains("href=\"/blog\" aria-current=\"location\""));
+        for item in page.toc {
+            assert!(article.contains(&format!("href=\"#{}\"", item.id)));
+        }
+        assert_eq!(article.matches("<h1").count(), 1);
+        assert!(article.contains("rel=\"canonical\""));
+        assert!(article.contains(page.article_html));
+        let (_, after_header_start) = article
+            .split_once("<header class=\"blog-article-header\">")
+            .unwrap();
+        let (article_header, _) = after_header_start.split_once("</header>").unwrap();
+        assert!(article_header.contains("<time datetime="));
+        assert!(article_header.contains(&format!(
+            "data-docs-markdown-src=\"{}\"",
+            page.markdown_path
+        )));
+
+        let (_, headers, markdown) = fetch(&app, page.route_path, "text/markdown").await;
+        assert_eq!(
+            headers[header::CONTENT_TYPE],
+            "text/markdown; charset=utf-8"
+        );
+        assert_eq!(markdown, page.markdown);
+        assert_eq!(markdown, fetch(&app, page.markdown_path, "*/*").await.2);
+    }
+
+    for accept in ["text/html", "text/markdown"] {
+        assert_eq!(
+            fetch(&app, "/blog/missing-post", accept).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+}
+
+#[tokio::test]
 async fn homepage_negotiates_markdown_and_keeps_html_for_browsers() {
     let app = super::app();
     let (_, headers, html) = fetch(&app, "/", "text/html").await;
@@ -47,6 +430,9 @@ async fn homepage_negotiates_markdown_and_keeps_html_for_browsers() {
     );
     assert_eq!(headers[header::VARY], "Accept");
     assert!(markdown.starts_with("# "));
+    let title = markdown.lines().next().unwrap();
+    assert!(!title.contains(r"\.") && !title.contains(r"\-"), "{title}");
+    assert!(markdown.lines().any(|line| line == "```rust"));
     assert!(!markdown.contains("<html"));
     assert_eq!(markdown, fetch(&app, "/index.md", "*/*").await.2);
     assert_eq!(markdown, fetch(&app, "/llms.txt", "*/*").await.2);
@@ -336,6 +722,11 @@ async fn generated_contracts_keep_operation_ids_errors_and_resolvable_schemas() 
             ["schema"]["type"],
         "string"
     );
+    let params = spec["paths"]["/api/search"]["get"]["parameters"]
+        .as_array()
+        .unwrap();
+    let query = params.iter().find(|param| param["name"] == "q").unwrap();
+    assert_eq!(query["schema"]["maxLength"], 256);
     check_refs(&spec, &spec);
     for (path, method, operation_id) in [
         ("/api/v1/search", "get", "searchDocs"),

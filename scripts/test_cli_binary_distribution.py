@@ -258,6 +258,84 @@ class ReleaseAssetVerificationTests(unittest.TestCase):
 
 
 class InstallerContractTests(unittest.TestCase):
+    def test_unix_log_redaction_and_exclusive_creation(self) -> None:
+        definitions = (ROOT / "scripts/install.sh").read_text().rsplit('\nmain "$@"', 1)[0]
+        harness = r'''
+set_defaults
+setup_colors
+setup_glyphs
+init_log --download-base "$PROA_DOWNLOAD_BASE" "--download-base=$PROA_DOWNLOAD_BASE"
+log_inputs
+printf '%s\n' "$LOG_FILE"
+create_default_log
+'''
+        with tempfile.TemporaryDirectory() as home:
+            result = subprocess.run(
+                ["sh"], input=definitions + harness, capture_output=True, text=True,
+                env={"HOME": home, "PATH": os.environ["PATH"],
+                     "PROA_DOWNLOAD_BASE": "https://sample:private@example.test/a@b"},
+                timeout=10, check=True,
+            )
+            paths = [Path(line) for line in result.stdout.splitlines()]
+            self.assertEqual(len(paths), 2)
+            for path in paths:
+                self.assertRegex(str(path), r"^/tmp/proa-install\.[a-zA-Z0-9]+$")
+            try:
+                self.assertEqual(len(set(paths)), 2)
+                for path in paths:
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                log = paths[0].read_text()
+                self.assertNotIn("sample:private", log + result.stderr)
+                self.assertIn("https://<redacted>@example.test/a@b", log)
+            finally:
+                for path in paths:
+                    path.unlink(missing_ok=True)
+
+    def test_unix_profile_treats_install_directory_as_literal_data(self) -> None:
+        definitions = (ROOT / "scripts/install.sh").read_text().rsplit('\nmain "$@"', 1)[0]
+        harness = r'''
+set_defaults
+setup_colors
+setup_glyphs
+resolve_bin_dir
+update_path
+update_path
+. "$HOME/.profile"
+test "${PATH%%:*}" = "$BIN_DIR"
+'''
+        with tempfile.TemporaryDirectory() as home:
+            profile = Path(home) / ".profile"
+            profile.touch()
+            fish_config = Path(home) / ".config/fish/config.fish"
+            fish_config.parent.mkdir(parents=True)
+            fish_config.touch()
+            directory = Path(home) / 'bin "$HOME" \\ `echo test` $(echo test)'
+            result = subprocess.run(
+                ["sh"], input=definitions + harness, capture_output=True, text=True,
+                env={"HOME": home, "PATH": os.environ["PATH"], "PROA_INSTALL_DIR": str(directory)},
+                timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(profile.read_text().count("export PATH="), 1)
+            fish_line = fish_config.read_text()
+            self.assertEqual(fish_line.count("set -gx PATH"), 1)
+            self.assertIn("`echo test`", fish_line)
+            self.assertIn(r"\$(echo test)", fish_line)
+
+    def test_unix_profile_rejects_line_breaks_in_install_directory(self) -> None:
+        definitions = (ROOT / "scripts/install.sh").read_text().rsplit('\nmain "$@"', 1)[0]
+        with tempfile.TemporaryDirectory() as home:
+            for suffix in ("\n", "\r"):
+                directory = Path(home) / ("bin" + suffix)
+                directory.mkdir()
+                result = subprocess.run(
+                    ["sh"], input=definitions + "\nset_defaults\nsetup_colors\nsetup_glyphs\nresolve_bin_dir\n",
+                    capture_output=True, text=True, timeout=10,
+                    env={"HOME": home, "PATH": os.environ["PATH"], "PROA_INSTALL_DIR": str(directory)},
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("installation directory must not contain", result.stderr)
+
     def test_unix_partial_download_does_not_start_installation(self) -> None:
         lines = (ROOT / "scripts/install.sh").read_text().rstrip().splitlines()
         self.assertEqual(lines[-1], 'main "$@"')
@@ -288,6 +366,48 @@ class InstallerContractTests(unittest.TestCase):
         )
         self.assertIn("--prebuilt-only", result.stdout)
         self.assertIn("PROA_PREBUILT_ONLY", result.stdout)
+
+    def test_unix_tailwind_defaults_keep_the_terminal_prompt(self) -> None:
+        definitions = (ROOT / "scripts/install.sh").read_text().rsplit('\nmain "$@"', 1)[0]
+        harness = r'''
+install_tailwind() { printf '%s\n' install; }
+step_ok() { :; }
+step_run() { :; }
+is_interactive() { [ -n "${FIXTURE_TTY:-}" ]; }
+prompt_yes_no() { printf '%s\n' prompt; [ "$FIXTURE_TTY" = yes ]; }
+set_defaults
+parse_args "$@"
+maybe_install_tailwind
+'''
+        cases = [
+            (None, [], {}, "install"),
+            (None, [], {"FIXTURE_TTY": "yes"}, "prompt\ninstall"),
+            (None, [], {"FIXTURE_TTY": "no"}, "prompt"),
+            (None, ["--yes"], {"FIXTURE_TTY": "no"}, "install"),
+            ("4.2.0", [], {}, ""),
+            ("4.2.0", [], {"FIXTURE_TTY": "no"}, ""),
+            ("3.4.17", [], {}, "install"),
+            (None, ["--no-tailwind"], {}, ""),
+            (None, [], {"PROA_TAILWIND": "skip"}, ""),
+            (None, [], {"PROA_TAILWIND": "ask"}, ""),
+            ("4.2.0", ["--with-tailwind"], {}, "install"),
+        ]
+        shell = shutil.which("sh")
+        self.assertIsNotNone(shell)
+        for version, flags, settings, expected in cases:
+            with self.subTest(version=version, flags=flags, settings=settings):
+                with tempfile.TemporaryDirectory() as directory:
+                    if version:
+                        tailwind = Path(directory) / "tailwindcss"
+                        tailwind.write_text(f"#!/bin/sh\nprintf '%s\\n' 'tailwindcss v{version}'\n")
+                        tailwind.chmod(0o755)
+                    result = subprocess.run(
+                        [shell, "-c", definitions + harness, "--", *flags],
+                        env={"HOME": directory, "PATH": directory, **settings},
+                        capture_output=True, text=True, timeout=10,
+                    )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), expected)
 
     def test_unix_source_install_needs_no_private_cargo_index(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -543,6 +663,290 @@ print('404 0'); sys.exit(22)
         result, actual = self.run_unix_fallback(["--version", VERSION, "--prebuilt-only"])
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(actual, [])
+
+    def require_sh_without_home(self, environment: dict[str, str]) -> None:
+        # zsh fills in HOME from the password database when it is unset. Under
+        # such a shell these runs would be ordinary installs that edit the
+        # profiles in the real home directory, so they are skipped instead.
+        probe = subprocess.run(["sh", "-c", 'printf %s "${HOME-}"'], env=environment,
+                               capture_output=True, text=True, timeout=10)
+        if probe.returncode != 0 or probe.stdout:
+            self.skipTest("this sh sets HOME itself, so a run without HOME cannot be staged")
+
+    def run_unix_without_home(self, root: Path, settings: dict[str, str],
+                              arguments: list[str]) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+        """Runs a prebuilt install with HOME unset and every download served from disk."""
+        binaries = root / "bin"
+        downloads = root / "downloads"
+        binaries.mkdir()
+        downloads.mkdir()
+        target = "x86_64-unknown-linux-gnu"
+        archive = f"proa-cli-{VERSION}-{target}.tar.gz"
+        # These answer --version and nothing else, so the installer takes the
+        # copy path that needs no bundle helper.
+        binary = f"#!/bin/sh\n[ \"$1\" = --version ] || exit 1\necho 'proa {VERSION}'\n".encode()
+        with tarfile.open(downloads / archive, "w:gz") as bundle:
+            for name in ("proa", "cargo-proa"):
+                info = tarfile.TarInfo(f"proa-cli-{VERSION}-{target}/{name}")
+                info.size = len(binary)
+                info.mode = 0o755
+                bundle.addfile(info, io.BytesIO(binary))
+        (downloads / f"proa-cli-{VERSION}-SHA256SUMS").write_text(
+            f"{sha256_file(downloads / archive)}  {archive}\n", encoding="utf-8")
+        (downloads / "latest.json").write_text(json.dumps({"version": VERSION}), encoding="utf-8")
+        fixtures = {
+            "cargo": "#!/bin/sh\necho 'cargo 1.98.0'\n",
+            "rustc": "#!/bin/sh\necho 'rustc 1.98.0'\n",
+            # Exercise the default install with an available Tailwind v4, independent of the host.
+            "tailwindcss": "#!/bin/sh\nprintf '%s\\n' 'tailwindcss v4.2.0'\n",
+            "uname": "#!/bin/sh\ncase \"$1\" in -s) echo Linux ;; -m) echo x86_64 ;; *) echo Linux ;; esac\n",
+            "curl": """#!/usr/bin/env python3
+import os, pathlib, shutil, sys
+if sys.argv[1:] == ['--version']:
+    print('curl fixture'); sys.exit(0)
+name = sys.argv[-1].rsplit('/', 1)[-1]
+with open(os.environ['FIXTURE_REQUESTS'], 'a') as requests:
+    requests.write(name + '\\n')
+source = pathlib.Path(os.environ['FIXTURE_DOWNLOADS']) / name
+if not source.is_file():
+    print('404 0'); sys.exit(22)
+shutil.copyfile(source, sys.argv[sys.argv.index('--output') + 1])
+print(f'200 {source.stat().st_size}')
+""",
+        }
+        for name, source in fixtures.items():
+            path = binaries / name
+            path.write_text(source)
+            path.chmod(0o755)
+        requests = root / "requests"
+        # The whole environment, as `env -i` would leave it: no HOME.
+        environment = {"PATH": str(binaries) + os.pathsep + os.environ["PATH"],
+                       "PROA_LOG": "off", "NO_COLOR": "1",
+                       "FIXTURE_DOWNLOADS": str(downloads), "FIXTURE_REQUESTS": str(requests),
+                       **settings}
+        self.require_sh_without_home(environment)
+        result = subprocess.run(
+            ["sh", str(ROOT / "scripts/install.sh"), *arguments],
+            cwd=root, env=environment, capture_output=True, text=True, timeout=30)
+        return result, requests.read_text().splitlines() if requests.exists() else []
+
+    def test_unix_install_into_a_named_directory_needs_no_home(self) -> None:
+        cases = [
+            ("PROA_INSTALL_DIR", lambda root: ({"PROA_INSTALL_DIR": str(root / "tools")}, [], root / "tools")),
+            ("--to", lambda root: ({}, ["--to", str(root / "tools")], root / "tools")),
+            ("PROA_HOME", lambda root: ({"PROA_HOME": str(root / "proa-home")}, [], root / "proa-home/bin")),
+        ]
+        for label, case in cases:
+            with self.subTest(named_by=label), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                settings, arguments, install_dir = case(root)
+                result, _ = self.run_unix_without_home(root, settings, arguments)
+                output = result.stdout + result.stderr
+                self.assertEqual(result.returncode, 0, output)
+                for name in ("proa", "cargo-proa"):
+                    self.assertTrue((install_dir / name).is_file(), output)
+                # No HOME means no shell profile to edit, so the run says so and
+                # prints the line to add instead of writing below "/".
+                self.assertIn("HOME is not set", output)
+                self.assertIn(f'export PATH="{install_dir}:$PATH"', output)
+                self.assertNotIn("parameter not set", output)
+                self.assertNotIn("unbound variable", output)
+
+    def test_unix_source_install_without_home_stages_into_the_named_directory(self) -> None:
+        cases = [
+            ("--to", lambda root: ({}, ["--to", str(root / "tools")], root / "tools")),
+            ("PROA_HOME", lambda root: ({"PROA_HOME": str(root / "proa-home")}, [], root / "proa-home/bin")),
+        ]
+        for label, case in cases:
+            with self.subTest(named_by=label), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                settings, arguments, install_dir = case(root)
+                binaries = root / "bin"
+                binaries.mkdir()
+                # Without HOME or CARGO_HOME the installer cannot know cargo's
+                # own bin directory, so the build must be given a --root.
+                fixtures = {
+                    "cargo": """#!/bin/sh
+if [ "$1" = --version ]; then echo 'cargo 1.98.0'; exit 0; fi
+root=""
+prev=""
+for arg in "$@"; do
+    if [ "$prev" = --root ]; then root="$arg"; fi
+    prev="$arg"
+done
+[ -n "$root" ] || exit 95
+mkdir -p "$root/bin"
+printf '#!/bin/sh\\nif [ "$1" = --version ]; then echo proa 0.2.0; exit 0; fi\\nexit 1\\n' > "$root/bin/proa"
+cp "$root/bin/proa" "$root/bin/cargo-proa"
+chmod +x "$root/bin/proa" "$root/bin/cargo-proa"
+""",
+                    "rustc": "#!/bin/sh\necho 'rustc 1.98.0'\n",
+                }
+                for name, source in fixtures.items():
+                    path = binaries / name
+                    path.write_text(source)
+                    path.chmod(0o755)
+                environment = {"PATH": str(binaries) + os.pathsep + os.environ["PATH"],
+                               "PROA_LOG": "off", "NO_COLOR": "1", **settings}
+                self.require_sh_without_home(environment)
+                result = subprocess.run(
+                    ["sh", str(ROOT / "scripts/install.sh"), "--build-from-source",
+                     "--no-tailwind", "--yes", *arguments],
+                    cwd=root, env=environment, capture_output=True, text=True, timeout=30)
+                output = result.stdout + result.stderr
+                self.assertEqual(result.returncode, 0, output)
+                for name in ("proa", "cargo-proa"):
+                    self.assertTrue((install_dir / name).is_file(), output)
+                self.assertIn("HOME is not set", output)
+
+    def test_unix_install_without_home_or_a_named_directory_stops_before_downloading(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            result, requests = self.run_unix_without_home(root, {}, [])
+            output = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 1, output)
+            self.assertIn("HOME is not set, cannot pick an install directory", output)
+            self.assertIn("PROA_INSTALL_DIR", output)
+            self.assertEqual(requests, [])
+
+    def test_unix_help_needs_no_home(self) -> None:
+        result = subprocess.run(
+            ["sh", str(ROOT / "scripts/install.sh"), "--help"],
+            env={"PATH": os.environ["PATH"], "PROA_LOG": "off"},
+            capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("PROA_INSTALL_DIR", result.stdout)
+
+    def test_both_installers_advertise_checked_redirects_to_the_cli(self) -> None:
+        for name in ("install.sh", "install.ps1"):
+            self.assertIn("# PROA_PINNED_REDIRECTS_V1", (ROOT / "scripts" / name).read_text())
+
+    def test_unix_release_redirects_are_checked_before_each_request(self) -> None:
+        definitions = (ROOT / "scripts/install.sh").read_text().rsplit('\nmain "$@"', 1)[0]
+        harness = r'''
+IS_TTY=
+WGET_STRICT_TLS=yes
+WGET_PROGRESS=
+log_info() { :; }
+log_debug() { :; }
+log_warn() { :; }
+request() {
+    printf '%s\n' "$1" >> requests
+    case "$1" in
+        */start|*/start[?]old) code=302; location="$target" ;;
+        */middle) code=307; location=https://release-assets.githubusercontent.com/file ;;
+        */loop) code=301; location="$1" ;;
+        *) code=200; location=""; printf archive > file ;;
+    esac
+}
+curl() {
+    [ "$1" = -q ] || return 2
+    case " $* " in *" --location "*) return 2 ;; esac
+    for url_arg in "$@"; do :; done
+    request "$url_arg"
+    printf '%s 7 %s' "$code" "$location"
+}
+wget() {
+    case " $* " in *" --max-redirect=0 "*) ;; *) return 2 ;; esac
+    for url_arg in "$@"; do
+        case "$url_arg" in --output-file=*) header=${url_arg#*=} ;; esac
+    done
+    request "$url_arg"
+    printf '  HTTP/1.1 %s\n  Location: %s\n' "$code" "$location" > "$header"
+    [ "$code" = 200 ] || return 8
+}
+check_download() {
+    target="$2"
+    : > requests
+    if download_to "$1" file; then result=ok; else result=refused; fi
+    if [ "$result" != "$3" ] || [ "$(wc -l < requests)" -ne "$4" ]; then
+        echo "$DOWNLOADER $target produced $result" >&2
+        cat requests >&2
+        exit 1
+    fi
+}
+bridge=https://proa.so/downloads/cli/start
+for DOWNLOADER in curl wget; do
+    if [ "$DOWNLOADER" = wget ]; then
+        check_download 'https://mirror.example/releases/start?old' '?version=1' ok 2
+        [ "$(tail -n 1 requests)" = 'https://mirror.example/releases/start?version=1' ]
+        check_download https://mirror.example/releases/start file ok 2
+        [ "$(tail -n 1 requests)" = https://mirror.example/releases/file ]
+    fi
+    check_download "$bridge" https://github.com/middle ok 3
+    check_download "$bridge" https://PROA.so:443/file ok 2
+    check_download "$bridge" https://proa.so/loop refused 5
+    check_download https://mirror.example:8443/start https://mirror.example:8443/file ok 2
+    check_download https://mirror.example/start https://github.com/file refused 1
+    for destination in '' http://proa.so/file https://github.com.example/file \
+        https://proa.so:8443/file https://user@github.com/file; do
+        check_download "$bridge" "$destination" refused 1
+    done
+done
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(["sh"], input=definitions + harness, cwd=directory,
+                                    capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which("pwsh"), "requires PowerShell")
+    def test_windows_release_redirects_for_metadata_and_archives(self) -> None:
+        source = (ROOT / "scripts/install.ps1").read_text()
+        definitions = source[source.index("function Test-ReleaseRedirect "):
+                             source.index("function Get-ResponseStatusText ")]
+        harness = r'''
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+function Open-ReleaseResponse {
+    param($Uri, $TimeoutSec, $Metadata)
+    $script:requests++
+    $location = switch ($Uri.AbsolutePath) {
+        '/downloads/cli/start' { $script:target }
+        '/middle' { 'https://release-assets.githubusercontent.com/file' }
+        '/loop' { '/loop' }
+        default { '' }
+    }
+    $code = if ($Uri.AbsolutePath -eq '/file') { 200 } else { 302 }
+    $response = [pscustomobject]@{StatusCode=$code; Headers=@{Location=$location}}
+    $response | Add-Member ScriptMethod Dispose { $script:closed++ }
+    $response | Add-Member ScriptMethod GetResponseStream {
+        return [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes('content'))
+    }
+    return $response
+}
+function Check-Download($Start, $Destination, $Expected, $Count, $File = '') {
+    $script:target = $Destination
+    $script:requests = $script:closed = 0
+    $ok = $false
+    try {
+        $response = Invoke-ReleaseRequest $Start 30 $File
+        if ($File) { $ok = [IO.File]::ReadAllText($File) -eq 'content' }
+        else { $ok = $response.Content -eq 'content' }
+    } catch {
+        if ($Expected -or $_.Exception.Message -notmatch 'release redirect') { throw }
+    }
+    if ($Expected -ne $ok -or $Count -ne $script:requests -or $Count -ne $script:closed) {
+        throw "Unexpected result for $Destination after $script:requests requests"
+    }
+}
+$bridge = 'https://proa.so/downloads/cli/start'
+Check-Download $bridge 'https://github.com/middle' $true 3
+Check-Download $bridge '/file' $true 2 (Join-Path $PSScriptRoot 'archive')
+Check-Download $bridge '/loop' $false 5
+Check-Download 'https://mirror.example:8443/downloads/cli/start' '/file' $true 2
+Check-Download 'https://mirror.example/downloads/cli/start' 'https://github.com/file' $false 1
+foreach ($target in @('', 'http://proa.so/file', 'https://github.com.example/file',
+                      'https://proa.so:8443/file', 'https://user@github.com/file')) {
+    Check-Download $bridge $target $false 1
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "test.ps1"
+            path.write_text(definitions + harness)
+            result = subprocess.run(["pwsh", "-NoProfile", "-File", str(path)],
+                                    capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     @unittest.skipUnless(shutil.which("pwsh"), "requires PowerShell")
     def test_windows_source_install_uses_published_crates(self) -> None:

@@ -516,7 +516,9 @@ async fn drive_job(mut job: LocalJob) {
             return;
         }
         Some(Ok(bytes)) => {
-            if job.first.send(Ok(Some(bytes))).is_err() {
+            // An empty first item only commits the response head.
+            let bytes = (!bytes.is_empty()).then_some(bytes);
+            if job.first.send(Ok(bytes)).is_err() {
                 return;
             }
         }
@@ -654,19 +656,19 @@ mod tests {
             ..test_config()
         };
         let executor = LocalStreamExecutor::new(config);
-        let entered = Arc::new(AtomicBool::new(false));
-        let entered_for_factory = Arc::clone(&entered);
+        let (entered, started) = oneshot::channel();
         let first: FrameworkLocalStreamFactory = Box::new(move || {
-            entered_for_factory.store(true, Ordering::Release);
+            entered.send(()).unwrap();
             Box::pin(stream::pending())
         });
         let first_prepare = executor.prepare(first);
         tokio::pin!(first_prepare);
         tokio::select! {
             _ = &mut first_prepare => panic!("stalled stream unexpectedly prepared"),
-            _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+            result = tokio::time::timeout(Duration::from_secs(5), started) => {
+                result.expect("first worker did not start").expect("factory dropped");
+            }
         }
-        assert!(entered.load(Ordering::Acquire));
 
         let error = match executor.prepare(factory(vec![b"extra"])).await {
             Ok(_) => panic!("excess work unexpectedly passed admission"),

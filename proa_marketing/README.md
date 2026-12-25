@@ -39,7 +39,7 @@ read-only tools and paginated Markdown resources. `/mcp/server-card` describes
 the connection. No credentials or writes are exposed. API and MCP responses
 advertise an enforced shared per-instance budget of 600 requests per minute.
 
-The optional `/static/agent-tools.mjs` registers the search and retrieval
+The optional `public/agent-tools.mjs` module registers the search and retrieval
 operations with WebMCP. Its tests run with
 `node --test proa_marketing/tests-js/agent-tools.test.mjs`. HTTP and MCP tests
 run through the linked pipeline:
@@ -114,8 +114,17 @@ Keep route-owned MDX in these crate-local directories:
 - `src/docs` -> `/docs`
 - `src/blog` -> `/blog`
 
-Each collection follows the fumadocs-style `meta.json` convention for sidebar
-ordering and nested groups.
+Docs use `meta.json` for sidebar ordering and nested groups. Add a blog post as
+`src/blog/<slug>.mdx` with `title`, `description`, `author`, and an ISO
+`date` (`YYYY-MM-DD`) in frontmatter. The archive and sidebar list posts newest
+first. The post is available at `/blog/<slug>` and `/blog/<slug>.md`.
+Set `draft: true` to keep a work in progress out of the build.
+
+Place article files in `public/` and use their logical paths in MDX, for
+example `![Diagram](public/images/docs/nested-layouts.svg)`. The site resolves
+links, images, and video `src` and `poster` attributes through the same asset
+catalog as the layout. Both HTML and Markdown use the published URLs.
+Existing `/static/` links still redirect for older bookmarks.
 
 ## Local Docker Build
 

@@ -605,7 +605,7 @@ impl<L: DataLoader> WebRenderSync<L> for UserForm {
                 </div>
                 <input bind_value={email}/>
                 <div>
-                    {if email.get() == String::new() {
+                    {if email.get().is_empty() {
                         html_sync! { <p class="error">"Email required"</p> }
                     }}
                 </div>
@@ -724,6 +724,13 @@ string keys still work as a backwards-compatible one-part key. Runtime
 initializers also serialize the per-instance query key, so
 `query_with_initial(...)` keys can use server locals such as
 `symbol.as_str()`; the client fetch descriptor itself is still static.
+For same-origin server-sent events, chain
+`.refetch_on_sse(cx.url("/api/events"))` on the query options. Publish
+`QueryEvents::invalidate` after commit, or pair exact-key `QueryEvents::set`
+with a versioned `query_json` GET. Derive the event scope from the authenticated
+session. A finite POST uses `ResponseKind::StreamText` or `EventStream` with
+`mutation::<Args, String>`, zero retries, `data().as_str()`, `progress()` and
+`cancel()`. See the [working cart](../../examples/live-queries).
 Prefer tuple keys in Rust, even though the browser runtime stores query keys as
 arrays to match React Query. Rust arrays require every element to have the same
 type, so `["stock", symbol, page]` stops working as soon as `page` is numeric.
@@ -942,9 +949,9 @@ Current constraints:
 - Required handler props must be local `rsjs::handler(...)` values or
   `rsjs::noop_handler()`.
 - Optional handler props use `Option<rsjs::Handler<T>>`; child components call
-  `self.on_change.call_if_some(value)` after importing
-  `rsjs::OptionalHandlerExt`, and parent literals pass `Some(on_change)` or
-  `None`.
+  `self.on_change.call_if_some(value)` (no import is needed inside an
+  `#[rsjs]` component; elsewhere import `rsjs::OptionalHandlerExt`), and
+  parent literals pass `Some(on_change)` or `None`.
 - `signal(self.value)` is `SeedOnce`: it creates child-owned state from the
   value present when that occurrence mounts. Later parent writes do not reset
   it.
@@ -1055,12 +1062,15 @@ html_sync! {
     <section>
         {rsjs::island(SearchInput {
             label: "Standalone search",
-            value: String::new(),
+            value: self.initial_query,
             on_change: rsjs::noop_handler(),
         })}
     </section>
 }
 ```
+
+The boundary expression renders on the server, so seed the child from
+ordinary server data, such as the parent's own `initial_query: String` field.
 
 Boundary rule: parent `rsjs::handler(...)` values cannot cross
 `rsjs::island(...)`. If the child should update parent state, render it directly
@@ -1114,16 +1124,22 @@ pub struct WorkbenchState {
 }
 
 html_sync! {
-    {rsjs::SharedStateProvider {
-        state: WorkbenchState {
-            mode: "select".into(),
-            button_bg: "#2f6b4f".into(),
-            selected_node: None,
-        },
-        children: WorkbenchChildren {},
-    }}
+    <main data-workbench>
+        {rsjs::SharedStateProvider {
+            state: WorkbenchState {
+                mode: "select".into(),
+                button_bg: "#2f6b4f".into(),
+                selected_node: None,
+            },
+            children: WorkbenchChildren {},
+        }}
+    </main>
 }
 ```
+
+The provider sits inside the component's root element. In an analyzed impl a
+bare provider expression as the template root is rejected with
+`#[rsjs] body must contain a top-level element`.
 
 `WorkbenchChildren` is one direct analyzed component whose render tree may
 contain `ThemePanel`, `CanvasPreview`, and `Inspector`. The v1 provider grammar

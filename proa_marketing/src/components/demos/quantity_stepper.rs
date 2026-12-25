@@ -6,10 +6,6 @@ use rsjs::signal;
 use rsjs_macros::rsjs;
 
 /// The tutorial's quantity stepper, rendered live so the docs page can frame it.
-///
-/// Everything here matches
-/// [`/docs/guides/tutorial`](../../docs/guides/tutorial.mdx) line for line, so
-/// the running demo and the copy-pasteable listing cannot drift apart.
 pub(crate) struct QuantityStepper {
     pub(crate) unit_price: i64,
 }
@@ -24,22 +20,22 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for QuantityStepper {
         let subtotal = rsjs::memo(|| qty.get() * unit_price.get());
 
         proa_macros::html_sync! {
-            <div>
+            <div data-quantity-stepper>
                 <div class="flex items-center justify-between">
                     <span class="text-base font-medium text-zinc-950 dark:text-zinc-50">
                         "Quantity"
                     </span>
-                    <span class="text-sm text-zinc-500 dark:text-zinc-400" aria-live="polite">
+                    <span class="text-sm text-zinc-600 dark:text-zinc-400" aria-live="polite">
                         {text!("Subtotal ${}", subtotal.get())}
                     </span>
                 </div>
                 <div class="mt-3 flex items-center gap-2">
                     <button
                         type="button"
-                        class="h-12 w-12 rounded-lg border border-zinc-300 text-lg transition hover:border-zinc-950 disabled:border-zinc-100 disabled:bg-zinc-100 disabled:text-zinc-400 dark:border-zinc-700 dark:text-zinc-100 dark:hover:border-zinc-300 dark:disabled:border-zinc-800 dark:disabled:bg-zinc-900 dark:disabled:text-zinc-600"
+                        class="h-12 w-12 rounded-lg border border-zinc-300 text-lg transition-[border-color] hover:border-zinc-950 disabled:border-zinc-100 disabled:bg-zinc-100 disabled:text-zinc-400 dark:border-zinc-700 dark:text-zinc-100 dark:hover:border-zinc-300 dark:disabled:border-zinc-800 dark:disabled:bg-zinc-900 dark:disabled:text-zinc-600"
                         aria-label="Decrease quantity"
                         disabled={qty.get() == 1}
-                        on_click={|_| qty.update(|q| q - 1)}
+                        on_click={|_| qty.update(|q| if q > 1 { q - 1 } else { q })}
                     >
                         "-"
                     </button>
@@ -48,9 +44,10 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for QuantityStepper {
                     </span>
                     <button
                         type="button"
-                        class="h-12 w-12 rounded-lg border border-zinc-300 text-lg transition hover:border-zinc-950 dark:border-zinc-700 dark:text-zinc-100 dark:hover:border-zinc-300"
+                        class="h-12 w-12 rounded-lg border border-zinc-300 text-lg transition-[border-color] hover:border-zinc-950 disabled:border-zinc-100 disabled:bg-zinc-100 disabled:text-zinc-400 dark:border-zinc-700 dark:text-zinc-100 dark:hover:border-zinc-300 dark:disabled:border-zinc-800 dark:disabled:bg-zinc-900 dark:disabled:text-zinc-600"
                         aria-label="Increase quantity"
-                        on_click={|_| qty.update(|q| q + 1)}
+                        disabled={qty.get() == 99}
+                        on_click={|_| qty.update(|q| if q < 99 { q + 1 } else { q })}
                     >
                         "+"
                     </button>

@@ -1136,7 +1136,7 @@ async fn sync_app_defaults_explicit_clear_and_manual_override() {
             assert_eq!(payload["title"], "default title");
         }
     }
-    let response = CoreRouteResponse::ssr("manual")
+    let response = CoreRouteResponse::ssr_sync("manual")
         .without_head()
         .into_framework_response(&request)
         .await
@@ -1238,9 +1238,7 @@ impl WebRender for SeedPage {
 }
 #[tokio::test]
 async fn managed_ooo_keeps_rsjs_seed_before_boundary_swap_after_shell() {
-    let route = CoreRouteResponse::ssr_stream(SeedPage)
-        .with_render_mode(proa_core::RenderMode::ChunkedOutOfOrder)
-        .with_head(proa_core::HeadConfig::default());
+    let route = CoreRouteResponse::ssr(SeedPage).with_head(proa_core::HeadConfig::default());
     let response = route
         .into_stream_framework_response(&Default::default())
         .unwrap();
@@ -1297,6 +1295,17 @@ async fn axum_context_layer_supplies_defaults_for_document_and_client_requests()
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::ACCEPTED);
+        assert!(response
+            .headers()
+            .get_all(http::header::VARY)
+            .iter()
+            .any(|value| value == "X-Proa-Client"));
+        if client {
+            assert_eq!(
+                response.headers()[http::header::CACHE_CONTROL],
+                "private, no-store"
+            );
+        }
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         if client {
             let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -1306,5 +1315,181 @@ async fn axum_context_layer_supplies_defaults_for_document_and_client_requests()
                 .unwrap()
                 .contains("<head><title>configured title</title></head>"));
         }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn client_navigation_defers_pending_streams_on_a_multi_thread_runtime() {
+    use axum::response::IntoResponse;
+    use tower::ServiceExt;
+    let app = axum::Router::new()
+        .route(
+            "/",
+            axum::routing::get(|| async {
+                let response = RouteResponse::ssr_stream(SeedChild).into_response();
+                assert!(response.extensions().get::<DeferredRender>().is_some());
+                response
+            }),
+        )
+        .layer(crate::RouteContextLayer::new(Arc::new(Default::default())));
+    let request = http::Request::builder()
+        .uri("/")
+        .header("X-Proa-Client", "true")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[http::header::VARY], "X-Proa-Client");
+    assert_eq!(
+        response.headers()[http::header::CACHE_CONTROL],
+        "private, no-store"
+    );
+    assert_eq!(
+        response.headers()[http::header::CONTENT_TYPE],
+        "application/json; charset=utf-8"
+    );
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let html = payload["html"].as_str().unwrap();
+    assert!(html.starts_with("deferred-result"));
+    assert_eq!(html.matches("rsjs-query-seed-table").count(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn public_client_responses_keep_both_vary_fields_after_header_replacement() {
+    use axum::response::IntoResponse;
+    use tower::ServiceExt;
+    for deferred in [false, true] {
+        let app = axum::Router::new()
+            .route(
+                "/",
+                axum::routing::get(move || async move {
+                    let mut response = if deferred {
+                        RouteResponse::ssr_async(SeedChild).into_response()
+                    } else {
+                        RouteResponse::ssr_sync("sync").into_response()
+                    };
+                    assert_eq!(
+                        response.extensions().get::<DeferredRender>().is_some(),
+                        deferred
+                    );
+                    response.headers_mut().insert(
+                        http::header::CACHE_CONTROL,
+                        HeaderValue::from_static("public, max-age=60"),
+                    );
+                    response
+                        .headers_mut()
+                        .insert(http::header::VARY, HeaderValue::from_static("Origin"));
+                    response
+                }),
+            )
+            .layer(crate::RouteContextLayer::new(Arc::new(Default::default())));
+        let request = http::Request::builder()
+            .uri("/")
+            .header("X-Proa-Client", "true")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut policies = response
+            .headers()
+            .get_all(http::header::CACHE_CONTROL)
+            .iter();
+        assert_eq!(policies.next().unwrap(), "public, max-age=60");
+        assert!(policies.next().is_none());
+        let vary = response.headers().get_all(http::header::VARY);
+        assert_eq!(vary.iter().filter(|v| *v == "Origin").count(), 1);
+        assert_eq!(vary.iter().filter(|v| *v == "X-Proa-Client").count(), 1);
+    }
+}
+
+#[tokio::test]
+async fn page_cache_separates_html_hits_from_client_navigation_in_both_layer_orders() {
+    use tower::ServiceExt;
+    for outer in [false, true] {
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::get(|| async {
+                RouteResponse::ssr(SyncPage {
+                    clear: false,
+                    status: StatusCode::OK,
+                })
+            }),
+        );
+        let context = crate::RouteContextLayer::new(Arc::new(Default::default()))
+            .with_head(proa_core::HeadConfig::default());
+        let cache = crate::PageCacheLayer::new("build");
+        let app = if outer {
+            app.layer(context).layer(cache)
+        } else {
+            app.layer(cache).layer(context)
+        };
+        for expected in ["MISS", "HIT", "BYPASS", "HIT"] {
+            let client = expected == "BYPASS";
+            let mut request = http::Request::builder().uri("/");
+            if client {
+                request = request.header("X-Proa-Client", "true");
+            }
+            let response = app
+                .clone()
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let headers = response.headers();
+            assert_eq!(headers["x-proa-page-cache"], expected, "outer={outer}");
+            assert!(headers.get_all(http::header::VARY).iter().any(|value| value
+                .to_str()
+                .unwrap()
+                .eq_ignore_ascii_case("x-proa-client")));
+            if client {
+                assert_eq!(headers[http::header::CACHE_CONTROL], "private, no-store");
+                let bytes = response.into_body().collect().await.unwrap().to_bytes();
+                let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert!(payload["html"].is_string());
+            } else {
+                assert!(headers[http::header::CONTENT_TYPE]
+                    .to_str()
+                    .unwrap()
+                    .starts_with("text/html"));
+                response.into_body().collect().await.unwrap();
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn awaiting_client_response_exposes_cache_defaults_to_conditional_middleware() {
+    use tower::ServiceExt;
+    for streaming in [false, true] {
+        let app = axum::Router::new()
+            .route(
+                "/",
+                axum::routing::get(move || async move {
+                    let plan = if streaming {
+                        RouteResponse::ssr_stream(SeedChild)
+                    } else {
+                        RouteResponse::ssr_sync("sync")
+                    };
+                    let mut response = plan.await;
+                    response
+                        .headers_mut()
+                        .entry(http::header::CACHE_CONTROL)
+                        .or_insert(HeaderValue::from_static("public, max-age=60"));
+                    response
+                }),
+            )
+            .layer(crate::RouteContextLayer::new(Arc::new(Default::default())));
+        let request = http::Request::builder()
+            .uri("/")
+            .header("X-Proa-Client", "true")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[http::header::CACHE_CONTROL],
+            "private, no-store"
+        );
     }
 }

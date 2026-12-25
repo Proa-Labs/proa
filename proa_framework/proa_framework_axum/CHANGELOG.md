@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.5](https://github.com/Proa-Labs/proa/compare/proa_framework_axum-v0.4.4...proa_framework_axum-v0.4.5) - 2026-12-25
+
+### Other
+
+- Bound HTTP connection handling and enforce CSP and origin checks ([#189](https://github.com/Proa-Labs/proa/pull/189))
+- Defer client navigation and separate HTML and JSON cache variants ([#191](https://github.com/Proa-Labs/proa/pull/191))
+- Add live RSJS queries and streaming mutations with Axum ([#185](https://github.com/Proa-Labs/proa/pull/185))
+
+## [0.4.4](https://github.com/Proa-Labs/proa/compare/proa_framework_axum-v0.4.3...proa_framework_axum-v0.4.4) - 2026-12-15
+
+### Other
+
+- Compare warm Rust CI runs with Cargo and nextest ([#159](https://github.com/Proa-Labs/proa/pull/159))
+- Wait for every asset reader before publishing test generations ([#167](https://github.com/Proa-Labs/proa/pull/167))
+- Stream async pages by default with RouteResponse::ssr ([#151](https://github.com/Proa-Labs/proa/pull/151))
+
+## [0.4.3](https://github.com/Proa-Labs/proa/compare/proa_framework_axum-v0.4.2...proa_framework_axum-v0.4.3) - 2026-11-29
+
+### Other
+
+- Land the 0.4.2 batch: #130, #133 to #144, and origin offline fonts ([#145](https://github.com/Proa-Labs/proa/pull/145))
+
+## [0.4.2](https://github.com/Proa-Labs/proa/compare/proa_framework_axum-v0.4.1...proa_framework_axum-v0.4.2) - 2026-11-27
+
+### Fixed
+
+- *(framework)* default uncached documents to no-store, stream page-cached documents in order ([#127](https://github.com/Proa-Labs/proa/pull/127))
+- *(framework)* let handlers await buffered renders and stop panicking on current-thread runtimes ([#125](https://github.com/Proa-Labs/proa/pull/125))
+
+### Other
+
+- Clear Proa CLI and workspace manifest lint warnings ([#120](https://github.com/Proa-Labs/proa/pull/120))
+
 ## [0.4.1](https://github.com/Proa-Labs/proa/compare/proa_framework_axum-v0.4.0...proa_framework_axum-v0.4.1) - 2026-11-26
 
 ### Other

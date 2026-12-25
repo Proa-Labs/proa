@@ -352,44 +352,44 @@ where
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn ssr_stream_flushes_shell_and_resolved_boundaries() {
+async fn ssr_flushes_the_shell_while_a_suspense_child_is_pending() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let slow = Arc::clone(&release);
     let routes = vec![Route::endpoint(
         "/stream",
-        get(|| async {
-            RouteResponse::ssr_stream(html! {
-                <main>
-                    <h1>"stream"</h1>
-                    {Suspense::new(
-                        DelayedSection {
-                            label: "slow ready",
-                            delay_ms: 40,
-                        },
-                        html_sync! { <p class="fallback">"loading slow"</p> },
-                    )}
-                    {Suspense::new(
-                        DelayedSection {
-                            label: "fast ready",
-                            delay_ms: 5,
-                        },
-                        html_sync! { <p class="fallback">"loading fast"</p> },
-                    )}
-                </main>
-            })
+        get(move || {
+            let slow = Arc::clone(&slow);
+            async move {
+                RouteResponse::ssr(html! {
+                    <main>
+                        <h1>"stream"</h1>
+                        {Suspense::new(
+                            await_component(async move {
+                                slow.notified().await;
+                                to_async(ReadySection { label: "slow ready" })
+                            }),
+                            html_sync! { <p class="fallback">"loading slow"</p> },
+                        )}
+                        {Suspense::new(
+                            to_async(ReadySection { label: "fast ready" }),
+                            html_sync! { <p class="fallback">"loading fast"</p> },
+                        )}
+                    </main>
+                })
+            }
         }),
     )];
 
     let (router, computed_metadata) = router_from_spec(routes);
     let app = router.layer(RouteContextLayer::new(computed_metadata));
 
-    let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/stream")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
+    let response = tokio::time::timeout(
+        Duration::from_secs(5),
+        app.oneshot(Request::get("/stream").body(Body::empty()).unwrap()),
+    )
+    .await
+    .expect("the response head must arrive before releasing the slow child")
+    .unwrap();
 
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
@@ -400,9 +400,30 @@ async fn ssr_stream_flushes_shell_and_resolved_boundaries() {
         Some("nosniff")
     );
 
-    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let html = String::from_utf8(body.to_vec()).unwrap();
+    let mut body = response.into_body();
+    let mut bytes = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        const END: &[u8] = b"</template>";
+        while !bytes.windows(END.len()).any(|window| window == END) {
+            let frame = body.frame().await.expect("missing fast boundary").unwrap();
+            bytes.extend_from_slice(frame.data_ref().unwrap());
+        }
+    })
+    .await
+    .expect("the shell and fast boundary must arrive before releasing the slow child");
+    let shell = std::str::from_utf8(&bytes).unwrap();
+    assert!(shell.contains("loading slow"));
+    let ready = decoded_boundary_payloads(shell);
+    assert_eq!(ready.len(), 1);
+    assert!(ready[0].contains("fast ready"));
 
+    release.notify_one();
+    let tail = tokio::time::timeout(Duration::from_secs(5), to_bytes(body, usize::MAX))
+        .await
+        .expect("the response must finish after releasing the slow child")
+        .unwrap();
+    bytes.extend_from_slice(&tail);
+    let html = String::from_utf8(bytes).unwrap();
     assert!(html.contains("<h1>stream</h1>"));
     assert!(html.contains("loading slow"));
     assert!(html.contains("loading fast"));
@@ -1222,7 +1243,7 @@ async fn ssr_stream_in_order_preloads_known_loader_keys() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn ssr_stream_out_of_order_dedupes_duplicate_loader_keys() {
+async fn ssr_with_loader_streams_out_of_order_and_dedupes_duplicate_keys() {
     let loader = Arc::new(ConcurrencyTrackingLoader::default());
     let routes = vec![Route::endpoint(
         "/stream-shared",
@@ -1233,7 +1254,7 @@ async fn ssr_stream_out_of_order_dedupes_duplicate_loader_keys() {
                 async move {
                     let typed_loader =
                         std::sync::Arc::new(proa_stream::DataResolver::new_typed(loader));
-                    RouteResponse::ssr_stream_with_loader(
+                    RouteResponse::ssr_with_loader(
                         html! {
                             <main>
                                 {Suspense::new(

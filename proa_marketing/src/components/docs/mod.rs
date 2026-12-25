@@ -5,4 +5,5 @@ mod article;
 mod page;
 mod sidebar;
 
-pub(crate) use page::DocsPageView;
+pub(crate) use article::DocsArticleActions;
+pub(crate) use page::{ArticleOutline, DocsPageView};

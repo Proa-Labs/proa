@@ -4,6 +4,8 @@
 //! End-to-end tests for the `proa` binary: exit codes, output formats, and
 //! the fmt/lint/check/config command surface.
 
+mod support;
+
 use std::fs;
 use std::path::Path;
 #[cfg(unix)]
@@ -11,7 +13,7 @@ use std::process::Stdio;
 use std::process::{Command, Output};
 
 fn proa(args: &[&str], dir: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_proa"))
+    support::cli(env!("CARGO_BIN_EXE_proa"))
         .args(args)
         .current_dir(dir)
         .output()
@@ -25,7 +27,7 @@ fn proa_without_tailwind(args: &[&str], dir: &Path) -> Output {
 
 #[cfg(unix)]
 fn proa_with_path(args: &[&str], dir: &Path, path: &str) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_proa"))
+    support::cli(env!("CARGO_BIN_EXE_proa"))
         .args(args)
         .current_dir(dir)
         .env("PATH", path)
@@ -227,8 +229,11 @@ fn generate(args: &[&str], root: &Path) {
 fn generated_pages_and_documents_follow_a_managed_head_site() {
     let temp = tempfile::tempdir().unwrap();
     let root = new_minimal_site(temp.path());
+    let home = fs::read_to_string(root.join("src/pages/home.rs")).unwrap();
+    assert!(home.contains("RouteResponse::ssr_stream("), "{home}");
     generate(&["generate", "page", "about"], &root);
     let about = fs::read_to_string(root.join("src/pages/about.rs")).unwrap();
+    assert!(about.contains("RouteResponse::ssr_stream("), "{about}");
     assert!(about.contains("ComponentRole::PAGE"), "{about}");
     assert!(about.contains("cx.head_mut().title(\"About\")"), "{about}");
     assert!(!about.contains("title: \"About\""), "{about}");
@@ -290,6 +295,7 @@ fn generated_pages_and_documents_follow_an_older_manual_head_site() {
 
     generate(&["generate", "page", "contact"], &root);
     let contact = fs::read_to_string(root.join("src/pages/contact.rs")).unwrap();
+    assert!(contact.contains("RouteResponse::ssr_stream("), "{contact}");
     assert!(contact.contains("title: \"Contact\","), "{contact}");
     assert!(!contact.contains("ComponentRole"), "{contact}");
 
@@ -310,6 +316,85 @@ fn generated_pages_and_documents_follow_an_older_manual_head_site() {
     );
     assert!(!document.contains("ComponentRole"), "{document}");
     assert!(!document.contains("cx.head()"), "{document}");
+}
+
+/// Rewrite a fresh site into the layout proa-cli 0.2.2 generated: no
+/// `src/lib.rs`, and the binary declares every module.
+fn make_binary_only(root: &Path) {
+    let library = fs::read_to_string(root.join("src/lib.rs")).unwrap();
+    let modules: String = library
+        .lines()
+        .filter_map(|line| line.strip_prefix("pub "))
+        .map(|declaration| format!("{declaration}\n"))
+        .collect();
+    let main = fs::read_to_string(root.join("src/main.rs")).unwrap();
+    let import = main
+        .lines()
+        .find(|line| line.starts_with("use demo::"))
+        .expect("the binary imports the library")
+        .to_string();
+    fs::write(root.join("src/main.rs"), main.replace(&import, &modules)).unwrap();
+    fs::remove_file(root.join("src/lib.rs")).unwrap();
+}
+
+#[test]
+fn generators_and_capabilities_follow_where_a_site_declares_its_modules() {
+    let temp = tempfile::tempdir().unwrap();
+    for binary_only in [false, true] {
+        let parent = temp
+            .path()
+            .join(if binary_only { "earlier" } else { "current" });
+        fs::create_dir(&parent).unwrap();
+        let root = new_minimal_site(&parent);
+        if binary_only {
+            make_binary_only(&root);
+        }
+        let main = fs::read(root.join("src/main.rs")).unwrap();
+        let library = fs::read(root.join("src/lib.rs")).ok();
+        assert_eq!(library.is_none(), binary_only);
+
+        generate(&["generate", "page", "about"], &root);
+        generate(
+            &[
+                "generate",
+                "endpoint",
+                "status",
+                "--method",
+                "get",
+                "--response",
+                "json",
+            ],
+            &root,
+        );
+        generate(&["generate", "component", "notice"], &root);
+        generate(&["site", "check"], &root);
+        let routes = proa(&["site", "routes"], &root);
+        assert!(routes.status.success(), "{}", stderr(&routes));
+        assert!(stdout(&routes).contains("/about"), "{}", stdout(&routes));
+        assert!(stdout(&routes).contains("/status"), "{}", stdout(&routes));
+
+        // The database capability leaves the module declaration to the
+        // author and says where this site keeps them.
+        let added = proa(&["add", "database", "sqlite", "--yes"], &root);
+        assert!(added.status.success(), "{}", stderr(&added));
+        let declaration = if binary_only {
+            "add `mod db;` to `src/main.rs`"
+        } else {
+            "add `pub mod db;` to `src/lib.rs`"
+        };
+        assert!(stderr(&added).contains(declaration), "{}", stderr(&added));
+        let checked = proa(&["site", "check"], &root);
+        assert!(checked.status.success(), "{}", stderr(&checked));
+        assert!(
+            stderr(&checked).contains(declaration),
+            "{}",
+            stderr(&checked)
+        );
+
+        // No command rewrote or created the crate roots.
+        assert_eq!(fs::read(root.join("src/main.rs")).unwrap(), main);
+        assert_eq!(fs::read(root.join("src/lib.rs")).ok(), library);
+    }
 }
 
 #[test]
@@ -420,6 +505,7 @@ fn fmt_check_exits_nonzero_and_prints_diff_on_drift() {
         stdout(&output)
     );
     assert!(stderr(&output).contains("Proa macro formatting differs"));
+    assert!(!stderr(&output).contains('✓'));
 }
 
 #[test]
@@ -429,6 +515,7 @@ fn fmt_rewrites_then_check_passes() {
 
     let rewrite = proa(&["fmt", "page.rs"], temp.path());
     assert!(rewrite.status.success(), "{}", stderr(&rewrite));
+    assert_eq!(stderr(&rewrite).trim(), "✓ Formatted 1 file");
 
     let check = proa(&["fmt", "--check", "page.rs"], temp.path());
     assert!(check.status.success(), "{}", stderr(&check));
@@ -444,6 +531,91 @@ fn fmt_check_passes_on_canonical_source() {
 }
 
 #[test]
+fn human_checks_report_the_number_of_selected_rust_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let src = temp.path().join("src");
+    fs::create_dir_all(src.join("pages")).unwrap();
+    fs::write(src.join("lib.rs"), CANONICAL_SOURCE).unwrap();
+    fs::write(src.join("pages/index.rs"), CANONICAL_SOURCE).unwrap();
+    fs::write(src.join("input.css"), "body {}").unwrap();
+
+    let fmt = proa(&["fmt", "--check", "--verify", "src"], temp.path());
+    assert!(fmt.status.success(), "{}", stderr(&fmt));
+    assert!(fmt.stdout.is_empty());
+    assert_eq!(stderr(&fmt).trim(), "✓ Verified formatting in 2 files");
+
+    let lint = proa(&["lint", "src", "--deny", "warnings"], temp.path());
+    assert!(lint.status.success(), "{}", stderr(&lint));
+    assert!(lint.stdout.is_empty());
+    assert_eq!(
+        stderr(&lint).trim(),
+        "✓ No lint errors or warnings in 2 files"
+    );
+
+    let annotations = proa(&["lint", "src", "--github"], temp.path());
+    assert!(annotations.status.success());
+    assert!(annotations.stdout.is_empty() && annotations.stderr.is_empty());
+}
+
+#[test]
+fn lint_counts_only_the_files_it_checks() {
+    let temp = tempfile::tempdir().unwrap();
+    for dir in ["src", "tests"] {
+        fs::create_dir(temp.path().join(dir)).unwrap();
+        fs::write(temp.path().join(dir).join("page.rs"), CANONICAL_SOURCE).unwrap();
+    }
+
+    let mixed = proa(&["lint", "src", "tests"], temp.path());
+    assert!(mixed.status.success(), "{}", stderr(&mixed));
+    assert_eq!(
+        stderr(&mixed).trim(),
+        "✓ No lint errors or warnings in 1 file\n  Skipped 1 file of test code (pass --include-tests to lint it)"
+    );
+
+    let tests_only = proa(&["lint", "tests"], temp.path());
+    assert!(tests_only.status.success(), "{}", stderr(&tests_only));
+    assert!(stderr(&tests_only).starts_with("No Rust files to lint\n"));
+    assert!(!stderr(&tests_only).contains('✓'));
+
+    let included = proa(&["lint", "tests", "--include-tests"], temp.path());
+    assert!(included.status.success(), "{}", stderr(&included));
+    assert_eq!(
+        stderr(&included).trim(),
+        "✓ No lint errors or warnings in 1 file"
+    );
+}
+
+#[test]
+fn empty_selection_never_reports_a_successful_scan() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::create_dir(temp.path().join("src")).unwrap();
+    fs::write(temp.path().join("other.rs"), NONCANONICAL_SOURCE).unwrap();
+    for args in [&["fmt", "--check", "src"][..], &["lint", "src"]] {
+        let output = proa(args, temp.path());
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(stderr(&output).contains("No Rust files"));
+        assert!(!stderr(&output).contains('✓'));
+    }
+}
+
+#[test]
+fn lint_never_prints_a_clean_summary_when_warnings_exist() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(
+        temp.path().join("page.rs"),
+        CANONICAL_SOURCE.replace("\"hi\"", "{count.to_string()}"),
+    )
+    .unwrap();
+    let denied = proa(&["lint", "page.rs", "--deny", "warnings"], temp.path());
+    assert!(!denied.status.success());
+    assert!(stderr(&denied).contains("perf/to-string"));
+    assert!(!stderr(&denied).contains('✓'));
+    let hidden = proa(&["lint", "page.rs", "--min-severity", "error"], temp.path());
+    assert!(hidden.status.success());
+    assert!(!stderr(&hidden).contains('✓'));
+}
+
+#[test]
 fn lint_json_emits_valid_json_array() {
     let temp = tempfile::tempdir().unwrap();
     fs::write(temp.path().join("page.rs"), CANONICAL_SOURCE).unwrap();
@@ -452,6 +624,7 @@ fn lint_json_emits_valid_json_array() {
     assert!(output.status.success(), "{}", stderr(&output));
     let parsed: serde_json::Value = serde_json::from_str(&stdout(&output)).unwrap();
     assert!(parsed.is_array());
+    assert!(output.stderr.is_empty());
 }
 
 #[test]

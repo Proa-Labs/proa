@@ -883,6 +883,7 @@ impl IslandBuilder {
         let id = QueryId(self.queries.len() as u32);
         self.queries.push(QueryDecl {
             id,
+            sse: None,
             source_name: None,
             source_anchor: None,
             key_expr,
@@ -892,6 +893,11 @@ impl IslandBuilder {
             options,
         });
         id
+    }
+
+    /// Attach an observer-local stream to a previously declared query.
+    pub fn set_query_sse(&mut self, id: QueryId, source: Option<crate::QueryEventSource>) {
+        self.queries[id.0 as usize].sse = source;
     }
 
     /// Attach diagnostic source metadata to a query declaration.

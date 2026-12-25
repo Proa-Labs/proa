@@ -203,10 +203,10 @@ pub async fn generate_sitemaps(db: &Database) -> anyhow::Result<Vec<SitemapFile>
 }
 ```
 
-Await the generator when configuring the builder:
+Declare `pub mod sitemap;` in `src/lib.rs`, beside the `db` module it reads, and import it by crate name (`my_app` here). Await the generator when configuring the builder:
 
 ```rust filename="src/main.rs" {10}
-mod sitemap;
+use my_app::sitemap;
 
 use proa::axum::{FrameworkBuilder, RobotsTxt};
 

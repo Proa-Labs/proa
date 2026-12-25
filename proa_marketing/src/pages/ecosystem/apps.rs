@@ -7,25 +7,25 @@ use axum::response::Html;
 use proa_core::{DataLoader, WebContext, WebRenderSync, WriteBuf, WriteError};
 use proa_macros::html_sync;
 
-use crate::layout::{render_chained_html, PageMeta};
+use crate::layout::{render_page, PageMeta};
 
-use super::data::{
-    ecosystem_data, AppStatus, AppVisual, EcosystemApp, EcosystemData, EcosystemFilter,
-};
-use super::layout::{EcosystemMockFooter, EcosystemStandaloneDocument};
+use super::data::{ecosystem_data, AppStatus, AppVisual, EcosystemApp, EcosystemData};
+use super::layout::{DirectoryControls, EcosystemPage};
 
 pub(crate) fn render(path: &'static str) -> Html<String> {
-    // proa-perf-ok: top-level Axum response finalization owns the HTML String
-    render_chained_html(EcosystemStandaloneDocument {
-            meta: PageMeta {
-                title: "Ecosystem Apps - Proa",
-                description:
-                    "Production applications built on Proa: booking platforms, realtime dashboards, storefronts, and agent consoles.",
-                path,
-            },
-            content: EcosystemAppsPage {
-                data: ecosystem_data(),
-            },
+    render_page(
+        PageMeta {
+            title: "Ecosystem Apps - Proa",
+            description:
+                "Production applications built on Proa: booking platforms, realtime dashboards, storefronts, and agent consoles.",
+            path,
+        },
+        EcosystemPage {
+            section: "Apps",
+            title: "Apps and showcases built on Proa.",
+            description: "Production surfaces and reference recreations rendered by Proa, from live sites to benchmarkable showcase pages.",
+            content: EcosystemAppsPage { data: ecosystem_data() },
+            class: None,
         },
     )
 }
@@ -72,11 +72,6 @@ const PLATFORM_DOWNLOAD_OPTIONS: &[PlatformDownloadOption] = &[
 
 struct EcosystemAppsPage<'a> {
     data: &'a EcosystemData<'a>,
-}
-
-struct AppFilterButton<'a> {
-    filter: &'a EcosystemFilter<'a>,
-    active: bool,
 }
 
 struct EcosystemAppCard<'a> {
@@ -152,7 +147,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for PlatformDownloadBadge {
         match self.kind {
             PlatformDownloadKind::AppleSilicon => html_sync! {
                 <span
-                    class="inline-flex size-7 shrink-0 items-center justify-center rounded-full border border-[#00000014] bg-[#f3ece2] text-[#9b5a24] dark:border-white/10 dark:bg-white/5 dark:text-[#ffb070]"
+                    class="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-[var(--docs-bg-3)]"
                     aria-hidden="true"
                 >
                     <svg viewBox="0 0 24 24" class="size-3.5" fill="currentColor">
@@ -164,7 +159,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for PlatformDownloadBadge {
             .render(cx),
             PlatformDownloadKind::Linux => html_sync! {
                 <span
-                    class="inline-flex size-7 shrink-0 items-center justify-center rounded-full border border-[#00000014] bg-[#f3ece2] text-[#9b5a24] dark:border-white/10 dark:bg-white/5 dark:text-[#ffb070]"
+                    class="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-[var(--docs-bg-3)]"
                     aria-hidden="true"
                 >
                     <svg
@@ -185,7 +180,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for PlatformDownloadBadge {
             .render(cx),
             PlatformDownloadKind::Windows => html_sync! {
                 <span
-                    class="inline-flex size-7 shrink-0 items-center justify-center rounded-full border border-[#00000014] bg-[#f3ece2] text-[#9b5a24] dark:border-white/10 dark:bg-white/5 dark:text-[#ffb070]"
+                    class="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-[var(--docs-bg-3)]"
                     aria-hidden="true"
                 >
                     <svg viewBox="0 0 24 24" class="size-3.5" fill="currentColor">
@@ -199,7 +194,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for PlatformDownloadBadge {
             .render(cx),
             PlatformDownloadKind::Docker => html_sync! {
                 <span
-                    class="inline-flex size-7 shrink-0 items-center justify-center rounded-full border border-[#00000014] bg-[#f3ece2] text-[#9b5a24] dark:border-white/10 dark:bg-white/5 dark:text-[#ffb070]"
+                    class="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-[var(--docs-bg-3)]"
                     aria-hidden="true"
                 >
                     <svg
@@ -235,14 +230,14 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for PlatformDownloadMenuIte
         html_sync! {
             <a
                 href={self.option.href}
-                class="flex items-center gap-2 rounded-xl px-2.5 py-1.5 text-xs text-[#57544e] outline-none transition-colors hover:bg-[#f7f4ee] hover:text-[#18181b] focus:bg-[#f7f4ee] focus:text-[#18181b] dark:text-zinc-300 dark:hover:bg-white/10 dark:hover:text-zinc-50 dark:focus:bg-white/10 dark:focus:text-zinc-50"
+                class="flex items-center gap-2 rounded-xl px-2.5 py-2 text-sm hover:bg-[var(--docs-bg-2)] focus-visible:bg-[var(--docs-bg-2)]"
             >
                 {PlatformDownloadBadge { kind: self.option.kind }}
                 <span class="min-w-0 flex-1">
-                    <span class="block font-medium text-[#18181b] dark:text-zinc-50">
+                    <span class="block font-medium text-[color:var(--docs-fg)]">
                         {self.option.action}
                     </span>
-                    <span class="mt-0.5 block text-xs text-[#a59f97] dark:text-zinc-400">
+                    <span class="mt-0.5 block text-xs text-[color:var(--docs-fg-muted)]">
                         {detail}
                     </span>
                 </span>
@@ -256,10 +251,10 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for PlatformDownloadCta {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         let default = PLATFORM_DOWNLOAD_OPTIONS[0];
         html_sync! {
-            <div class="group relative inline-flex items-stretch overflow-visible rounded-full border border-[#00000014] bg-[#f7f4ee] text-[#18181b] shadow-[0_14px_36px_-26px_rgba(24,24,27,0.35)] dark:border-white/10 dark:bg-white/5 dark:text-zinc-100 dark:shadow-[0_18px_52px_-34px_rgba(0,0,0,0.85)]">
+            <div class="relative inline-flex rounded-full border border-[color:var(--docs-border)]">
                 <a
                     href={default.href}
-                    class="inline-flex items-center justify-center gap-2 rounded-l-full px-3 py-1.5 text-xs font-medium leading-tight transition-colors hover:bg-[#f3ece2] dark:hover:bg-white/10"
+                    class="inline-flex items-center justify-center gap-2 rounded-l-full px-3 py-1.5 text-xs font-medium leading-tight transition-colors hover:bg-[var(--docs-bg-2)]"
                 >
                     {PlatformDownloadBadge { kind: default.kind }}
                     <span class="flex flex-col items-start">
@@ -267,30 +262,33 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for PlatformDownloadCta {
                         <span>"Apple Silicon"</span>
                     </span>
                 </a>
-                <div class="relative">
+                <div class="flex">
                     <button
                         type="button"
-                        class="inline-flex h-full min-h-8 items-center justify-center rounded-r-full border-l border-[#00000014] px-2 transition-colors hover:bg-[#f3ece2] dark:border-white/10 dark:hover:bg-white/10"
+                        class="ecosystem-download-trigger inline-flex w-10 items-center justify-center rounded-r-full border-l border-[color:var(--docs-border)] hover:bg-[var(--docs-bg-2)]"
+                        popovertarget="ecosystem-download-options"
                         aria-label="Choose another platform"
                     >
                         {ShowcaseChevronDownIcon}
                     </button>
-                    <div class="invisible absolute right-0 top-[calc(100%-1px)] z-[80] w-60 translate-y-1 pt-2 opacity-0 transition-all group-hover:visible group-hover:translate-y-0 group-hover:opacity-100 group-focus-within:visible group-focus-within:translate-y-0 group-focus-within:opacity-100">
-                        <div class="rounded-2xl border border-[#00000014] bg-white/96 p-2 shadow-[0_24px_80px_-45px_rgba(24,24,27,0.45)] backdrop-blur-xl dark:border-white/10 dark:bg-zinc-950/96 dark:shadow-[0_28px_90px_-52px_rgba(0,0,0,0.95)]">
-                            <p class="px-3 pb-1.5 pt-1 font-mono text-[11px] uppercase tracking-[0.18em] text-[#a59f97] dark:text-zinc-500">
-                                "Native binary"
-                            </p>
-                            {for option in PLATFORM_DOWNLOAD_OPTIONS.iter().filter(|option| option.kind != PlatformDownloadKind::Docker) {
+                    <div
+                        class="ecosystem-download-options"
+                        id="ecosystem-download-options"
+                        popover="auto"
+                    >
+                        <p class="px-3 pb-1.5 pt-1 font-mono text-[11px] uppercase tracking-[0.18em] text-[color:var(--docs-fg-muted)]">
+                            "Native binary"
+                        </p>
+                        {for option in PLATFORM_DOWNLOAD_OPTIONS.iter().filter(|option| option.kind != PlatformDownloadKind::Docker) {
                                 PlatformDownloadMenuItem { option: *option }
                             }}
-                            <div class="my-1.5 h-px bg-[#00000014] dark:bg-white/10"></div>
-                            <p class="px-3 pb-1.5 pt-1 font-mono text-[11px] uppercase tracking-[0.18em] text-[#a59f97] dark:text-zinc-500">
-                                "Container"
-                            </p>
-                            {PlatformDownloadMenuItem {
-                                option: PLATFORM_DOWNLOAD_OPTIONS[3],
-                            }}
-                        </div>
+                        <div class="my-1.5 h-px bg-[var(--docs-line)]"></div>
+                        <p class="px-3 pb-1.5 pt-1 font-mono text-[11px] uppercase tracking-[0.18em] text-[color:var(--docs-fg-muted)]">
+                            "Container"
+                        </p>
+                        {PlatformDownloadMenuItem {
+                            option: PLATFORM_DOWNLOAD_OPTIONS[3],
+                        }}
                     </div>
                 </div>
             </div>
@@ -303,10 +301,10 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for ReferenceShowcases {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         html_sync! {
             <section class="pb-16 pt-2" id="reference-showcases">
-                <div class="mx-auto max-w-[1400px] px-4 sm:px-6 lg:px-8">
-                    <div class="grid overflow-visible rounded-[28px] border border-[#00000014] bg-white shadow-[0_30px_90px_-65px_rgba(24,24,27,0.45)] dark:border-white/10 dark:bg-[#111215] dark:shadow-[0_34px_100px_-58px_rgba(0,0,0,0.9)] lg:grid-cols-[minmax(0,1.12fr)_minmax(360px,0.88fr)]">
-                        <div class="rounded-t-[27px] border-b border-[#00000014] bg-[#111215] p-3 dark:border-white/10 lg:rounded-l-[27px] lg:rounded-tr-none lg:border-b-0 lg:border-r">
-                            <div class="overflow-hidden rounded-[22px] border border-white/10 bg-black">
+                <div class="site-container">
+                    <div class="grid rounded-3xl border border-[color:var(--docs-border)] bg-[var(--docs-surface-faint)] lg:grid-cols-[minmax(0,1.12fr)_minmax(360px,0.88fr)]">
+                        <div class="flex items-center rounded-t-3xl bg-[#111215] p-3 lg:rounded-l-3xl lg:rounded-tr-none">
+                            <div class="w-full overflow-hidden rounded-2xl bg-black">
                                 <video
                                     src={REFERENCE_SHOWCASE_VIDEO_URL}
                                     autoplay="autoplay"
@@ -322,45 +320,43 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for ReferenceShowcases {
                                 </video>
                             </div>
                         </div>
-                        <div class="flex flex-col justify-center p-6 sm:p-8 lg:p-10">
-                            <p class="font-mono text-[11px] uppercase tracking-[0.18em] text-[#9b5a24] dark:text-[#ffb070]">
-                                "Reference showcases"
-                            </p>
-                            <h2 class="mt-4 max-w-[13ch] text-[36px] font-semibold leading-[0.98] tracking-[-0.04em] text-[#18181b] dark:text-zinc-50 sm:text-[46px]">
+                        <div class="flex flex-col justify-center min-w-0 p-5 sm:p-8 lg:p-10">
+                            <p class="ecosystem-section-label">"Reference showcases"</p>
+                            <h2 class="mt-4 max-w-[16ch] text-3xl font-medium leading-[1.06] tracking-[-0.04em] text-[color:var(--docs-fg)] sm:text-[46px]">
                                 "Real pages rendered by Proa."
                             </h2>
-                            <p class="mt-5 max-w-[54ch] text-[15px] leading-7 text-[#7b746b] dark:text-zinc-300 sm:text-[16px]">
+                            <p class="mt-5 max-w-[54ch] text-[15px] leading-7 text-[color:var(--docs-fg-muted)] sm:text-[16px]">
                                 "Reference recreations and toy benchmarks for comparing Proa with other frameworks. Not affiliated with the referenced brands."
                             </p>
                             <div class="mt-7 flex flex-wrap gap-3">
                                 <a
                                     href="/showcase/airbnb/proa"
-                                    class="inline-flex items-center gap-1.5 rounded-full border border-[#18181b] bg-[#18181b] px-3 py-1.5 text-xs font-medium text-white transition-transform hover:-translate-y-0.5"
+                                    class="ecosystem-button ecosystem-button-primary"
                                 >
                                     "Open Airbnb"
                                     {ShowcaseArrowUpRightIcon}
                                 </a>
                                 <a
                                     href="/showcase/nike/proa"
-                                    class="inline-flex items-center gap-1.5 rounded-full border border-[#00000014] bg-[#f7f4ee] px-3 py-1.5 text-xs font-medium text-[#18181b] transition-colors hover:bg-[#f3ece2] dark:border-white/10 dark:bg-white/5 dark:text-zinc-100 dark:hover:bg-white/10"
+                                    class="ecosystem-button"
                                 >
                                     "Open Nike"
                                 </a>
                                 <a
                                     href="/showcase/ebay/proa"
-                                    class="inline-flex items-center gap-1.5 rounded-full border border-[#00000014] bg-[#f7f4ee] px-3 py-1.5 text-xs font-medium text-[#18181b] transition-colors hover:bg-[#f3ece2] dark:border-white/10 dark:bg-white/5 dark:text-zinc-100 dark:hover:bg-white/10"
+                                    class="ecosystem-button"
                                 >
                                     "Open eBay"
                                 </a>
                                 <a
                                     href="/playground/airbnb/listing"
-                                    class="inline-flex items-center gap-1.5 rounded-full border border-[#00000014] bg-[#f7f4ee] px-3 py-1.5 text-xs font-medium text-[#18181b] transition-colors hover:bg-[#f3ece2] dark:border-white/10 dark:bg-white/5 dark:text-zinc-100 dark:hover:bg-white/10"
+                                    class="ecosystem-button"
                                 >
                                     "Open Playground"
                                 </a>
                                 <a
                                     href="/playground/github-pr/github-pr-diff"
-                                    class="inline-flex items-center gap-1.5 rounded-full border border-[#00000014] bg-[#f7f4ee] px-3 py-1.5 text-xs font-medium text-[#18181b] transition-colors hover:bg-[#f3ece2] dark:border-white/10 dark:bg-white/5 dark:text-zinc-100 dark:hover:bg-white/10"
+                                    class="ecosystem-button"
                                 >
                                     "GitHub"
                                 </a>
@@ -375,29 +371,12 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for ReferenceShowcases {
     }
 }
 
-impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for AppFilterButton<'_> {
-    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
-        let active = if self.active { "true" } else { "false" };
-        html_sync! {
-            <button
-                data-filter={self.filter.key}
-                data-active={active}
-                class="rounded-full border border-black/10 bg-white/70 px-[14px] py-2 font-mono text-[12px] text-[#57544e] transition-colors hover:border-[#18181b] hover:bg-white hover:text-[#18181b] data-[active=true]:border-[#18181b] data-[active=true]:bg-[#18181b] data-[active=true]:text-white dark:border-white/15 dark:bg-white/[0.06] dark:text-zinc-300 dark:hover:border-[#dd7627] dark:hover:bg-[#dd7627]/10 dark:hover:text-[#ffb070] dark:data-[active=true]:border-[#dd7627] dark:data-[active=true]:bg-[#dd7627] dark:data-[active=true]:text-[#1a0f06]"
-                type="button"
-            >
-                {self.filter.label}
-            </button>
-        }
-        .render(cx)
-    }
-}
-
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for AppStatusBadge {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         match self.status {
             AppStatus::Live => html_sync! {
-                <span class="inline-flex shrink-0 items-center gap-1.5 font-mono text-[10px] text-[#1b7a44]">
-                    <span class="h-1.5 w-1.5 rounded-full bg-[#1b7a44]"></span>
+                <span class="inline-flex shrink-0 items-center gap-1.5 text-xs text-[#17623b] dark:text-[#8dd9a6]">
+                    <span class="h-1.5 w-1.5 rounded-full bg-current"></span>
                     "Live"
                 </span>
             }
@@ -410,7 +389,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for AppVisualPreview<'_> {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         match self.visual {
             AppVisual::Screenshot { src, alt } => html_sync! {
-                <div class="h-[180px] overflow-hidden bg-[#f7f4ee] dark:bg-[#111215]">
+                <div class="h-[180px] overflow-hidden bg-[var(--docs-bg-2)]">
                     <img
                         src={cx.url(src)}
                         alt={alt}
@@ -436,7 +415,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for EcosystemAppCardBody<'_
                 <div class="flex items-center justify-between gap-2">
                     <div
                         data-app-title
-                        class="text-[15px] font-semibold text-[#18181b] dark:text-zinc-50"
+                        class="text-base font-semibold text-[color:var(--docs-fg)]"
                     >
                         {app.name}
                     </div>
@@ -444,7 +423,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for EcosystemAppCardBody<'_
                 </div>
                 <div
                     data-app-kind
-                    class="mt-0.5 text-[13px] leading-5 text-[#7b746b] dark:text-zinc-400"
+                    class="mt-0.5 text-sm leading-5 text-[color:var(--docs-fg-muted)]"
                 >
                     {app.product_kind}
                 </div>
@@ -464,7 +443,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for EcosystemAppCard<'_> {
                     target="_blank"
                     rel="noreferrer noopener"
                     data-industry={app.industry}
-                    class="ecosystem-app-card group overflow-hidden rounded-2xl border border-[#00000014] bg-white transition-transform hover:-translate-y-1 dark:border-white/10 dark:bg-[#111215]"
+                    class="ecosystem-app-card ecosystem-card group"
                 >
                     {EcosystemAppCardBody { app }}
                 </a>
@@ -475,7 +454,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for EcosystemAppCard<'_> {
                 <a
                     href={app.href}
                     data-industry={app.industry}
-                    class="ecosystem-app-card group overflow-hidden rounded-2xl border border-[#00000014] bg-white transition-transform hover:-translate-y-1 dark:border-white/10 dark:bg-[#111215]"
+                    class="ecosystem-app-card ecosystem-card group"
                 >
                     {EcosystemAppCardBody { app }}
                 </a>
@@ -490,134 +469,79 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for EcosystemAppsPage<'_> {
         let app_count = self.data.apps.len();
 
         html_sync! {
-            <main>
-                <section class="pb-10 pt-[68px]">
-                    <div class="mx-auto max-w-[1400px] px-4 sm:px-6 lg:px-8">
-                        <span class="mb-[22px] inline-flex items-center gap-[9px] font-mono text-[12px] uppercase tracking-[0.16em] text-[#7b746b]">
-                            <span class="h-1.5 w-1.5 rounded-full bg-[#dd7627]"></span>
-                            "Ecosystem · Apps"
-                        </span>
-                        <h1 class="max-w-[18ch] text-[52px] font-semibold leading-[0.98] tracking-[-0.04em] sm:text-[60px] lg:text-[68px]">
-                            "Apps and showcases built on "
-                            <span class="text-[#dd7627]">"Proa."</span>
-                        </h1>
-                        <p class="mt-6 max-w-[52ch] text-[17px] leading-[1.55] text-[#7b746b] dark:text-zinc-300">
-                            "Production surfaces and reference recreations rendered by Proa, from live sites to benchmarkable showcase pages."
+            {ReferenceShowcases}
+            <section class="pb-16 pt-2" id="apps">
+                <div class="site-container">
+                    <div class="mb-7 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+                        <div>
+                            <p class="ecosystem-section-label">"App directory"</p>
+                            <h2 class="mt-2 text-[30px] font-semibold leading-none tracking-[-0.04em] sm:text-[40px]">
+                                "Sites and reference pages rendered by Proa."
+                            </h2>
+                        </div>
+                        <p class="max-w-[46ch] text-sm leading-6 text-[color:var(--docs-fg-muted)]">
+                            "Filter the production site, playground console, and brand-reference recreations from the same ecosystem surface."
                         </p>
                     </div>
-                </section>
-                {ReferenceShowcases}
-                <section class="pb-16 pt-2" id="apps">
-                    <div class="mx-auto max-w-[1400px] px-4 sm:px-6 lg:px-8">
-                        <div class="mb-7 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-                            <div>
-                                <p class="font-mono text-[11px] uppercase tracking-[0.18em] text-[#9b5a24] dark:text-[#ffb070]">
-                                    "App directory"
-                                </p>
-                                <h2 class="mt-2 text-[30px] font-semibold leading-none tracking-[-0.04em] sm:text-[40px]">
-                                    "Sites and reference pages rendered by Proa."
-                                </h2>
-                            </div>
-                            <p class="max-w-[46ch] text-sm leading-6 text-[#7b746b] dark:text-zinc-300">
-                                "Filter the production site, playground console, and brand-reference recreations from the same ecosystem surface."
-                            </p>
+                    {DirectoryControls {
+                        filters: self.data.app_filters,
+                        filter_id: "filter-bar",
+                        search_id: "ecosystem-app-search",
+                        search_label: "Search apps",
+                        count_id: "count",
+                        count: app_count,
+                        class: None,
+                    }}
+                    <div
+                        id="showcase-grid"
+                        class="grid grid-cols-3 gap-4 max-[920px]:grid-cols-2 max-[560px]:grid-cols-1"
+                    >
+                        {for app in self.data.apps {
+                            EcosystemAppCard { app }
+                        }}
+                    </div>
+                    <div id="empty-state" class="hidden py-20 text-center">
+                        <div class="font-mono text-[13px] text-[color:var(--docs-fg-muted)]">
+                            "No sites match that search."
                         </div>
-                        <div class="mb-7 flex flex-wrap items-center gap-x-2 gap-y-3">
-                            <div id="filter-bar" class="flex flex-wrap gap-2 max-[560px]:w-full">
-                                {for filter in self.data.app_filters {
-                                    AppFilterButton {
-                                        filter,
-                                        active: filter.key == "all",
-                                    }
-                                }}
-                            </div>
-                            <div class="ml-auto flex items-center gap-3 max-[560px]:ml-0 max-[560px]:w-full max-[560px]:flex-wrap">
-                                <div class="relative max-[560px]:w-full">
-                                    <svg
-                                        class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2"
-                                        width="14"
-                                        height="14"
-                                        viewBox="0 0 24 24"
-                                        fill="none"
-                                        stroke="#a59f97"
-                                        stroke-width="2"
-                                        aria-hidden="true"
-                                    >
-                                        <circle cx="11" cy="11" r="7" />
-                                        <line x1="21" y1="21" x2="16.65" y2="16.65" />
-                                    </svg>
-                                    <input
-                                        id="ecosystem-app-search"
-                                        type="text"
-                                        placeholder="Search sites…"
-                                        autocomplete="off"
-                                        class="w-[180px] rounded-full border border-[#00000014] bg-white py-2 pl-9 pr-3 font-mono text-[12px] text-[#18181b] placeholder:text-[#a59f97] focus:border-[#18181b] focus:outline-none max-[560px]:w-full dark:border-white/15 dark:bg-white/[0.06] dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-[#dd7627]"
-                                    />
-                                </div>
-                                <span
-                                    id="count"
-                                    class="whitespace-nowrap font-mono text-[12px] text-[#a59f97]"
-                                >
-                                    "Showing "
-                                    {app_count}
-                                    " of "
-                                    {app_count}
-                                </span>
-                            </div>
-                        </div>
-                        <div
-                            id="showcase-grid"
-                            class="grid grid-cols-3 gap-4 max-[920px]:grid-cols-2 max-[560px]:grid-cols-1"
+                        <button
+                            id="clear-search"
+                            class="mt-3 text-sm font-medium underline underline-offset-4"
+                            type="button"
                         >
-                            {for app in self.data.apps {
-                                EcosystemAppCard { app }
-                            }}
-                        </div>
-                        <div id="empty-state" class="hidden py-20 text-center">
-                            <div class="font-mono text-[13px] text-[#7b746b]">
-                                "No sites match that search."
-                            </div>
-                            <button
-                                id="clear-search"
-                                class="mt-3 font-mono text-[12px] text-[#dd7627] hover:underline"
-                                type="button"
+                            "Clear filters"
+                        </button>
+                    </div>
+                </div>
+            </section>
+            <section class="pb-24">
+                <div class="site-container">
+                    <div class="ecosystem-callout rounded-3xl px-6 py-10 text-center sm:px-14 sm:py-16">
+                        <h2 class="mb-3 text-3xl font-medium leading-tight tracking-[-0.04em] sm:text-[42px]">
+                            "Built something on Proa?"
+                        </h2>
+                        <p class="mx-auto mb-6 max-w-prose text-base text-[color:var(--docs-fg-muted)]">
+                            "Add your site to the showcase — it takes one pull request to join the directory."
+                        </p>
+                        <div class="flex flex-wrap justify-center gap-3">
+                            <a
+                                class="ecosystem-button ecosystem-button-primary"
+                                href={site::GITHUB_URL}
+                                rel="noreferrer noopener"
+                                target="_blank"
                             >
-                                "Clear filters"
-                            </button>
+                                "Add your project"
+                            </a>
+                            <a
+                                class="ecosystem-button"
+                                href={routes::DOCS}
+                            >
+                                "Submission guidelines"
+                            </a>
                         </div>
                     </div>
-                </section>
-                <section class="pb-24">
-                    <div class="mx-auto max-w-[1400px] px-4 sm:px-6 lg:px-8">
-                        <div class="relative overflow-hidden rounded-3xl bg-[#18181b] px-7 py-12 text-center text-white sm:px-14 sm:py-16">
-                            <div class="pointer-events-none absolute -top-[120px] left-1/2 h-[360px] w-[620px] -translate-x-1/2 bg-[radial-gradient(closest-side,#dd762733,transparent_72%)]"></div>
-                            <h2 class="relative mb-[14px] text-[30px] font-semibold tracking-[-0.04em] sm:text-[42px]">
-                                "Built something on Proa?"
-                            </h2>
-                            <p class="relative mb-7 text-[17px] text-[#ffffff99]">
-                                "Add your site to the showcase — it takes one pull request to join the directory."
-                            </p>
-                            <div class="relative flex flex-wrap justify-center gap-3">
-                                <a
-                                    class="inline-flex items-center gap-[7px] whitespace-nowrap rounded-full border border-[#dd7627] bg-[#dd7627] px-[17px] py-[9px] text-sm font-medium text-[#1a0f06]"
-                                    href={site::GITHUB_URL}
-                                    rel="noreferrer noopener"
-                                    target="_blank"
-                                >
-                                    "Add your project"
-                                </a>
-                                <a
-                                    class="inline-flex items-center gap-[7px] whitespace-nowrap rounded-full border border-[#ffffff26] bg-[#ffffff12] px-[17px] py-[9px] text-sm font-medium text-white"
-                                    href={routes::DOCS}
-                                >
-                                    "Submission guidelines"
-                                </a>
-                            </div>
-                        </div>
-                    </div>
-                </section>
-            </main>
-            {EcosystemMockFooter}
+                </div>
+            </section>
         }
         .render(cx)
     }

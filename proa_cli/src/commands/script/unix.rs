@@ -28,6 +28,15 @@ pub(super) fn run(command: &mut Command) -> io::Result<i32> {
     let status = wait_for_script(group, terminal.as_mut());
     CHILD_GROUP.store(0, SeqCst);
     let status = status?;
+    // Ctrl-C goes to the foreground group alone while the script owns the
+    // terminal. A normal exit with code 130 is still an ordinary hook failure.
+    if status.signal() == Some(libc::SIGINT)
+        && terminal
+            .as_ref()
+            .is_some_and(|tty| tty.active == Some(group))
+    {
+        let _ = STOP_SIGNAL.compare_exchange(0, libc::SIGINT, SeqCst, SeqCst);
+    }
     match (STOP_SIGNAL.load(SeqCst), status.signal()) {
         (signal, _) if signal != 0 => Ok(128 + signal),
         (_, Some(signal)) => Ok(128 + signal),
@@ -124,7 +133,17 @@ impl Drop for SignalHandlers {
         for (signal, previous) in &self.0 {
             unsafe { libc::sigaction(*signal, previous, std::ptr::null_mut()) };
         }
-        STOP_SIGNAL.store(0, SeqCst);
+        // After the child is reaped and the terminal restored, let the enclosing
+        // lifecycle handle the stop as it would between hooks. Standalone scripts
+        // keep returning 128 + signal. Ignored signals were never installed.
+        let stop = STOP_SIGNAL.swap(0, SeqCst);
+        if self
+            .0
+            .iter()
+            .any(|(signal, previous)| *signal == stop && previous.sa_sigaction != libc::SIG_DFL)
+        {
+            unsafe { libc::raise(stop) };
+        }
     }
 }
 

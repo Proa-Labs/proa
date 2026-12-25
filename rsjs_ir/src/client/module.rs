@@ -271,6 +271,7 @@ fn collect_local_function_refs_from_stmt(stmt: &ClientStmt, out: &mut Vec<Client
         ClientStmt::EventPreventDefault
         | ClientStmt::EventStopPropagation
         | ClientStmt::QueryRefetch { .. }
+        | ClientStmt::CancelMutation { .. }
         | ClientStmt::QueryInvalidate { .. } => {}
         ClientStmt::Console { args, .. } | ClientStmt::RunMutation { args, .. } => {
             for arg in args {

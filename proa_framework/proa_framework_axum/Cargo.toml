@@ -3,7 +3,7 @@
 
 [package]
 name = "proa_framework_axum"
-version = "0.4.1"
+version = "0.4.5"
 edition.workspace = true
 publish.workspace = true
 rust-version.workspace = true
@@ -65,6 +65,9 @@ tower = { workspace = true, features = ["limit", "util"] }
 tower-http = { workspace = true, features = ["catch-panic", "fs", "set-header", "timeout"] }
 tracing = { workspace = true }
 url = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
 
 [dev-dependencies]
 proa_assets = { workspace = true, features = ["build"] }

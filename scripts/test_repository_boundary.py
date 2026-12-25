@@ -105,6 +105,40 @@ class RepositoryBoundary(unittest.TestCase):
         self.assertIn("local documentation link", output)
         self.assertIn("targets local-only content", output)
 
+    def test_marketing_articles_resolve_public_assets_from_the_app_root(self) -> None:
+        self.write("proa_marketing/public/images/chart.svg", "<svg/>")
+        self.write("proa_marketing/public/blog/demo.mp4", b"\x00video")
+        self.write(
+            "proa_marketing/src/docs/framework/guide.mdx",
+            "![Chart](public/images/chart.svg?size=large#results)\n[More](more.md)\n",
+        )
+        self.write("proa_marketing/src/docs/framework/more.md", "# More\n")
+        self.write("proa_marketing/src/blog/post.mdx", "[Watch](public/blog/demo.mp4)\n")
+        status, output = self.check()
+        self.assertEqual(status, 0, output)
+
+    def test_marketing_public_links_still_require_a_published_file(self) -> None:
+        self.write("proa_marketing/public/diagram.svg", "<svg/>")
+        self.write("proa_marketing/src/blog/public/missing.svg", "<svg/>")
+        self.write(
+            "proa_marketing/src/blog/post.mdx",
+            "![Missing](public/missing.svg)\n[Outside](public/../src/blog/post.mdx)\n",
+        )
+        self.write("docs/guide.md", "![Unrelated](public/diagram.svg)\n")
+        status, output = self.check()
+        self.assertEqual(status, 1, output)
+        self.assertIn(
+            "post.mdx:1: local documentation link 'public/missing.svg' is missing", output
+        )
+        self.assertIn(
+            "post.mdx:2: local documentation link 'public/../src/blog/post.mdx' escapes",
+            output,
+        )
+        self.assertIn(
+            "docs/guide.md:1: local documentation link 'public/diagram.svg' is missing",
+            output,
+        )
+
     def test_cargo_cannot_depend_on_local_only_paths(self) -> None:
         self.write(
             "Cargo.toml",

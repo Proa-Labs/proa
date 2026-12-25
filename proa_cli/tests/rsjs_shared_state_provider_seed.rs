@@ -290,7 +290,9 @@ fn shared_state_provider_accepts_static_seed_but_rejects_the_same_live_edge() {
         ),
         "expected the canonical forbidden-provider-seed error, got: {error:?}"
     );
-    let message = error.to_string();
+    // The link error names the stage and keeps the explanation in its cause,
+    // so read the whole chain, as the CLI prints it.
+    let message = format!("{:#}", anyhow::Error::new(error));
     assert!(
         message.contains(
             "passes live field \"enabled\" into SharedStateProvider initialization"

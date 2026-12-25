@@ -228,24 +228,46 @@ def stage_and_deploy(image, variables):
                 }})
 
 
-def verify_revision(url, revision):
+def verify_revision(url, revision, wait=60):
+    """Poll `url` until it serves `revision`, for about `wait` seconds in all."""
     if not url.startswith("https://"):
         raise ValueError("Railway readiness verification requires an HTTPS URL")
+    # Count time, not attempts: a site that hangs spends its whole request
+    # timeout on every try, which would stretch a fixed number of tries to
+    # three times the intended wait.
+    deadline = time.monotonic() + wait
     last = None
-    for _ in range(12):
+    while True:
         try:
             # Cloudflare blocks urllib's default user agent on the public site.
             request = urllib.request.Request(url, headers={
                 "Cache-Control": "no-cache", "User-Agent": "proa-release-ci/1",
             })
-            with urllib.request.urlopen(request, timeout=10) as response:
+            timeout = min(10, max(1, deadline - time.monotonic()))
+            with urllib.request.urlopen(request, timeout=timeout) as response:
                 if response.status == 200 and response.headers.get("x-proa-revision") == revision:
                     return
                 last = response.headers.get("x-proa-revision")
         except OSError as error:
             last = str(error)
-        time.sleep(5)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(5, remaining))
     raise RuntimeError(f"Railway /readyz did not serve commit {revision}; last response: {last}")
+
+
+def failure_reason(deployment):
+    """Name the step Railway failed at; a bare status hides causes such as rejected registry credentials."""
+    try:
+        events = api("""query($id:String!) {
+            deploymentEvents(id:$id,first:50) { edges { node { step payload { error } } } }
+        }""", {"id": deployment})["deploymentEvents"]["edges"]
+    except Exception:
+        return ""  # The status is the failure; its explanation is best effort.
+    errors = [f"{edge['node']['step']}: {edge['node']['payload']['error']}" for edge in events
+              if (edge["node"].get("payload") or {}).get("error")]
+    return "".join(f"\n  {error}" for error in errors)
 
 
 def deploy(image, service, environment, revision, ready_url):
@@ -288,7 +310,7 @@ def deploy(image, service, environment, revision, ready_url):
             verify_revision(ready_url, revision)
             return {"deployment": deployment, "image": image, "revision": revision, "seconds": round(time.monotonic() - started, 3)}
         if data["status"] in ("FAILED", "CRASHED", "REMOVED", "SKIPPED"):
-            raise RuntimeError(f"Railway deployment {deployment}: {data['status']}")
+            raise RuntimeError(f"Railway deployment {deployment}: {data['status']}{failure_reason(deployment)}")
         time.sleep(5)
     raise TimeoutError(f"Railway deployment {deployment} did not finish within ten minutes")
 
@@ -306,7 +328,8 @@ def deploy_image():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("build", "deploy"))
+    parser.add_argument("command", choices=("build", "deploy", "verify-docs"))
+    parser.add_argument("--revision", help="candidate commit to verify on the public docs site")
     args = parser.parse_args()
 
     def cancel(signum, _frame):
@@ -314,7 +337,13 @@ def main():
 
     signal.signal(signal.SIGTERM, cancel)
     signal.signal(signal.SIGINT, cancel)
-    if args.command == "build":
+    if args.command == "verify-docs":
+        if not re.fullmatch(r"[0-9a-f]{40}", args.revision or ""):
+            parser.error("verify-docs requires --revision with a full commit ID")
+        # A release dispatched right after merge can overtake the deploy; give
+        # main CI ten minutes to finish it before failing closed.
+        verify_revision("https://proa.so/readyz", args.revision, wait=600)
+    elif args.command == "build":
         build_image()
     else:
         deploy_image()

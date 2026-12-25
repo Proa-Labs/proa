@@ -238,7 +238,7 @@ const TOOL_FILTERS: &[EcosystemFilter<'static>] = &[
 const ECOSYSTEM_TOOLS: &[EcosystemTool<'static>] = &[
     EcosystemTool {
         category: "core",
-        href: "/docs/core",
+        href: "/docs/core/html-rendering",
         name: "proa_core",
         version: "v0.3.0",
         version_tone: ToolVersionTone::Default,
@@ -265,7 +265,7 @@ const ECOSYSTEM_TOOLS: &[EcosystemTool<'static>] = &[
     },
     EcosystemTool {
         category: "islands",
-        href: routes::FRAMEWORK_DOCS,
+        href: "/docs/guides/islands",
         name: "rsjs",
         version: "v0.2.0",
         version_tone: ToolVersionTone::Default,
@@ -277,7 +277,7 @@ const ECOSYSTEM_TOOLS: &[EcosystemTool<'static>] = &[
     },
     EcosystemTool {
         category: "framework",
-        href: routes::FRAMEWORK_DOCS,
+        href: "/docs/framework/routing",
         name: "proa_framework_axum",
         version: "v0.3.0",
         version_tone: ToolVersionTone::Default,

@@ -397,7 +397,9 @@ fn same_shared_state_type_key_with_different_exact_schemas_is_rejected() {
     };
     assert_eq!(type_key, "acceptance.shared-state-conflict");
     assert_ne!(first_schema, second_schema);
-    let message = error.to_string();
+    // The link error names the stage and keeps the explanation in its cause,
+    // so read the whole chain, as the CLI prints it.
+    let message = format!("{:#}", anyhow::Error::new(error));
     assert!(
         message.contains("acceptance.shared-state-conflict")
             && message.contains("incompatible schema ABIs")

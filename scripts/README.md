@@ -137,6 +137,12 @@ latest published crate, as does a fallback when binary metadata is unavailable.
 A failed pinned build stops rather than retrying another version. Main snapshots
 require a prebuilt archive; choose a published version to build from source.
 
+## Documentation examples
+
+Run `python3 scripts/check_docs_examples.py --cli target/debug/proa` after building the CLI. It parses every Rust fence, validates HTML macro bodies using the Proa template parser, and asks the Rust compiler to resolve the documented Proa imports against the candidate crates. Project configuration imports use the CLI’s configuration runner. The check also verifies dependency versions and compiles each `render_head` excerpt with a real `WebContext`.
+
+Fences with `check="name"` are compiled together as a module. The RSJS examples also go through descriptor generation and final linking. Use the same name across fences that form one example.
+
 ## Quickstart acceptance
 
 Build both local CLI binaries, then verify the Basic app using the examples
@@ -165,6 +171,14 @@ by a release workflow with an exact candidate version. That provides a place to
 verify public installation after publication without changing the docs.
 
 ## crates.io releases
+
+Before publishing, the release wrapper verifies that `https://proa.so/readyz`
+serves the candidate commit in `X-Proa-Revision`, waiting up to ten minutes.
+Main CI builds, smoke-tests, and deploys the marketing site. If the public
+revision still lags, inspect the
+**Deploy verified image to Railway** job and rerun publication once the candidate
+is live.
+
 
 The CLI and reusable libraries support crates.io installation. Normal releases
 use [`scripts/release-plz.sh`](release-plz.sh), both locally and through the
@@ -200,7 +214,10 @@ Only after those checks pass and the source still matches current `main` does
 it publish the CLI. Stable CLI binary releases run the same standalone check
 before publishing their archives. Experimental main snapshots instead run
 ORIGIN acceptance against workspace libraries, allowing snapshots of APIs
-that have not been released to crates.io yet.
+that have not been released to crates.io yet. Both checks add a first RSJS
+island to the default `app` template before they test and build it: that
+edit is where a site whose binary declares the modules stops passing
+`proa test`.
 
 Registry resolution retries unavailable Proa/RSJS versions up to three times,
 waiting 5 then 10 seconds for index propagation. Build, test, and HTTP failures
@@ -358,3 +375,38 @@ Cargo timing reports are uploaded as `rust-validation-timings`. Phase durations
 include compilation performed inside tests; the first Cargo `Finished` line is
 not a measurement of all compilation in that phase. A first cache fill is cold;
 measure subsequent restores before reporting a CI speedup.
+
+### Compare warm Rust test runners
+
+Run this opt-in benchmark in a dedicated checkout with the pinned Rust
+toolchain, Node 22 and the usual CI dependencies. Use a fresh output path and
+leave the checkout and build directory idle during measurement.
+
+```sh
+cargo install --locked cargo-nextest --version 0.9.152
+CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
+  python3 scripts/benchmark_rust_ci.py --output target/runner-comparison \
+  --threads 4 8 12 --rounds 2
+```
+
+The script builds the full workspace test plan from `rust_ci.py` and warms the
+target directory with a Cargo run. Each round compares both runners at each
+thread count, reversing the order on alternate rounds. Cargo uses the thread
+count inside each test binary. Nextest runs that many tests across binaries
+and serializes trybuild fixtures sharing a generated project. Both runners
+use Cargo for doctests and the two standalone WebKit programs. Those programs
+can exit successfully when the native backend is unavailable.
+
+Each sample sums wall time for the library, integration and doctest commands,
+including builds, discovery during execution, nested fixtures, result writing
+and the extra Cargo invocation for standalone programs under nextest. Setup,
+warmup, parsing and unrelated CI steps such as the separate CLI content check
+are outside the timer. This measures a warm checkout on one machine. It
+doesn't measure a cache restore or the time from push to a completed job.
+
+Keep the output directory local. It contains the resolved Cargo directories,
+compiler flags and wrapper settings, reference inventory, raw logs, nextest
+XML and per-phase times in `samples.json`.
+A failed command or a change in the binary, test name, outcome or multiplicity
+stops the comparison before that sample is recorded. Compare only completed
+rounds. The normal CI jobs continue to use Cargo.

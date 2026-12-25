@@ -7,7 +7,7 @@ use axum::{
 };
 use tower::ServiceExt;
 
-use __CRATE_IDENT__ as atlas;
+use ::__CRATE_IDENT__ as atlas;
 
 #[tokio::test]
 async fn mounted_documents_and_assets_keep_their_public_prefix() {
@@ -107,7 +107,7 @@ async fn mounted_documents_and_assets_keep_their_public_prefix() {
 
 #[tokio::test]
 async fn site_markdown_route_serves_the_dossier() {
-    let response = __CRATE_IDENT__::app()
+    let response = atlas::app()
         .oneshot(
             Request::builder()
                 .uri("/site/cloudflare.com.md")
@@ -122,4 +122,25 @@ async fn site_markdown_route_serves_the_dossier() {
         .to_str()
         .unwrap()
         .starts_with("text/markdown"));
+}
+
+#[tokio::test]
+async fn probes_and_failures_are_never_stored() {
+    for (path, status) in [
+        ("/healthz", StatusCode::OK),
+        ("/readyz", StatusCode::OK),
+        // A `/site/` path without the `.md` suffix fails before any lookup.
+        ("/site/cloudflare.com", StatusCode::NOT_FOUND),
+    ] {
+        let response = __CRATE_IDENT__::app()
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status, "{path}");
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "no-store",
+            "{path}"
+        );
+    }
 }

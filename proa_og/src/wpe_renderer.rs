@@ -1,6 +1,7 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+use std::marker::PhantomData;
 #[cfg(not(wpe_stub))]
 use std::sync::Once;
 
@@ -17,15 +18,20 @@ static WPE_INIT: Once = Once::new();
 /// Keeps a persistent WebView alive between renders. Reuse a single
 /// `WpeRenderer` for best performance — subsequent renders skip WebView
 /// creation and just swap HTML content.
+///
+/// `WpeRenderer` is unconditionally `!Send` and `!Sync` because WPE WebKit
+/// and GLib main contexts are thread-affine.
 pub struct WpeRenderer {
     #[cfg(not(wpe_stub))]
     web_view: *mut crate::ffi::WebKitWebView,
+    _not_send_sync: PhantomData<*const ()>,
 }
 
 impl WpeRenderer {
     /// Create a new WPE renderer with a persistent WebView.
     ///
-    /// Does not require a display server or Xvfb — WPE runs fully headless.
+    /// Call from the process main thread, including after dropping a previous
+    /// renderer. WPE runs headlessly without a display server or Xvfb.
     pub fn new() -> Result<Self, OgImageError> {
         #[cfg(wpe_stub)]
         {
@@ -36,6 +42,8 @@ impl WpeRenderer {
         {
             use crate::ffi;
 
+            crate::renderer::require_ui_thread()?;
+
             // Initialize the WPE backend once
             WPE_INIT.call_once(|| unsafe {
                 // Ensure the default web context is created — this initializes
@@ -45,6 +53,9 @@ impl WpeRenderer {
 
             unsafe {
                 let settings = ffi::webkit_settings_new();
+                if settings.is_null() {
+                    return Err(OgImageError::GtkInit);
+                }
                 ffi::webkit_settings_set_hardware_acceleration_policy(
                     settings, 2, // WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER
                 );
@@ -52,9 +63,14 @@ impl WpeRenderer {
 
                 // WPE creates views without windows — no GTK widget hierarchy
                 let web_view = ffi::webkit_web_view_new_with_settings(settings);
+                ffi::g_object_unref(settings.cast());
+                if web_view.is_null() {
+                    return Err(OgImageError::GtkInit);
+                }
 
                 Ok(Self {
                     web_view: web_view as *mut ffi::WebKitWebView,
+                    _not_send_sync: PhantomData,
                 })
             }
         }

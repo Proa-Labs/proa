@@ -24,7 +24,7 @@ pub(super) struct CodeExplorer {
 impl CodeExplorer {
     /// Open the tab container and return the state that owns its files.
     pub(super) fn open(group: usize, html: &mut String) -> Self {
-        html.push_str("<div class=\"proa-docs-tabs proa-docs-explorer\" data-proa-docs-explorer>");
+        html.push_str("<div class=\"proa-docs-tabs proa-docs-explorer\" data-proa-docs-explorer role=\"group\" aria-label=\"Code files\">");
         Self {
             group,
             chrome_insert_at: html.len(),
@@ -75,7 +75,7 @@ impl CodeExplorer {
         }
 
         let root = common_directory(&self.files);
-        html.push_str("<div class=\"proa-docs-tabs-list\" role=\"tablist\">");
+        html.push_str("<div class=\"proa-docs-tabs-list\" tabindex=\"0\">");
         for (index, name) in self.files.iter().enumerate() {
             let _ = write!(
                 html,
@@ -103,7 +103,7 @@ impl CodeFile<'_> {
     fn open(self, html: &mut String) {
         let _ = write!(
             html,
-            "<div class=\"proa-docs-tabs-panel\" role=\"tabpanel\" data-index=\"{index}\" aria-label=\"",
+            "<div class=\"proa-docs-tabs-panel\" role=\"group\" data-index=\"{index}\" aria-label=\"",
             index = self.index
         );
         escape_attr(self.name, html);

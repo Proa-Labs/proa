@@ -15,7 +15,7 @@ async fn main() -> anyhow::Result<()> {
     let address: std::net::SocketAddr = format!("{host}:{port}").parse()?;
     let listener = tokio::net::TcpListener::bind(address).await?;
     let base_path = proa::BasePath::new(&std::env::var("PROA_BASE_PATH").unwrap_or_default())?;
-    tracing::info!(address = %listener.local_addr()?, "ORIGIN listening");
+    tracing::info!(target: "__CRATE_IDENT__", address = %listener.local_addr()?, "ORIGIN listening");
     let _ = proa::axum::serve(
         listener,
         __CRATE_IDENT__::try_app_with_base_path(base_path)?,

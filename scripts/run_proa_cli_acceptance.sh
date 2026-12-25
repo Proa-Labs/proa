@@ -37,12 +37,9 @@ readonly -a MAIN_SHARD_4=(
   rsjs_unit_projection
 )
 
-# Applications with real RSJS islands need the linked `proa test` pipeline.
-# Pizza is a workspace member; ORIGIN is generated from the packaged scaffold.
-# Keep each app's integration tests in one binary so the descriptor/final
-# compilation runs once. The generated ORIGIN app also runs its library tests
-# with plain Cargo.
-readonly -a EXAMPLES=(pizza atlas)
+# Aggregate modes keep the original local and release coverage. Hosted jobs
+# select one application at a time, each on its own runner.
+readonly -a EXAMPLES=(pizza scaffolds)
 
 # The pull-request proa-cli targets. PRs changing the linked pipeline must
 # exercise cache recovery, complete carriers, mapping/projection freshness and
@@ -110,9 +107,8 @@ validate_main_partition() {
   return 1
 }
 
-# PROA_ACCEPTANCE_CLI names a proa executable built once by the `pr` fan-out.
-# Without it (main shards, single-shard invocations) each example builds the
-# CLI itself, as before.
+# Hosted app jobs validate the CLI before restoring linked artifacts. The
+# local `pr` fan-out supplies a snapshot. Standalone modes build it here.
 run_example() {
   case "$1" in
     pizza)
@@ -125,13 +121,25 @@ run_example() {
           -p proa_webmcp_pizza --test e2e
       fi
       ;;
-    atlas)
+    scaffolds | origin | marketing | first-island)
       local cli="${PROA_ACCEPTANCE_CLI:-}"
       if [[ -z "$cli" ]]; then
         cargo build --locked -p proa-cli --bin proa
         cli="${CARGO_TARGET_DIR:-target}/debug/proa"
       fi
-      python3 scripts/check_origin_scaffold.py --cli "$cli"
+      # PRs check the exported files and HTTP responses using the same
+      # dev dependencies as the tests. Main and release CI exercise the
+      # default optimized export.
+      local -a scaffold=(python3 scripts/check_origin_scaffold.py --cli "$cli")
+      if [[ "$1" != scaffolds ]]; then
+        scaffold+=(--app "$1")
+      fi
+      case "$shard" in
+        pr-3 | pr-origin) scaffold+=(--dev-bundle) ;;
+        origin-release) scaffold+=(--origin-only bundle) ;;
+        origin-tests) scaffold+=(--origin-only tests) ;;
+      esac
+      "${scaffold[@]}"
       ;;
     *)
       echo "unknown example: $1" >&2
@@ -233,7 +241,7 @@ run_shards_in_parallel() {
 }
 
 usage() {
-  echo "usage: $0 {--validate|pr|pr-1|pr-1a|pr-1b|pr-2|pr-3|main-all|main-1|main-2|main-3|main-4|main-5}" >&2
+  echo "usage: $0 {--validate|pr|pr-1|pr-1a|pr-1b|pr-2|pr-3|main-all|main-1|main-2|main-3|main-4|main-5|pizza|pr-origin|origin-release|origin-tests|marketing|first-island}" >&2
 }
 
 readonly shard="${1:-}"
@@ -247,11 +255,8 @@ unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
 unset SCCACHE_GHA_ENABLED SCCACHE_GHA_RW_MODE
 unset SCCACHE_GCS_BUCKET SCCACHE_GCS_RW_MODE
 
-# Pull requests run `pr`: the proa-cli pipeline acceptance suite as two
-# halves and one shard per example, concurrently in one job so the pull
-# request shows one check. Serially these took about 15 minutes on one runner. Main fans the proa-cli
-# targets out four ways and gives the examples a fifth shard; the
-# single-runner VPS rollback path runs everything in one job.
+# Hosted jobs split the applications as well as the CLI tests. The local
+# `pr` mode keeps all generated starters together behind one CLI prebuild.
 tests=()
 examples=()
 case "$shard" in
@@ -274,11 +279,17 @@ case "$shard" in
   pr-1b)
     tests=("${PR_SHARD_1B[@]}")
     ;;
-  pr-2)
+  pr-2 | pizza)
     examples=(pizza)
     ;;
   pr-3)
-    examples=(atlas)
+    examples=(scaffolds)
+    ;;
+  pr-origin | origin-release | origin-tests)
+    examples=(origin)
+    ;;
+  marketing | first-island)
+    examples=("$shard")
     ;;
   main-all)
     tests=(
@@ -314,6 +325,17 @@ esac
 # former monolithic CI job populated their crates as an incidental side effect
 # of earlier workspace tests; independent acceptance jobs must do so explicitly.
 cargo fetch --locked
+# The CLI builds proa.config.rs with a separate, embedded lockfile. Its
+# registry versions can legitimately differ from the workspace's versions.
+(
+  runner_dir="$(mktemp -d)"
+  trap 'rm -rf "$runner_dir"' EXIT
+  mkdir -p "$runner_dir/src"
+  touch "$runner_dir/src/lib.rs"
+  cp proa_cli/src/config/runner/Cargo.toml.in "$runner_dir/Cargo.toml"
+  cp proa_cli/src/config/runner/Cargo.lock.in "$runner_dir/Cargo.lock"
+  cargo fetch --locked --manifest-path "$runner_dir/Cargo.toml"
+)
 
 if ((${#tests[@]} > 0)); then
   cargo_arguments=(test -p proa-cli --locked)

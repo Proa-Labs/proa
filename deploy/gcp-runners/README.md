@@ -1,8 +1,8 @@
 # GCP CI runners (ARC on GKE Standard)
 
-Ephemeral, scale-to-zero GitHub Actions runners on spot pods. Scale-set names
-are the `runs-on` labels: `CI_RUNNER` selects the trusted-main pool and the
-workflow's literal `gcp-pr-ci` label selects the unprivileged pull-request pool.
+These ephemeral GitHub Actions runners support releases and deployment.
+Routine Proa validation uses standard GitHub-hosted runners. The scale-set
+names below are the `runs-on` labels used by the remaining release jobs.
 
 | Piece | Where |
 |---|---|
@@ -16,15 +16,12 @@ workflow's literal `gcp-pr-ci` label selects the unprivileged pull-request pool.
 | sccache | bucket `gs://proa-ci-sccache` (30-day lifecycle), Workload Identity: KSA `arc-runners/runner` -> GSA `proa-ci-sccache@...` (objectAdmin); KSA `arc-runners/pr-runner` -> GSA `proa-ci-sccache-ro@...` (objectViewer only) |
 
 The `gcp-ci` runner and its writable cache identity are trusted-main
-infrastructure. Pull requests run on the separate `gcp-pr-ci` scale set,
-because Rust build scripts execute repository code and must not be able to
-poison cache objects later consumed by the `main` deployment job. The PR pool
-uses the `pr-runner` Kubernetes service account, whose only GCP permission is
-`roles/storage.objectViewer` on the sccache bucket, and `ci.yml` runs its
-sccache in `READ_ONLY` mode: pull requests start from the cache that trusted
-main runs populate but cannot write to it. Never bind `pr-runner` (or the
-namespace default account) to the writable `proa-ci-sccache` GCP service
-account. To recreate the read-only identity:
+infrastructure. The separate `gcp-pr-ci` scale set still runs CLI release
+jobs and manual crate operations. Its `pr-runner` Kubernetes service account
+has only `roles/storage.objectViewer` on the sccache bucket. Never bind
+`pr-runner` or the namespace default account to the writable
+`proa-ci-sccache` GCP service account. These commands recreate the
+read-only identity.
 
 ```text
 gcloud iam service-accounts create proa-ci-sccache-ro --project airy-cycle-504821-k9
@@ -52,8 +49,8 @@ Keep `restricted_to_workflows` enabled and public repository access disabled.
 Runner labels in a pull request are editable; the GitHub runner-group policy
 is what prevents a PR from selecting the cache-writing runner. Do not register
 `gcp-ci` at repository scope or move it to the default runner group. The PR
-pool stays repository-scoped and has no trusted cache identity. Releases use
-the unprivileged PR pool as well. Dispatch trusted CI only from `main`.
+pool stays repository-scoped and has no trusted cache identity. Dispatch
+trusted CI only from `main`.
 
 Before provisioning, confirm the runner group's repository and workflow
 restrictions in organization Settings > Actions > Runner groups. Helm values
@@ -80,15 +77,37 @@ old runner tag or digest. Let active jobs finish, replace retained idle runners,
 and verify `/home/runner/externals/node24/bin/node --version` on the replacement
 image. Updating this repository alone does not roll the existing fleet.
 
-The trusted repository runner variable is `CI_RUNNER=gcp-ci`. Keep the PR
-label literal in `ci.yml`: this deliberately prevents a missing variable from
-falling through to the trusted runner pool.
+## Runner placement and cache transfers
 
-Any replacement trusted pool must use the same repository and workflow
-restrictions before changing `CI_RUNNER`. Private fork PR workflows remain
-disabled. If fork contributions are enabled later, require approval and keep
-write tokens and secrets unavailable to fork workflows. Runners are single-use
-JIT pods, but approved PRs still execute code inside this GCP project.
+All validation jobs in `ci.yml` use `ubuntu-24.04`, including marketing,
+linked acceptance and the required `lint, clippy, build, test` gate. Rust
+uses the GitHub Actions cache. Pull requests distribute linked acceptance
+across four runners when applicable. Main keeps its five shards. The
+published CLI quickstart and the pull-request check in `release-plz.yml`
+also run on GitHub-hosted Ubuntu. The separate Tinian builds are unchanged.
+
+Keep `CI_RUNNER=gcp-ci` for the trusted deployment to Railway.
+`CI_RELEASE_RUNNER=gcp-release-ci` sends the Cloud Build submission to
+the n2d Spot pool. Unsetting it routes that job to `CI_RUNNER`. Any
+replacement trusted pool must enforce the same repository and workflow
+restrictions. Keep fork workflows isolated from trusted pools, write
+tokens and secrets.
+
+Install the release scale set before setting the variable:
+
+```sh
+helm upgrade --install gcp-release \
+  oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set \
+  --version 0.14.2 -n arc-runners \
+  -f runner-scale-set-values.yaml -f release-runner-scale-set-values.yaml
+```
+
+Confirm the listener is ready in `arc-systems`. The release runner image
+can follow its own update cadence because Cloud Build supplies the compiler.
+
+The live C4 pool scales from zero to four nodes total across its three zones.
+The cap is shared by all scale sets selecting C4. Excess jobs queue until a
+slot opens.
 
 ## Quota notes (learned the hard way, 2026-08-07)
 
@@ -105,11 +124,10 @@ JIT pods, but approved PRs still execute code inside this GCP project.
 
 ## 2026-11-07: Granite Rapids runner pool
 
-The pull-request critical path, `Linked acceptance (pr)`, is three cargo-proa
-shards that keep every CPU busy for the whole job, so it only gets faster with
-more or faster cores. The same suite (`scripts/run_proa_cli_acceptance.sh pr`
-at `03889a9`, same runner image and job environment, one pod per node) was
-timed on each candidate before choosing:
+At the time of this benchmark, `Linked acceptance (pr)` ran three cargo-proa
+shards together on one GCP runner. We timed
+`scripts/run_proa_cli_acceptance.sh pr` at `03889a9` on each candidate
+with the same runner image, job environment and one pod per node.
 
 | Node | CPU (all-core GHz) | pr-1 | pr-2 | pr-3 | Suite |
 |---|---|---:|---:|---:|---:|
@@ -126,7 +144,7 @@ in `us-west1-a` at the time; the pool therefore spans all three zones with
 the `ANY` location policy, and the cluster stays zonal (control plane in
 `us-west1-a`; cross-zone traffic within the region is free).
 
-Pool `runners-c4` was created with:
+Pool creation command with the current four-node ceiling:
 
 ```text
 gcloud container node-pools create runners-c4 \
@@ -134,7 +152,7 @@ gcloud container node-pools create runners-c4 \
   --machine-type c4-standard-16-lssd --spot \
   --node-locations us-west1-a,us-west1-b,us-west1-c --location-policy=ANY \
   --image-type COS_CONTAINERD --num-nodes 0 \
-  --enable-autoscaling --total-min-nodes 0 --total-max-nodes 6 \
+  --enable-autoscaling --total-min-nodes 0 --total-max-nodes 4 \
   --workload-metadata=GKE_METADATA --metadata disable-legacy-endpoints=true \
   --disk-type hyperdisk-balanced --disk-size 75 \
   --ephemeral-storage-local-ssd count=2 \
@@ -150,10 +168,9 @@ Notes that matter when changing it:
 - One runner per node: both values files request 15 CPU and 48Gi. An 8-vCPU
   C4 node (30 GB) leaves only about 25.7 GiB allocatable, so the previous
   26Gi request would never schedule there.
-- `--total-max-nodes` is the pool-wide cap for a multi-zone pool
-  (`--max-nodes` is per zone). Six nodes is the 96 preemptible-CPU quota in
-  `us-west1`; a main push can want eight runners, so the extra jobs queue for
-  a few minutes until a node frees up unless the quota is raised to 192.
+- `--total-max-nodes` caps the entire multi-zone pool. The four-node cap
+  allows 64 C4 vCPUs within the 96-vCPU Spot quota in `us-west1`. Main pushes
+  can request more runners than the cap, so excess jobs queue.
 - Both scale sets select the pool with `ci-runner-family: c4`. The legacy
   `runners` pool (n2d-standard-8) is labeled `ci-runner-family=n2d` and keeps
   the `ci-runner-pool` label and taint. To roll back a scale set, change
@@ -305,7 +322,9 @@ inspect the same state before any dashboard deployment or CI retry.
 The cache archive includes the content-stable source tree, Cargo registry, CLI,
 descriptor artifacts, and final artifacts. It is restored into the same paths
 on fresh workers; this preserves Cargo's timestamp and Proa's identity checks.
-Restore streams from GCS through zstd and tar. Save streams to a per-build object
+Restore streams from GCS through zstd and tar. An interrupted download retries
+the same object generation up to twice. Each attempt unpacks in a fresh directory
+on the cache volume. Save streams to a per-build object
 and promotes it only after tar, compression and upload all succeed. Promotion
 uses the generation observed at restore; a competing publisher leaves its
 completed cache intact. The staging object is removed on normal exit or failure.

@@ -1,0 +1,57 @@
+### Project source
+
+```proa-filetree
+shop/
+  proa.config.rs
+  src/
+    routes.rs
+    layouts/
+      root.rs
+    pages/
+      home.rs
+  styles/
+    input.css
+  public/
+    favicon.svg
+    styles.css
+    data.json
+```
+
+### Earlier export
+
+```proa-filetree
+out/
+  shop
+  shop.assets/
+    manifest.json
+    fingerprints.json
+    staging/
+    objects/
+      styles.6ca57fe9.css
+      images/
+        hero.1234abcd.webp
+```
+
+The earlier catalog mapped files under `objects/` to browser URLs. RSJS modules lived in the executable, and deployments copied fonts separately.
+
+### URL-mirrored export
+
+```proa-filetree
+out/
+  shop
+  shop.assets/
+    .proa-assets
+    manifest.json
+    public/
+      _proa/
+        immutable/
+          favicon.eb90bbcb4732ce63.svg
+          styles.4a710e7df0ea22a0.css
+          rsjs/
+            query.7f385f7e4579d5b0.js
+            runtime.69e739f968a6a288.js
+        mutable/
+          data.json
+```
+
+Keep `manifest.json` with the server. The stylesheet’s path under `public/` becomes its browser URL, `/_proa/immutable/styles.4a710e7df0ea22a0.css`.

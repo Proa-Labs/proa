@@ -3563,7 +3563,8 @@ fn emit_mutation_read_as_server_expr(accessor: MutationAccessor) -> Option<Serve
     let expr = match accessor {
         MutationAccessor::Status => quote! { #proa_core::perf_ok("idle") },
         MutationAccessor::IsIdle => quote! { true },
-        MutationAccessor::IsPending => quote! { false },
+        MutationAccessor::IsPending | MutationAccessor::IsCancelled => quote! { false },
+        MutationAccessor::Progress => quote! { 0_u32 },
         MutationAccessor::IsSuccess => quote! { false },
         MutationAccessor::IsError => quote! { false },
         MutationAccessor::Data | MutationAccessor::Error => {

@@ -3,7 +3,7 @@
 
 [package]
 name = "proa_build"
-version = "0.2.0"
+version = "0.3.2"
 edition.workspace = true
 publish.workspace = true
 rust-version.workspace = true
@@ -22,11 +22,11 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 syn = { workspace = true, features = ["full"] }
+tempfile = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 object = { workspace = true, features = ["write"] }
-tempfile = { workspace = true }
 
 [lints]
 workspace = true

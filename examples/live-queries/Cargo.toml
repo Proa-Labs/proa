@@ -1,0 +1,25 @@
+# Copyright Proa Labs, Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "proa_live_queries"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+rust-version.workspace = true
+license-file.workspace = true
+description = "A shared cart with RSJS queries, Axum server-sent events and streaming mutations"
+
+[dependencies]
+proa = { workspace = true, features = ["axum"] }
+axum = { workspace = true }
+futures = { workspace = true }
+rand = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["fmt"] }
+rsjs = { workspace = true }
+rsjs_macros = { workspace = true }
+serde = { workspace = true }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2](https://github.com/Proa-Labs/proa/compare/proa_assets-v0.1.1...proa_assets-v0.1.2) - 2026-12-25
+
+### Other
+
+- update Cargo.toml dependencies
+
+## [0.1.1](https://github.com/Proa-Labs/proa/compare/proa_assets-v0.1.0...proa_assets-v0.1.1) - 2026-11-27
+
+### Other
+
+- Clear Proa CLI and workspace manifest lint warnings ([#120](https://github.com/Proa-Labs/proa/pull/120))
+
 ## [0.1.0](https://github.com/Proa-Labs/proa/releases/tag/proa_assets-v0.1.0) - 2026-11-24
 
 ### Other

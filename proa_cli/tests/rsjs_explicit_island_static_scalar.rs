@@ -485,7 +485,9 @@ fn explicit_island_accepts_static_scalar_but_rejects_the_same_live_edge() {
         ),
         "expected the canonical forbidden-boundary error, got: {error:?}"
     );
-    let message = error.to_string();
+    // The link error names the stage and keeps the explanation in its cause,
+    // so read the whole chain, as the CLI prints it.
+    let message = format!("{:#}", anyhow::Error::new(error));
     assert!(
         message.contains("passes live field \"initial\" through an independent island")
             && message.contains("live values cannot cross `rsjs::island(...)`"),

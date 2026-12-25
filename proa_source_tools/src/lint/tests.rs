@@ -647,7 +647,7 @@ impl WebRender for Product {
 "#,
     )
     .unwrap();
-    let diagnostics = lint_paths(&[pages.clone()], LintOptions::default()).unwrap();
+    let diagnostics = lint_paths(std::slice::from_ref(&pages), LintOptions::default()).unwrap();
     let found: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.code == "render/head-role-in-page")
@@ -2043,6 +2043,527 @@ impl<L: DataLoader, B: WriteBuf> WebRender<L, B> for Price {
     assert!(has_code(&diagnostics, "perf/async-html-static-subtree"));
 }
 
+/// The "Running mutations" example from
+/// `proa_marketing/src/docs/rsjs/queries-mutations.mdx`, verbatim.
+const DOCS_CART_EDITOR: &str = r#"
+use std::future::Future;
+use proa::{DataLoader, RenderOutcome, WebContext, WebRender, WriteError};
+use proa::html;
+use rsjs::{rsjs, QueryKey};
+
+pub struct CartEditor;
+
+#[rsjs(component, client)]
+impl<L: DataLoader> WebRender<L> for CartEditor {
+    fn render(
+        self,
+        cx: &mut WebContext<L>,
+    ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+        RenderOutcome::pending(async move {
+            let draft = rsjs::signal(String::new());
+            let save = rsjs::mutation::<String, ()>(
+                QueryKey::new(("cart", "update")),
+                rsjs::FetchRequest {
+                    url: "/api/cart",
+                    apply_base_path: true,
+                    method: Some(rsjs::HttpMethod::Patch),
+                    credentials: Some(rsjs::FetchCredentials::SameOrigin),
+                    response: Some(rsjs::ResponseKind::Empty),
+                    timeout_ms: Some(2_500),
+                    ..Default::default()
+                },
+                &[QueryKey::new(("cart", "summary"))],
+            );
+            let update_draft = rsjs::event_handler(
+                |event: rsjs::InputEvent<rsjs::elem::Input>| {
+                    draft.set(event.current_value());
+                },
+            );
+            let submit = rsjs::event_handler(
+                |_: rsjs::MouseEvent<rsjs::elem::Button>| {
+                    save.run(draft.get());
+                },
+            );
+
+            html! {
+                <div>
+                    <input value={draft.get()} on_input={update_draft()} />
+                    <button
+                        type="button"
+                        disabled={save.is_pending()}
+                        on_click={submit()}
+                    >
+                        {if save.is_pending() { "Saving..." } else { "Save" }}
+                    </button>
+                </div>
+            }
+            .render(cx)
+            .resolve()
+            .await
+        })
+    }
+}
+"#;
+
+fn blocking_diagnostics(source: &str) -> Vec<Diagnostic> {
+    lint_file(Path::new("src/components/cart_editor.rs"), source)
+        .into_iter()
+        .filter(|diag| diag.severity.rank() >= Severity::Warning.rank())
+        .collect()
+}
+
+#[test]
+fn docs_mutation_island_passes_the_build_check() {
+    // `proa build` fails on any warning. RSJS requires `html!` for the tail
+    // of an async island and only accepts mutations in one, so neither rule
+    // may suggest `html_sync!` here.
+    let blocking = blocking_diagnostics(DOCS_CART_EDITOR);
+    assert!(blocking.is_empty(), "{blocking:#?}");
+
+    let explicit_return = DOCS_CART_EDITOR
+        .replacen("            html! {", "            return html! {", 1)
+        .replace("            .await\n", "            .await;\n");
+    assert_ne!(explicit_return, DOCS_CART_EDITOR);
+    let blocking = blocking_diagnostics(&explicit_return);
+    assert!(blocking.is_empty(), "{blocking:#?}");
+
+    let with_options = DOCS_CART_EDITOR
+        .replace("rsjs::mutation::<", "rsjs::mutation_with_options::<")
+        .replace(
+            "&[QueryKey::new((\"cart\", \"summary\"))],",
+            "&[QueryKey::new((\"cart\", \"summary\"))],
+                rsjs::MutationOptions {
+                    retry_count: 1,
+                    on_success_invalidate_strategy: rsjs::InvalidationStrategy::Refetch,
+                },",
+        );
+    assert!(with_options.contains("MutationOptions"));
+    let blocking = blocking_diagnostics(&with_options);
+    assert!(blocking.is_empty(), "{blocking:#?}");
+}
+
+/// The ```rust fence in `doc` that contains `marker`.
+fn doc_rust_fence<'a>(doc: &'a str, marker: &str) -> &'a str {
+    doc.split("\n```")
+        .filter_map(|block| block.strip_prefix("rust"))
+        .filter_map(|block| block.split_once('\n').map(|(_, body)| body))
+        .find(|body| body.contains(marker))
+        .unwrap_or_else(|| panic!("no rust fence contains {marker:?}"))
+}
+
+#[test]
+fn docs_agent_rsjs_examples_pass_the_build_check() {
+    // These examples once failed `proa build` on `String::new()`: an
+    // empty-string comparison in a slot, and an island seed.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    for (doc, marker) in [
+        ("docs/agent/rsjs-islands.md", "for UserForm"),
+        ("docs/agent/cookbook.md", "for LoginForm"),
+        ("docs/agent/rsjs-islands.md", "rsjs::island(SearchInput"),
+        (
+            "docs/agent/api-reference/slot-grammar.md",
+            "rsjs::island(SearchInput",
+        ),
+    ] {
+        let text = std::fs::read_to_string(root.join(doc)).unwrap();
+        let fence = doc_rust_fence(&text, marker);
+        let indent = |text: &str, by: &str| {
+            text.lines()
+                .map(|line| format!("{by}{line}\n"))
+                .collect::<String>()
+        };
+        let source = if fence.contains("impl") {
+            fence.to_owned()
+        } else {
+            // A template or slot fragment, rendered by its parent component
+            // in canonical layout so only the example itself is checked.
+            let template = if fence.starts_with("html_sync!") {
+                indent(fence, "        ")
+            } else {
+                format!(
+                    "        html_sync! {{\n            <div>\n{}            </div>\n        }}\n",
+                    indent(fence, "                ")
+                )
+            };
+            format!(
+                "#[rsjs(component, client)]\n\
+                 impl<L: DataLoader> WebRenderSync<L> for StandaloneSearch {{\n    \
+                 fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {{\n\
+                 {template}        .render(cx)\n    }}\n}}\n"
+            )
+        };
+        let blocking = blocking_diagnostics(&source);
+        assert!(blocking.is_empty(), "{doc} ({marker}): {blocking:#?}");
+    }
+}
+
+#[test]
+fn rsjs_async_island_awaiting_a_query_initial_keeps_its_html_tail() {
+    let source = r#"
+#[rsjs(component, client)]
+impl<L: DataLoader> WebRender<L> for Price {
+    fn render(
+        self,
+        cx: &mut WebContext<L>,
+    ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+        RenderOutcome::pending(async move {
+            let initial: Quote = cx.load_json(LoadKey::named("quote", "AAPL")).await?;
+            let badge = html! { <b>"live"</b> };
+            let quote = rsjs::query_with_initial(
+                rsjs::QueryKey::new(("quote", "AAPL")),
+                initial,
+                "/api/quote",
+                rsjs::QueryOptions::default(),
+            );
+            html! { <span>{quote.data().value}</span> }.render(cx).resolve().await
+        })
+    }
+}
+"#;
+    let diagnostics = lint_file(Path::new("price.rs"), source);
+    let static_subtrees: Vec<_> = diagnostics
+        .iter()
+        .filter(|diag| diag.code == "perf/async-html-static-subtree")
+        .collect();
+    // Only the analyzed tail is exempt; a prelude template can still be sync.
+    assert_eq!(static_subtrees.len(), 1, "{static_subtrees:#?}");
+    assert_eq!(static_subtrees[0].line, 10);
+}
+
+#[test]
+fn rsjs_async_island_without_async_work_is_told_to_become_sync() {
+    let source = r#"
+#[rsjs(component, client)]
+impl<L: DataLoader> WebRender<L> for Toggle {
+    fn render(
+        self,
+        cx: &mut WebContext<L>,
+    ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+        RenderOutcome::pending(async move {
+            let open = rsjs::signal(false);
+            html! { <button on_click={|_| open.set(!open.get())}>"Toggle"</button> }
+                .render(cx)
+                .resolve()
+                .await
+        })
+    }
+}
+"#;
+    let diagnostics = lint_file(Path::new("toggle.rs"), source);
+    let diag = diagnostics
+        .iter()
+        .find(|diag| diag.code == "perf/async-html-static-subtree")
+        .expect("an island with no async work should still be reported");
+    assert!(
+        diag.help
+            .as_deref()
+            .is_some_and(|help| help.contains("implement WebRenderSync")),
+        "{diag:#?}"
+    );
+}
+
+#[test]
+fn rsjs_browser_closure_bodies_are_not_render_allocations() {
+    let source = r#"
+#[rsjs(component, client)]
+impl<L: DataLoader> WebRenderSync<L> for Panel {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let mode = rsjs::signal(String::new());
+        let choose = rsjs::event_handler(|_: rsjs::MouseEvent<rsjs::elem::Button>| {
+            rsjs::batch(|| mode.set("edit".to_string()));
+        });
+        let pick = rsjs::handler(|value: u32| mode.set(value.to_string()));
+        rsjs::interval(1_000, || mode.set(format!("{}", 1)));
+        let label = rsjs::memo(|| mode.get().to_string());
+        let server = "server".to_string();
+        html_sync! {
+            <div>
+                <button on_click={choose()}>"Edit"</button>
+                <button on_click={|_| mode.set("inline".to_string())}>"Inline"</button>
+                <input on_input={rsjs::debounce(|event| mode.set(event.value().to_string()), 300)} />
+            </div>
+        }
+        .render(cx)
+    }
+}
+"#;
+    let diagnostics = lint_file(Path::new("panel.rs"), source);
+    let mut lines: Vec<_> = diagnostics
+        .iter()
+        .filter(|diag| diag.severity.rank() >= Severity::Warning.rank())
+        .map(|diag| (diag.line, diag.code))
+        .collect();
+    lines.sort();
+    // `memo` runs its closure during SSR, so only it and the prelude local
+    // remain render-path allocations.
+    assert_eq!(
+        lines,
+        [
+            (11, "perf/to-string"),
+            (12, "render/static-string-to-string"),
+        ],
+        "{diagnostics:#?}"
+    );
+}
+
+#[test]
+fn shared_state_provider_seeds_may_own_their_strings() {
+    let source = r##"
+#[rsjs(component)]
+impl<L: DataLoader> WebRenderSync<L> for WorkbenchPage {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        html_sync! {
+            {rsjs::SharedStateProvider {
+                state: WorkbenchState {
+                    mode: "select".to_string(),
+                    button_bg: "#3366cc".to_string(),
+                },
+                children: Panel { title: "Tools".to_string() },
+            }}
+        }
+        .render(cx)
+    }
+}
+"##;
+    let diagnostics = lint_file(Path::new("workbench.rs"), source);
+    let lines: Vec<_> = diagnostics
+        .iter()
+        .filter(|diag| diag.code == "render/static-string-to-string")
+        .map(|diag| diag.line)
+        .collect();
+    // The derive requires owned fields; the children literal is still checked.
+    assert_eq!(lines, [11], "{diagnostics:#?}");
+}
+
+#[test]
+fn empty_owned_signal_seeds_are_not_render_allocations() {
+    let source = r#"
+impl<L: DataLoader> WebRenderSync<L> for Form {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let draft = rsjs::signal(String::new());
+        let rows = signal::<Vec<Row>>(Vec::new());
+        let mut label = String::new();
+        let mut items = Vec::new();
+        html_sync! { <input value={draft.get()} /> }.render(cx)
+    }
+}
+"#;
+    let diagnostics = lint_file(Path::new("form.rs"), source);
+    let lines = |code: &str| {
+        diagnostics
+            .iter()
+            .filter(|diag| diag.code == code)
+            .map(|diag| diag.line)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(lines("perf/string-new"), [6]);
+    assert_eq!(lines("perf/vec-new"), [7]);
+}
+
+#[test]
+fn browser_closure_exemption_keeps_server_arguments_and_methods() {
+    let source = r#"
+#[rsjs(component, client)]
+impl<L: DataLoader> WebRenderSync<L> for Probe {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let row = self.handler(format!("row {}", id));
+        rsjs::interval(period(format!("{}", ms)), || tick.set(format!("{}", 1)));
+        let draft = rsjs::signal(
+            String::new(),
+        );
+        html_sync! { <p>{row}</p> }.render(cx)
+    }
+}
+"#;
+    let diagnostics = lint_file(Path::new("probe.rs"), source);
+    let mut found: Vec<_> = diagnostics
+        .iter()
+        .filter(|diag| diag.severity.rank() >= Severity::Warning.rank())
+        .map(|diag| (diag.line, diag.column, diag.code))
+        .collect();
+    found.sort();
+    // A method named `handler` and an `interval` period run on the server;
+    // only the timer closure is browser code.
+    assert_eq!(
+        found,
+        [(5, 32, "perf/format"), (6, 31, "perf/format")],
+        "{diagnostics:#?}"
+    );
+}
+
+/// Blocking render-allocation findings as sorted `(line, code)` pairs.
+fn render_allocations(source: &str) -> Vec<(usize, &'static str)> {
+    let mut found: Vec<_> = lint_file(Path::new("src/components/probe.rs"), source)
+        .into_iter()
+        .filter(|diag| diag.severity.rank() >= Severity::Warning.rank())
+        .filter(|diag| {
+            diag.code.starts_with("perf/") || diag.code == "render/static-string-to-string"
+        })
+        .map(|diag| (diag.line, diag.code))
+        .collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn browser_closure_names_outside_rsjs_items_are_server_calls() {
+    // Without `#[rsjs]`, `handler` is whatever the file defines, and even
+    // `rsjs::handler` returns its closure unchanged, so the closures can run
+    // during SSR.
+    let source = r#"
+fn handler<F: Fn() -> String>(f: F) -> String { f() }
+
+impl<L: DataLoader> WebRenderSync<L> for Card {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let label = handler(|| format!("{} items", self.count));
+        let other = rsjs::handler(|| self.count.to_string());
+        html_sync! {
+            <p on_click={|_| log(format!("{}", 1))}>{label}{other}</p>
+        }
+        .render(cx)
+    }
+}
+"#;
+    assert_eq!(
+        render_allocations(source),
+        [
+            (6, "perf/format"),
+            (7, "perf/to-string"),
+            (9, "perf/format"),
+        ]
+    );
+
+    // The same calls inside an RSJS item are browser code.
+    let rsjs = source.replace(
+        "impl<L: DataLoader> WebRenderSync<L> for Card",
+        "#[rsjs(component, client)]\nimpl<L: DataLoader> WebRenderSync<L> for Card",
+    );
+    assert_eq!(render_allocations(&rsjs), []);
+}
+
+#[test]
+fn shared_state_provider_seed_exempts_only_owned_literal_initializers() {
+    let source = r##"
+#[rsjs(component)]
+impl<L: DataLoader> WebRenderSync<L> for WorkbenchPage {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        html_sync! {
+            {rsjs::SharedStateProvider::<WorkbenchState, Panel> {
+                state: WorkbenchState {
+                    mode: "select".to_string(),
+                    accent: String::from("#3366cc"),
+                    tone: "warm".to_owned(),
+                    query: String::new(),
+                    draft: String::default(),
+                    rows: Vec::new(),
+                    filters: Filters { owner: std::string::String::new() },
+                    title: format!("{} ({})", self.name, self.count),
+                    tags: self.tags.iter().cloned().collect(),
+                    json: serde_json::to_string(&self.rows).unwrap(),
+                    preview: render_to_string(Panel { title: "x" }),
+                    name: String::from(self.name),
+                    label: self.label.to_string(),
+                    ..WorkbenchState::seeded(format!("{}", 1))
+                },
+                children: Panel { title: "Tools" },
+            }}
+        }
+        .render(cx)
+    }
+}
+"##;
+    // Everything except an owned literal or empty seed is per-render work.
+    assert_eq!(
+        render_allocations(source),
+        [
+            (15, "perf/format"),
+            (16, "perf/collect"),
+            (17, "perf/serde-json-to-string"),
+            (18, "perf/render-to-string"),
+            (19, "perf/string-from"),
+            (20, "perf/to-string"),
+            (21, "perf/format"),
+        ]
+    );
+}
+
+#[test]
+fn rsjs_async_tail_exemption_ignores_awaits_in_nested_futures() {
+    // RSJS accepts this body as `WebRenderSync`: the awaits belong to the
+    // future and closure the prelude builds, not to the island.
+    let source = r#"
+#[rsjs(component, client)]
+impl<L: DataLoader> WebRender<L> for Toggle {
+    fn render(
+        self,
+        cx: &mut WebContext<L>,
+    ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+        RenderOutcome::pending(async move {
+            let open = rsjs::signal(false);
+            let later = async move { load().await };
+            let reload = || async { load().await };
+            html! { <button on_click={|_| open.set(!open.get())}>"Toggle"</button> }
+                .render(cx)
+                .resolve()
+                .await
+        })
+    }
+}
+"#;
+    let diagnostics = lint_file(Path::new("toggle.rs"), source);
+    let diag = diagnostics
+        .iter()
+        .find(|diag| diag.code == "perf/async-html-static-subtree")
+        .expect("an await inside a nested future does not make the island async");
+    assert!(
+        diag.help
+            .as_deref()
+            .is_some_and(|help| help.contains("implement WebRenderSync")),
+        "{diag:#?}"
+    );
+
+    let awaited = source.replace(
+        "let later = async move { load().await };",
+        "let later = load().await;",
+    );
+    let diagnostics = lint_file(Path::new("toggle.rs"), &awaited);
+    assert!(
+        !has_code(&diagnostics, "perf/async-html-static-subtree"),
+        "{diagnostics:#?}"
+    );
+}
+
+#[test]
+fn rsjs_seed_and_closure_spellings_match_the_regex_lint() {
+    // `scripts/proa_perf_lint.py` exempts the same spellings; see
+    // `test_rsjs_seed_and_closure_spellings_match_cargo_proa_lint`.
+    let source = r#"
+#[rsjs(component, client)]
+impl<L: DataLoader> WebRenderSync<L> for Panel {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let mode = rsjs::signal(String::new());
+        let pairs = signal::<Vec<(u32, String)>>(Vec::new());
+        let named = rsjs::signal::<std::string::String>(std::string::String::new());
+        html_sync! {
+            <div>
+                <button on_click={move |_| {
+                    mode.set("inline".to_string());
+                }}>"Inline"</button>
+                {rsjs::SharedStateProvider::<WorkbenchState, Tools> {
+                    state: WorkbenchState {
+                        mode: "select".to_string(),
+                    },
+                    children: Tools {},
+                }}
+            </div>
+        }
+        .render(cx)
+    }
+}
+"#;
+    assert_eq!(render_allocations(source), []);
+}
+
 #[test]
 fn lint_allows_async_html_with_an_unwrapped_component_child() {
     // An un-wrapped component child is presumed async; `render/sync-child-in-async`
@@ -2281,6 +2802,46 @@ impl<B: WriteBuf> MdRender<::proa_core::NoLoader, B> for Note {
     let diagnostics = lint_file(Path::new("sample.rs"), source);
     assert!(has_code(&diagnostics, "render/md-async-unneeded"));
     assert!(has_code(&diagnostics, "perf/async-md-static-subtree"));
+}
+
+/// Applications import the `proa` facade, so help must not name the
+/// internal `proa_core` crate.
+#[test]
+fn async_template_help_names_the_proa_facade() {
+    let source = r####"
+impl WebRender for Page {
+    fn render(self, cx: &mut WebContext) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+        html! { <main>{Badge { label: "ok" }}</main> }.render(cx)
+    }
+}
+impl WebRender for Shell {
+    fn render(self, cx: &mut WebContext) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+        html! { <main>"Body"</main> }.render(cx)
+    }
+}
+impl MdRender for Note {
+    fn render_md(self, cx: &mut WebContext) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+        md! { r###"# Title"### }.render_md(cx)
+    }
+}
+"####;
+    let diagnostics = lint_file(Path::new("sample.rs"), source);
+    for (code, wrapper) in [
+        ("render/sync-child-in-async", "proa::to_async(...)"),
+        ("perf/async-html-static-subtree", "proa::to_async(...)"),
+        ("perf/async-md-static-subtree", "proa::to_md_async(...)"),
+    ] {
+        let help = diagnostics
+            .iter()
+            .find(|diag| diag.code == code)
+            .and_then(|diag| diag.help.as_deref())
+            .unwrap_or_else(|| panic!("{code}: {diagnostics:?}"));
+        assert!(help.contains(wrapper), "{code}: {help}");
+    }
+    for diag in &diagnostics {
+        let text = format!("{diag}");
+        assert!(!text.contains("proa_core::"), "{text}");
+    }
 }
 
 #[test]
@@ -7104,4 +7665,652 @@ mod tests {
             ),
         ]
     );
+}
+
+fn route_path_diagnostics(path: &Path, source: &str) -> Vec<Diagnostic> {
+    lint_file(path, source)
+        .into_iter()
+        .filter(|d| d.code == "route/express-path-syntax")
+        .collect()
+}
+
+#[test]
+fn axum_route_receivers_follow_method_arguments_and_pattern_scopes() {
+    let source = r#"use axum::Router;
+use proa::axum::RouteResponse;
+struct Nav;
+impl Nav {
+    fn route(&self, path: &str, value: ()) {}
+    fn mount(&self, app: Router, navs: &[Option<Nav>]) {
+        if let Some(app) = &navs[0] {
+            app.route("/custom/:id", ());
+        } else {
+            app.clone().route("/missing/:id", get(show));
+        }
+        for app in navs.iter().flatten() { app.route("/nav/:id", ()); }
+        match &navs[0] {
+            Some(app) if is_visible(app) => app.route("/visible/:id", ()),
+            _ => (),
+        }
+        while let Some(app) = next_nav() { app.route("/next/:id", ()); }
+        {
+            let Some(app) = next_nav() else { return; };
+            app.route("/local/:id", ());
+        }
+        app.route("/method/:id", get(show));
+    }
+}
+trait Mount {
+    fn mount(app: axum::Router) { app.route("/trait/:id", get(show)); }
+}
+mod navigation {
+    struct Router;
+    impl Router {
+        fn new() -> Self { Self }
+        fn route(self, _: &str, _: ()) {}
+    }
+    fn mount() { Router::new().route("/navigation/:id", ()); }
+}
+fn local_import() {
+    use crate::nav::Router;
+    Router::new().route("/local-import/:id", ());
+}
+mod inherited {
+    use super::*;
+    fn mount(app: Router) { app.route("/inherited/:id", get(show)); }
+}
+mod renamed {
+    use super::Router as App;
+    fn mount(app: App) { app.route("/renamed/:id", get(show)); }
+}"#;
+    let diagnostics = route_path_diagnostics(Path::new("src/routes.rs"), source);
+    let lines: Vec<_> = diagnostics
+        .iter()
+        .map(|d| source.lines().nth(d.line - 1).unwrap().trim())
+        .collect();
+    assert_eq!(lines.len(), 5, "{lines:?}");
+    for (line, path) in lines.iter().zip([
+        "/missing/:id",
+        "/method/:id",
+        "/trait/:id",
+        "/inherited/:id",
+        "/renamed/:id",
+    ]) {
+        assert!(line.contains(path), "{lines:?}");
+    }
+}
+
+#[test]
+fn axum_routes_resolve_function_local_parent_imports() {
+    let source = r#"use axum::Router;
+use proa::axum::router_from_spec;
+mod api {
+    use crate::nav::Router as BlockOnly;
+    fn build() {
+        use super::Router;
+        Router::new().route("/direct/:id", get(show));
+        {
+            use super::router_from_spec as build_routes;
+            let (app, _) = build_routes(vec![]);
+            app.route("/renamed/:id", get(show));
+        }
+    }
+    fn wildcard() {
+        use super::*;
+        Router::new().route("/glob/:id", get(show));
+    }
+    fn inner_module() {
+        use axum::Router as BlockOnly;
+        mod nested {
+            fn build() {
+                use super::BlockOnly;
+                BlockOnly::new().route("/block-only/:id", ());
+            }
+        }
+    }
+}
+mod nav {
+    pub(crate) struct Router;
+    impl Router {
+        pub fn new() -> Self { Self }
+        pub fn route(self, _: &str, _: ()) {}
+    }
+    mod sub {
+        use axum::Router;
+        fn build() {
+            use super::Router;
+            Router::new().route("/custom/:id", ());
+        }
+        fn wildcard() {
+            use super::*;
+            Router::new().route("/custom-glob/:id", ());
+        }
+    }
+}"#;
+    let diagnostics = route_path_diagnostics(Path::new("src/routes.rs"), source);
+    let paths: Vec<_> = diagnostics.iter().map(|d| underlined(source, d)).collect();
+    assert_eq!(paths, [":id"; 3]);
+    for (diagnostic, path) in diagnostics.iter().zip(["/direct/", "/renamed/", "/glob/"]) {
+        assert!(source
+            .lines()
+            .nth(diagnostic.line - 1)
+            .unwrap()
+            .contains(path));
+    }
+}
+
+/// The text a diagnostic's primary label underlines.
+fn underlined(source: &str, diagnostic: &Diagnostic) -> String {
+    let range = &diagnostic.labels[0].range;
+    source
+        .lines()
+        .nth(range.line - 1)
+        .unwrap()
+        .chars()
+        .skip(range.column - 1)
+        .take(range.end_column - range.column)
+        .collect()
+}
+
+#[test]
+fn express_route_syntax_is_an_error_in_every_router_path_position() {
+    let source = r#"use axum::{routing::get, Router};
+use proa::axum::{router_from_spec, FrameworkBuilder, Route};
+
+pub fn router(state: AppState) -> Router {
+    let (router, metadata) = router_from_spec(vec![
+        Route::endpoint("/", get(pages::home::handler)),
+    ]);
+    router
+        .route("/healthz", get(health))
+        .route("/api/issues/:id", get(api::issue).delete(api::delete_issue))
+        .route("/orgs/:org/repos/:repo", get(api::repo))
+        .route_service("/media/*file", media())
+        .nest("/api/:version", api::router())
+        .nest_service("/static/*path", static_assets::service())
+        .with_state(state)
+}
+"#;
+    let diagnostics = route_path_diagnostics(Path::new("src/routes.rs"), source);
+    let found: Vec<_> = diagnostics
+        .iter()
+        .map(|d| {
+            (
+                d.line,
+                underlined(source, d),
+                d.suggestions[0].replacement.clone(),
+            )
+        })
+        .collect();
+    let expect = |line, segment: &str, fixed: &str| (line, segment.to_owned(), fixed.to_owned());
+    assert_eq!(
+        found,
+        [
+            expect(10, ":id", r#""/api/issues/{id}""#),
+            expect(11, ":org", r#""/orgs/{org}/repos/{repo}""#),
+            expect(12, "*file", r#""/media/{*file}""#),
+            expect(13, ":version", r#""/api/{version}""#),
+            expect(14, "*path", r#""/static""#),
+        ],
+        "{diagnostics:#?}"
+    );
+    for diagnostic in &diagnostics {
+        assert_eq!(diagnostic.severity, Severity::Error);
+        assert_eq!(diagnostic.column, diagnostic.labels[0].range.column);
+        assert!(diagnostic.notes[0].contains("panics while the router is built"));
+        // The fix replaces the whole literal and nothing else.
+        let suggestion = &diagnostic.suggestions[0];
+        assert_eq!(
+            suggestion.applicability,
+            crate::diagnostic::SuggestionApplicability::MachineApplicable
+        );
+        assert_eq!(suggestion.range.line, diagnostic.line);
+    }
+    assert_eq!(
+        diagnostics[0].to_string(),
+        r#"error[route/express-path-syntax]: route path `/api/issues/:id` uses the Express-style capture `:id`; Axum 0.8 writes captures as `{id}`
+  --> src/routes.rs:10:29
+    |
+  9 |         .route("/healthz", get(health))
+ 10 |         .route("/api/issues/:id", get(api::issue).delete(api::delete_issue))
+    |                             ^^^ Axum 0.8 rejects a segment that starts with `:`
+ 11 |         .route("/orgs/:org/repos/:repo", get(api::repo))
+ 12 |         .route_service("/media/*file", media())
+    |
+   = note: Axum 0.8 panics while the router is built ("Path segments must not start with `:`"), so the server exits at startup instead of serving requests
+   = note: for more information, see https://proa.so/docs/framework/routing#register-a-route
+   = help: write the path as
+           "/api/issues/{id}"
+"#
+    );
+    assert!(diagnostics[4]
+        .message
+        .starts_with("nest prefix `/static/*path` ends in the Express-style wildcard `*path`"));
+
+    // The corrected file is clean.
+    let fixed = source
+        .replace(":id", "{id}")
+        .replace(":org", "{org}")
+        .replace(":repo", "{repo}")
+        .replace("*file", "{*file}")
+        .replace(":version", "{version}")
+        .replace("/static/*path", "/static");
+    assert!(route_path_diagnostics(Path::new("src/routes.rs"), &fixed).is_empty());
+}
+
+#[test]
+fn express_route_syntax_stays_quiet_without_proof_of_an_axum_0_8_panic() {
+    let proa = "use axum::{routing::get, Router};\nuse proa::axum::{router_from_spec, FrameworkBuilder, Route};\n";
+    for (why, source) in [
+        (
+            "an unrelated receiver in an Axum application",
+            format!("{proa}fn menu(nav: Nav) -> Nav {{ nav.route(\"/issues/:id\", item()) }}"),
+        ),
+        (
+            "no Axum in the file",
+            "fn menu(nav: Nav) -> Nav { nav.route(\"/issues/:id\", item()) }".to_owned(),
+        ),
+        (
+            "Axum of an unknown version, outside a Proa package",
+            "use axum::{routing::get, Router};\nfn app() -> Router { Router::new().route(\"/issues/:id\", get(show)) }".to_owned(),
+        ),
+        (
+            "the author opted out of the check",
+            format!("{proa}fn app() -> Router {{ Router::new().without_v07_checks().route(\"/:literal\", get(show)) }}"),
+        ),
+        (
+            // `proa_framework_core::route_spec` rewrites both spellings to
+            // braces, so these routes are served.
+            "Proa route specs accept the old spelling",
+            format!("{proa}fn specs() -> Vec<Route<()>> {{ vec![Route::endpoint(\"/issues/:id\", get(show)), Route::page(\"/files/*path\", \"Files\", get(show)), proa::axum::Route::layout(\"/docs/:section\", DOCS, vec![])] }}"),
+        ),
+        (
+            "a path that is not a literal argument",
+            format!("{proa}const ISSUE: &str = \"/issues/:id\";\nfn app() -> Router {{ Router::new().route(ISSUE, get(show)).route(&format!(\"/{{}}/:id\", base()), get(show)) }}"),
+        ),
+        (
+            "a literal that is not the path argument",
+            format!("{proa}fn app() -> Router {{ Router::new().route(path(), label(\"/issues/:id\")).fallback(\"/missing/:id\") }}"),
+        ),
+        (
+            "colons and stars inside a segment",
+            format!("{proa}fn app() -> Router {{ Router::new().route(\"/time/12:30/a*b\", get(show)).route(\"/issues/{{id}}\", get(show)).route(\"/files/{{*path}}\", get(show)) }}"),
+        ),
+        (
+            "a relative path, which Axum rejects for a different reason",
+            format!("{proa}fn app() -> Router {{ Router::new().route(\":id\", get(show)) }}"),
+        ),
+        (
+            "test code",
+            format!("{proa}#[cfg(test)]\nmod tests {{\n    #[test]\n    fn old_syntax_panics() {{ let _ = Router::<()>::new().route(\"/issues/:id\", get(show)); }}\n}}"),
+        ),
+    ] {
+        let diagnostics = route_path_diagnostics(Path::new("/nowhere/src/routes.rs"), &source);
+        assert!(diagnostics.is_empty(), "{why}: {diagnostics:#?}");
+    }
+    let test_file =
+        format!("{proa}fn app() -> Router {{ Router::new().route(\"/issues/:id\", get(show)) }}");
+    assert!(route_path_diagnostics(Path::new("tests/routes.rs"), &test_file).is_empty());
+    assert_eq!(
+        route_path_diagnostics(Path::new("/nowhere/src/routes.rs"), &test_file).len(),
+        1
+    );
+}
+
+#[test]
+fn express_route_fix_preserves_quoted_path_segments_and_router_aliases() {
+    let source = r##"use axum::Router as Routes;
+use proa::axum::FrameworkBuilder;
+fn router() -> Routes { Routes::new().route(r#"/say/"hello"/:id"#, get(show)) }
+"##;
+    let diagnostics = route_path_diagnostics(Path::new("src/routes.rs"), source);
+    assert_eq!(diagnostics.len(), 1);
+    let fixed: syn::LitStr = syn::parse_str(&diagnostics[0].suggestions[0].replacement).unwrap();
+    assert_eq!(fixed.value(), r#"/say/"hello"/{id}"#);
+}
+
+#[test]
+fn express_route_syntax_uses_the_package_to_prove_axum_0_8() {
+    let source = "use axum::{routing::get, Router};\npub fn api() -> Router { Router::new().route(\"/api/issues/:id\", get(show)) }\n";
+    let lint_in = |files: &[(&str, &str)]| {
+        let tmp = tempfile::tempdir().unwrap();
+        for (name, contents) in files {
+            std::fs::write(tmp.path().join(name), contents).unwrap();
+        }
+        std::fs::create_dir(tmp.path().join("src")).unwrap();
+        let path = tmp.path().join("src/api.rs");
+        std::fs::write(&path, source).unwrap();
+        route_path_diagnostics(&path, source).len()
+    };
+    let proa_app = "[package]\nname = \"app\"\n\n[dependencies]\naxum = \"0.8.9\"\nproa = { version = \"0.4.2\", features = [\"axum\"] }\n";
+    assert_eq!(lint_in(&[("Cargo.toml", proa_app)]), 1);
+    assert_eq!(
+        lint_in(&[("Cargo.toml", "[dependencies]\nproa = \"0.4\"\n")]),
+        1
+    );
+    let workspace_axum = "[dependencies]\naxum.workspace = true\nproa = \"0.4\"\n";
+    assert_eq!(lint_in(&[("Cargo.toml", workspace_axum)]), 1);
+    let legacy = "[package]\nname = \"legacy\"\n\n[dependencies]\naxum = \"0.7\"\n";
+    assert_eq!(lint_in(&[("Cargo.toml", legacy)]), 0);
+    // A package that requires Axum 0.7 itself builds this router with 0.7,
+    // where `:id` is valid, even when it also renders with Proa.
+    assert_eq!(
+        lint_in(&[("Cargo.toml", legacy), ("proa.config.rs", "")]),
+        0
+    );
+    let templates_only =
+        "[dependencies]\nproa = \"0.4\"\naxum = { version = \"0.7.5\", features = [\"macros\"] }\n";
+    assert_eq!(lint_in(&[("Cargo.toml", templates_only)]), 0);
+    assert_eq!(lint_in(&[]), 0);
+}
+
+#[test]
+fn express_route_syntax_reads_the_axum_version_a_workspace_member_inherits() {
+    let source = "use axum::{routing::get, Router};\npub fn api() -> Router { Router::new().route(\"/api/issues/:id\", get(show)) }\n";
+    let lint_in_workspace = |workspace_axum: &str| {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("Cargo.toml"),
+            format!(
+                "[workspace]\nmembers = [\"app\"]\n\n[workspace.dependencies]\naxum = {workspace_axum}\nproa = \"0.4\"\n"
+            ),
+        )
+        .unwrap();
+        let app = tmp.path().join("app");
+        std::fs::create_dir_all(app.join("src")).unwrap();
+        std::fs::write(
+            app.join("Cargo.toml"),
+            "[package]\nname = \"app\"\n\n[dependencies]\naxum.workspace = true\nproa.workspace = true\n",
+        )
+        .unwrap();
+        let path = app.join("src/api.rs");
+        std::fs::write(&path, source).unwrap();
+        route_path_diagnostics(&path, source).len()
+    };
+    // The member builds its router with the workspace's Axum 0.7.
+    assert_eq!(lint_in_workspace("\"0.7\""), 0);
+    assert_eq!(
+        lint_in_workspace("{ version = \"0.7.9\", features = [\"macros\"] }"),
+        0
+    );
+    assert_eq!(lint_in_workspace("\"0.8\""), 1);
+}
+
+#[test]
+fn express_route_syntax_checks_proa_routers_in_a_package_on_older_axum() {
+    // The package builds `legacy` with its own Axum 0.7, where `:id` is valid.
+    // `router_from_spec` returns Proa's Axum 0.8 router, which panics on the
+    // old spelling whatever the package requires for itself.
+    let source = r#"use axum::{routing::get, Router};
+use proa::axum::router_from_spec;
+
+pub fn legacy() -> Router {
+    Router::new().route("/legacy/:id", get(show))
+}
+
+pub fn app() {
+    let (app, _metadata) = router_from_spec(vec![]);
+    let app = app.route_service("/files/*path", files());
+    serve(app.nest_service("/assets/:kind", assets()));
+}
+"#;
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("Cargo.toml"),
+        "[package]\nname = \"app\"\n\n[dependencies]\naxum = \"0.7\"\nproa = { version = \"0.4\", features = [\"axum\"] }\n",
+    )
+    .unwrap();
+    std::fs::create_dir(tmp.path().join("src")).unwrap();
+    let path = tmp.path().join("src/routes.rs");
+    std::fs::write(&path, source).unwrap();
+    let reported: Vec<_> = route_path_diagnostics(&path, source)
+        .iter()
+        .map(|diagnostic| diagnostic.line)
+        .collect();
+    assert_eq!(reported, [10, 11]);
+}
+
+#[test]
+fn express_route_syntax_without_a_name_is_not_machine_fixable() {
+    let source = "use proa::axum::FrameworkBuilder;\nfn mount(app: axum::Router) -> axum::Router {\n    app.route_service(r\"/files/*\", files())\n        .nest_service(\"/*path\", files())\n}\n";
+    let diagnostics = route_path_diagnostics(Path::new("src/routes.rs"), source);
+    assert_eq!(diagnostics.len(), 2, "{diagnostics:#?}");
+    // A raw literal is underlined whole.
+    assert_eq!(underlined(source, &diagnostics[0]), "r\"/files/*\"");
+    assert_eq!(
+        diagnostics[0].suggestions[0].replacement,
+        "\"/files/{*rest}\""
+    );
+    assert_eq!(
+        diagnostics[0].suggestions[0].applicability,
+        crate::diagnostic::SuggestionApplicability::MaybeIncorrect
+    );
+    assert!(diagnostics[1].suggestions.is_empty());
+    assert!(diagnostics[1]
+        .help
+        .as_deref()
+        .unwrap()
+        .contains("cannot be nested at `/`"));
+}
+
+#[test]
+fn documented_rules_end_with_one_link_to_their_guide() {
+    let source = r####"use axum::Router;
+use proa::axum::RouteResponse;
+use proa::{html_sync, md_sync, MdRenderSync, WebContext, WebRender, WebRenderSync, WriteError};
+use proa::stream::Suspense;
+
+struct Product { title: String, price: u32 }
+impl WebRenderSync for Product {
+    fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
+        html_sync! { <h1>{self.title}</h1><p>{self.price}</p> }.render(cx)
+    }
+}
+impl MdRenderSync for Product {
+    fn render_md(self, cx: &mut WebContext) -> Result<(), WriteError> {
+        md_sync! { "# {self.title}" }.render_md(cx)
+    }
+}
+struct Home;
+impl WebRenderSync for Home {
+    const ROLE: proa::ComponentRole = proa::ComponentRole::PAGE;
+    fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
+        cx.head_mut().title("Home")?;
+        html_sync! { <main>{Suspense::new(Home, ())}{Home}</main> }.render(cx)
+    }
+}
+struct Untitled;
+impl WebRenderSync for Untitled {
+    fn render_head(&self, cx: &mut WebContext) -> impl proa::SyncHeadOperation { proa::NoHead }
+    fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
+        let label = String::new();
+        html_sync! { <main>{label}</main> }.render(cx)
+    }
+}
+fn api() -> Router { Router::new().route("/issues/:id", axum::routing::get(show)) }
+"####;
+    let guides = [
+        (
+            "render/head-role-required",
+            "https://proa.so/docs/framework/layouts-and-pages#roles-are-explicit",
+        ),
+        (
+            "render/head-mutation-in-body",
+            "https://proa.so/docs/framework/layouts-and-pages#roles-are-explicit",
+        ),
+        (
+            "render/head-role-in-suspense",
+            "https://proa.so/docs/framework/layouts-and-pages#roles-are-explicit",
+        ),
+        (
+            "render/head-role-in-page",
+            "https://proa.so/docs/framework/layouts-and-pages#roles-are-explicit",
+        ),
+        (
+            "render/content-coverage",
+            "https://proa.so/docs/cli/format-lint-check#content-coverage",
+        ),
+        (
+            "route/express-path-syntax",
+            "https://proa.so/docs/framework/routing#register-a-route",
+        ),
+    ];
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("src")).unwrap();
+    let path = tmp.path().join("src/lib.rs");
+    std::fs::write(&path, source).unwrap();
+    let from_paths = lint_paths(std::slice::from_ref(&path), LintOptions::default()).unwrap();
+    for diagnostics in [lint_file(&path, source), from_paths] {
+        for (code, guide) in guides {
+            let diagnostic = diagnostics
+                .iter()
+                .find(|d| d.code == code)
+                .unwrap_or_else(|| panic!("{code}: {diagnostics:#?}"));
+            let links: Vec<_> = diagnostic
+                .notes
+                .iter()
+                .filter(|note| note.contains("https://"))
+                .collect();
+            assert_eq!(
+                links,
+                [&format!("for more information, see {guide}")],
+                "{code}"
+            );
+            assert_eq!(diagnostic.notes.last(), Some(links[0]), "{code}");
+        }
+        // A rule without a guide of its own carries no link.
+        let unlinked = diagnostics
+            .iter()
+            .find(|d| d.code == "perf/string-new")
+            .unwrap_or_else(|| panic!("{diagnostics:#?}"));
+        assert!(unlinked.notes.is_empty(), "{:?}", unlinked.notes);
+    }
+}
+
+#[test]
+fn a_managed_layout_requires_a_page_in_its_sole_body_slot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("src/layouts")).unwrap();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/layouts/mod.rs"),
+        "mod root; pub use root::Shell;",
+    )
+    .unwrap();
+    std::fs::write(root.join("src/layouts/root.rs"), r#"
+pub struct Shell<C> { pub content: C }
+impl<C: WebRender> WebRender for Shell<C> {
+    const ROLE: ComponentRole = ComponentRole::LAYOUT;
+    fn render(self, cx: &mut WebContext) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+        RenderOutcome::pending(async move {
+            let path = cx.url("public/logo.svg");
+            html! { <head>{cx.head()}</head><body><img src={path}>{self.content}</body> }.render(cx).resolve().await
+        })
+    }
+}
+"#).unwrap();
+    let path = root.join("src/pages.rs");
+    std::fs::write(&path, r#"
+use crate::layouts::Shell;
+struct Leaf;
+impl WebRenderSync for Leaf {
+    fn render(self, cx: &mut WebContext) -> Result<(), WriteError> { html_sync! { <p>"body"</p> }.render(cx) }
+}
+struct Page;
+impl WebRenderSync for Page {
+    const ROLE: ComponentRole = ComponentRole::PAGE;
+    fn render(self, cx: &mut WebContext) -> Result<(), WriteError> { html_sync! { <p/> }.render(cx) }
+}
+fn routes() {
+    RouteResponse::ssr(Shell { content: Leaf });
+    RouteResponse::ssr(Shell { content: Page });
+    RouteResponse::ssr(Leaf);
+}
+"#).unwrap();
+    let diagnostics = lint_paths(&[path], LintOptions::default()).unwrap();
+    assert_eq!(
+        codes_at(&diagnostics, "render/head-page-missing"),
+        [13],
+        "{diagnostics:#?}"
+    );
+}
+
+#[test]
+fn every_route_response_constructor_checks_its_document_for_a_page() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let path = root.join("src/lib.rs");
+    std::fs::write(&path, r#"
+pub struct RootDocument<C> { pub content: C }
+impl<C: WebRender> WebRender for RootDocument<C> {
+    const ROLE: ComponentRole = ComponentRole::LAYOUT;
+    fn render(self, cx: &mut WebContext) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+        RenderOutcome::pending(async move {
+            html! { <head>{cx.head()}</head><body>{self.content}</body> }.render(cx).resolve().await
+        })
+    }
+}
+struct Leaf;
+impl WebRenderSync for Leaf {
+    fn render(self, cx: &mut WebContext) -> Result<(), WriteError> { html_sync! { <p>"body"</p> }.render(cx) }
+}
+fn routes(resolver: Arc<Resolver>, dynamic: Arc<dyn DynDataLoader>) {
+    RouteResponse::ssr_sync(RootDocument { content: Leaf });
+    RouteResponse::ssr_with_loader(RootDocument { content: Leaf }, resolver.clone());
+    RouteResponse::ssr_stream_with_loader(RootDocument { content: Leaf }, resolver.clone());
+    RouteResponse::ssr(RootDocument { content: Leaf });
+    RouteResponse::ssr_async(RootDocument { content: Leaf });
+    RouteResponse::ssr_stream(RootDocument { content: Leaf });
+    RouteResponse::ssr_async_send(RootDocument { content: Leaf });
+    RouteResponse::ssr_stream_send(RootDocument { content: Leaf });
+    RouteResponse::ssr_async_with_loader(RootDocument { content: Leaf }, resolver.clone());
+    RouteResponse::ssr_async_send_with_loader(RootDocument { content: Leaf }, resolver.clone());
+    RouteResponse::<Resolver>::ssr_stream_send_with_loader(RootDocument { content: Leaf }, resolver);
+    RouteResponse::ssr_async_with_loader_dyn(RootDocument { content: Leaf }, dynamic.clone());
+    RouteResponse::ssr_stream_with_loader_dyn(RootDocument { content: Leaf }, dynamic.clone());
+    RouteResponse::ssr_async_send_with_loader_dyn(RootDocument { content: Leaf }, dynamic.clone());
+    RouteResponse::ssr_stream_send_with_loader_dyn(RootDocument { content: Leaf }, dynamic);
+}
+"#).unwrap();
+    let diagnostics = lint_paths(&[path], LintOptions::default()).unwrap();
+    assert_eq!(
+        codes_at(&diagnostics, "render/head-page-missing"),
+        (16..=30).collect::<Vec<_>>(),
+        "{diagnostics:#?}"
+    );
+}
+
+#[test]
+fn rsjs_requests_explain_origin_paths_and_dynamic_cache_keys() {
+    let source = r#"
+struct Counter { id: String }
+#[rsjs(component, client)]
+impl WebRenderSync for Counter {
+    fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
+        let a = rsjs::query_with_initial(QueryKey::new(("issue", self.id)), 0, rsjs::FetchRequest { url: "/api/issues", ..Default::default() }, Default::default());
+        let b = rsjs::query_with_initial(QueryKey::new("all"), 0, rsjs::FetchRequest { url: "/api/all", apply_base_path: false, ..Default::default() }, Default::default());
+        let c = rsjs::mutation(QueryKey::new("update"), rsjs::FetchRequest { url: "https://other.example/", ..Default::default() }, &[]);
+        html_sync! { <main/> }.render(cx)
+    }
+}
+"#;
+    let diagnostics = lint_file(Path::new("src/components.rs"), source);
+    for code in ["rsjs/fetch-base-path", "rsjs/query-key-static-url"] {
+        assert_eq!(codes_at(&diagnostics, code), [6], "{diagnostics:#?}");
+        assert!(diagnostics
+            .iter()
+            .filter(|d| d.code == code)
+            .all(|d| d.severity == Severity::Info));
+    }
 }

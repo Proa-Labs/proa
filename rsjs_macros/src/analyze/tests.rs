@@ -1921,6 +1921,21 @@ fn string_from_signal_infers_owned_string_without_a_turbofish() {
 }
 
 #[test]
+fn string_default_signal_infers_owned_string_without_a_turbofish() {
+    let local = local_from_stmt(syn::parse_quote! {
+        let draft = rsjs::signal(String::default());
+    });
+
+    let declaration = signal_local_decl(&local)
+        .unwrap()
+        .expect("String::default signal declaration");
+
+    assert_eq!(declaration.explicit_ty, None);
+    assert!(matches!(declaration.runtime_expr, Some(Expr::Call(_))));
+    assert_eq!(signal_decl_client_type(&declaration), ClientType::String);
+}
+
+#[test]
 fn explicit_client_props_vector_signal_preserves_its_nominal_item_type() {
     let local = local_from_stmt(syn::parse_quote! {
         let rows = rsjs::signal::<Vec<SearchRow>>(load_rows());
@@ -2246,6 +2261,86 @@ fn query_and_mutation_keys_bind_before_a_later_same_named_shadow() {
             !client_expr_contains_signal(expr, SignalId(1)),
             "a later `key` shadow must not rewrite an earlier key: {expr:?}"
         );
+    }
+}
+
+#[test]
+fn live_query_paths_are_static_same_origin_and_respect_the_mount() {
+    let paths: [(Expr, bool); 2] = [
+        (syn::parse_quote!(cx.url("/api/events")), true),
+        (syn::parse_quote!("/api/events"), false),
+    ];
+    for (endpoint, mounted) in paths {
+        let expr = syn::parse_quote!(rsjs::QueryOptions::default().refetch_on_sse(#endpoint));
+        let (policy, source) = query_subscription(&expr, &syn::parse_quote!(cx)).unwrap();
+        assert!(parse_query_options(policy).is_ok());
+        assert_eq!(
+            source,
+            Some(rsjs_ir::QueryEventSource::new("/api/events".into(), mounted).unwrap())
+        );
+    }
+    let invalid: [Expr; 5] = [
+        syn::parse_quote!("//other.example/events"),
+        syn::parse_quote!("https://other.example"),
+        syn::parse_quote!("/events#fragment"),
+        syn::parse_quote!(cx.url("/\\\\other")),
+        syn::parse_quote!(signal.get()),
+    ];
+    for endpoint in invalid {
+        let expr = syn::parse_quote!(rsjs::QueryOptions::default().refetch_on_sse(#endpoint));
+        assert!(query_subscription(&expr, &syn::parse_quote!(cx)).is_err());
+    }
+}
+
+#[test]
+fn finite_streams_reject_automatic_retries_get_and_live_query_text_accumulation() {
+    let cases: [(syn::Stmt, &str); 3] = [
+        (
+            syn::parse_quote! {
+                let save = rsjs::mutation_with_options::<String, String>(
+                    rsjs::QueryKey::new(("save",)),
+                    rsjs::FetchRequest {
+                        url: "/save", response: Some(rsjs::ResponseKind::EventStream),
+                        ..Default::default()
+                    },
+                    &[],
+                    rsjs::MutationOptions { retry_count: 2, ..Default::default() },
+                );
+            },
+            "cannot retry automatically",
+        ),
+        (
+            syn::parse_quote! {
+                let save = rsjs::mutation::<String, String>(
+                    rsjs::QueryKey::new(("save",)),
+                    rsjs::FetchRequest {
+                        url: "/save", method: Some(rsjs::HttpMethod::Get),
+                        response: Some(rsjs::ResponseKind::StreamText), ..Default::default()
+                    },
+                    &[],
+                );
+            },
+            "write method",
+        ),
+        (
+            syn::parse_quote! {
+                let query = rsjs::query_with_initial(
+                    rsjs::QueryKey::new(("items",)), "initial", "/items",
+                    rsjs::QueryOptions { stream_text: true, ..Default::default() }.refetch_on_sse("/events"),
+                );
+            },
+            "finite snapshot",
+        ),
+    ];
+    for (statement, reason) in cases {
+        let (statements, lets) = prelude_from_block(syn::parse_quote! {{ #statement }});
+        let mut analyzer = test_analyzer();
+        analyzer.is_async = true;
+        let message = analyzer
+            .collect_prelude_bindings(&statements, &lets)
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains(reason), "{message}");
     }
 }
 
@@ -4996,6 +5091,42 @@ fn component_callback_hir_fixture() -> Vec<HandlerHirStmt> {
     analyzer
         .lower_handler_closure_hir_body(&closure, &scope)
         .unwrap()
+}
+
+#[test]
+fn node_ref_attribute_writes_are_checked_during_analysis() {
+    let scope = HandlerScope {
+        handler_param: None,
+        event_param: None,
+        handler_locals: Vec::new(),
+        event_node: Some(NodeId(7)),
+    };
+    for name in ["style", "srcdoc", "OnClick", "srcset"] {
+        let mut analyzer = test_analyzer();
+        analyzer.node_refs.insert("input".to_owned(), NodeRefId(0));
+        let closure: ExprClosure = syn::parse_quote!(|_| {
+            input.set_attribute(#name, "value");
+        });
+        let error = analyzer
+            .lower_handler_closure_hir_body(&closure, &scope)
+            .err()
+            .expect("forbidden attribute must fail during analysis");
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("cannot set the dynamic attribute `{name}`")),
+            "{error}"
+        );
+    }
+    let mut analyzer = test_analyzer();
+    analyzer.node_refs.insert("input".to_owned(), NodeRefId(0));
+    let closure: ExprClosure = syn::parse_quote!(|_| {
+        input.set_attribute("aria-label", "title");
+        input.remove_attribute("style");
+    });
+    analyzer
+        .lower_handler_closure_hir_body(&closure, &scope)
+        .unwrap();
 }
 
 fn node_refs_hir_fixture() -> Vec<HandlerHirStmt> {

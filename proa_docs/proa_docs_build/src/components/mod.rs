@@ -23,6 +23,7 @@ mod steps;
 mod tabs;
 mod tag;
 mod type_table;
+mod video;
 
 use accordions::{Accordion, Accordions};
 use callout::Callout;
@@ -60,6 +61,7 @@ pub(crate) struct ComponentState {
     overflowing_tabs: Vec<usize>,
     overflowing_explorers: Vec<usize>,
     invalid_demos: Vec<Demo>,
+    video_open: bool,
 }
 
 impl ComponentState {
@@ -87,6 +89,9 @@ impl ComponentState {
 
     /// Returns the name of a container that was opened but never closed.
     pub(crate) fn unclosed(&self) -> Option<&'static str> {
+        if self.video_open {
+            return Some("video");
+        }
         if self.open_tabs.is_some() {
             return Some("Tabs");
         }
@@ -206,6 +211,21 @@ pub(crate) fn render_tag(raw: &str, state: &mut ComponentState, html: &mut Strin
             }
             demo.emit_html(html);
         }
+        Tag::Video {
+            video,
+            self_closing,
+        } if !state.video_open => {
+            video.open(html);
+            if self_closing {
+                html.push_str("</video>");
+            }
+            state.video_open = !self_closing;
+        }
+        Tag::VideoClose if state.video_open => {
+            html.push_str("</video>");
+            state.video_open = false;
+        }
+        Tag::Video { .. } | Tag::VideoClose => return false,
     }
 
     true

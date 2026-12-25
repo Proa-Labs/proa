@@ -1,0 +1,35 @@
+# Copyright Proa Labs, Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+name: Tinian build
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Proa library
+    runs-on: tinian-4vcpu
+    timeout-minutes: 30
+    concurrency:
+      group: tinian-proa-build
+      cancel-in-progress: false
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          clean: true
+          fetch-depth: 1
+      - name: Verify the checkout in the Tinian guest
+        if: runner.environment == 'self-hosted'
+        run: /usr/local/bin/adze-guest verify
+      - name: Build the library with the pinned Rust toolchain
+        run: cargo build --locked --package proa --lib

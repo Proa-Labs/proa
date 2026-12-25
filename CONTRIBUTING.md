@@ -40,6 +40,19 @@ the runtime-template/document system are downstream integrations with their own
 repositories and contributor instructions; they are not prerequisites for
 working on Proa.
 
+## Reading CI results
+
+On a pull request, open **Checks** on the latest commit. The Rust job in
+the [CI workflow](.github/workflows/ci.yml) can select affected
+packages from the changed files. If it cannot determine the affected set,
+it runs the full Rust plan.
+
+After a merge, the [Tinian build](.github/workflows/adze-proa-host.yml)
+compiles the Proa library with its default features on pushes to `main`.
+It runs alongside regular CI. Check the regular CI result for release
+readiness. When reporting a build failure, include the commit SHA, the
+run link and the first failing step.
+
 ## Before Sending Changes
 
 Run focused checks for the crates you touched:

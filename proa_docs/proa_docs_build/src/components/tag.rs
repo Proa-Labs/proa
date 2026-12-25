@@ -1,7 +1,7 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{attr_value, callout::CalloutKind, demo::Demo};
+use super::{attr_value, callout::CalloutKind, demo::Demo, video::Video};
 
 /// Parsed command for one supported MDX component tag.
 #[derive(Debug, PartialEq, Eq)]
@@ -33,6 +33,11 @@ pub(super) enum Tag {
     },
     CalloutClose,
     Demo(Demo),
+    Video {
+        video: Video,
+        self_closing: bool,
+    },
+    VideoClose,
 }
 
 impl Tag {
@@ -42,6 +47,7 @@ impl Tag {
         }
 
         let tag = match trimmed {
+            "</video>" => Self::VideoClose,
             "</Tabs>" => Self::TabsClose,
             "</Tab>" => Self::TabClose,
             "<CodeExplorer>" => Self::ExplorerOpen,
@@ -65,6 +71,12 @@ impl Tag {
     }
 
     fn parse_with_attrs(trimmed: &str) -> Option<Self> {
+        if let Some(rest) = open_tag_body(trimmed, "video") {
+            return Some(Self::Video {
+                video: Video::parse(rest)?,
+                self_closing: trimmed.ends_with("/>"),
+            });
+        }
         if let Some(rest) = open_tag_body(trimmed, "Tabs") {
             let labels = attr_value(rest, "data-items")
                 .map(|raw| split_items(&raw))

@@ -65,23 +65,15 @@ pub(super) fn request_config_expr(
     Err(syn::Error::new(expr.span(), message))
 }
 
-pub(super) fn request_config_response_is_text(expr: &FrontendExpr) -> bool {
+pub(super) fn request_response_kind(expr: &FrontendExpr) -> Option<String> {
     let FrontendExpr::Literal(Value::String(raw)) = expr else {
-        return false;
+        return None;
     };
-    let trimmed = raw.trim_start();
-    if !trimmed.starts_with('{') {
-        return false;
+    if !raw.trim_start().starts_with('{') {
+        return None;
     }
-    serde_json::from_str::<JsonValue>(trimmed)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("response")
-                .and_then(JsonValue::as_str)
-                .map(str::to_string)
-        })
-        .is_some_and(|response| response.eq_ignore_ascii_case("text"))
+    let value = serde_json::from_str::<JsonValue>(raw).ok()?;
+    Some(value.get("response")?.as_str()?.to_ascii_lowercase())
 }
 
 #[derive(Default)]
@@ -185,12 +177,14 @@ pub(super) fn fetch_request_struct_expr(
                 descriptor.response = parse_optional_enum_variant(
                     &field.expr,
                     "`rsjs::FetchRequest.response` must be `None` or \
-                     `Some(rsjs::ResponseKind::{Json|Text|Bytes|Empty})`",
+                     `Some(rsjs::ResponseKind::{Json|Text|Bytes|Empty|StreamText|EventStream})`",
                     |variant| match variant {
                         "Json" => Some("json"),
                         "Text" => Some("text"),
                         "Bytes" => Some("bytes"),
                         "Empty" => Some("empty"),
+                        "StreamText" => Some("stream_text"),
+                        "EventStream" => Some("event_stream"),
                         _ => None,
                     },
                 )?;
@@ -210,6 +204,17 @@ pub(super) fn fetch_request_struct_expr(
                 ));
             }
         }
+    }
+
+    if matches!(
+        descriptor.response.as_deref(),
+        Some("stream_text" | "event_stream")
+    ) && (default_method != "POST" || matches!(descriptor.method.as_deref(), Some("GET")))
+    {
+        return Err(syn::Error::new(
+            s.span(),
+            "StreamText and EventStream require a mutation with a write method",
+        ));
     }
 
     let Some(url) = descriptor.url else {
@@ -545,6 +550,8 @@ pub(super) fn mutation_accessor_method(method: &str) -> Option<MutationAccessor>
         "status" => Some(MutationAccessor::Status),
         "is_idle" => Some(MutationAccessor::IsIdle),
         "is_pending" => Some(MutationAccessor::IsPending),
+        "is_cancelled" => Some(MutationAccessor::IsCancelled),
+        "progress" => Some(MutationAccessor::Progress),
         "is_success" => Some(MutationAccessor::IsSuccess),
         "is_error" => Some(MutationAccessor::IsError),
         "data" => Some(MutationAccessor::Data),
@@ -586,11 +593,42 @@ pub(super) fn unknown_mutation_method_error(span: proc_macro2::Span, method: &st
         span,
         format!(
             "`#[rsjs]` does not recognise mutation method `.{method}()`. Supported mutation \
-             methods are `run(args)` as a handler statement, plus `status()`, `is_idle()`, \
+             methods are `run(args)` and `cancel()` in handlers, plus `status()`, `is_idle()`, `progress()`, `is_cancelled()`, \
              `is_pending()`, `is_success()`, `is_error()`, `data()`, and `error()` as \
              reactive reads."
         ),
     )
+}
+
+pub(super) fn query_subscription<'a>(
+    expr: &'a Expr,
+    context: &syn::Ident,
+) -> syn::Result<(&'a Expr, Option<rsjs_ir::QueryEventSource>)> {
+    let Expr::MethodCall(call) = expr else {
+        return Ok((expr, None));
+    };
+    if call.method != "refetch_on_sse" {
+        return Ok((expr, None));
+    }
+    expect_arg_count(call, 1, "options.refetch_on_sse(endpoint)")?;
+    let arg = &call.args[0];
+    let (path, mounted) = match arg {
+        Expr::MethodCall(url)
+            if url.method == "url"
+                && matches!(&*url.receiver, Expr::Path(path) if path.path.is_ident(context)) =>
+        {
+            expect_arg_count(url, 1, "cx.url(path)")?;
+            (&url.args[0], true)
+        }
+        _ => (arg, false),
+    };
+    let value = parse_static_string_field(
+        path,
+        "refetch_on_sse expects a literal root path or cx.url(\"/api/events\")",
+    )?;
+    let source = rsjs_ir::QueryEventSource::new(value, mounted)
+        .map_err(|message| syn::Error::new(path.span(), message))?;
+    Ok((&call.receiver, Some(source)))
 }
 
 pub(super) fn parse_query_options(expr: &Expr) -> syn::Result<QueryOptions> {

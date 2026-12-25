@@ -1726,6 +1726,16 @@ fn parse_queries(values: &[serde_json::Value]) -> Result<Vec<QueryDecl>, String>
         let options = object_field(value, "options")?;
         out.push(QueryDecl {
             id: QueryId(id),
+            sse: value
+                .get("sse")
+                .map(|endpoint| {
+                    rsjs_ir::QueryEventSource::new(
+                        string_field(endpoint, "path")?.to_owned(),
+                        bool_field(endpoint, "apply_base_path")?,
+                    )
+                    .map_err(str::to_owned)
+                })
+                .transpose()?,
             source_name: value
                 .get("source_name")
                 .and_then(serde_json::Value::as_str)
@@ -3291,6 +3301,11 @@ fn push_query(out: &mut String, query: &QueryDecl) {
         client_fetcher = query.client_fetcher.0
     );
     rsjs_ir::write_client_type_json(&mut *out, &query.data_ty);
+    if let Some(endpoint) = &query.sse {
+        out.push_str(",\"sse\":{\"path\":");
+        push_json_string(out, &endpoint.path);
+        let _ = write!(out, ",\"apply_base_path\":{}}}", endpoint.apply_base_path);
+    }
     out.push_str(",\"options\":{\"interval_ms\":");
     match query.options.interval_ms {
         Some(ms) => out.push_str(&ms.to_string()),
@@ -4587,7 +4602,11 @@ mod tests {
         b.bind_event(button, EventName::Click, handler);
         let key = b.expr(ClientExpr::Literal(Value::String("items".to_string())));
         let fetcher = b.expr(ClientExpr::Literal(Value::String("/api/items".to_string())));
-        b.query(key, fetcher, fetcher, QueryOptions::default());
+        let query = b.query(key, fetcher, fetcher, QueryOptions::default());
+        b.set_query_sse(
+            query,
+            Some(rsjs_ir::QueryEventSource::new("/events".into(), true).unwrap()),
+        );
 
         let island = b.build();
         let json = to_json(
@@ -4638,6 +4657,8 @@ mod tests {
         assert_eq!(parsed["view_tree"]["nodes"][0]["node"]["kind"], "element");
         assert_eq!(parsed["bindings"]["events"][0]["event"], "click");
         assert_eq!(parsed["queries"][0]["client_fetcher"], 2);
+        assert_eq!(parsed["queries"][0]["sse"]["path"], "/events");
+        assert_eq!(parsed["queries"][0]["sse"]["apply_base_path"], true);
         assert_eq!(parsed["counts"]["callback_slots"], 1);
         assert_eq!(descriptor.summary.asset_id, "counter_1234");
         assert_eq!(

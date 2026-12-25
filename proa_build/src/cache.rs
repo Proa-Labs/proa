@@ -83,7 +83,7 @@ pub fn run_descriptor_cargo_cached(
     request: &DescriptorCargoRequest,
     cache_directory: &Path,
 ) -> Result<CachedDescriptorCargoLease, DescriptorCacheError> {
-    run_descriptor_cargo_cached_leased(request, cache_directory)
+    run_descriptor_cargo_cached_leased(request, cache_directory, None)
 }
 
 /// Cache/descriptor-target lease retained by the linked pipeline until every
@@ -122,6 +122,7 @@ impl DescriptorCargoRun for CachedDescriptorCargoLease {}
 pub(crate) fn run_descriptor_cargo_cached_leased(
     request: &DescriptorCargoRequest,
     cache_directory: &Path,
+    handoff: Option<&Path>,
 ) -> Result<CachedDescriptorCargoLease, DescriptorCacheError> {
     validate_descriptor_managed_paths(request).map_err(DescriptorCacheError::DescriptorCargo)?;
     let cache_directory = validate_cache_directories(
@@ -156,6 +157,7 @@ pub(crate) fn run_descriptor_cargo_cached_leased(
         &cache_directory,
         false,
         interrupted_staging.is_some(),
+        handoff,
     ) {
         Ok(output) => Ok(output),
         Err(error)
@@ -171,7 +173,7 @@ pub(crate) fn run_descriptor_cargo_cached_leased(
                 &active_request.staging_directory,
             )?;
             mark_cache_generation_dirty(request)?;
-            run_descriptor_cargo_cached_once(request, &cache_directory, true, false)
+            run_descriptor_cargo_cached_once(request, &cache_directory, true, false, None)
         }
         Err(error) => Err(error),
     };
@@ -298,12 +300,13 @@ fn run_descriptor_cargo_cached_once(
     cache_directory: &Path,
     require_complete_rebuild: bool,
     resume_interrupted_staging: bool,
+    handoff: Option<&Path>,
 ) -> Result<DescriptorCargoOutput, DescriptorCacheError> {
     let mut timing = super::timing::StageTimer::new();
     let mut fresh = if resume_interrupted_staging {
         run_descriptor_cargo_allow_empty_resuming(request)
     } else {
-        run_descriptor_cargo_allow_empty(request)
+        run_descriptor_cargo_allow_empty(request, handoff)
     }
     .map_err(DescriptorCacheError::DescriptorCargo)?;
     if require_complete_rebuild && fresh.cargo_artifacts.iter().any(|artifact| artifact.fresh) {
@@ -1356,7 +1359,7 @@ fn validate_cached_sidecar_semantics(
         validate_cache_hash(value)
             .map_err(|reason| invalid(format!("invalid {name} `{value}`: {reason}")))?;
     }
-    validate_cached_relative_path(&sidecar.dep_info_path)
+    crate::build::validate_portable_relative_path(&sidecar.dep_info_path)
         .map_err(|reason| invalid(format!("invalid target-relative dep-info path: {reason}")))?;
     if !sidecar.dep_info_working_directory.is_absolute() {
         return Err(invalid(
@@ -1364,7 +1367,7 @@ fn validate_cached_sidecar_semantics(
         ));
     }
     match &sidecar.out_dir {
-        Some(out_dir) => validate_cached_relative_path(out_dir)
+        Some(out_dir) => crate::build::validate_portable_relative_path(out_dir)
             .map_err(|reason| invalid(format!("invalid OUT_DIR path `{out_dir}`: {reason}")))?,
         None if !sidecar.out_dir_dependencies.is_empty() => {
             return Err(invalid(
@@ -1376,12 +1379,14 @@ fn validate_cached_sidecar_semantics(
 
     let mut previous_out_dir = None::<&str>;
     for dependency in &sidecar.out_dir_dependencies {
-        validate_cached_relative_path(&dependency.relative_path).map_err(|reason| {
-            invalid(format!(
-                "invalid OUT_DIR dependency path `{}`: {reason}",
-                dependency.relative_path
-            ))
-        })?;
+        crate::build::validate_portable_relative_path(&dependency.relative_path).map_err(
+            |reason| {
+                invalid(format!(
+                    "invalid OUT_DIR dependency path `{}`: {reason}",
+                    dependency.relative_path
+                ))
+            },
+        )?;
         validate_cache_hash(&dependency.content_hash).map_err(|reason| {
             invalid(format!(
                 "invalid OUT_DIR dependency hash for `{}`: {reason}",
@@ -1478,31 +1483,10 @@ fn validate_cached_sidecar_semantics(
             ))
         })?;
     }
-    let codegen = &sidecar.descriptor_codegen;
-    if !codegen.is_supported() {
+    if !sidecar.supported_codegen() {
         return Err(invalid(
             "descriptor retention/codegen policy is incompatible".to_string(),
         ));
-    }
-    Ok(())
-}
-
-fn validate_cached_relative_path(path: &str) -> Result<(), String> {
-    if path.is_empty() {
-        return Err("path is empty".to_string());
-    }
-    for component in path.split('/') {
-        if component.is_empty() || matches!(component, "." | "..") {
-            return Err(format!("invalid path component `{component}`"));
-        }
-        if component.contains('\\')
-            || component.bytes().any(|byte| byte == 0)
-            || component
-                .chars()
-                .any(|character| character.is_whitespace() && character != ' ')
-        {
-            return Err(format!("non-portable path component `{component}`"));
-        }
     }
     Ok(())
 }

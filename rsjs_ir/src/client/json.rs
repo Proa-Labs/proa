@@ -475,6 +475,9 @@ fn parse_client_stmt(
             callback: CallbackSlotId(id_field(value, "callback")?),
             payload: parse_client_expr_json_with_options(field(value, "payload")?, options)?,
         }),
+        "cancel_mutation" => Ok(ClientStmt::CancelMutation {
+            mutation: MutationId(id_field(value, "mutation")?),
+        }),
         "run_mutation" => Ok(ClientStmt::RunMutation {
             mutation: MutationId(id_field(value, "mutation")?),
             args: array_field(value, "args")?
@@ -1377,6 +1380,8 @@ fn parse_mutation_accessor(value: &str) -> ClientJsonResult<MutationAccessor> {
         "status" => Ok(MutationAccessor::Status),
         "is_idle" => Ok(MutationAccessor::IsIdle),
         "is_pending" => Ok(MutationAccessor::IsPending),
+        "is_cancelled" => Ok(MutationAccessor::IsCancelled),
+        "progress" => Ok(MutationAccessor::Progress),
         "is_success" => Ok(MutationAccessor::IsSuccess),
         "is_error" => Ok(MutationAccessor::IsError),
         "data" => Ok(MutationAccessor::Data),

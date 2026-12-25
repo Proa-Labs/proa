@@ -51,6 +51,60 @@ where
 }
 
 #[tokio::test]
+async fn shutdown_ends_hub_and_broker_subscriptions_but_drains_finite_mutations() {
+    use futures::stream;
+    use proa_framework_axum::{mutation_stream, query_event_stream, MutationEvent, QueryEvents};
+
+    let hub = QueryEvents::new(8);
+    let events = hub.clone();
+    let finish = Arc::new(Notify::new());
+    let ready = finish.clone();
+    let app = Router::new()
+        .route("/events", get(move || async move { events.subscribe(1) }))
+        .route(
+            "/broker",
+            get(|| async { query_event_stream(stream::pending()) }),
+        )
+        .route(
+            "/receipt",
+            get(move || async move {
+                mutation_stream(stream::once(async move {
+                    ready.notified().await;
+                    MutationEvent::Done
+                }))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (shutdown, signal) = oneshot::channel();
+    let server = tokio::spawn(serve_with_shutdown(
+        listener,
+        app,
+        Duration::from_secs(5),
+        async move { signal.await.unwrap() },
+    ));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let open = |path: &str| reqwest::get(format!("http://{address}/{path}"));
+        let local = open("events").await.unwrap();
+        let broker = open("broker").await.unwrap();
+        let receipt = open("receipt").await.unwrap();
+        shutdown.send(()).unwrap();
+        for response in [local, broker] {
+            assert!(response.status().is_success());
+            assert!(response.text().await.unwrap().starts_with(':'));
+        }
+        // The receipt is still pending while both unbounded streams have ended.
+        finish.notify_one();
+        assert!(receipt.text().await.unwrap().contains("event: done"));
+        assert_eq!(server.await.unwrap().unwrap(), ShutdownOutcome::Drained);
+        // A hub shared by another listener is still usable.
+        assert!(hub.subscribe(2).status().is_success());
+    })
+    .await
+    .expect("live queries must not block the drain");
+}
+
+#[tokio::test]
 async fn shutdown_deadline_starts_after_signal_and_drains_an_ordinary_request() {
     let state = SlowRequestState {
         started: Arc::new(Notify::new()),

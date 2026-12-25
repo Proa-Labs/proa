@@ -41,11 +41,12 @@ pub use proa_framework_core::{
 ///
 /// # Awaiting buffered renders
 ///
-/// Await an async plan in its handler:
+/// Return `RouteResponse::ssr(page)` directly for a streaming document.
+/// To finish the body in the handler, select buffered delivery and await it.
 ///
 /// ```rust,ignore
 /// async fn handler() -> Response {
-///     RouteResponse::ssr_async(Page).await
+///     RouteResponse::ssr(Page).buffered().await
 /// }
 /// ```
 ///
@@ -61,23 +62,38 @@ pub use proa_framework_core::{
 /// installs; without one the response is an HTTP 500, as with
 /// `into_response`.
 ///
-/// Returned without `.await`, an async plan still renders. On a
-/// multi-thread runtime `into_response` blocks the handler's worker until
-/// the render finishes (`block_in_place`); under many concurrent renders
-/// that wait on timers or I/O this can exhaust Tokio's blocking pool. On a
-/// current-thread runtime, such as a plain `#[tokio::test]`, it cannot
-/// block, so it returns a placeholder that `RouteContextLayer` or a page
+/// Client navigation defers pending renders to the route layer on both
+/// runtimes. Returning a buffered document plan without `.await` still
+/// renders it. On a multi-thread runtime `into_response` blocks the
+/// handler's worker until the render finishes (`block_in_place`). Many
+/// concurrent renders that wait on timers or I/O can exhaust Tokio's
+/// blocking pool. A current-thread runtime, such as a plain `#[tokio::test]`,
+/// cannot block, so it returns a placeholder that `RouteContextLayer` or a page
 /// cache finishes before sending headers. Middleware between the handler
-/// and those layers sees the empty placeholder. Await the plan in the
-/// handler when middleware needs to inspect or transform the rendered body.
+/// and those layers sees the empty placeholder. A header inserted there
+/// takes precedence over the final response, even when inserted only if
+/// absent. Await the plan in the handler when middleware depends on the
+/// rendered body or headers, including the client JSON cache default.
+/// Deferred renders execute outside inner middleware task-local scopes.
+/// Pass required request data through the route context or component.
 pub struct RouteResponse<L: DataLoader = NoLoader>(CoreRouteResponse<L>);
 
 impl RouteResponse<NoLoader> {
-    pub fn ssr<T>(component: T) -> Self
+    /// Stream an async-capable page out of order or render a sync-only page
+    /// directly into one buffer. For roots implementing both traits, select
+    /// [`ssr_stream`](Self::ssr_stream) or [`ssr_sync`](Self::ssr_sync).
+    pub fn ssr<Renderer: ?Sized>(
+        component: impl proa_framework_core::response::IntoSsrResponse<Renderer>,
+    ) -> Self {
+        Self(CoreRouteResponse::ssr(component))
+    }
+
+    /// Render a synchronous page directly into a buffered response.
+    pub fn ssr_sync<T>(component: T) -> Self
     where
         T: proa_core::WebRenderSync<NoLoader, RenderBuffer> + Send + 'static,
     {
-        Self(CoreRouteResponse::ssr(component))
+        Self(CoreRouteResponse::ssr_sync(component))
     }
 
     /// Construct a buffered async route response with `L = NoLoader`.
@@ -129,6 +145,14 @@ impl RouteResponse<NoLoader> {
 }
 
 impl<L: DataLoader + 'static> RouteResponse<L> {
+    /// Stream a page out of order with a typed data loader.
+    pub fn ssr_with_loader<T>(component: T, loader: Arc<L>) -> Self
+    where
+        T: proa_core::WebRender<L, RenderBuffer> + Send + 'static,
+    {
+        Self(CoreRouteResponse::ssr_with_loader(component, loader))
+    }
+
     /// Construct a typed-loader buffered async route response.
     ///
     /// `L` is inferred from `loader`'s type. The component must implement
@@ -184,6 +208,13 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
     /// through a `Box::pin` at the dyn boundary.
     pub fn with_loader(self, loader: Arc<L>) -> Self {
         Self(self.0.with_loader(loader))
+    }
+
+    /// Finish rendering before sending the HTTP response. An already buffered
+    /// plan keeps its render mode. Await a buffered async page in its handler
+    /// so middleware sees the finished response.
+    pub fn buffered(self) -> Self {
+        Self(self.0.buffered())
     }
 
     /// Select both render semantics and response delivery for an async plan.
@@ -378,6 +409,9 @@ pub(super) fn framework_response_to_axum(response: FrameworkResponse) -> Respons
         }
     };
     *axum_response.headers_mut() = headers;
+    axum_response
+        .extensions_mut()
+        .insert(super::cdn_cache::FrameworkDocument);
     axum_response
 }
 
@@ -574,6 +608,8 @@ async fn prepare_stream(
             .await
             {
                 None => Ok(tail),
+                // An empty first item only commits the response head.
+                Some(Ok(first)) if first.is_empty() => Ok(tail),
                 Some(Err(error)) => Err(StreamPrepareError::FirstItem(error)),
                 Some(Ok(first)) => Ok(Box::pin(
                     stream::once(std::future::ready(Ok(first))).chain(tail),
@@ -636,6 +672,11 @@ impl<L: DataLoader + 'static> IntoResponse for RouteResponse<L> {
             Ok(response) => return response,
             Err(plan) => plan,
         };
+        // Client requests for streamed or buffered pages must not force
+        // block_in_place, which would bypass request timeouts and cancellation.
+        if matches!(mode, RouteFinalizeMode::ClientPayload { .. }) {
+            return defer(finalize_route_response_deferred(response, request, mode));
+        }
         match multi_thread_runtime() {
             // Block this worker until the render finishes, as before handlers
             // could await the response.
@@ -762,14 +803,24 @@ fn finalize_without_polling<L: DataLoader + 'static>(
     request: &FrameworkRequestContext,
     mode: RouteFinalizeMode,
 ) -> Result<Response, (CoreRouteResponse<L>, RouteFinalizeMode)> {
-    let finalized = if response.is_synchronous() {
-        finalize_route_response_sync(response, request, mode)
-    } else if matches!(mode, RouteFinalizeMode::Document) && response.is_streaming() {
-        finalize_route_response_stream(response, request)
-    } else {
+    if response.is_synchronous() {
+        return Ok(finalized_to_axum(finalize_route_response_sync(
+            response, request, mode,
+        )));
+    }
+    if !matches!(mode, RouteFinalizeMode::Document) || !response.is_streaming() {
         return Err((response, mode));
-    };
-    Ok(finalized_to_axum(finalized))
+    }
+    let (response, cacheable) = super::cdn_cache::stream_in_order_for_page_cache(response);
+    let finalized = finalize_route_response_stream(response, request);
+    let cacheable = cacheable && finalized.is_ok();
+    let mut response = finalized_to_axum(finalized);
+    if cacheable {
+        response
+            .extensions_mut()
+            .insert(super::cdn_cache::CacheableStream::default());
+    }
+    Ok(response)
 }
 
 /// The current runtime, when it can block a worker in place.
@@ -856,7 +907,7 @@ struct PendingRender {
 /// a page cache, or else `RouteContextLayer`, which always awaits it before
 /// returning response headers. Without that layer this is an HTTP 500.
 ///
-/// Only a current-thread runtime takes this path; see
+/// Pending client payloads and current-thread runtime renders use this path. See
 /// [awaiting buffered renders](RouteResponse#awaiting-buffered-renders).
 pub(super) fn defer(finalization: RouteFinalization) -> Response {
     let Ok((route, executor)) = ROUTE_CONTEXT.try_with(|ctx| ctx.borrow().detach()) else {

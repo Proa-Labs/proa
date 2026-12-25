@@ -36,7 +36,7 @@ Apart from `TypeTable`, each takes data from the compiled `Docs` registry, so th
 
 ## Replacing one piece
 
-Keep the primitives, wrap them in your own markup. This is what the Proa site does — its sidebar adds a logo, a search trigger, and a theme toggle around the same `DocsNav` you would use:
+The Proa site uses the same section switcher and navigation tree in its desktop sidebar and mobile drawer.
 
 ```rust filename="src/components/docs/sidebar.rs"
 use proa_docs::{DocsNav, DocsSectionMenu};
@@ -44,7 +44,6 @@ use proa_docs::{DocsNav, DocsSectionMenu};
 html_sync! {
     <div class="docs-sidebar-inner">
         <div class="docs-sidebar-header">
-            {SearchTrigger { class: Some("docs-sidebar-search") }}
             {DocsSectionMenu { docs, active_path: page.route_path }}
         </div>
         <div class="docs-sidebar-content">

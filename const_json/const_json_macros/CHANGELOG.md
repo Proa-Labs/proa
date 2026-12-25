@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.5](https://github.com/Proa-Labs/proa/compare/proa_const_json_macros-v0.1.4...proa_const_json_macros-v0.1.5) - 2026-12-25
+
+### Other
+
+- update Cargo.toml dependencies
+
+## [0.1.4](https://github.com/Proa-Labs/proa/compare/proa_const_json_macros-v0.1.3...proa_const_json_macros-v0.1.4) - 2026-11-27
+
+### Other
+
+- Clear Proa CLI and workspace manifest lint warnings ([#120](https://github.com/Proa-Labs/proa/pull/120))
+
 ## [0.1.3](https://github.com/Proa-Labs/proa/releases/tag/proa_const_json_macros-v0.1.3) - 2026-11-24
 
 ### Other

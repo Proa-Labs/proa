@@ -741,6 +741,8 @@ pub fn query_accessor_type(accessor: QueryAccessor) -> ClientType {
 pub fn mutation_accessor_type(accessor: MutationAccessor) -> ClientType {
     match accessor {
         MutationAccessor::Status => ClientType::String,
+        MutationAccessor::Progress => ClientType::U32,
+        MutationAccessor::IsCancelled => ClientType::Bool,
         MutationAccessor::IsIdle
         | MutationAccessor::IsPending
         | MutationAccessor::IsSuccess

@@ -25,6 +25,8 @@ new binary assets and captured-fixture-shaped files to match a row here.
 | `proa_marketing/public/favicon.ico` | Generated from the Proa-authored favicon | Browser icon |
 | `proa_marketing/public/apple-touch-icon.png` | Rendered from the Proa-authored favicon with an opaque background in commit `ab6e5cd` | iOS home-screen icon |
 | `proa_marketing/public/og.jpg` | Compressed from the supplied Proa site artwork | Social preview |
+| `proa_marketing/fonts/geist*.woff2` | Unmodified Geist and Geist Mono Latin subsets from Google Fonts, distributed under SIL OFL-1.1 with the licenses in `proa_marketing/public/fonts/LICENSES.txt` | Source fonts for docs and blog pages |
+| `proa_marketing/public/fonts/geist*.woff2` | Byte-identical copies of those source fonts, named by `proa_fonts_build` and recorded in `proa_marketing/proa-fonts.lock` | Self-hosted reading fonts |
 | `proa_marketing/public/images/team/andrew-hariri.jpg` | Andrew Hariri's public GitHub profile portrait, downloaded from `https://avatars.githubusercontent.com/u/31301117?v=4&s=512` for his requested team profile | Proa founder portrait |
 | `proa_marketing/public/images/blog/*.svg` | Proa-authored | Explanatory diagrams |
 | `assets/benchmarks/*.svg` | Derived from Proa Labs' Apache-2.0 framework-benchmarks captures; exact revision and derivation in [Benchmark charts](#benchmark-charts) | Dated README performance figures |

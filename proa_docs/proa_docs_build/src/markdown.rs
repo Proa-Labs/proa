@@ -139,7 +139,7 @@ pub(crate) fn render_markdown_with_cache(
                     let _ = write!(html, "{tag} id=\"", tag = heading_tag(level));
                     escape_attr(&id, &mut html);
                     html.push_str("\">");
-                    escape_text(&heading_text, &mut html);
+                    emit_heading_text(&heading_text, &mut html);
                     let _ = write!(html, "</{tag}", tag = heading_tag(level));
                     html.push('>');
                     heading_text.clear();
@@ -173,7 +173,7 @@ pub(crate) fn render_markdown_with_cache(
                 let _ = write!(html, "{tag} id=\"", tag = heading_tag(heading_level));
                 escape_attr(&id, &mut html);
                 html.push_str("\">");
-                escape_text(&heading_text, &mut html);
+                emit_heading_text(&heading_text, &mut html);
                 let _ = write!(html, "</{tag}", tag = heading_tag(heading_level));
                 html.push('>');
                 heading_text.clear();
@@ -193,7 +193,7 @@ pub(crate) fn render_markdown_with_cache(
             Event::End(TagEnd::List(true)) => html.push_str("</ol>"),
             Event::Start(Tag::Item) => html.push_str("<li>"),
             Event::End(TagEnd::Item) => html.push_str("</li>"),
-            Event::Start(Tag::Table(_)) => html.push_str("<table>"),
+            Event::Start(Tag::Table(_)) => html.push_str("<table tabindex=\"0\">"),
             Event::End(TagEnd::Table) => html.push_str("</table>"),
             Event::Start(Tag::TableHead) => {
                 in_table_head = true;
@@ -484,6 +484,23 @@ pub fn slugify(text: &str) -> String {
     out
 }
 
+// Keep the authored heading text, slug, and TOC label together. Only isolate
+// the ordinal so themes can style a numbered step without parsing the DOM.
+// proa-perf-ok(scope): fixed heading markup is compiled at build time; the ordinal is numeric and the remaining text is escaped
+fn emit_heading_text(text: &str, html: &mut String) {
+    if let Some((number, title)) = text
+        .split_once(". ")
+        .filter(|(number, _)| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+    {
+        html.push_str("<span data-heading-number>");
+        html.push_str(number);
+        html.push_str("<span data-heading-dot>.</span></span> ");
+        escape_text(title, html);
+    } else {
+        escape_text(text, html);
+    }
+}
+
 fn heading_tag(level: HeadingLevel) -> &'static str {
     match level {
         HeadingLevel::H1 => "h1",
@@ -514,13 +531,7 @@ fn append_search_text(search_text: &mut String, text: &str) {
 }
 
 fn safe_url(url: &str) -> &str {
-    let trimmed = url.trim_start();
-    let lower = trimmed
-        .bytes()
-        .take_while(|byte| *byte != b':')
-        .map(|byte| byte.to_ascii_lowercase())
-        .collect::<Vec<_>>();
-    if lower == b"javascript" || lower == b"vbscript" {
+    if proa_html_policy::has_dangerous_url_scheme(url) {
         ""
     } else {
         url
@@ -580,6 +591,20 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn documentation_urls_follow_the_shared_mime_policy() {
+        for url in [
+            "/docs/api",
+            "https://example.org",
+            "data:image/png;base64,AA==",
+        ] {
+            assert_eq!(safe_url(url), url);
+        }
+        for url in ["data:text/xml,", "data:image/svg+xml,"] {
+            assert_eq!(safe_url(url), "");
+        }
+    }
+
+    #[test]
     fn renders_heading_ids_and_toc() {
         let rendered = render_markdown(
             "# Intro\n\n## Install\n\nHello",
@@ -594,6 +619,86 @@ mod tests {
             rendered.hashes,
             vec!["intro".to_string(), "install".to_string()]
         );
+    }
+
+    #[test]
+    fn numbered_headings_preserve_text_anchors_and_escaping() {
+        let rendered = render_markdown(
+            "## 12. Build & run\n\n## 0.5. Preview",
+            Path::new("docs/index.md"),
+            &MarkdownPipeline::default(),
+        );
+        assert_eq!(rendered.toc[0].title, "12. Build & run");
+        assert_eq!(rendered.toc[0].id, "12-build-run");
+        assert!(rendered.html.contains(
+            "<span data-heading-number>12<span data-heading-dot>.</span></span> Build &amp; run"
+        ));
+        assert_eq!(rendered.html.matches("data-heading-number").count(), 1);
+    }
+
+    #[test]
+    fn local_video_preserves_a_markdown_fallback_and_native_controls() {
+        let source = r#"<video controls src="/demo.mp4" poster="/poster.png" aria-label="Build & run" autoplay>
+
+[Watch the recording](/demo.mp4)
+
+</video>
+
+After the video."#;
+        let rendered = render_markdown(
+            source,
+            Path::new("docs/demos.mdx"),
+            &MarkdownPipeline::default(),
+        );
+        assert!(rendered.html.contains(r#"<video controls playsinline preload="none" src="/demo.mp4" aria-label="Build &amp; run" poster="/poster.png">"#));
+        assert!(rendered.html.contains(
+            r#"<a href="/demo.mp4">Watch the recording</a></p></video><p>After the video.</p>"#
+        ));
+        assert!(!rendered.html.contains("autoplay"));
+        assert_eq!(rendered.links[0].href, "/demo.mp4");
+
+        let managed = render_markdown(
+            &source.replace("=\"/", "=\"public/"),
+            Path::new("docs/demos.mdx"),
+            &MarkdownPipeline::default(),
+        );
+        assert!(managed.html.contains(r#"src="public/demo.mp4""#));
+        assert!(managed.html.contains(r#"poster="public/poster.png""#));
+
+        for src in [
+            "//other.example/demo.mp4",
+            "https://other.example/demo.mp4",
+            "relative.mp4",
+        ] {
+            let rendered = render_markdown(
+                &source.replace("src=\"/demo.mp4\"", &format!("src=\"{src}\"")),
+                Path::new("docs/demos.mdx"),
+                &MarkdownPipeline::default(),
+            );
+            assert!(!rendered.html.contains("<video"));
+            assert!(rendered.html.contains(r#"<a href="/demo.mp4">"#));
+        }
+    }
+
+    #[test]
+    fn visible_autoplay_emits_a_muted_player_without_starting_at_page_load() {
+        let rendered = render_markdown(
+            r#"<video src="/clip.mp4" aria-label="Clip" data-autoplay="visible" />"#,
+            Path::new("blog/post.mdx"),
+            &MarkdownPipeline::default(),
+        );
+        assert!(rendered.html.contains(r#" muted data-autoplay="visible""#));
+        assert!(!rendered.html.contains(" autoplay"));
+    }
+
+    #[test]
+    fn self_closing_video_leaves_the_following_block_outside_the_player() {
+        let rendered = render_markdown(
+            "<video src=\"/clip.mp4\" aria-label=\"Clip\" />\n\n## Next",
+            Path::new("docs/demos.mdx"),
+            &MarkdownPipeline::default(),
+        );
+        assert!(rendered.html.contains(r#"></video><h2 id="next">"#));
     }
 
     #[test]

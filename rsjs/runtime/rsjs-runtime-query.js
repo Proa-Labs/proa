@@ -8,6 +8,24 @@ const PROA_BASE_PATH = "";
 
 let proa_page_base_path;
 
+function is_trusted_json_script(element) {
+    return (
+        element != null &&
+        String(element.tagName).toUpperCase() === 'SCRIPT' &&
+        String(element.type ?? element.getAttribute?.('type')).toLowerCase() === 'application/json'
+    );
+}
+
+function is_safe_same_origin_path(value) {
+    if (typeof value !== 'string' || value.includes('?') || value.includes('#')) return false;
+    if (!value.startsWith('/') || value.startsWith('//') || value.startsWith('/\\')) return false;
+    for (let i = 0; i < value.length; i += 1) {
+        const c = value.charCodeAt(i);
+        if (c <= 0x20 || c === 0x7f || c === 0x5c) return false;
+    }
+    return true;
+}
+
 // The page names its base path in `<script type="application/json"
 // id="__proa">`, written ahead of the first runtime tag. No answer is kept
 // until the document exists, because a non-browser host can import this module
@@ -15,18 +33,17 @@ let proa_page_base_path;
 function proa_base_path() {
     if (PROA_BASE_PATH) return PROA_BASE_PATH;
     if (proa_page_base_path !== undefined) return proa_page_base_path;
-    if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return '';
+    if (typeof document === 'undefined' ||
+        (typeof document.querySelector !== 'function' && typeof document.getElementById !== 'function')) {
+        return '';
+    }
     let value = '';
     try {
-        // Only the framework's own data block counts: a JSON script element.
-        // Markup from anywhere else that carries this id (a sanitizer keeps
-        // ids and drops scripts) must not be able to redirect requests. The
-        // value has to be a path on this origin.
-        const config = document.getElementById('__proa');
-        const trusted = config && String(config.tagName).toUpperCase() === 'SCRIPT' &&
-            String(config.type).toLowerCase() === 'application/json';
-        const base = trusted ? JSON.parse(config.textContent || '{}').basePath : '';
-        if (typeof base === 'string' && base.startsWith('/') && !base.startsWith('//')) {
+        const config = typeof document.querySelector === 'function'
+            ? document.querySelector('script[type="application/json"]#__proa')
+            : document.getElementById('__proa');
+        const base = is_trusted_json_script(config) ? JSON.parse(config.textContent || '{}').basePath : '';
+        if (is_safe_same_origin_path(base)) {
             value = base;
         }
     } catch (_) {
@@ -39,8 +56,9 @@ function proa_base_path() {
 /** Resolve an application URL, preserving external and already-mounted URLs. */
 export function app_url(path) {
     const base = proa_base_path();
-    if (!base || typeof path !== 'string' ||
-        !path.startsWith('/') || path.startsWith('//')) return path;
+    // The root mount already prefixes every application path.
+    if (!base || base === '/' || typeof path !== 'string' ||
+        !path.startsWith('/') || path.startsWith('//') || path.startsWith('/\\')) return path;
     if (path === base || path.startsWith(base + '/') ||
         path.startsWith(base + '?') || path.startsWith(base + '#')) return path;
     return base + path;
@@ -137,6 +155,7 @@ const QUERY_OBSERVER_OPTION_KEYS = new Set([
     'interval_ms',
     'refetch_on_focus',
     'refetch_on_reconnect',
+    'sse',
 ]);
 
 function query_fetch_options(options) {
@@ -175,6 +194,7 @@ function query_observer_options(options) {
         interval_ms: interval_ms > 0 ? interval_ms : null,
         refetch_on_focus: options.refetch_on_focus === true,
         refetch_on_reconnect: options.refetch_on_reconnect === true,
+        sse: options.sse == null ? null : live_url(options.sse),
     };
 }
 
@@ -256,6 +276,9 @@ function make_entry(initial) {
         active_observers: new Set(),
         in_flight: null,
         in_flight_controller: null,
+        refresh_after_fetch: false,
+        revision: null,
+        sources: null,
         // Entry-wide fetch semantics. Observer policy remains independent,
         // while one entry-level scheduler combines the active policies.
         fetcher: null,
@@ -316,12 +339,12 @@ function page_query_seed_tables() {
             found = null;
         }
         if (found != null && found.length > 0) {
-            return Array.from(found);
+            return Array.from(found).filter(is_trusted_json_script);
         }
     }
     if (typeof document.getElementById !== 'function') return [];
     const table = document.getElementById('rsjs-query-seed-table');
-    return table == null ? [] : [table];
+    return is_trusted_json_script(table) ? [table] : [];
 }
 
 function compare_utf8(left, right) {
@@ -683,7 +706,7 @@ function parse_request_config(raw, default_method, label) {
         credentials: cfg.credentials || 'same-origin',
         headers: cfg.headers || {},
         body: cfg.body,
-        response: cfg.response || 'json',
+        response: String(cfg.response || 'json').toLowerCase(),
         timeout_ms: cfg.timeout_ms || 0,
     };
 }
@@ -792,15 +815,23 @@ function build_fetch_init(cfg, fallback_json_body) {
     return init;
 }
 
-async function fetch_with_timeout(url, init, timeout_ms, external_signal) {
-    if (typeof AbortController === 'undefined') {
-        return await fetch(
-            url,
-            external_signal ? { ...init, signal: external_signal } : init,
-        );
+/**
+ * Fetch `url` and pass the response to `consume`, all under one deadline.
+ *
+ * The `timeout_ms` deadline starts with the request and covers the headers
+ * and the body read inside `consume`, so a response that stalls after its
+ * headers still times out. A chunked reader calls the `restart_deadline`
+ * argument when the headers arrive and after every chunk, which turns the
+ * deadline into an inactivity limit: a slow but steady stream may outlast
+ * `timeout_ms`, and a silent one may not.
+ */
+async function fetch_with_timeout(url, init, timeout_ms, external_signal, consume) {
+    async function request(signal, restart_deadline) {
+        const response = await fetch(url, signal ? { ...init, signal } : init);
+        return consume(response, restart_deadline, signal);
     }
-    if (!timeout_ms && !external_signal) {
-        return await fetch(url, init);
+    if (!timeout_ms || typeof AbortController === 'undefined') {
+        return request(external_signal, null);
     }
 
     const controller = new AbortController();
@@ -814,23 +845,40 @@ async function fetch_with_timeout(url, init, timeout_ms, external_signal) {
             once: true,
         });
     }
-    const timer = timeout_ms
-        ? setTimeout(() => controller.abort(), timeout_ms)
-        : null;
+    const expire = () => controller.abort();
+    let timer = setTimeout(expire, timeout_ms);
+    const restart_deadline = () => {
+        clearTimeout(timer);
+        timer = setTimeout(expire, timeout_ms);
+    };
     try {
-        return await fetch(url, { ...init, signal: controller.signal });
+        return await request(controller.signal, restart_deadline);
     } finally {
-        if (timer != null) clearTimeout(timer);
+        clearTimeout(timer);
         if (typeof external_signal?.removeEventListener === 'function') {
             external_signal.removeEventListener('abort', abort_from_external);
         }
     }
 }
 
+/**
+ * Read a response body to its end and drop it.
+ *
+ * `response: 'empty'` ignores the body, but leaving it unread is visible.
+ * Chromium reports a fetch whose empty body (a `204`, a `205`, or a
+ * zero-length `200`) was never read as a canceled load. The request then
+ * carries its successful status and still fails with `net::ERR_ABORTED` in
+ * DevTools and in `requestfailed` listeners. Reading the body lets the load
+ * finish.
+ */
+function discard_response_body(res, on_progress, on_activity) {
+    return read_response_bytes_with_progress(res, on_progress, on_activity, false);
+}
+
 async function decode_response(res, kind) {
     switch (String(kind || 'json').toLowerCase()) {
         case 'empty':
-            return null;
+            return discard_response_body(res);
         case 'bytes':
             return new Uint8Array(await res.arrayBuffer());
         case 'text':
@@ -854,9 +902,10 @@ function parse_content_length(res) {
     return Number.isFinite(total) && total >= 0 ? total : null;
 }
 
-async function read_response_bytes_with_progress(res, on_progress) {
+async function read_response_bytes_with_progress(res, on_progress, on_activity, keep_bytes = true) {
     const total = parse_content_length(res);
     let loaded = 0;
+    if (on_activity) on_activity();
     if (on_progress) on_progress(loaded, total);
 
     const reader =
@@ -864,19 +913,20 @@ async function read_response_bytes_with_progress(res, on_progress) {
             ? res.body.getReader()
             : null;
     if (!reader) {
-        const bytes = new Uint8Array(await res.arrayBuffer());
-        if (on_progress) on_progress(bytes.byteLength, total);
-        return bytes;
+        const buffer = await res.arrayBuffer();
+        if (on_progress) on_progress(buffer.byteLength, total);
+        return keep_bytes ? new Uint8Array(buffer) : null;
     }
 
-    const chunks = [];
+    const chunks = keep_bytes ? [] : null;
     try {
         for (;;) {
             const { done, value } = await reader.read();
             if (done) break;
             const chunk = value instanceof Uint8Array ? value : new Uint8Array(value || []);
             loaded += chunk.byteLength;
-            chunks.push(chunk);
+            chunks?.push(chunk);
+            if (on_activity) on_activity();
             if (on_progress) on_progress(loaded, total);
         }
     } finally {
@@ -885,6 +935,7 @@ async function read_response_bytes_with_progress(res, on_progress) {
         }
     }
 
+    if (!chunks) return null;
     const bytes = new Uint8Array(loaded);
     let offset = 0;
     for (const chunk of chunks) {
@@ -911,13 +962,14 @@ function decode_response_bytes(bytes, kind) {
     }
 }
 
-async function read_response_text_stream(res, on_text, on_progress) {
+async function read_response_text_stream(res, on_text, on_progress, on_activity, signal) {
     const total = parse_content_length(res);
     let loaded = 0;
     let text = '';
     const decoder = new TextDecoder();
+    if (on_activity) on_activity();
     if (on_progress) on_progress(loaded, total);
-    if (on_text) on_text(text);
+    if (on_text) on_text(text, loaded, total);
 
     const reader =
         res.body && typeof res.body.getReader === 'function'
@@ -925,32 +977,95 @@ async function read_response_text_stream(res, on_text, on_progress) {
             : null;
     if (!reader) {
         text = await res.text();
-        if (on_text) on_text(text);
-        if (on_progress) on_progress(new TextEncoder().encode(text).byteLength, total);
+        if (on_progress || total !== null) loaded = new TextEncoder().encode(text).byteLength;
+        if (on_text) on_text(text, loaded, total);
+        if (on_progress) on_progress(loaded, total);
         return text;
     }
 
+    const cancel = () => { reader.cancel().catch(() => {}); };
+    signal?.addEventListener('abort', cancel, { once: true });
     try {
         for (;;) {
+            signal?.throwIfAborted();
             const { done, value } = await reader.read();
+            signal?.throwIfAborted();
             if (done) break;
             const chunk = value instanceof Uint8Array ? value : new Uint8Array(value || []);
             loaded += chunk.byteLength;
+            if (on_activity) on_activity();
             text += decoder.decode(chunk, { stream: true });
-            if (on_text) on_text(text);
+            if (on_text) on_text(text, loaded, total);
             if (on_progress) on_progress(loaded, total);
         }
         const tail = decoder.decode();
         if (tail) {
             text += tail;
-            if (on_text) on_text(text);
+            if (on_text) on_text(text, loaded, total);
         }
     } finally {
+        signal?.removeEventListener('abort', cancel);
+        if (signal?.aborted) cancel();
         if (typeof reader.releaseLock === 'function') {
             reader.releaseLock();
         }
     }
     return text;
+}
+
+// `restart_deadline` is non-null only when the request has a deadline. The
+// chunked `stream_text` and `download_progress` reads restart it on every
+// chunk, and a buffered read keeps the total deadline.
+async function read_query_response(res, cfg, options, hooks, restart_deadline) {
+    if (!res.ok) {
+        throw new Error(`rsjs query fetch failed: ${res.status}`);
+    }
+    try {
+        hooks.revision?.(res);
+    } catch (error) {
+        res.body?.cancel?.().catch(() => {});
+        throw error;
+    }
+    if (options.stream_text) {
+        if (String(cfg.response || 'json').toLowerCase() !== 'text') {
+            throw new Error(
+                'rsjs query stream_text requires FetchRequest.response = ResponseKind::Text',
+            );
+        }
+        return await read_response_text_stream(
+            res,
+            hooks.on_stream_text,
+            hooks.on_progress,
+            restart_deadline,
+        );
+    }
+    if (options.download_progress) {
+        if (String(cfg.response || 'json').toLowerCase() === 'empty') {
+            return discard_response_body(res, hooks.on_progress, restart_deadline);
+        }
+        const bytes = await read_response_bytes_with_progress(
+            res,
+            hooks.on_progress,
+            restart_deadline,
+        );
+        return decode_response_bytes(bytes, cfg.response);
+    }
+    return await decode_response(res, cfg.response);
+}
+
+function retry_delay(ms, signal) {
+    return new Promise((resolve, reject) => {
+        signal?.throwIfAborted();
+        const timer = setTimeout(() => {
+            signal?.removeEventListener('abort', abort);
+            resolve();
+        }, ms);
+        function abort() {
+            clearTimeout(timer);
+            reject(signal.reason);
+        }
+        signal?.addEventListener('abort', abort, { once: true });
+    });
 }
 
 /**
@@ -962,6 +1077,7 @@ async function execute_fetch(fetcher, options, hooks) {
     options = options || {};
     hooks = hooks || {};
     const cfg = parse_request_config(fetcher, 'GET', 'rsjs.register_query');
+    hooks.on_response_kind?.(cfg.response);
     let attempts = 0;
     const max = (options.retry_count || 0) + 1;
     let delay_ms = 250;
@@ -969,40 +1085,13 @@ async function execute_fetch(fetcher, options, hooks) {
         attempts += 1;
         try {
             const init = build_fetch_init(cfg, NO_REQUEST_BODY);
-            const res = await fetch_with_timeout(
-                cfg.url,
-                init,
-                cfg.timeout_ms,
-                hooks.signal,
-            );
-            if (!res.ok) {
-                throw new Error(`rsjs query fetch failed: ${res.status}`);
-            }
-            if (options.stream_text) {
-                if (String(cfg.response || 'json').toLowerCase() !== 'text') {
-                    throw new Error(
-                        'rsjs query stream_text requires FetchRequest.response = ResponseKind::Text',
-                    );
-                }
-                return await read_response_text_stream(
-                    res,
-                    hooks.on_stream_text,
-                    hooks.on_progress,
-                );
-            }
-            if (options.download_progress) {
-                if (String(cfg.response || 'json').toLowerCase() === 'empty') {
-                    if (hooks.on_progress) hooks.on_progress(0, parse_content_length(res));
-                    return null;
-                }
-                const bytes = await read_response_bytes_with_progress(res, hooks.on_progress);
-                return decode_response_bytes(bytes, cfg.response);
-            }
-            return await decode_response(res, cfg.response);
+            return await fetch_with_timeout(cfg.url, init, cfg.timeout_ms, hooks.signal,
+                (res, restart_deadline) =>
+                    read_query_response(res, cfg, options, hooks, restart_deadline));
         } catch (e) {
             if (hooks.signal?.aborted) throw e;
             if (attempts >= max) throw e;
-            await new Promise((r) => setTimeout(r, delay_ms));
+            await retry_delay(delay_ms, hooks.signal);
             // Exponential backoff capped at 30s.
             delay_ms = Math.min(delay_ms * 2, 30_000);
         }
@@ -1028,10 +1117,12 @@ function set_download_progress(entry, loaded, total) {
 
 function reset_stream_text(entry) {
     if (!entry.options || !entry.options.stream_text) return;
+    entry.optimistic_write = undefined;
     entry.data = '';
 }
 
 function set_stream_text(entry, text) {
+    entry.optimistic_write = undefined;
     entry.data = String(text ?? '');
     notify(entry);
 }
@@ -1041,6 +1132,30 @@ function claim_client_query_entry(entry) {
     // SSR fragments may still improve the page-level seed registry for future
     // consumers but must not roll this live entry backward.
     entry._rsjs_seed_rank = null;
+}
+
+/**
+ * Mark a request promise whose failure the runtime has already recorded.
+ *
+ * A failed query or mutation request is stored in entry state and announced
+ * to subscribers, so an island reads it through `status()` / `error()`. The
+ * same request is also handed back as a promise, and most callers discard it:
+ * a generated event handler lowers `query.refetch()` and `mutation.run(arg)`
+ * to bare statements, and policy refetches have no caller at all. A discarded
+ * rejecting promise makes the browser report the recorded failure a second
+ * time, as `Uncaught (in promise)` plus an `unhandledrejection` event.
+ *
+ * A no-op handler on the promise itself marks it handled without consuming
+ * the rejection. A caller that awaits or chains the promise still receives
+ * the error, and a chain the caller leaves without a rejection handler is
+ * still reported as that caller's own unhandled rejection.
+ *
+ * Pass only a promise whose every rejection is recorded in state, or belongs
+ * to a disposed page generation whose state is already gone.
+ */
+function mark_failure_recorded(promise) {
+    promise.catch(() => {});
+    return promise;
 }
 
 /**
@@ -1063,20 +1178,35 @@ function refetch(entry) {
             ),
         );
     }
+    // Claim the entry before starting I/O. Even a failed first read must
+    // outrank any late SSR seed that arrives during or after this request.
     claim_client_query_entry(entry);
     const generation = entry.generation;
     const controller =
         typeof AbortController === 'undefined' ? null : new AbortController();
     entry.in_flight_controller = controller;
     const had_data = entry.data !== undefined;
+    const before = entry.revision;
+    const writer = entry.optimistic_write;
+    const catching_up = entry.is_stale;
+    let revision = null;
     entry.status = had_data ? 'refetching' : 'loading';
     reset_download_progress(entry);
     reset_stream_text(entry);
-    notify(entry);
-    entry.in_flight = execute_fetch(
+    const request = execute_fetch(
         entry.fetcher,
         entry.options,
         {
+            on_response_kind: kind => { entry.response_kind = kind; },
+            revision: (response) => {
+                revision = null;
+                if (!entry.sources && entry.revision === null) return;
+                const value = response.headers?.get?.('x-proa-revision');
+                revision = value == null ? null : parse_revision(value);
+                if (before !== null && revision === null) {
+                    throw new Error('rsjs: a versioned query needs an X-Proa-Revision response header');
+                }
+            },
             on_progress:
                 entry.options && entry.options.download_progress
                     ? (loaded, total) => set_download_progress(entry, loaded, total)
@@ -1089,35 +1219,64 @@ function refetch(entry) {
         },
     ).then(
         (data) => {
-            if (entry.disposed || generation !== QUERY_GENERATION) {
+            if (entry.disposed || generation !== QUERY_GENERATION || entry.in_flight !== request) {
                 return data;
             }
-            entry.data = data;
-            entry.error = undefined;
-            entry.status = 'success';
-            entry.is_stale = false;
-            entry.data_updated_at = Date.now();
-            entry.fetch_count += 1;
-            entry.in_flight = null;
-            entry.in_flight_controller = null;
-            notify(entry);
-            return data;
+            const superseded = entry.revision !== null && (revision === null || revision < entry.revision);
+            // A later optimistic write owns the visible value. Reconcile on its
+            // success or rollback, never with a read started before the write.
+            const newer_write = entry.optimistic_write && entry.optimistic_write !== writer;
+            if (superseded || newer_write) {
+                entry.status = entry.data === undefined ? 'idle' : 'success';
+                entry.error = undefined;
+                // An authoritative push already covers an older response.
+                entry.is_stale = entry.data === undefined || !superseded;
+            } else {
+                accept_snapshot(entry, data, revision);
+            }
+            finish_fetch(entry);
+            return entry.data;
         },
         (error) => {
-            if (entry.disposed || generation !== QUERY_GENERATION) {
-                throw error;
+            if (!entry.disposed && generation === QUERY_GENERATION && entry.in_flight === request) {
+                // A delayed push can precede the write that prompted this
+                // catch-up. Retain its value but expose the failed recovery.
+                if (catching_up) entry.is_stale = true;
+                if (catching_up || entry.revision === before) {
+                    entry.error = error;
+                    entry.status = 'error';
+                    entry.error_updated_at = Date.now();
+                }
+                finish_fetch(entry);
             }
-            entry.error = error;
-            entry.status = 'error';
-            entry.error_updated_at = Date.now();
-            entry.fetch_count += 1;
-            entry.in_flight = null;
-            entry.in_flight_controller = null;
-            notify(entry);
             throw error;
         },
     );
-    return entry.in_flight;
+    entry.in_flight = mark_failure_recorded(request);
+    notify(entry);
+    return request;
+}
+
+function accept_snapshot(entry, data, revision) {
+    claim_client_query_entry(entry);
+    entry.optimistic_write = undefined;
+    entry.data = data;
+    entry.revision = revision;
+    entry.error = undefined;
+    entry.status = 'success';
+    entry.is_stale = false;
+    entry.data_updated_at = Date.now();
+}
+
+function finish_fetch(entry) {
+    entry.fetch_count += 1;
+    entry.in_flight = null;
+    entry.in_flight_controller = null;
+    const again = entry.refresh_after_fetch;
+    entry.refresh_after_fetch = false;
+    if (again) entry.is_stale = true;
+    notify(entry);
+    if (again && !entry.optimistic_write) refetch_stale_if_observed(entry);
 }
 
 /**
@@ -1126,9 +1285,16 @@ function refetch(entry) {
  * model into "mark stale + refetch immediately if any subscribers
  * exist." Mutations (M9) flow through the same hook.
  */
-function invalidate(entry) {
+function mark_stale(entry) {
     claim_client_query_entry(entry);
     entry.is_stale = true;
+    // Joining the current request can lose a write committed after it started.
+    // Coalesce a burst into a single trailing read, even on failure.
+    if (entry.in_flight) entry.refresh_after_fetch = true;
+}
+
+function invalidate(entry) {
+    mark_stale(entry);
     if (entry.fetch_semantics !== null && entry.subscribers.size > 0) {
         refetch_in_background(entry);
     }
@@ -1136,6 +1302,10 @@ function invalidate(entry) {
 
 function observer_is_stale(entry, observer) {
     if (entry.is_stale) return true;
+    // A read started before a disconnect can still finish during backoff.
+    // It cannot certify that this observer has caught up with the stream.
+    const endpoint = observer?.options?.sse;
+    if (endpoint && LIVE_SOURCES.get(endpoint)?.failures) return true;
     const stale_ms = observer?.options?.stale_time_ms;
     if (stale_ms == null || !entry.data_updated_at) return false;
     return Date.now() - entry.data_updated_at >= stale_ms;
@@ -1146,10 +1316,12 @@ function observer_needs_fetch(entry, observer) {
 }
 
 /**
- * Policy-driven refetches surface failures through query state/subscribers.
- * Attach a rejection handler as well so a failed interval/focus/invalidation
- * request does not become an unhandled promise rejection. Explicit
- * `handle.refetch()` calls still return the rejecting promise to their caller.
+ * Policy-driven refetches (interval, focus, reconnect, invalidation, rebind)
+ * have no caller to report to. `refetch` already marks a started request as
+ * handled. This also covers the rejections it returns without starting one,
+ * for a disposed or unregistered entry, so no policy path can raise an
+ * unhandled promise rejection. Explicit `handle.refetch()` calls keep those
+ * rejections loud, because nothing in handle state records them.
  */
 function refetch_in_background(entry) {
     const request = refetch(entry);
@@ -1182,7 +1354,157 @@ function active_query_observers(entry) {
     );
 }
 
+// One native EventSource per resolved endpoint in this page generation.
+// Only observed entries explicitly subscribed to that endpoint are eligible.
+const LIVE_SOURCES = new Map();
+
+function live_url({ path, apply_base_path }) {
+    const url = new URL(apply_base_path ? app_url(path) : path, location.origin);
+    if (!path.startsWith('/') || path.startsWith('//') || /[\\#\x00-\x1f]/.test(path) ||
+        url.origin !== location.origin) {
+        throw new Error('rsjs: expected a same-origin SSE path');
+    }
+    return url.href;
+}
+
+function parse_revision(value) {
+    if (typeof value !== 'string' || !/^(0|[1-9]\d{0,19})$/.test(value)) {
+        throw new Error('rsjs: invalid query revision');
+    }
+    const revision = BigInt(value);
+    if (revision > 18446744073709551615n) throw new Error('rsjs: query revision exceeds u64');
+    return revision;
+}
+
+function valid_key(key) {
+    return Array.isArray(key) && key.length > 0 && key.every(
+        part => typeof part === 'boolean' || typeof part === 'string' ||
+            Number.isSafeInteger(part),
+    );
+}
+
+function live_event(pool, event) {
+    const { type } = event;
+    if (event.origin && event.origin !== location.origin) return;
+    if (type === 'open' || type === 'resync') {
+        for (const entry of [...pool.entries]) {
+            if (pool.entries.has(entry)) invalidate(entry);
+        }
+        return;
+    }
+    let frame;
+    let revision;
+    try {
+        frame = JSON.parse(event.data);
+        if (type === 'set') {
+            if (!valid_key(frame?.key) || !has_own(frame, 'data')) return;
+            revision = parse_revision(frame.revision);
+        } else if (!valid_key(frame)) return;
+    } catch {
+        return; // A bad frame must never turn into a wildcard invalidation.
+    }
+    for (const entry of [...pool.entries]) {
+        if (!pool.entries.has(entry)) continue;
+        const key = Array.isArray(entry._raw_key) ? entry._raw_key : [entry._raw_key];
+        if (type === 'set') {
+            // Use the same structural integer equality as prefix invalidation.
+            // A shared field may hydrate as 42n while the event carries 42.
+            if (entry.response_kind !== 'json' || !deep_eq(frame.key, key) ||
+                (entry.revision !== null && revision <= entry.revision)) continue;
+            const catching_up = entry.in_flight && entry.is_stale;
+            accept_snapshot(entry, frame.data, revision);
+            if (catching_up) entry.is_stale = true;
+            notify(entry);
+        } else if (any_prefix_matches([frame], key)) {
+            invalidate(entry);
+        }
+    }
+}
+
+function connect_source(pool) {
+    if (LIVE_SOURCES.get(pool.url) !== pool || pool.source) return;
+    clearTimeout(pool.retry);
+    pool.retry = null;
+    let source;
+    try {
+        source = new EventSource(pool.url);
+    } catch (error) {
+        // Policy can disable EventSource without disabling ordinary fetch.
+        console.warn('rsjs: live query connection unavailable', error);
+        return;
+    }
+    pool.source = source;
+    const current = () => pool.source === source && LIVE_SOURCES.get(pool.url) === pool;
+    for (const type of ['open', 'invalidate', 'set', 'resync']) {
+        source.addEventListener(type, event => {
+            if (!current()) return;
+            if (type === 'open') pool.failures = 0;
+            live_event(pool, event);
+        });
+    }
+    source.addEventListener('error', () => {
+        // CONNECTING means the browser still owns the retry. A proxy's 503
+        // can instead leave the source CLOSED. EventSource hides the status,
+        // so bound retries even for a permanent denial or an intentional 204.
+        if (!current() || source.readyState !== EventSource.CLOSED) return;
+        pool.source = null;
+        source.close();
+        if (pool.failures < 7) {
+            const delay = Math.min(60_000, 1000 * 2 ** pool.failures++);
+            pool.retry = setTimeout(() => connect_source(pool), delay * (0.8 + 0.2 * Math.random()));
+        }
+        // Don't schedule a GET until open. A successful reconnect always
+        // reads a snapshot, including when several observers share this key.
+        for (const entry of [...pool.entries]) {
+            if (!pool.entries.has(entry) || entry.is_stale) continue;
+            entry.is_stale = true;
+            notify(entry);
+        }
+    });
+}
+
+function update_sources(entry, observers) {
+    if (!entry.sources && !observers.some(o => o.options.sse)) return;
+    const urls = new Set(observers.map(o => o.options.sse).filter(Boolean));
+    for (const pool of entry.sources || []) {
+        if (urls.has(pool.url)) continue;
+        entry.sources.delete(pool);
+        pool.entries.delete(entry);
+        if (!pool.entries.size) {
+            LIVE_SOURCES.delete(pool.url);
+            clearTimeout(pool.retry);
+            pool.source?.close();
+            globalThis.removeEventListener?.('online', pool.resume);
+            globalThis.removeEventListener?.('focus', pool.resume);
+        }
+    }
+    for (const url of urls) {
+        let pool = LIVE_SOURCES.get(url);
+        if (!pool) {
+            if (typeof EventSource === 'undefined') continue;
+            pool = { url, source: null, entries: new Set(), failures: 0, retry: null };
+            pool.resume = () => {
+                if (pool.source) return;
+                pool.failures = 0;
+                connect_source(pool);
+            };
+            LIVE_SOURCES.set(url, pool);
+            globalThis.addEventListener?.('online', pool.resume);
+            globalThis.addEventListener?.('focus', pool.resume);
+        }
+        if (!pool.entries.has(entry) || pool.retry === null) pool.resume();
+        if (pool.entries.has(entry)) continue;
+        (entry.sources ??= new Set()).add(pool);
+        pool.entries.add(entry);
+        // A late-hydrating island or a rebound key may have missed a frame.
+        // The caller starts the read after the observer handoff is complete.
+        if (pool.source && pool.source.readyState === EventSource.OPEN) mark_stale(entry);
+    }
+    if (!entry.sources?.size) entry.sources = null;
+}
+
 function stop_query_entry_policy(entry) {
+    update_sources(entry, []);
     if (entry.policy_interval_handle != null) {
         clearInterval(entry.policy_interval_handle);
         entry.policy_interval_handle = null;
@@ -1233,6 +1555,7 @@ function recompute_query_entry_policy(entry) {
         return;
     }
 
+    update_sources(entry, observers);
     const intervals = observers
         .map((observer) => observer.options.interval_ms)
         .filter((interval) => interval != null && interval > 0);
@@ -1422,6 +1745,7 @@ function resolve_query_registration(
         entry._raw_key = effective_key;
         CACHE.set(skey, entry);
     }
+    entry._raw_key ??= effective_key;
     if (entry.fetch_semantics === null) {
         // Pull the dehydrated state for this (island, query_id) and
         // seed any fields the stub entry didn't already populate. We
@@ -1433,6 +1757,7 @@ function resolve_query_registration(
         } else if (initial !== undefined) {
             const seeded = entry.data === undefined && initial.data !== undefined;
             if (seeded) {
+                entry.optimistic_write = undefined;
                 entry.data = initial.data;
                 entry.status = 'success';
                 entry.fetch_count = 1;
@@ -1455,6 +1780,7 @@ function resolve_query_registration(
         entry.fetcher = fetcher;
         entry.options = fetch_options;
         entry.fetch_semantics = fetch_semantics;
+        entry.response_kind = fetch_semantics.fetcher.response;
 
         for (const observer of entry.active_observers) {
             refetch_stale_if_observed(entry, observer);
@@ -1615,6 +1941,12 @@ export function rebind_query(handle, options) {
         return false;
     }
 
+    const active = observer.subscribers.size > 0;
+    if (active && observer_options.sse) {
+        // Acquire the destination before releasing the old key. A shared
+        // connection stays open, and the catch-up read can join the one below.
+        update_sources(next_entry, [...active_query_observers(next_entry), observer]);
+    }
     previous_entry.active_observers.delete(observer);
     previous_entry.observers.delete(observer);
     for (const subscription of observer.subscribers) {
@@ -1624,17 +1956,19 @@ export function rebind_query(handle, options) {
 
     observer.entry = next_entry;
     next_entry.observers.add(observer);
-    const active = observer.subscribers.size > 0;
     if (active && observer_needs_fetch(next_entry, observer)) {
         // Start/join before attaching the moved callbacks. Existing observers
         // see the entry transition; the moved observer receives one explicit
         // notification for the identity change below.
         refetch_in_background(next_entry);
     }
+    // A notification to an existing observer can synchronously detach or
+    // rebind this handle. Do not put a disposed observer back into the pool.
+    if (observer.disposed || observer.entry !== next_entry) return false;
     for (const subscription of observer.subscribers) {
         next_entry.subscribers.add(subscription);
     }
-    if (active) next_entry.active_observers.add(observer);
+    if (observer.subscribers.size) next_entry.active_observers.add(observer);
     recompute_query_entry_policy(next_entry);
 
     if (active) {
@@ -1652,7 +1986,8 @@ export function rebind_query(handle, options) {
  * a later owner in the same page generation can reuse data and an already
  * started request may still populate that entry. This explicit generation
  * boundary is the deterministic retention/GC point: it cancels scheduling and
- * query requests, invalidates old handles, and clears all page-owned state.
+ * reads and streaming mutations, invalidates handles, and clears page-owned state.
+ * Ordinary writes finish independently of the next page's cache.
  */
 export function dispose_page_query_state() {
     QUERY_GENERATION += 1;
@@ -1678,11 +2013,9 @@ export function dispose_page_query_state() {
     MUTATION_METADATA.clear();
     PAGE_DEHYDRATED_TABLE_SOURCES = new WeakMap();
 
-    // Mutation requests are not currently abortable, but clearing their
-    // subscribers/registry generation-fences any late completion from the next
-    // page. Query request cancellation above is exact.
     for (const entry of MUTATIONS.values()) {
         entry.subscribers.clear();
+        if (entry.streaming) entry.controller?.abort();
     }
     MUTATIONS.clear();
 }
@@ -1901,16 +2234,42 @@ function __iter_entries() {
  * subscriber side.
  */
 export function set_data(key, data) {
+    write_query_data(key, data);
+}
+
+function write_query_data(key, data, changes) {
     const skey = stringify_key(key);
     let entry = CACHE.get(skey);
-    if (!entry) {
-        entry = make_entry({ data, data_updated_at: Date.now() });
-        claim_client_query_entry(entry);
+    const created = !entry;
+    if (created) {
+        entry = make_entry();
         CACHE.set(skey, entry);
+    }
+    // Record the exact fields this write changes before notifying subscribers.
+    let change;
+    if (changes) {
+        change = {
+            skey, entry, created, previous: entry.optimistic_write,
+            counted_initial_data: created && data !== undefined,
+            before: {
+                data: entry.data,
+                status: entry.status,
+                data_updated_at: entry.data_updated_at,
+                fetch_count: entry.fetch_count,
+            },
+        };
+        changes.push(change);
+    }
+    claim_client_query_entry(entry);
+    entry.optimistic_write = change;
+    if (created) {
+        entry.data = data;
+        entry.status = data !== undefined ? 'success' : 'idle';
+        entry.data_updated_at = Date.now();
+        entry.fetch_count = data !== undefined ? 1 : 0;
         notify(entry);
         return;
     }
-    claim_client_query_entry(entry);
     // Short-circuit when the new value is structurally equal to the
     // previous value. This matters most for optimistic-update
     // rollback: if `prev === optimistic_value` (e.g. the user set
@@ -1930,6 +2289,49 @@ export function set_data(key, data) {
     notify(entry);
 }
 
+// Concurrent mutations may touch the same query. Only its current writer can
+// change it back, and a later failed write must skip any earlier failed writes.
+function finish_optimistic_writes(changes, failed, defer_read = false) {
+    for (const write of changes.reverse()) {
+        write.finished = true;
+        write.failed = failed;
+        const entry = write.entry;
+        if (entry.optimistic_write !== write) continue;
+        if (!failed) {
+            entry.optimistic_write = undefined;
+            continue;
+        }
+        let restore = write;
+        while (restore.previous?.failed) restore = restore.previous;
+        entry.optimistic_write = restore.previous?.finished ? undefined : restore.previous;
+        if (restore.created && !entry.fetch_semantics && !entry.subscribers.size && !entry.observers.size) {
+            if (CACHE.get(write.skey) === entry) CACHE.delete(write.skey);
+            continue;
+        }
+        entry.data = restore.before.data;
+        entry.data_updated_at = restore.before.data_updated_at;
+        if (restore.counted_initial_data) entry.fetch_count -= 1;
+        if (entry.in_flight) {
+            entry.status = entry.data === undefined ? 'loading' : 'refetching';
+        } else if (entry.fetch_count !== restore.before.fetch_count) {
+            // A discarded old revision also increments the fetch count while
+            // leaving the optimistic write in place.
+            entry.status = entry.error !== undefined ? 'error'
+                : entry.data === undefined ? 'idle' : 'success';
+        } else {
+            entry.status = restore.before.status;
+        }
+        notify(entry);
+        // Reconciliation below will refresh all matching prefixes together.
+        if (defer_read || entry.optimistic_write) continue;
+        // An observer that subscribed while the optimistic value was visible
+        // saw fresh data and skipped its fetch. Judge the restored data again.
+        for (const observer of entry.active_observers) {
+            refetch_stale_if_observed(entry, observer);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // M9: mutations + cross-island invalidation
 // ---------------------------------------------------------------------------
@@ -1939,6 +2341,7 @@ export function set_data(key, data) {
 // key share one state slot; firing `run()` from any of them updates
 // every subscriber.
 const MUTATIONS = new Map();
+let invalidating_queries = false;
 
 /**
  * State machine slot for a single mutation. Tracks the four
@@ -1947,7 +2350,12 @@ const MUTATIONS = new Map();
  */
 function make_mutation_entry() {
     return {
-        // status: 'idle' | 'pending' | 'success' | 'error'
+        generation: QUERY_GENERATION,
+        controller: null,
+        progress: 0,
+        owners: 0,
+        run_id: 0,
+        streaming: false,
         status: 'idle',
         data: undefined,
         error: undefined,
@@ -1968,19 +2376,118 @@ function make_mutation_entry() {
  * useSyncExternalStore (and equivalent) can shallow-compare.
  */
 function notify_mutation(entry) {
+    const run = entry.run_id;
     const snapshot = {
+        progress: entry.progress,
         status: entry.status,
         data: entry.data,
         error: entry.error,
     };
     const subs = Array.from(entry.subscribers);
     for (const fn of subs) {
+        // A subscriber can synchronously start the next run. Its pending
+        // notification supersedes the previous run's terminal snapshot.
+        if (entry.run_id !== run || entry.generation !== QUERY_GENERATION) break;
         try {
             fn(snapshot);
         } catch (e) {
             console.warn('rsjs: mutation subscriber threw', e);
         }
     }
+}
+
+function response_mime(res) {
+    return res.headers?.get?.('content-type')?.split(';', 1)[0].trim().toLowerCase();
+}
+
+// An explicit rejection can roll back locally. A transport error or a
+// truncated reply leaves the outcome of a dispatched write unknown.
+class MutationRejected extends Error {}
+
+// A mutation owns one finite response. Native EventSource would reconnect
+// and issue a GET, so parse this POST's bytes with the original fetch signal.
+async function read_mutation_events(res, publish, on_activity, signal) {
+    if (response_mime(res) !== 'text/event-stream' || !res.body) {
+        res.body?.cancel?.().catch(() => {});
+        throw new Error('rsjs: expected a text/event-stream mutation response');
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    let result = '';
+    let line = '';
+    let cr = false;
+    let size = 0;
+    let type = '';
+    let fields = [];
+    function consume_line() {
+        if (line !== '') {
+            const sep = line.indexOf(':');
+            const field = sep < 0 ? line : line.slice(0, sep);
+            const value = sep < 0 ? '' : line.slice(sep + 1).replace(/^ /, '');
+            if (field === 'event') type = value;
+            if (field === 'data') fields.push(value);
+            line = '';
+            return false;
+        }
+        size = 0;
+        if (fields.length || type) {
+            // Only application events count as progress. Proxy keep-alive
+            // comments must not keep a stalled mutation pending forever.
+            on_activity?.();
+            const value = JSON.parse(fields.join('\n'));
+            if (type === 'delta' && typeof value === 'string') {
+                result += value;
+                publish(result);
+            } else if (type === 'progress' && Number.isInteger(value) && value >= 0 && value <= 100) {
+                publish(result, value);
+            } else if (type === 'done' && value === 1) {
+                return true;
+            } else if (type === 'error' && typeof value === 'string') {
+                throw new MutationRejected(value);
+            } else {
+                throw new Error('rsjs: invalid mutation event');
+            }
+        }
+        fields = [];
+        type = '';
+        return false;
+    }
+
+    const cancel = () => { reader.cancel().catch(() => {}); };
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+        on_activity?.();
+        for (;;) {
+            signal?.throwIfAborted();
+            const { done, value } = await reader.read();
+            signal?.throwIfAborted();
+            if (done) throw new Error('rsjs: mutation stream ended before done');
+            // CR, LF and CRLF delimit lines even across chunk boundaries.
+            for (const part of decoder.decode(value, { stream: true }).matchAll(/[^\r\n]+|[\r\n]/g)) {
+                const token = part[0];
+                if (cr && token === '\n') {
+                    cr = false;
+                    continue;
+                }
+                cr = token === '\r';
+                size += token.length;
+                if (size > 1024 * 1024) throw new Error('rsjs: mutation event exceeds 1 Mi characters');
+                if (cr || token === '\n') {
+                    if (consume_line()) return result;
+                } else {
+                    line += token;
+                }
+            }
+        }
+    } finally {
+        signal?.removeEventListener('abort', cancel);
+        cancel();
+        reader.releaseLock();
+    }
+}
+
+function is_mutation_stream(kind) {
+    return kind === 'stream_text' || kind === 'event_stream';
 }
 
 function parse_runner(runner) {
@@ -1992,28 +2499,49 @@ function parse_runner(runner) {
  * the decoded response body on success, rejects (after the retry
  * budget) on failure.
  */
-async function execute_mutation(runner, args, options) {
-    const cfg = parse_runner(runner);
+async function execute_mutation(cfg, init, options, signal, publish) {
+    const generation = QUERY_GENERATION;
     let attempts = 0;
+    let uncertain = false;
     const max = (options.retry_count || 0) + 1;
     let delay_ms = 250;
     while (attempts < max) {
         attempts += 1;
         try {
-            // Round-4 review #2: encode `args` verbatim as a single
-            // argument when no fixed request body is configured. The
-            // previous shape collapsed `m.run([1,2,3])` and
-            // `m.run(1,2,3)` to the same body, contradicting the .d.ts
-            // which types `run(args: Args)` as a single value.
-            const init = build_fetch_init(cfg, args);
-            const res = await fetch_with_timeout(cfg.url, init, cfg.timeout_ms);
-            if (!res.ok) {
-                throw new Error(`rsjs mutation failed: ${res.status}`);
-            }
-            return await decode_response(res, cfg.response);
+            signal.throwIfAborted();
+            if (generation !== QUERY_GENERATION) throw new Error('rsjs: disposed mutation');
+            return await fetch_with_timeout(cfg.url, init, cfg.timeout_ms, signal, (res, activity, request_signal) => {
+                if (!res.ok) {
+                    res.body?.cancel?.().catch(() => {});
+                    // A gateway can fail after the write committed. A conflict
+                    // or failed precondition also warrants a fresh snapshot:
+                    // the transport can replay a POST before fetch sees a reply.
+                    const message = `rsjs mutation failed: ${res.status}`;
+                    const conflict = res.status === 409 || res.status === 412;
+                    if (!uncertain && !conflict && res.status >= 400 && res.status < 500) {
+                        throw new MutationRejected(message);
+                    }
+                    throw new Error(message);
+                }
+                if (cfg.response === 'event_stream') {
+                    return read_mutation_events(res, publish, activity, request_signal);
+                }
+                if (cfg.response === 'stream_text') {
+                    if (response_mime(res) === 'text/event-stream') {
+                        res.body?.cancel?.().catch(() => {});
+                        throw new Error('rsjs: use ResponseKind::EventStream for an SSE response');
+                    }
+                    return read_response_text_stream(res, (text, loaded, total) => {
+                        const percent = total > 0 ? Math.min(99, Math.floor(100 * loaded / total)) : 0;
+                        publish(text, percent);
+                    }, null, activity, request_signal);
+                }
+                return decode_response(res, cfg.response);
+            });
         } catch (e) {
-            if (attempts >= max) throw e;
-            await new Promise((r) => setTimeout(r, delay_ms));
+            if (signal.aborted || attempts >= max || generation !== QUERY_GENERATION) throw e;
+            if (!(e instanceof MutationRejected)) uncertain = true;
+            await retry_delay(delay_ms, signal);
             delay_ms = Math.min(delay_ms * 2, 30_000);
         }
     }
@@ -2026,9 +2554,8 @@ async function execute_mutation(runner, args, options) {
  * entry's key (so target `["cart"]` matches `["cart", userId]`).
  * Bare strings are treated as a single-element prefix.
  *
- * `strategy` is `'refetch'` (default) or `'reset'`. `'reset'` snaps
- * the entry to `idle` and clears its data; `'refetch'` re-runs the
- * client fetcher.
+ * Successful writes use `'refetch'` (default) or `'reset'` (clear data).
+ * An uncertain write uses `'reconcile'` to check the server after rollback.
  *
  * Edge cases:
  * - A target key with no matching cache entry: silently no-op
@@ -2044,7 +2571,10 @@ function invalidate_keys(targets, strategy) {
         if (Array.isArray(t)) return t;
         return [t];
     });
+    const generation = QUERY_GENERATION;
     for (const [skey, entry] of __iter_entries()) {
+        // A notification can navigate synchronously and repopulate the map.
+        if (generation !== QUERY_GENERATION) break;
         // Reverse-engineer the entry's structural key from its
         // stringified form. We cached the raw key on the entry the
         // first time it was registered; fall back to JSON.parse for
@@ -2052,8 +2582,19 @@ function invalidate_keys(targets, strategy) {
         const entry_key = entry._raw_key ?? safe_parse_key(skey);
         if (!entry_key) continue;
         if (any_prefix_matches(target_keys, entry_key)) {
-            if (strategy === 'reset') {
+            if (strategy === 'reconcile' && entry.optimistic_write) {
+                // The remaining writer owns this value. Its success or
+                // rollback will reconcile the stale query when it settles.
+                mark_stale(entry);
+            } else if (strategy === 'reset') {
                 claim_client_query_entry(entry);
+                entry.optimistic_write = undefined;
+                entry.in_flight_controller?.abort();
+                entry.in_flight = null;
+                entry.in_flight_controller = null;
+                entry.refresh_after_fetch = false;
+                // Reset the visible value, not the server's revision history.
+                entry.error = undefined;
                 entry.data = undefined;
                 entry.status = 'idle';
                 entry.fetch_count = 0;
@@ -2169,7 +2710,16 @@ export function register_mutation({ island, mutation_id, key, runner, invalidate
     entry._mutation_ids = entry._mutation_ids || new Set();
     entry._mutation_ids.add(mutation_id);
 
-    return make_mutation_handle(entry);
+    const handle = make_mutation_handle(entry);
+    entry.owners++;
+    let disposed = false;
+    handle._dispose = () => {
+        if (disposed) return;
+        disposed = true;
+        // One owner leaving must not interrupt another island's response.
+        if (--entry.owners === 0 && entry.streaming) entry.controller?.abort();
+    };
+    return handle;
 }
 
 /**
@@ -2181,11 +2731,15 @@ function make_mutation_handle(entry) {
     return {
         // Public mutation-handle contract.
         run: (args) => run_mutation_entry(entry, args),
+        cancel: () => entry.controller?.abort(),
+        is_cancelled: () => entry.status === 'cancelled',
+        progress: () => entry.progress,
         subscribe: (cb) => {
             entry.subscribers.add(cb);
             return () => entry.subscribers.delete(cb);
         },
         getSnapshot: () => ({
+            progress: entry.progress,
             status: entry.status,
             data: entry.data,
             error: entry.error,
@@ -2220,71 +2774,105 @@ function make_mutation_handle(entry) {
  * correct under double-submits.
  */
 function run_mutation_entry(entry, args) {
-    if (entry.status === 'pending' && entry.in_flight_promise) {
-        return entry.in_flight_promise;
+    if (entry.generation !== QUERY_GENERATION) {
+        return mark_failure_recorded(Promise.reject(new Error('rsjs: disposed mutation')));
     }
-    const promise = (async () => {
-        // Round-4 review #2: mutation.run takes a single argument. The
-        // value is forwarded verbatim to the runner / optimistic update
-        // callback / fetch body. Earlier revisions split arrays into
-        // positional args, which made `m.run([1,2,3])` and
-        // `m.run(1,2,3)` indistinguishable and contradicted the .d.ts.
-        // Users who want positional args should pass a tuple/object.
-        entry.status = 'pending';
-        entry.error = undefined;
-        notify_mutation(entry);
+    if (entry.in_flight_promise) return entry.in_flight_promise;
 
-        // Snapshot current data for every invalidation target so we can
-        // roll back optimistic updates on rejection.
-        const rollback = [];
-        if (entry.options && entry.options.optimistic_update !== undefined) {
-            for (const target of entry.invalidates || []) {
-                const tk = typeof target === 'string' ? [target] : target;
-                const cache_entry = get_entry(tk);
-                if (cache_entry) {
-                    rollback.push({ key: tk, prev: cache_entry.data });
-                }
-            }
-            // Apply the optimistic update to every invalidation target.
-            // The optimistic value can be a function (called with args)
-            // or a literal value the runtime substitutes verbatim.
-            const opt = entry.options.optimistic_update;
-            const opt_value = typeof opt === 'function' ? opt(args) : opt;
-            for (const target of entry.invalidates || []) {
-                const tk = typeof target === 'string' ? [target] : target;
-                set_data(tk, opt_value);
-            }
-        }
-
-        try {
-            const data = await execute_mutation(entry.runner, args, entry.options || {});
-            entry.status = 'success';
-            entry.data = data;
-            entry.error = undefined;
-            notify_mutation(entry);
-
-            // Invalidate / refetch every matching cache entry.
-            const strategy =
-                (entry.options && entry.options.on_success_invalidate_strategy) || 'refetch';
-            if (entry.invalidates && entry.invalidates.length > 0) {
-                invalidate_keys(entry.invalidates, strategy);
-            }
-            return data;
-        } catch (err) {
-            // Roll back optimistic updates on rejection.
-            for (const { key, prev } of rollback) {
-                set_data(key, prev);
-            }
-            entry.status = 'error';
-            entry.error = err;
-            notify_mutation(entry);
-            throw err;
-        } finally {
-            entry.in_flight_promise = null;
-        }
-    })();
+    // Install the shared promise before notifying subscribers. A callback
+    // can synchronously submit the same mutation again or cancel this one.
+    let resolve, reject;
+    const promise = mark_failure_recorded(new Promise((yes, no) => {
+        resolve = yes;
+        reject = no;
+    }));
     entry.in_flight_promise = promise;
+    entry.controller = new AbortController();
+    perform_mutation(entry, args, entry.controller.signal).then(resolve, reject);
     return promise;
+}
+
+async function perform_mutation(entry, args, signal) {
+    const rollback = [];
+    const run = ++entry.run_id;
+    let data;
+    let dispatched = false;
+    let reconcile = false;
+    const check_active = () => {
+        signal.throwIfAborted();
+        if (entry.generation !== QUERY_GENERATION) throw new Error('rsjs: disposed mutation');
+    };
+    entry.status = 'pending';
+    entry.error = undefined;
+    entry.progress = 0;
+    try {
+        const cfg = parse_runner(entry.runner);
+        entry.streaming = is_mutation_stream(cfg.response);
+        if (entry.streaming) entry.data = '';
+        notify_mutation(entry);
+        // A query subscriber may start a write in the middle of a multi-key
+        // reset. Let the synchronous invalidation finish before applying it.
+        if (invalidating_queries) await Promise.resolve();
+        check_active();
+        const options = entry.options || {};
+        if (entry.streaming && (options.retry_count || !method_allows_body(cfg.method))) {
+            throw new Error('rsjs: streaming mutations require a write method and no automatic retries');
+        }
+        if (options.optimistic_update !== undefined) {
+            const opt = options.optimistic_update;
+            const value = typeof opt === 'function' ? opt(args) : opt;
+            for (const target of entry.invalidates || []) {
+                check_active();
+                write_query_data(typeof target === 'string' ? [target] : target, value, rollback);
+            }
+        }
+        const publish = (data, progress = entry.progress) => {
+            if (signal.aborted || entry.generation !== QUERY_GENERATION) return;
+            if (entry.data === data && entry.progress === progress) return;
+            entry.data = data;
+            entry.progress = progress;
+            notify_mutation(entry);
+        };
+        // Serialize the single argument before dispatch. A local encoding
+        // failure or synchronous cancellation cannot have committed a write.
+        const init = build_fetch_init(cfg, args);
+        if (entry.streaming) init.redirect = 'error';
+        check_active();
+        dispatched = true;
+        data = await execute_mutation(cfg, init, options, signal, publish);
+        signal.throwIfAborted();
+        if (entry.generation !== QUERY_GENERATION) return data;
+        finish_optimistic_writes(rollback, false);
+        entry.status = 'success';
+        entry.data = data;
+        entry.progress = 100;
+    } catch (err) {
+        if (entry.generation === QUERY_GENERATION) {
+            reconcile = dispatched && !(err instanceof MutationRejected);
+            finish_optimistic_writes(rollback, true, reconcile);
+            entry.status = signal.aborted ? 'cancelled' : 'error';
+            entry.error = signal.aborted ? undefined : err;
+        }
+        throw signal.reason ?? err;
+    } finally {
+        entry.controller = null;
+        entry.streaming = false;
+        entry.in_flight_promise = null;
+        // Invalidate before exposing success to a subscriber that may start a
+        // new optimistic write. A query callback can itself start the next run.
+        if (entry.generation === QUERY_GENERATION && (entry.status === 'success' || reconcile) &&
+            entry.invalidates?.length) {
+            invalidating_queries = true;
+            try {
+                const strategy = reconcile ? 'reconcile' : entry.options?.on_success_invalidate_strategy || 'refetch';
+                invalidate_keys(entry.invalidates, strategy);
+            } finally {
+                invalidating_queries = false;
+            }
+        }
+        if (entry.generation === QUERY_GENERATION && entry.run_id === run) notify_mutation(entry);
+    }
+    return data;
 }
 
 /**

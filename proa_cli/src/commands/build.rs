@@ -46,21 +46,21 @@ pub(crate) struct BuildArgs {
     /// Disable Cargo network access.
     #[arg(long)]
     offline: bool,
+    /// Show the Cargo command, RSJS cache reuse, link plan and internal artifact paths.
+    #[arg(short, long)]
+    verbose: bool,
     /// Skip Proa format/lint/site checks.
     #[arg(long)]
     no_check: bool,
     /// Skip asset commands and public catalog publication.
     #[arg(long)]
     no_assets: bool,
-    /// Copy the attested final executable to this path after a successful linked build.
-    /// Without it, a release build of an executable is copied to
-    /// `<target-dir>/release/<bin>` (`<target-dir>/<triple>/release/<bin>` with
-    /// `--target`), where `proa start` finds it.
-    /// With this flag the public asset catalog is written beside the executable as
-    /// `<PATH>.assets`, and the server loads it from there: the two together are the
-    /// deployable output.
-    /// Relative paths are resolved from the Proa project root. For warm rebuilds, prefer
-    /// the Cargo target directory or a path outside the selected package source tree.
+    /// Export the executable to PATH and any public assets to PATH.assets.
+    /// Run the export with `proa start --bin <PATH>`.
+    ///
+    /// Relative paths start at the project root. Prefer a path under Cargo's
+    /// target directory to keep build outputs out of the source tree.
+    /// Omit this option to use `proa start` after a default release build.
     #[arg(long, value_name = "PATH")]
     artifact_out: Option<PathBuf>,
     /// Enter the linked build with an exact Cargo build command.
@@ -87,7 +87,7 @@ pub(crate) fn run(args: BuildArgs) -> Result<()> {
         artifact_out: args.artifact_out,
         command: args.command,
     };
-    lifecycle::build(options)
+    lifecycle::build_with_verbosity(options, args.verbose)
 }
 
 #[cfg(test)]

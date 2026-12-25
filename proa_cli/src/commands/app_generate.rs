@@ -375,6 +375,8 @@ fn page_source(route: &RouteName, markdown: bool, managed_head: bool) -> String 
     } else {
         ("", format!("\n        title: {title},"), String::new())
     };
+    // This generator also serves sites pinned to releases where `ssr` accepts
+    // only sync roots. Their async RootDocument already supports `ssr_stream`.
     let document = format!(
         "RootDocument {{{title_field}\n        content: proa::to_async({}),\n    }}",
         route.rust_type
@@ -416,7 +418,7 @@ impl<L: proa::DataLoader, B: WriteBuf> MdRenderSync<L, B> for {ty} {{
 const MARKDOWN_ALTERNATE: MarkdownAlternate = MarkdownAlternate::new({alias});
 
 pub async fn handler(headers: HeaderMap) -> Result<impl IntoResponse, AppError> {{
-    let html = RouteResponse::ssr_async({document});
+    let html = RouteResponse::ssr_stream({document});
     Ok(negotiate(&headers, html, {ty}, MARKDOWN_ALTERNATE)?)
 }}
 
@@ -431,7 +433,7 @@ pub async fn markdown() -> Result<impl IntoResponse, AppError> {{
         )
     } else {
         format!(
-            "\npub async fn handler() -> Result<impl IntoResponse, AppError> {{\n    Ok(RouteResponse::ssr_async({document}))\n}}\n"
+            "\npub async fn handler() -> Result<impl IntoResponse, AppError> {{\n    Ok(RouteResponse::ssr_stream({document}))\n}}\n"
         )
     };
     let slug = route.module.replace('_', "-");
