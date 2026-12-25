@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.5](https://github.com/Proa-Labs/proa/compare/proa-cli-v0.2.4...proa-cli-v0.2.5) - 2026-12-25
+
+### Other
+
+- Constrain CLI update origins and destructive database operations ([#197](https://github.com/Proa-Labs/proa/pull/197))
+- Reuse matching native Rust libraries and verify environment reads across RSJS passes ([#180](https://github.com/Proa-Labs/proa/pull/180))
+- Keep macOS debug bundles in the Cargo target when snapshotting linked builds ([#179](https://github.com/Proa-Labs/proa/pull/179))
+- Reuse ordinary Rust libraries across RSJS compiler passes ([#178](https://github.com/Proa-Labs/proa/pull/178))
+
 ## [0.2.4](https://github.com/Proa-Labs/proa/compare/proa-cli-v0.2.3...proa-cli-v0.2.4) - 2026-12-15
 
 ### Other

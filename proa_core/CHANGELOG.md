@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.5](https://github.com/Proa-Labs/proa/compare/proa_core-v0.4.4...proa_core-v0.4.5) - 2026-12-25
+
+### Other
+
+- Preserve inert Markdown labels and bound the standard loader cache ([#192](https://github.com/Proa-Labs/proa/pull/192))
+- Apply one URL policy across rendered attributes, bindings and docs ([#188](https://github.com/Proa-Labs/proa/pull/188))
+- Keep the reusable render buffer valid across suspended renders ([#187](https://github.com/Proa-Labs/proa/pull/187))
+
 ## [0.4.3](https://github.com/Proa-Labs/proa/compare/proa_core-v0.4.2...proa_core-v0.4.3) - 2026-11-29
 
 ### Other

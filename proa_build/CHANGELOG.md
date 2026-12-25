@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2](https://github.com/Proa-Labs/proa/compare/proa_build-v0.3.1...proa_build-v0.3.2) - 2026-12-25
+
+### Other
+
+- Let proa check and dev snapshot ELF binaries on NixOS ([#203](https://github.com/Proa-Labs/proa/pull/203))
+- Validate snapshot loader paths and share portable descriptor checks ([#193](https://github.com/Proa-Labs/proa/pull/193))
+- Add live RSJS queries and streaming mutations with Axum ([#185](https://github.com/Proa-Labs/proa/pull/185))
+- Reuse matching native Rust libraries and verify environment reads across RSJS passes ([#180](https://github.com/Proa-Labs/proa/pull/180))
+- Keep macOS debug bundles in the Cargo target when snapshotting linked builds ([#179](https://github.com/Proa-Labs/proa/pull/179))
+- Reuse ordinary Rust libraries across RSJS compiler passes ([#178](https://github.com/Proa-Labs/proa/pull/178))
+
 ## [0.3.1](https://github.com/Proa-Labs/proa/compare/proa_build-v0.3.0...proa_build-v0.3.1) - 2026-12-15
 
 ### Other
