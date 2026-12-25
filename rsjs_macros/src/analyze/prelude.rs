@@ -147,6 +147,7 @@ impl Analyzer {
         self.node_refs.remove(name);
         self.handlers.remove(name);
         self.client_prelude_locals.remove(name);
+        self.f32_prelude_aliases.remove(name);
         self.unsupported_client_prelude_locals.remove(name);
     }
 
@@ -158,6 +159,7 @@ impl Analyzer {
             node_refs: self.node_refs.clone(),
             handlers: self.handlers.clone(),
             client_prelude_locals: self.client_prelude_locals.clone(),
+            f32_prelude_aliases: self.f32_prelude_aliases.clone(),
             unsupported_client_prelude_locals: self.unsupported_client_prelude_locals.clone(),
         }
     }
@@ -174,6 +176,7 @@ impl Analyzer {
         self.node_refs = env.node_refs.clone();
         self.handlers = env.handlers.clone();
         self.client_prelude_locals = env.client_prelude_locals.clone();
+        self.f32_prelude_aliases = env.f32_prelude_aliases.clone();
         self.unsupported_client_prelude_locals = env.unsupported_client_prelude_locals.clone();
         let result = lower(self);
         self.signals = saved.signals;
@@ -182,6 +185,7 @@ impl Analyzer {
         self.node_refs = saved.node_refs;
         self.handlers = saved.handlers;
         self.client_prelude_locals = saved.client_prelude_locals;
+        self.f32_prelude_aliases = saved.f32_prelude_aliases;
         self.unsupported_client_prelude_locals = saved.unsupported_client_prelude_locals;
         result
     }
@@ -330,6 +334,9 @@ impl Analyzer {
                 _ => None,
             };
             let id = self.builder.signal_typed(decl.fallback, ty);
+            if decl.unproven_float_width {
+                self.unproven_float_signals.insert(id);
+            }
             self.builder.set_signal_integer_domain(id, integer_domain);
             if let Some(IntegerSource::Unsupported(name)) = &decl.integer_source {
                 self.unsupported_integer_signals.insert(id, name.clone());
@@ -926,6 +933,12 @@ impl Analyzer {
                 .as_ref()
                 .and_then(|init| self.first_client_prelude_dependency_mention(&init.expr)),
         };
+        // Inspect the initializer before shadowing a possible earlier alias.
+        let f32_alias = matches!(&local.pat, Pat::Type(pat) if rust_type_leaf_name(&pat.ty).as_deref() == Some("f32"))
+            || local
+                .init
+                .as_ref()
+                .is_some_and(|init| self.has_f32_operand(&init.expr, &ExprScope::default()));
         let names = pattern_binding_names(&local.pat);
         for name in &names {
             self.shadow_prelude_binding(name);
@@ -958,6 +971,9 @@ impl Analyzer {
             }
         };
         if frontend_expr_has_client_dependency(&lowered) {
+            if f32_alias {
+                self.f32_prelude_aliases.insert(name.clone());
+            }
             self.client_prelude_locals.insert(name, lowered);
             self.client_prelude_local_indices.insert(index);
         }
@@ -2662,6 +2678,9 @@ pub(super) fn signal_local_decl(local: &Local) -> syn::Result<Option<SignalLocal
     let runtime_expr = runtime_expr.or_else(|| {
         should_preserve_signal_initializer_expr(arg, explicit_ty.as_ref()).then(|| arg.clone())
     });
+    let unproven_float_width = explicit_ty.is_none()
+        && matches!(fallback, Value::Float(_))
+        && numeric_literal_suffix(arg) == Some("");
     Ok(Some(SignalLocal {
         name,
         source_anchor: super::rsjs_source_anchor(call.span()),
@@ -2669,6 +2688,7 @@ pub(super) fn signal_local_decl(local: &Local) -> syn::Result<Option<SignalLocal
         runtime_expr,
         explicit_ty,
         integer_source,
+        unproven_float_width,
     }))
 }
 

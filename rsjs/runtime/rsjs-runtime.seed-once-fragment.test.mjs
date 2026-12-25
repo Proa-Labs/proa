@@ -15,10 +15,13 @@
 
 import {
     bind_event,
+    bind_input,
     bind_text,
     checked_int_add,
     dispose_all,
+    inferred_signal,
     integer_signal,
+    json_f32,
     read_signal_initials,
     signal_initial_integer,
 } from './rsjs-runtime.js';
@@ -35,10 +38,10 @@ function tick() {
     return Promise.resolve();
 }
 
-function seed_wrapper(name, initial) {
+function seed_wrapper(name, initial, f32) {
     const script = {
         tagName: 'SCRIPT',
-        textContent: JSON.stringify({ signals: [initial] }),
+        textContent: JSON.stringify({ signals: [initial], f32 }),
         getAttribute(attribute) {
             if (attribute === 'type') return 'application/json';
             if (attribute === 'data-rsjs-island') return name;
@@ -96,6 +99,79 @@ function mount_seeded_counter(root, options = {}) {
     }));
 
     return () => dispose_all(disposers, 'SeedOnce fragment bindings');
+}
+
+// A supplied SeedOnce value wins over the SSR value but still has the
+// destination field's width. Remounting must construct a fresh local cell.
+const floatRoot = seed_wrapper('untyped-float', 'inf', [0]);
+const localFloat = inferred_signal(floatRoot, 0, null, { 0: -325377.12 });
+assert(localFloat.get() === -325377.12, 'local reads preserve numeric query keys');
+assert(localFloat._display_f32() === '-325377.13', 'attributes display the supplied f32');
+// This shortest decimal would round to the adjacent f32 through Math.fround.
+const tiny = new Float32Array(new Uint32Array([0x15ae43fd]).buffer)[0];
+localFloat.set(json_f32(tiny));
+assert(localFloat.peek() === json_f32(tiny), 'copying an f32 through its JSON digits preserves the original value');
+localFloat.set(-0);
+assert(localFloat._text_f32() === '-0.0' && localFloat._display_f32() === '-0',
+    'a write keeps the signed zero for each renderer');
+assert(inferred_signal(floatRoot, 0, null).get() === Infinity, 'a fresh mount decodes the original float');
+assert(inferred_signal(seed_wrapper('string', 'inf'), 0, null).get() === 'inf',
+    'unmarked strings keep their original type');
+
+// An inferred float binding receives no width argument from the compiler.
+// A pre-hydration edit wins, then partial inputs keep their exact spelling.
+const amount = inferred_signal(seed_wrapper('amount', 5, [0]), 0, null);
+const input = Object.assign(button(), { value: '0.70', defaultValue: '5.0' });
+const disposeInput = bind_input(input, 'value', amount);
+assert(input.value === '0.70' && amount.peek() === 0.7, 'a dirty inferred float is adopted without rewriting it');
+for (const [text, expected] of [['', 0.7], ['-', 0.7], ['-3', -3], ['0.70', 0.7]]) {
+    input.value = text;
+    input.dispatchEvent({ type: 'input' });
+    await tick();
+    assert(input.value === text && amount.peek() === expected, 'preserve the edit ' + JSON.stringify(text));
+}
+const select = Object.assign(button(), {
+    value: '1',
+    selectedIndex: 0,
+    size: 0,
+    options: [
+        { value: '1', selected: true, defaultSelected: false },
+        { value: '0.70', selected: false, defaultSelected: false },
+    ],
+});
+const disposeSelect = bind_input(select, 'value', amount);
+assert(select.value === '0.70', 'implicit selection must not overwrite the edit from the text field');
+amount.set(1);
+await tick();
+assert(select.value === '1' && input.value === '1.0', 'programmatic writes use each control’s spelling');
+amount.set(0.7);
+await tick();
+assert(select.value === '0.70' && input.value === '0.7', 'compare option values at f32 width');
+disposeSelect();
+disposeInput();
+
+const changed = inferred_signal(seed_wrapper('changed', 1, [0]), 0, null);
+select.selectedIndex = 1;
+select.options[0].selected = false;
+select.options[1].selected = true;
+const disposeChanged = bind_input(select, 'value', changed);
+assert(changed.peek() === 0.7 && select.value === '0.70', 'adopt a real pre-hydration selection');
+disposeChanged();
+
+// Browsers can start either on the first option of a disabled optgroup
+// or on the first enabled option after it. Neither is a user edit.
+for (const selectedIndex of [0, 1]) {
+    const grouped = Object.assign(button(), {
+        value: selectedIndex === 0 ? '2' : '1', selectedIndex, size: 0,
+        options: [
+            { value: '2', parentElement: { tagName: 'OPTGROUP', disabled: true } },
+            { value: '1' },
+            { value: '0.70' },
+        ],
+    });
+    const dispose = bind_input(grouped, 'value', changed);
+    assert(grouped.value === '0.70' && changed.peek() === 0.7, 'ignore implicit selection in a grouped select');
+    dispose();
 }
 
 const parent = integer_signal(7, 'u32');

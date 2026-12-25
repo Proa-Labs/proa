@@ -57,9 +57,12 @@ ordinary value attributes, such as `title={text!("Quantity {}", quantity.get())}
 Static siblings remain intact and dynamic values use normal Proa escaping
 during SSR and DOM text/attribute writes after hydration.
 
-Client format specs cover integer display/binary/octal/hex and string display,
-including literal width and alignment. Float precision, scientific, debug,
-pointer and custom Rust formatting remain server-only; RSJS reports
+Client format specs cover integer display/binary/octal/hex, string display,
+and `f32` and `f64` display with literal width, alignment, sign, padding and
+precision. For example, `let size = signal(1.25_f64);` lets you write
+`text!("{:.1} MB", size.get())`. Give the signal an explicit float suffix or
+type so the browser can reproduce Rust's rounding. Scientific, debug, pointer
+and custom Rust formatting remain server-only. RSJS reports
 `rsjs/text-format-unsupported` for those reactive specs.
 
 Typed integer constants can accompany live arguments, for example
@@ -170,7 +173,11 @@ html_sync! {
 
 For several related writes, wrap the handler work in `rsjs::batch(...)`. All values change synchronously, and DOM and subscriber work flushes once.
 
-For numeric or structured values, keep a local browser input as a string at the boundary. Parse it in a typed handler or on submit. Shared fields with a pinned fixed-width representation validate and coerce their input according to that field's schema.
+When you bind an owner-local `Signal<f32>` or `Signal<f64>`, a numeric edit updates the signal and the input keeps the text you typed. For example, entering `2.50` stores the number `2.5`. Clearing the field or typing an incomplete number such as `-` leaves the signal at its last valid value.
+
+Writing a different number refreshes the input. Writing the same number is a no-op. If a user clears a field that held `10.0`, calling `price.set(10.0)` leaves it blank.
+
+Use a string signal if you need to track or reset empty or incomplete input. Parse other numeric or structured values in a typed handler or on submit. Shared fields with a pinned fixed-width representation validate and coerce their input according to that field's schema.
 
 The next section covers edits that land before the owner activates.
 
@@ -222,9 +229,9 @@ The table below collects the rules behind these patterns.
 | Rule | Reason |
 | --- | --- |
 | Bind one DOM property to one writable cell per element | Competing bindings create ambiguous ownership. |
-| `bind_value` writes strings | Parse or normalize local numeric/structured values in a handler. |
+| `bind_value` reads the control's text | Local float signals store the numeric value of a complete edit. String signals preserve the entire edit. |
 | `bind_checked` writes booleans | It mirrors the control's `checked` property. |
-| `bind_selected` writes the select's string value | It does not bind `option.selected`. |
+| `bind_selected` reads the selected option's value | Like `bind_value`, it parses numeric options for local float signals. |
 | Keep `name` attributes on posted fields | Native form submission reads the DOM, not RSJS state directly. |
 | Use handlers for side effects | Bindings stay direct property synchronization. |
 

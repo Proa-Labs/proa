@@ -33,6 +33,7 @@ rsjs_web = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+zmij = { version = "1.0" }
 
 [dev-dependencies]
 # Used by integration tests that exercise the `#[rsjs::rsjs]`

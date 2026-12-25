@@ -44,6 +44,32 @@ struct DivisionState {
 
 struct DivisionPanel;
 
+#[derive(Debug, PartialEq, rsjs::SharedState)]
+#[rsjs(type_key = "test.shared-island-meter")]
+struct MeterState {
+    level: f32,
+}
+
+struct MeterPanel;
+
+#[rsjs::rsjs(component, client)]
+impl<L: proa_core::DataLoader, B: WriteBuf> WebRenderSync<L, B> for MeterPanel {
+    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+        let meter = rsjs::shared::<MeterState>();
+        let level = meter.level();
+        let draft = rsjs::signal(0.1_f32);
+        proa_macros::html_sync! {
+            <section>
+                <p>{draft.get() == level.get()}</p>
+                <p>{level.get() == draft.get()}</p>
+                <p>{draft.get() != level.get()}</p>
+                <p>{level.get() != draft.get()}</p>
+            </section>
+        }
+        .render(cx)
+    }
+}
+
 #[rsjs::rsjs(component, client)]
 impl<L: proa_core::DataLoader, B: WriteBuf> WebRenderSync<L, B> for WidePanel {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
@@ -415,6 +441,38 @@ fn shared_field_set_uses_checked_i64_arithmetic() {
         "the direct-set overflow helper must be imported: {}",
         island.js_source
     );
+}
+
+#[test]
+fn shared_float_equality_uses_the_local_f32_width_in_both_directions() {
+    let mut cx = Ctx::<NoLoader, Vec<u8>>::with_buffer(Vec::new());
+    rsjs::SharedStateProvider {
+        state: MeterState { level: 0.1 },
+        children: MeterPanel,
+    }
+    .render(&mut cx)
+    .unwrap();
+    let seeds: serde_json::Value =
+        serde_json::from_str(&cx.rsjs_shared_state_seed_table_json().unwrap()).unwrap();
+    assert_eq!(seeds["stores"][0]["state"]["level"], 0.1_f64);
+    let html = String::from_utf8(cx.into_output()).unwrap();
+    assert_eq!(html.matches(">true</p>").count(), 2, "{html}");
+    assert_eq!(html.matches(">false</p>").count(), 2, "{html}");
+
+    let manifest = rsjs::manifest();
+    let js = manifest
+        .islands
+        .iter()
+        .find(|entry| entry.struct_name == "MeterPanel")
+        .expect("MeterPanel island registered")
+        .js_source;
+    for helper in ["num_eq", "num_ne"] {
+        for (a, b) in [(0, 1), (1, 0)] {
+            let comparison =
+                format!("{helper}(narrow_f32(__sig_{a}.get()), narrow_f32(__sig_{b}.get()))");
+            assert!(js.contains(&comparison), "{js}");
+        }
+    }
 }
 
 #[test]

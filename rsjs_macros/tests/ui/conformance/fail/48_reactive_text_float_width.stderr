@@ -1,0 +1,5 @@
+error: rsjs/text-format-unsupported: reactive text! float formatting needs the Rust width of `price`, but its seed `signal(0.615)` is an unsuffixed float literal; the client holds it as f64 while rustc may infer f32 from a later use, and the two widths print different digits; name the width where `price` is declared, for example `signal(0.615_f64)` or `let price: Signal<f32> = signal(0.615);`
+  --> tests/ui/conformance/fail/48_reactive_text_float_width.rs:10:67
+   |
+10 |         proa_macros::html_sync! { <p>{proa_macros::text!("{:.2}", price.get())}</p> }.render(cx)
+   |                                                                   ^^^^^

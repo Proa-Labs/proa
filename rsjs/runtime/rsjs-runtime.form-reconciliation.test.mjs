@@ -129,6 +129,58 @@ const {
 }
 
 {
+    const options = [
+        { value: '1', selected: true, defaultSelected: true },
+        { value: '0.70', selected: false, defaultSelected: false },
+    ];
+    const node = control('1', { options });
+    const value = signal(1, Math.fround);
+    const dispose = bind_input(node, 'value', value, undefined, true, 'f32');
+    assert(node.writes() === 0, 'hydration preserves the selected option spelling');
+    value.set(0.7);
+    await Promise.resolve();
+    assert(node.value === '0.70', 'a float update selects the matching option by its exact string');
+    dispose();
+}
+
+// A partial edit is local to the input. Equal signal writes remain no-ops.
+for (const draft of ['', '-', '10.00']) {
+    const price = signal(10);
+    const field = control(draft, { defaultValue: '10.0' });
+    const dispose = bind_input(field, 'value', price, undefined, true, 'f64');
+    assert(price.peek() === 10, 'a partial edit keeps the last valid number');
+    price.set(10);
+    await Promise.resolve();
+    assert(field.value === draft && field.writes() === 0, 'an equal write leaves the edit in place');
+    price.set(12);
+    await Promise.resolve();
+    assert(field.value === '12.0', 'a changed number refreshes the control');
+    dispose();
+}
+
+// A range can expose "10" for the server's value="10.0". Only a slider
+// that actually moved should supersede an earlier edit to its sibling.
+for (const [defaultValue, position, expected] of [['10.0', '10', 7], ['10.5', '11', 7], ['10.0', '8', 8]]) {
+    const price = signal(Number(defaultValue));
+    const field = control('7.00', { defaultValue });
+    const slider = control(position, { defaultValue });
+    slider.type = 'range';
+    // Model a native slider with min=0 and step=1.
+    slider.cloneNode = () => ({
+        get value() { return String(this.valueAsNumber); },
+        set value(raw) { this.valueAsNumber = Math.round(Number(raw)); },
+    });
+    const unregister = hydrate('FormOwner', (_root, resources) => {
+        resources.push(bind_input(field, 'value', price, undefined, true, 'f64'));
+        resources.push(bind_input(slider, 'value', price, undefined, true, 'f64'));
+    });
+    assert(price.peek() === expected, 'only a moved slider changes the shared float on hydration');
+    assert(field.value === (expected === 7 ? '7.00' : '8.0'), 'keep the typed spelling until a real change');
+    assert(Number(slider.value) === expected, 'the slider follows the reconciled number');
+    unregister();
+}
+
+{
     const node = control('', {
         textContent: 'edited',
         ssrText: 'server',

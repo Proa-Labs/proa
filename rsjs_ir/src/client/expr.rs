@@ -125,8 +125,8 @@ pub enum ClientBinaryOp {
     DynSub,
     /// `*` with a `Dyn` operand: emits `num_mul(lhs, rhs)`.
     DynMul,
-    /// Float `/` with a `Dyn` operand: emits `num_div(lhs, rhs)`, which never
-    /// truncates.
+    /// Explicit `rsjs::div_f64`: converts both operands to f64 and never
+    /// truncates. Emits `num_div(lhs, rhs)` even for known input widths.
     DynDiv,
     /// Legacy Rust integer `/` with a `Dyn` operand. Retained for serialized
     /// Client IR compatibility only; current macro output proves a fixed-width
@@ -142,12 +142,33 @@ pub enum ClientBinaryOp {
 }
 
 impl ClientBinaryOp {
+    /// Operators that may produce a floating-point value.
+    pub fn is_float_arithmetic(self) -> bool {
+        matches!(
+            self,
+            Self::Add
+                | Self::Sub
+                | Self::Mul
+                | Self::Div
+                | Self::Rem
+                | Self::DynAdd
+                | Self::DynSub
+                | Self::DynMul
+                | Self::DynDiv
+                | Self::DynRem
+        )
+    }
+
+    /// The explicit f64 division boundary widens even two f32 operands.
+    pub(crate) fn inherits_float_width(self) -> bool {
+        self.is_float_arithmetic() && self != Self::DynDiv
+    }
+
     /// The runtime helper this operator lowers to, or `None` when it lowers to
     /// a bare JS infix operator.
     ///
-    /// Every `Dyn*` operator has one operand whose representation the page seed
-    /// pins rather than the compiler proving it, so the operator itself must
-    /// dispatch at run time. Emission and the import-line gate share this table
+    /// These operators handle operands whose representation the page seed
+    /// can pin at run time. Emission and the import-line gate share this table
     /// so an emitted helper can never be missing from the import list.
     pub fn dyn_helper_js(self) -> Option<&'static str> {
         Some(match self {

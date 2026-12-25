@@ -67,6 +67,20 @@ pub trait ClientEncode {
     /// Append the wire-format JSON for `self` to `out`.
     fn encode_into(&self, out: &mut String);
 
+    /// Write a signal seed. Only scalar signals known to be floats have a
+    /// decoder for non-finite values.
+    #[doc(hidden)]
+    fn encode_signal_into(&self, out: &mut String, _scalar_float: bool) {
+        self.encode_into(out);
+    }
+
+    /// The macro cannot infer the type of a field in `signal(self.field)`.
+    /// Let rustc identify scalar f32 cells without inspecting JSON digits.
+    #[doc(hidden)]
+    fn is_f32_signal(&self) -> bool {
+        false
+    }
+
     /// Encode `self` to a fresh string. Convenience wrapper.
     fn encode(&self) -> String {
         let mut out = String::new();
@@ -640,9 +654,13 @@ macro_rules! impl_wide_int {
 impl_wide_int!(i64, u64, i128, u128, isize, usize);
 
 macro_rules! impl_float {
-    ($($t:ty),* $(,)?) => {
+    ($($t:ty => $is_f32:literal),* $(,)?) => {
         $(
             impl ClientEncode for $t {
+                fn is_f32_signal(&self) -> bool {
+                    $is_f32
+                }
+
                 fn encode_into(&self, out: &mut String) {
                     // Round-3 review #9: NaN, +Infinity, and -Infinity
                     // are valid f32/f64 values but not valid JSON. The
@@ -665,6 +683,26 @@ macro_rules! impl_float {
                         let _ = write!(out, "{}", self);
                     }
                 }
+
+                fn encode_signal_into(&self, out: &mut String, scalar_float: bool) {
+                    if self.is_finite() {
+                        // Signal copies, linked props and query keys project
+                        // f32 to the same shortest decimal as bare SSR text.
+                        // Display breaks exact ties differently (e.g. .13
+                        // instead of .12 for 325377.125_f32).
+                        let mut buf = zmij::Buffer::new();
+                        let number = buf.format_finite(*self);
+                        out.push_str(number.strip_suffix(".0").unwrap_or(number));
+                    } else if !scalar_float {
+                        out.push_str("null");
+                    } else if self.is_nan() {
+                        out.push_str("\"NaN\"");
+                    } else if self.is_sign_negative() {
+                        out.push_str("\"-inf\"");
+                    } else {
+                        out.push_str("\"inf\"");
+                    }
+                }
             }
             impl ClientDecode for $t {
                 fn decode_partial(s: &str) -> Result<(Self, usize), ClientDecodeError> {
@@ -680,7 +718,7 @@ macro_rules! impl_float {
     };
 }
 
-impl_float!(f32, f64);
+impl_float!(f32 => true, f64 => false);
 
 impl ClientEncode for String {
     fn encode_into(&self, out: &mut String) {
@@ -705,6 +743,14 @@ impl<T: ClientEncode + ?Sized> ClientEncode for &T {
     fn encode_into(&self, out: &mut String) {
         (**self).encode_into(out);
     }
+
+    fn encode_signal_into(&self, out: &mut String, scalar_float: bool) {
+        (**self).encode_signal_into(out, scalar_float);
+    }
+
+    fn is_f32_signal(&self) -> bool {
+        (**self).is_f32_signal()
+    }
 }
 
 impl<T: ClientEncode> ClientEncode for Option<T> {
@@ -712,6 +758,13 @@ impl<T: ClientEncode> ClientEncode for Option<T> {
         match self {
             None => out.push_str("null"),
             Some(v) => v.encode_into(out),
+        }
+    }
+
+    fn encode_signal_into(&self, out: &mut String, _scalar_float: bool) {
+        match self {
+            None => out.push_str("null"),
+            Some(v) => v.encode_signal_into(out, false),
         }
     }
 }
@@ -819,6 +872,36 @@ mod tests {
         // Finite floats stay byte-stable.
         assert_eq!(1.5f64.encode(), "1.5");
         assert_eq!((-0.0f64).encode(), "-0");
+    }
+
+    #[test]
+    fn float_seeds_match_json_keys_without_changing_general_payloads() {
+        fn seed(value: impl ClientEncode, scalar: bool) -> String {
+            let mut out = String::new();
+            value.encode_signal_into(&mut out, scalar);
+            out
+        }
+
+        let midpoint = 325_377.0_f32 + 0.125;
+        assert!(ClientEncode::is_f32_signal(&&midpoint));
+        assert!(!Some(midpoint).is_f32_signal());
+        assert!(!325377.12_f64.is_f32_signal());
+        for value in [midpoint, -midpoint, 0.1, -0.0, f32::from_bits(1), f32::MAX] {
+            let wire = seed(value, true);
+            let key = serde_json::to_string(&value).unwrap();
+            assert_eq!(
+                wire.parse::<f64>().unwrap().to_bits(),
+                key.parse::<f64>().unwrap().to_bits()
+            );
+            assert_eq!(wire.parse::<f32>().unwrap().to_bits(), value.to_bits());
+            assert_eq!(seed(Some(value), false), wire);
+            assert_eq!(seed(value, false), wire);
+            assert_eq!(value.encode(), value.to_string());
+        }
+        assert_eq!(seed(Some(f32::NAN), false), "null");
+        assert_eq!(seed(None::<f32>, false), "null");
+        assert_eq!(seed(f32::INFINITY, false), "null");
+        assert_eq!(seed(f32::INFINITY, true), "\"inf\"");
     }
 
     #[test]

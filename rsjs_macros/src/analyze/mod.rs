@@ -123,6 +123,7 @@ pub(crate) fn analyze(parsed: &ParsedIsland) -> syn::Result<AnalysisOutput> {
         shared_fields: HashMap::new(),
         signals: HashMap::new(),
         unsupported_integer_signals: HashMap::new(),
+        unproven_float_signals: HashSet::new(),
         memo_cells: HashSet::new(),
         queries: HashMap::new(),
         mutations: HashMap::new(),
@@ -136,6 +137,7 @@ pub(crate) fn analyze(parsed: &ParsedIsland) -> syn::Result<AnalysisOutput> {
             .map(|ident| ident.to_string())
             .collect(),
         client_prelude_locals: HashMap::new(),
+        f32_prelude_aliases: HashSet::new(),
         unsupported_client_prelude_locals: HashMap::new(),
         hir_sidecar: HirSidecar::default(),
         client_module_imports: Vec::new(),
@@ -595,6 +597,10 @@ struct Analyzer {
     /// domain set. Their Number/BigInt representation is known, but arithmetic
     /// must reject rather than silently inherit JavaScript overflow behavior.
     unsupported_integer_signals: HashMap<SignalId, String>,
+    /// Float signals seeded by an unsuffixed literal with no annotation, such
+    /// as `signal(0.615)`. The client holds them as f64, but rustc can infer
+    /// f32 from a later use, so they cannot prove a formatted float's width.
+    unproven_float_signals: HashSet<SignalId>,
     /// Ids in `signals` that were declared with `memo(...)`.
     /// Writes (`.set`, `.update`, `bind_*`, `*_into(&...)` targets)
     /// against these ids are rejected.
@@ -636,6 +642,9 @@ struct Analyzer {
     /// reference rsjs declarations that were already replaced by generated
     /// initial-value locals.
     client_prelude_locals: HashMap<String, FrontendExpr>,
+    /// An alias can carry an f32 suffix that its lowered literals no longer
+    /// expose. Keep that fact until an independent div_f64 conversion.
+    f32_prelude_aliases: HashSet<String>,
     /// Ordinary prelude locals that mention client-reachable state but use Rust
     /// syntax the Client IR cannot lower.
     ///
@@ -1288,6 +1297,9 @@ struct SignalLocal {
     runtime_expr: Option<Expr>,
     explicit_ty: Option<syn::Type>,
     integer_source: Option<IntegerSource>,
+    /// The seed is an unsuffixed float literal and nothing else names the
+    /// signal's float width.
+    unproven_float_width: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2205,6 +2217,7 @@ struct PreludeClientBindingEnv {
     node_refs: HashMap<String, NodeRefId>,
     handlers: HashMap<String, HandlerLocal>,
     client_prelude_locals: HashMap<String, FrontendExpr>,
+    f32_prelude_aliases: HashSet<String>,
     unsupported_client_prelude_locals: HashMap<String, UnsupportedClientPreludeLocal>,
 }
 

@@ -10,6 +10,7 @@
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
+use rsjs_ir::analysis::typing::TypeEnv;
 use rsjs_ir::markers::{MARKER_COMPONENT, MARKER_COMPONENT_MOUNT};
 use rsjs_ir::{
     AsType, AttrBindingKind, ClientBinaryOp, ClientBrowserRead, ClientExpr, ClientFunctionRef,
@@ -1527,6 +1528,7 @@ fn emit_signal_initializers(
     reachable_signal_ids: &[SignalId],
 ) -> TokenStream {
     let mut out = TokenStream::new();
+    let types = TypeEnv::for_island(island);
     for sig in island
         .signals
         .iter()
@@ -1565,7 +1567,12 @@ fn emit_signal_initializers(
             // locals (declaration order is id order, and a derived
             // body can only read names declared before it), so SSR
             // shows the derived value evaluated over signal initials.
-            let expr = emit_expr_as_rust(island.exprs.client_expr(body), &[]);
+            let body = island.exprs.client_expr(body);
+            let expr = if types.float_width_proven(body) {
+                emit_contextual_float_as_rust(body, &[])
+            } else {
+                emit_expr_as_rust(body, &[])
+            };
             match expr {
                 Some(expr) => out.extend(quote! {
                     let #name = #expr;
@@ -1842,7 +1849,7 @@ fn emit_init_state_json(
                 json.push_str("null");
                 continue;
             }
-            push_value_as_json(&mut json, &sig.init);
+            push_signal_seed(&mut json, &sig.init);
         }
     }
     json.push_str("]}");
@@ -1870,9 +1877,12 @@ fn emit_runtime_init_state_json(
     shared_state_initializers: &[SharedStateInitializer],
     reachable_signal_ids: &[SignalId],
 ) -> InitStateJsonTokens {
+    use rsjs_ir::client::ClientType;
+
     let mut tokens = quote! {
         let mut __rsjs_init_state_json = ::std::string::String::from("{\"signals\":[");
     };
+    let mut inferred_f32_ids = TokenStream::new();
 
     if let Some(max_id) = max_reachable_leaf_signal_id(island, reachable_signal_ids) {
         for id in 0..=max_id {
@@ -1900,18 +1910,57 @@ fn emit_runtime_init_state_json(
             }
             if signal_initializer_for(signal_initializers, sig.id).is_some() {
                 let local = signal_local_ident(sig.id);
+                // Opaque fields do not carry a width in the reusable JS
+                // fragment. Keep their numeric seeds usable as query keys,
+                // and record which cells need a separate f32 Display view.
+                let scalar_float = match sig.ty {
+                    ClientType::F32 | ClientType::F64 => quote!(true),
+                    ClientType::Unknown => {
+                        let is_f32 = format_ident!("__rsjs_is_f32_{}", id);
+                        let index = id.to_string();
+                        tokens.extend(quote! {
+                            let #is_f32 = ::rsjs::ClientEncode::is_f32_signal(&#local);
+                        });
+                        inferred_f32_ids.extend(quote! {
+                            if #is_f32 {
+                                if __rsjs_has_f32 {
+                                    __rsjs_init_state_json.push(',');
+                                } else {
+                                    __rsjs_init_state_json.push_str(",\"f32\":[");
+                                    __rsjs_has_f32 = true;
+                                }
+                                __rsjs_init_state_json.push_str(#index);
+                            }
+                        });
+                        quote!(#is_f32)
+                    }
+                    _ => quote!(false),
+                };
                 tokens.extend(quote! {
-                    ::rsjs::ClientEncode::encode_into(&#local, &mut __rsjs_init_state_json);
+                    ::rsjs::ClientEncode::encode_signal_into(
+                        &#local, &mut __rsjs_init_state_json, #scalar_float,
+                    );
                 });
             } else {
                 let mut json = String::new();
-                push_value_as_json(&mut json, &sig.init);
+                push_signal_seed(&mut json, &sig.init);
                 let chunk = syn::LitStr::new(&json, proc_macro2::Span::call_site());
                 tokens.extend(quote! {
                     __rsjs_init_state_json.push_str(#chunk);
                 });
             }
         }
+    }
+
+    tokens.extend(quote! { __rsjs_init_state_json.push(']'); });
+    if !inferred_f32_ids.is_empty() {
+        tokens.extend(quote! {
+            let mut __rsjs_has_f32 = false;
+            #inferred_f32_ids
+            if __rsjs_has_f32 {
+                __rsjs_init_state_json.push(']');
+            }
+        });
     }
 
     let required_stores: HashSet<SharedStoreId> = island
@@ -1922,7 +1971,7 @@ fn emit_runtime_init_state_json(
         .collect();
     if required_stores.is_empty() {
         tokens.extend(quote! {
-            __rsjs_init_state_json.push_str("]}");
+            __rsjs_init_state_json.push('}');
             ::rsjs::__private::make_script_json_safe(&mut __rsjs_init_state_json);
         });
         return InitStateJsonTokens {
@@ -1932,7 +1981,7 @@ fn emit_runtime_init_state_json(
     }
 
     tokens.extend(quote! {
-        __rsjs_init_state_json.push_str("],\"shared\":[");
+        __rsjs_init_state_json.push_str(",\"shared\":[");
     });
 
     if let Some(max_store) = required_stores.iter().map(|id| id.0).max() {
@@ -2682,6 +2731,15 @@ fn push_static_expr_as_json_value(
     }
 }
 
+fn push_signal_seed(out: &mut String, value: &Value) {
+    match value {
+        Value::Float(value) if value.is_nan() => out.push_str("\"NaN\""),
+        Value::Float(f64::INFINITY) => out.push_str("\"inf\""),
+        Value::Float(f64::NEG_INFINITY) => out.push_str("\"-inf\""),
+        _ => push_value_as_json(out, value),
+    }
+}
+
 /// Append the JSON form of `value` to `out`. Strings are
 /// HTML/JS-safely escaped; the encoded blob is shipped inside a
 /// `<script type="application/json">` tag, so script-context hazards
@@ -3234,8 +3292,7 @@ fn emit_server_expr(
             } else {
                 emit_numeric_operand_as_rust(right, query_initializers, unsuffixed)?
             };
-            let op = bin_op_rust(*op);
-            Some(ServerExpr::Rust(quote! { (#lhs #op #rhs) }))
+            Some(ServerExpr::Rust(emit_binary_as_rust(*op, lhs, rhs)))
         }
         ClientExpr::Conditional {
             condition,
@@ -3391,32 +3448,46 @@ fn emit_server_expr(
 /// suffix so rustc infers its width from the other operand. That matters most
 /// for shared-state reads: the shared local's Rust type is whatever the state
 /// struct declared, and the macro cannot see it, so any suffix it picked would
-/// be wrong for some state type.
+/// be wrong for some state type. A typed peer can supply the width through
+/// arithmetic and both arms of a conditional, e.g.
+/// `amount > (if flag { 0.1 + 0.2 } else { previous })`.
 fn emit_numeric_operand_as_rust(
     expr: &ClientExpr,
     query_initializers: &[QueryInitializer],
     unsuffixed: bool,
 ) -> Option<TokenStream> {
-    if unsuffixed {
-        if let ClientExpr::Literal(value) = expr {
-            match value {
-                Value::Int(int) => {
-                    let lit = proc_macro2::Literal::i64_unsuffixed(*int);
-                    return Some(quote! { #lit });
-                }
-                Value::BigInt(int) => {
-                    let lit = proc_macro2::Literal::i128_unsuffixed(*int);
-                    return Some(quote! { #lit });
-                }
-                Value::Float(float) => {
-                    let lit = proc_macro2::Literal::f64_unsuffixed(*float);
-                    return Some(quote! { #lit });
-                }
-                _ => {}
-            }
-        }
+    if !unsuffixed {
+        return emit_expr_as_rust(expr, query_initializers);
     }
-    emit_expr_as_rust(expr, query_initializers)
+    emit_contextual_float_as_rust(expr, query_initializers)
+        .or_else(|| emit_unsuffixed_integer_arithmetic(expr))
+        .or_else(|| emit_expr_as_rust(expr, query_initializers))
+}
+
+fn emit_unsuffixed_integer_arithmetic(expr: &ClientExpr) -> Option<TokenStream> {
+    match expr {
+        ClientExpr::Literal(Value::Int(int)) => {
+            let lit = proc_macro2::Literal::i64_unsuffixed(*int);
+            Some(quote! { #lit })
+        }
+        ClientExpr::Literal(Value::BigInt(int)) => {
+            let lit = proc_macro2::Literal::i128_unsuffixed(*int);
+            Some(quote! { #lit })
+        }
+        ClientExpr::Binary { op, left, right } if op.is_float_arithmetic() => {
+            let left = emit_unsuffixed_integer_arithmetic(left)?;
+            let right = emit_unsuffixed_integer_arithmetic(right)?;
+            Some(emit_binary_as_rust(*op, left, right))
+        }
+        ClientExpr::Unary {
+            op: ClientUnaryOp::Neg,
+            expr,
+        } => {
+            let expr = emit_unsuffixed_integer_arithmetic(expr)?;
+            Some(quote! { (-#expr) })
+        }
+        _ => None,
+    }
 }
 
 fn emit_checked_integer_operand_as_rust(
@@ -3645,6 +3716,9 @@ fn emit_browser_read_as_rust(
     }
 
     match read {
+        ClientBrowserRead::Window(
+            rsjs_ir::WindowField::ScrollX | rsjs_ir::WindowField::ScrollY,
+        ) => perf_ok(quote! { 0.0_f64 }),
         ClientBrowserRead::Window(_) => perf_ok(quote! { 0 }),
         ClientBrowserRead::Location(_) => perf_ok(quote! { "" }),
         ClientBrowserRead::Storage {
@@ -3699,8 +3773,10 @@ fn emit_browser_read_as_rust(
     }
 }
 
-fn bin_op_rust(op: ClientBinaryOp) -> TokenStream {
-    match op {
+fn emit_binary_as_rust(op: ClientBinaryOp, lhs: TokenStream, rhs: TokenStream) -> TokenStream {
+    let op = match op {
+        // Plain / would infer f32 division when one operand is an f32.
+        ClientBinaryOp::DynDiv => return quote! { ::rsjs::div_f64(#lhs, #rhs) },
         ClientBinaryOp::Add => quote! { + },
         ClientBinaryOp::Sub => quote! { - },
         ClientBinaryOp::Mul => quote! { * },
@@ -3724,11 +3800,12 @@ fn bin_op_rust(op: ClientBinaryOp) -> TokenStream {
         ClientBinaryOp::DynAdd => quote! { + },
         ClientBinaryOp::DynSub => quote! { - },
         ClientBinaryOp::DynMul => quote! { * },
-        ClientBinaryOp::DynDiv | ClientBinaryOp::DynDivInt => quote! { / },
+        ClientBinaryOp::DynDivInt => quote! { / },
         ClientBinaryOp::DynRem => quote! { % },
         ClientBinaryOp::DynEq => quote! { == },
         ClientBinaryOp::DynNe => quote! { != },
-    }
+    };
+    quote! { (#lhs #op #rhs) }
 }
 
 fn unary_op_rust(op: ClientUnaryOp) -> TokenStream {
@@ -4510,26 +4587,31 @@ fn emit_client_call_as_rust(
             return quote! { ::core::compile_error!("invalid text! intrinsic template") };
         };
         let template = syn::LitStr::new(template, proc_macro2::Span::call_site());
-        let string_args: Vec<bool> = match args.get(1) {
-            Some(ClientExpr::Literal(Value::String(plan))) => {
-                let parts: serde_json::Value =
-                    serde_json::from_str(plan).expect("compiler text plan is valid JSON");
-                (0..args.len().saturating_sub(2))
-                    .map(|index| {
-                        parts.as_array().unwrap().iter().any(|part| {
-                            part["arg"].as_u64() == Some(index as u64)
-                                && part["string"].as_bool() == Some(true)
-                        })
-                    })
-                    .collect()
-            }
-            _ => return quote! { ::core::compile_error!("invalid text! intrinsic plan") },
+        let Some(ClientExpr::Literal(Value::String(plan))) = args.get(1) else {
+            return quote! { ::core::compile_error!("invalid text! intrinsic plan") };
         };
+        let parts: Vec<serde_json::Value> =
+            serde_json::from_str(plan).expect("compiler text plan is a JSON array");
         let values: Vec<_> = args
             .iter()
             .skip(2)
             .enumerate()
-            .map(|(index, arg)| emit_text_arg_as_rust(arg, string_args[index], query_initializers))
+            .map(|(index, arg)| {
+                let parts_for_arg = || {
+                    parts
+                        .iter()
+                        .filter(|part| part["arg"].as_u64() == Some(index as u64))
+                };
+                if parts_for_arg()
+                    .any(|part| part["float"].as_bool() == Some(true) && part.get("kind").is_some())
+                {
+                    if let Some(value) = emit_contextual_float_as_rust(arg, query_initializers) {
+                        return value;
+                    }
+                }
+                let is_string = parts_for_arg().any(|part| part["string"].as_bool() == Some(true));
+                emit_text_arg_as_rust(arg, is_string, query_initializers)
+            })
             .collect();
         return quote! { #proa_macros::text!(#template, #(#values),*) };
     }
@@ -4577,6 +4659,47 @@ pub(crate) fn text_arg_can_be_native_bool(
     }
 }
 
+/// Replay float operands with unsuffixed literals at every depth. A typed
+/// signal can establish their width inside this tree or across a comparison.
+/// Conditions have their own type context, independent of their value arms.
+fn emit_contextual_float_as_rust(
+    expr: &ClientExpr,
+    query_initializers: &[QueryInitializer],
+) -> Option<TokenStream> {
+    match expr {
+        ClientExpr::Literal(Value::Float(value)) => {
+            let literal = proc_macro2::Literal::f64_unsuffixed(*value);
+            Some(quote! { #literal })
+        }
+        ClientExpr::Binary { op, left, right } if op.is_float_arithmetic() => {
+            let left = emit_contextual_float_as_rust(left, query_initializers)?;
+            let right = emit_contextual_float_as_rust(right, query_initializers)?;
+            Some(emit_binary_as_rust(*op, left, right))
+        }
+        ClientExpr::Conditional {
+            condition,
+            then_expr,
+            else_expr,
+        } => {
+            // Check the value arms first so non-float operands can fall back
+            // without replaying their condition twice.
+            let then_expr = emit_contextual_float_as_rust(then_expr, query_initializers)?;
+            let else_expr = emit_contextual_float_as_rust(else_expr, query_initializers)?;
+            let condition = emit_expr_as_bool_rust(condition, query_initializers)?;
+            Some(quote! { if #condition { #then_expr } else { #else_expr } })
+        }
+        ClientExpr::Unary {
+            op: ClientUnaryOp::Neg,
+            expr,
+        } => {
+            let expr = emit_contextual_float_as_rust(expr, query_initializers)?;
+            Some(quote! { (-#expr) })
+        }
+        ClientExpr::SignalRead(_) => emit_expr_as_rust(expr, query_initializers),
+        _ => None,
+    }
+}
+
 fn emit_text_arg_as_rust(
     expr: &ClientExpr,
     is_string: bool,
@@ -4590,6 +4713,12 @@ fn emit_text_arg_as_rust(
             } else {
                 quote! { ::core::clone::Clone::clone(&#local) }
             }
+        }
+        ClientExpr::Literal(Value::Float(value)) => {
+            // A conditional peer can establish f32. Keep literal width
+            // contextual just as for numeric operands in SSR expressions.
+            let literal = proc_macro2::Literal::f64_unsuffixed(*value);
+            quote! { #literal }
         }
         ClientExpr::Conditional { .. } if is_string => {
             let value = emit_text_string_as_cow(expr, query_initializers);
@@ -4769,7 +4898,12 @@ fn emit_input_initial_attr(
                 Value::String(s) => s.clone(),
                 Value::Bool(b) => b.to_string(),
                 Value::Int(i) => i.to_string(),
-                Value::Float(f) => f.to_string(),
+                Value::Float(_) => {
+                    // Use the same float writer as field initializers and
+                    // bind_input. Display would turn 10.0 into "10".
+                    let local = signal_local_ident(signal);
+                    return Some(quote! { value={#local} });
+                }
                 Value::Null => String::new(),
                 // `Value` is `#[non_exhaustive]`; default to empty
                 // for any future variant the emitter has not learned.
@@ -5637,6 +5771,36 @@ mod tests {
         assert!(tokens.contains("9007199254740993"), "{tokens}");
         assert!(!tokens.contains("i64"), "{tokens}");
         assert!(!tokens.contains("i128"), "{tokens}");
+    }
+
+    #[test]
+    fn literal_only_comparison_operands_take_the_peer_type() {
+        // `amount > (0.1 + 0.2)` with `amount: f32` must not replay as
+        // `amount > (0.1f64 + 0.2f64)`, which is E0308.
+        let literal = |value| Box::new(ClientExpr::Literal(Value::Float(value)));
+        let compare = ClientExpr::Binary {
+            op: ClientBinaryOp::Gt,
+            left: Box::new(ClientExpr::signal_read(rsjs_ir::SignalId(0))),
+            right: Box::new(ClientExpr::Binary {
+                op: ClientBinaryOp::Add,
+                left: literal(0.1),
+                right: Box::new(ClientExpr::Unary {
+                    op: ClientUnaryOp::Neg,
+                    expr: literal(0.2),
+                }),
+            }),
+        };
+        let tokens = emit_expr_as_bool_rust(&compare, &[]).unwrap().to_string();
+        assert!(tokens.contains("(0.1 + (- 0.2))"), "{tokens}");
+        assert!(!tokens.contains("f64"), "{tokens}");
+        // Without a typed peer, literal arithmetic keeps its f64 suffixes.
+        let alone = ClientExpr::Binary {
+            op: ClientBinaryOp::Add,
+            left: literal(0.1),
+            right: literal(0.2),
+        };
+        let alone = emit_expr_as_rust(&alone, &[]).unwrap().to_string();
+        assert!(alone.contains("0.1f64"), "{alone}");
     }
 
     #[test]

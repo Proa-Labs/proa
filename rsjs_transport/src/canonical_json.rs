@@ -57,6 +57,18 @@ mod tests {
     use super::canonical_json_bytes;
 
     #[test]
+    fn float_literals_in_component_payloads_survive_linker_decoding() {
+        // The update in the formatted float fixture adds half an f32 ULP.
+        // The linker parses this JSON before recomputing the component hash.
+        let half_ulp = 0.000000059604644775390625_f64;
+        let payload = json!({"literals": [half_ulp, 1.0000001, 0.0000001, 0.1, 0.2]});
+        let bytes = canonical_json_bytes(&payload).unwrap();
+        let decoded: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(decoded, payload);
+        assert_eq!(canonical_json_bytes(&decoded).unwrap(), bytes);
+    }
+
+    #[test]
     fn nested_object_insertion_order_does_not_change_canonical_bytes() {
         let mut forward_nested = Map::new();
         forward_nested.insert("alpha".into(), json!(1));

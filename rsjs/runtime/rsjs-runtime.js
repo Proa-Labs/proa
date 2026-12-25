@@ -106,8 +106,10 @@ export function app_url(path) {
 //                                  the rsjs JS emitter computes it via the
 //                                  dep_collector pass on the IR. A compiler-
 //                                  proven float passes `text_kind =
-//                                  "rust-float"` so infinities keep Rust's
-//                                  `inf` / `-inf` Display spelling.
+//                                  "rust-float"` (or `"rust-f32"`) so the
+//                                  text matches the server float writer
+//                                  (`5.0`, `1e-7`, `inf`, `-inf`). Raw query
+//                                  numbers use `"json-float"` for serde_json.
 //   - bind_event(node, name, handler)
 //                                → addEventListener wrapper. Trivial; defined
 //                                  for symmetry with bind_text and so the
@@ -380,10 +382,241 @@ export function batch(run) {
     }
 }
 
-function rust_float_text(value) {
+// Non-float Numbers keep JS text apart from Rust's infinity spelling.
+function rust_number_text(value) {
     if (value === Infinity) return 'inf';
     if (value === -Infinity) return '-inf';
     return value == null ? '' : String(value);
+}
+
+// Bare `{}` floats and float text bindings render on the server through
+// proa's float writer (zmij 1.0, see proa_core::shared::numeric): the
+// shortest round-trip digits (as f32 when `f32` is set), nearest the exact
+// value with ties to an even last digit, then
+// - positional notation for decimal exponents -5..=15 (f64) or -6..=12
+//   (f32), with `.0` after integral values ("5.0", "-0.0", "0.00001");
+// - otherwise `d.ddde<exp>` without a `+` or padding ("1e-6", "1.5e16").
+// Formatted placeholders use core::fmt instead; see rust_float_abs_text.
+// Raw query data passes through serde_json::Value. Its floating numbers
+// use f64 digits and an explicit plus sign for positive exponents.
+function rust_float_text(value, f32 = false, json = false) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return rust_number_text(value);
+    const number = f32 ? narrow_f32(value) : value;
+    const sign = number < 0 || Object.is(number, -0) ? '-' : '';
+    if (number === 0) return `${sign}0.0`;
+    const [digits, scale] = float_shortest_parts(Math.abs(number), f32, true);
+    const raw = digits.toString();
+    const text = raw.replace(/0+$/, '');
+    const exp = raw.length - 1 + scale;
+    if (exp < (f32 ? -6 : -5) || exp > (f32 ? 12 : 15)) {
+        const exponent = json && exp >= 0 ? `+${exp}` : exp;
+        return `${sign}${text[0]}${text.length > 1 ? '.' : ''}${text.slice(1)}e${exponent}`;
+    }
+    if (exp >= text.length - 1) return `${sign}${text}${'0'.repeat(exp - text.length + 1)}.0`;
+    if (exp >= 0) return `${sign}${text.slice(0, exp + 1)}.${text.slice(exp + 1)}`;
+    return `${sign}0.${'0'.repeat(-exp - 1)}${text}`;
+}
+
+// Formatted float placeholders (`{:.1}`, `{:>8}`, `{:+}`) render on the
+// server through core::fmt Display (or proa's `fixed_decimal` fast path for a
+// bare `{:.N}`, which uses the same exact rounding), so the client mirrors
+// core::fmt without the sign:
+// - with a precision: the exact binary value rounded half-to-even
+//   ("2.5" at .0 is "2", 0.125 at .2 is "0.12"), where Number#toFixed rounds
+//   ties up;
+// - without one: the shortest digits that round-trip (as f32 when `f32` is
+//   set), nearest to the exact value with ties rounded up, printed in plain
+//   positional notation (1e21 is "1000000000000000000000", 1e-7 is
+//   "0.0000001", 5.0 is "5").
+function rust_float_abs_text(abs, precision, f32) {
+    if (abs === Infinity) return 'inf';
+    if (precision === null) return float_shortest_plain(abs, f32);
+    return float_fixed_exact(abs, precision);
+}
+
+const FLOAT_VIEW = new DataView(new ArrayBuffer(8));
+
+// abs = mantissa * 2^exponent exactly, from the IEEE-754 bit pattern.
+function float_exact_parts(abs) {
+    FLOAT_VIEW.setFloat64(0, abs);
+    const bits = FLOAT_VIEW.getBigUint64(0);
+    const biased = Number((bits >> 52n) & 0x7ffn);
+    const fraction = bits & 0xfffffffffffffn;
+    const mantissa = biased === 0 ? fraction : fraction | 0x10000000000000n;
+    const exponent = biased === 0 ? -1074 : biased - 1075;
+    return [mantissa, exponent];
+}
+
+// Shortest digits of a finite positive value as `digits * 10^scale`. Among
+// the candidates that round-trip at the minimal digit count, pick the one
+// nearest the exact value; on an exact tie pick the larger, as core::fmt
+// does, or with `ties_even` the even one, as zmij and Number#toExponential
+// do. For f32 the minimal count is searched explicitly, trying the nearest
+// candidate and both neighbours, because the round-trip interval is
+// asymmetric at powers of two.
+function float_shortest_parts(abs, f32, ties_even = false) {
+    const [mantissa, exponent] = float_exact_parts(abs);
+    // f64: Number() parses decimals correctly rounded. f32: Math.fround of
+    // that f64 can double-round, so test the exact f32 rounding interval.
+    const round_trips = f32
+        ? (digits, scale) => f32_round_trips(digits, scale, abs)
+        : (digits, scale) => Number(`${digits}e${scale}`) === abs;
+    // Integer comparison of |candidate - abs| for candidates at one scale.
+    const distance = (digits, scale) => {
+        const a = BigInt(Math.max(0, -exponent));
+        const b = Math.max(0, -scale);
+        const value = (mantissa << (BigInt(exponent) + a)) * 10n ** BigInt(b);
+        const candidate = digits * 10n ** BigInt(scale + b) * (1n << a);
+        return candidate > value ? candidate - value : value - candidate;
+    };
+    const pick = (nearest_text) => {
+        const [mant, exp] = nearest_text.split('e');
+        const text = mant.replace('.', '');
+        const scale = Number(exp) - (text.length - 1);
+        const nearest = BigInt(text);
+        let best = null;
+        for (const digits of [nearest - 1n, nearest, nearest + 1n]) {
+            if (digits <= 0n || !round_trips(digits, scale)) continue;
+            if (best === null) {
+                best = digits;
+                continue;
+            }
+            const [d_new, d_best] = [distance(digits, scale), distance(best, scale)];
+            const tie_wins = ties_even ? (digits & 1n) === 0n : digits > best;
+            if (d_new < d_best || (d_new === d_best && tie_wins)) best = digits;
+        }
+        return best === null ? null : [best, scale];
+    };
+    if (f32) {
+        for (let count = 1; count <= 9; count += 1) {
+            const found = pick(abs.toExponential(count - 1));
+            if (found !== null) return found;
+        }
+    }
+    return pick(abs.toExponential());
+}
+
+// Sign of digits*10^scale - value*2^power, exactly.
+function compare_decimal_binary(digits, scale, value, power) {
+    const a = Math.max(0, -power);
+    const b = Math.max(0, -scale);
+    const left = digits * 10n ** BigInt(scale + b) * (1n << BigInt(a));
+    const right = (value << BigInt(power + a)) * 10n ** BigInt(b);
+    return left < right ? -1 : left > right ? 1 : 0;
+}
+
+// f32 value as mantissa * 2^exponent (24-bit mantissa).
+function f32_exact_parts(abs) {
+    FLOAT_VIEW.setFloat32(0, abs);
+    const bits = FLOAT_VIEW.getUint32(0);
+    const biased = (bits >>> 23) & 0xff;
+    const fraction = bits & 0x7fffff;
+    const mantissa = BigInt(biased === 0 ? fraction : fraction | 0x800000);
+    return [mantissa, biased === 0 ? -149 : biased - 150];
+}
+
+// Does digits*10^scale round (ties to even) to the f32 `abs`? The interval
+// is half an ulp each side, except below a power of two, where the gap to
+// the next smaller f32 is half as wide.
+function f32_round_trips(digits, scale, abs) {
+    const [m, e] = f32_exact_parts(abs);
+    const even = (m & 1n) === 0n;
+    const above = compare_decimal_binary(digits, scale, 2n * m + 1n, e - 1);
+    const below = m === 0x800000n && e > -149
+        ? compare_decimal_binary(digits, scale, 4n * m - 1n, e - 2)
+        : compare_decimal_binary(digits, scale, 2n * m - 1n, e - 1);
+    return (above < 0 || (above === 0 && even)) && (below > 0 || (below === 0 && even));
+}
+
+// Narrow a client number to the f32 Rust holds. f32 seeds arrive as Rust's
+// shortest f32 text parsed to f64; Math.fround of that f64 can double-round
+// to the neighbouring f32, so when the value is not already an f32, prefer
+// the candidate whose shortest f32 text parses back to this exact number.
+// Some(x) has the same client representation as x. Preserve the absence
+// sentinel when a comparison or conditional supplies the payload width.
+export function narrow_f32(value) {
+    if (value == null) return value;
+    const nearest = Math.fround(value);
+    if (nearest === value || !Number.isFinite(nearest) || nearest === 0) return nearest;
+    FLOAT_VIEW.setFloat32(0, nearest);
+    const bits = FLOAT_VIEW.getUint32(0);
+    const away = Math.abs(value) > Math.abs(nearest) ? 1 : -1;
+    FLOAT_VIEW.setUint32(0, bits + away);
+    const neighbour = FLOAT_VIEW.getFloat32(0);
+    for (const candidate of [nearest, neighbour]) {
+        if (!Number.isFinite(candidate) || candidate === 0) continue;
+        const [digits, scale] = float_shortest_parts(Math.abs(candidate), true);
+        if (Number(`${digits}e${scale}`) === Math.abs(value)) return candidate;
+    }
+    return nearest;
+}
+
+function float_shortest_plain(abs, f32) {
+    if (abs === 0) return '0';
+    const [digits, scale] = float_shortest_parts(abs, f32);
+    const raw = digits.toString();
+    const point = raw.length + scale;
+    const text = raw.replace(/0+$/, '');
+    if (point <= 0) return '0.' + '0'.repeat(-point) + text;
+    if (point >= text.length) return text + '0'.repeat(point - text.length);
+    return text.slice(0, point) + '.' + text.slice(point);
+}
+
+// Ordinary attributes and string-valued browser APIs use Rust Display.
+// String(Math.fround(0.1)) would expose the widened f64 digits instead.
+export function display_f32(value) {
+    if (value == null) return value;
+    const number = Math.fround(value);
+    if (!Number.isFinite(number)) return rust_number_text(number);
+    const sign = number < 0 || Object.is(number, -0) ? '-' : '';
+    return sign + float_shortest_plain(Math.abs(number), true);
+}
+
+// ClientEncode.encode_signal_into and serde_json both round shortest f32
+// ties to even. Ordinary Display attributes use display_f32 instead.
+export function json_f32(value) {
+    return Number.isFinite(value) ? Number(rust_float_text(value, true)) : value;
+}
+
+// An untyped field can come from a parent signal or a local Rust initializer.
+// Keep reads in the JSON number representation for queries while projecting
+// text and attributes from the underlying f32 cell.
+export function f32_prop(source) {
+    let previous, projected;
+    function read(value) {
+        if (!Object.is(previous, value)) {
+            previous = value;
+            projected = json_f32(value);
+        }
+        return projected;
+    }
+    return {
+        ...source,
+        get: () => read(source.get()),
+        peek: () => read(source.peek()),
+        __rsjs_float_width: 'f32',
+        _text_f32: () => rust_float_text(source.get(), true),
+        _display_f32: () => display_f32(source.get()),
+    };
+}
+
+function float_fixed_exact(abs, precision) {
+    const [mantissa, exponent] = float_exact_parts(abs);
+    const scale = 10n ** BigInt(precision);
+    let scaled;
+    if (exponent >= 0) {
+        scaled = (mantissa << BigInt(exponent)) * scale;
+    } else {
+        const shift = BigInt(-exponent);
+        const numerator = mantissa * scale;
+        scaled = numerator >> shift;
+        const remainder = numerator - (scaled << shift);
+        const half = 1n << (shift - 1n);
+        if (remainder > half || (remainder === half && (scaled & 1n) === 1n)) scaled += 1n;
+    }
+    if (precision === 0) return scaled.toString();
+    const text = scaled.toString().padStart(precision + 1, '0');
+    return text.slice(0, -precision) + '.' + text.slice(-precision);
 }
 
 /** Compiler-owned text! layout; values remain raw text for DOM bindings. */
@@ -402,11 +635,35 @@ function render_text_plan(plan, values, attribute) {
         const value = values[part.arg];
         if (!Object.hasOwn(part, 'width')) {
             if (attribute && part.attr_bool && typeof value === 'boolean') return '';
-            return part.float || typeof value === 'number' ? rust_float_text(value) : String(value ?? '');
+            if (part.float) return rust_float_text(value, part.f32 === true, part.json === true);
+            return typeof value === 'number' ? rust_number_text(value) : String(value ?? '');
         }
         let text;
         let sign = '';
         let prefix = '';
+        if (part.float === true) {
+            // Narrow a decimal f32 seed to the exact Rust value. Old
+            // documents can still carry null for non-finite seeds.
+            // Rust prints NaN without a sign (even with `+`); every
+            // other value, including -0.0 and values that round to zero,
+            // keeps it.
+            const number = value == null ? null : part.f32 === true ? narrow_f32(value) : Number(value);
+            if (number === null) {
+                text = '';
+            } else if (Number.isNaN(number)) {
+                text = 'NaN';
+            } else {
+                if (number < 0 || Object.is(number, -0)) sign = '-';
+                else if (part.plus) sign = '+';
+                text = rust_float_abs_text(Math.abs(number), part.precision, part.f32 === true);
+            }
+            const padding = Math.max(0, part.width - (sign + text).length);
+            if (part.zero) return sign + '0'.repeat(padding) + text;
+            text = sign + text;
+            const align = part.align || 2;
+            const left = align === 1 ? 0 : align === 2 ? padding : Math.floor(padding / 2);
+            return part.fill.repeat(left) + text + part.fill.repeat(padding - left);
+        }
         if (part.domain !== null) {
             let integer = BigInt(value);
             if (part.kind !== 0 && integer < 0n) {
@@ -451,8 +708,8 @@ function render_text_plan(plan, values, attribute) {
  *                    .update internally and exposed for the rare case where
  *                    a binding wants the value without creating a dep.
  */
-export function signal(initial) {
-    let value = initial;
+export function signal(initial, normalize = null) {
+    let value = normalize !== null && initial != null ? normalize(initial) : initial;
     const subscribers = new Set();
     const cell = {
         get() {
@@ -463,6 +720,7 @@ export function signal(initial) {
             return value;
         },
         set(next) {
+            if (normalize !== null) next = normalize(next);
             if (Object.is(value, next)) {
                 return;
             }
@@ -1742,6 +2000,31 @@ export function signal_initial(initials, index, fallback) {
     return fallback;
 }
 
+/** Decode scalar float seeds without changing the general JSON codec. */
+export function signal_initial_float(initials, index, fallback, f32 = false) {
+    const value = signal_initial(initials, index, fallback);
+    switch (value) {
+        case 'NaN': return NaN;
+        case 'inf': return Infinity;
+        case '-inf': return -Infinity;
+        default: return f32 && typeof value === 'number' ? narrow_f32(value) : value;
+    }
+}
+
+// The same JSON number (e.g. 325377.12) can be an f64 or the shortest
+// spelling of a different f32. Only rustc knows the type of signal(self.x).
+export function inferred_signal(root, index, fallback, seeds) {
+    const state = read_island_state(root);
+    const supplied = seeds != null && Object.prototype.hasOwnProperty.call(seeds, index);
+    if (Array.isArray(state?.f32) && state.f32.includes(index)) {
+        const value = supplied
+            ? narrow_f32(seeds[index])
+            : signal_initial_float(state.signals, index, fallback, true);
+        return f32_prop(signal(value, narrow_f32));
+    }
+    return signal(supplied ? seeds[index] : signal_initial(state?.signals, index, fallback));
+}
+
 function decode_typed_signal_seed(value, ty, path) {
     if (!ty || typeof ty !== 'object') {
         throw new TypeError(`rsjs typed hydration schema at ${path} is invalid`);
@@ -2141,9 +2424,9 @@ function collect_reactive_disposers(effect, deps, extra_handles, apply) {
  *     callback (returns the unsubscribe). The emitter passes
  *     `__rsjs_query_<id>` / `__rsjs_mutation_<id>` references here.
  *   - `text_kind` (optional): `"rust-float"` when the compiler proves
- *     the getter is an f32/f64. This preserves Rust's `Display`
- *     spelling for positive and negative infinity (`inf` / `-inf`)
- *     instead of JavaScript's `Infinity` / `-Infinity`.
+ *     the getter is an f32/f64 (`"rust-f32"` for f32). The text then
+ *     matches proa's server float writer (`5.0`, `-0.0`, `1e-7`, `inf`,
+ *     `-inf`). Raw query numbers use `"json-float"` to match serde_json.
  *
  * If both `deps` and `extra_handles` are omitted (or not arrays),
  * the runtime falls back to a tracked first execution that discovers
@@ -2160,8 +2443,8 @@ export function bind_text(node, getter, deps, extra_handles, text_kind) {
     }
     const apply = () => {
         const value = getter();
-        node.textContent = text_kind === 'rust-float'
-            ? rust_float_text(value)
+        node.textContent = text_kind === 'rust-float' || text_kind === 'rust-f32' || text_kind === 'json-float'
+            ? rust_float_text(value, text_kind === 'rust-f32', text_kind === 'json-float')
             : value == null ? '' : String(value);
     };
     const has_signals = Array.isArray(deps);
@@ -2325,6 +2608,29 @@ function delegated_event_options(eventName) {
         : false;
 }
 
+function parse_float_input(raw, width) {
+    const text = raw.trim();
+    if (text === '') return REPR_REJECT;
+    const number = text === 'inf' ? Infinity : text === '-inf' ? -Infinity : Number(text);
+    if (Number.isNaN(number) && text !== 'NaN') return REPR_REJECT;
+    return width === 'f32' ? narrow_f32(number) : number;
+}
+
+function float_control_text(node, value, width) {
+    // A select only accepts exact option strings. Writing "1.0" for an
+    // option whose value is "1" would clear the selection.
+    if (node.options != null) {
+        // Inferred cells expose a JSON number, while the option parser
+        // returns an exact f32. Compare both at the control's width.
+        const selected = width === 'f32' ? narrow_f32(value) : value;
+        if (Object.is(parse_float_input(node.value, width), selected)) return node.value;
+        for (const option of node.options) {
+            if (Object.is(parse_float_input(option.value, width), selected)) return option.value;
+        }
+    }
+    return rust_float_text(value, width === 'f32');
+}
+
 /**
  * Two-way binding between a form-control DOM property and a signal.
  *
@@ -2353,6 +2659,7 @@ export function bind_input(
     cell,
     ssr_baseline,
     preserve_dirty = true,
+    float_width = null,
 ) {
     if (node == null) {
         console.warn('rsjs: bind_input called with null node; binding skipped');
@@ -2363,9 +2670,8 @@ export function bind_input(
     // Pull the user's edit into the cell. `checked` is a boolean, every other
     // property we surface is a string.
     //
-    // For an island-local cell the raw string is stored as-is: the IR layer is
-    // responsible for any type translation when an integer-typed signal binds
-    // to a text input (M7+). A *page-shared* field cell is different: it is
+    // Untyped island-local cells store the raw string. The float path below
+    // keeps a numeric signal alongside the user's text. A page-shared field is
     // representation-pinned by `shared_field_cell`, so its `set` coerces the
     // DOM string into the seed's representation. Without that, one number
     // input would replace a BigInt-backed field with the string `"5"` for
@@ -2374,8 +2680,21 @@ export function bind_input(
         property === 'checked' || property === 'selected'
             ? !!node[property]
             : node[property];
+    // A Rust field's width can first be known when the island seed is read.
+    if (property === 'value') float_width ??= cell.__rsjs_float_width;
+    const float = float_width === 'f32' || float_width === 'f64';
+    let edited_float = REPR_REJECT;
     const on_user_edit = () => {
         const next = read_from_dom();
+        if (float) {
+            // Keep partial edits ("" or "-") in the control while the signal
+            // holds the last number. Do not echo a valid edit such as "0.70"
+            // back as "0.7" and move the caret, even on deferred hydration.
+            const number = parse_float_input(next, float_width);
+            if (number !== REPR_REJECT) cell.set(number);
+            edited_float = cell.peek();
+            return;
+        }
         if (!Object.is(cell.peek(), next)) {
             cell.set(next);
         }
@@ -2388,12 +2707,9 @@ export function bind_input(
     // SharedState in another owner).
     if (
         preserve_dirty &&
-        form_control_is_dirty(node, property, ssr_baseline)
+        form_control_is_dirty(node, property, ssr_baseline, float)
     ) {
-        const next = read_from_dom();
-        if (!Object.is(cell.peek(), next)) {
-            cell.set(next);
-        }
+        on_user_edit();
     }
 
     // Mirror signal -> DOM via an effect that re-applies the property
@@ -2420,13 +2736,16 @@ export function bind_input(
             // differ while still *denoting* the same value ("007" -> 7n). Only
             // mirror back when they denote different values; otherwise every
             // keystroke would rewrite the field mid-typing and move the caret.
-            if (cell.__rsjs_repr !== undefined) {
+            if (float) {
+                if (Object.is(edited_float, value)) return;
+                edited_float = REPR_REJECT;
+            } else if (cell.__rsjs_repr !== undefined) {
                 const from_dom = coerce_to_repr(node[property], cell.__rsjs_repr);
                 if (from_dom !== REPR_REJECT && Object.is(from_dom, value)) {
                     return;
                 }
             }
-            const next = value == null ? '' : String(value);
+            const next = float ? float_control_text(node, value, float_width) : value == null ? '' : String(value);
             // Skip the write when the DOM already matches. This
             // preserves user state across signal-triggered re-renders:
             //   - <input>:    text-input cursor / IME composition
@@ -2480,7 +2799,7 @@ export function bind_input(
     return dispose;
 }
 
-function form_control_is_dirty(node, property, ssr_baseline) {
+function form_control_is_dirty(node, property, ssr_baseline, float) {
     if (property === 'checked' && 'defaultChecked' in node) {
         return !!node.checked !== !!node.defaultChecked;
     }
@@ -2490,6 +2809,17 @@ function form_control_is_dirty(node, property, ssr_baseline) {
     if (property === 'value') {
         const options = node.options;
         if (options != null && typeof options.length === 'number') {
+            // With no selected attribute a single-line select starts on
+            // its first enabled option. Treating that as a user edit can
+            // overwrite a float already adopted from another control.
+            if (float && !node.multiple && node.size <= 1 &&
+                !Array.prototype.some.call(options, option => option.defaultSelected)) {
+                const first = Array.prototype.findIndex.call(options, option =>
+                    !option.disabled && !(option.parentElement?.tagName === 'OPTGROUP' && option.parentElement.disabled));
+                // Firefox can start on an earlier option in a disabled
+                // optgroup. A user can only clear or select an enabled item.
+                return first >= 0 && (node.selectedIndex < 0 || node.selectedIndex > first);
+            }
             for (let index = 0; index < options.length; index += 1) {
                 const option = options[index];
                 if (
@@ -2504,6 +2834,16 @@ function form_control_is_dirty(node, property, ssr_baseline) {
             return false;
         }
         if ('defaultValue' in node) {
+            if (float && node.type === 'range') {
+                // Browsers can report "10" for value="10.0". A slider can
+                // also clamp or snap its initial value to a step. Let the
+                // browser apply those rules without disturbing a live edit.
+                const current = Number(node.value);
+                if (current === Number(node.defaultValue)) return false;
+                const initial = node.cloneNode(false);
+                initial.value = node.defaultValue;
+                return current !== Number(initial.value);
+            }
             return String(node.value ?? '') !== String(node.defaultValue ?? '');
         }
         return false;
