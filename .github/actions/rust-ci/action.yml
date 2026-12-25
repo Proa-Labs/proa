@@ -161,6 +161,7 @@ runs:
       run: |
         node rsjs/runtime/rsjs-runtime.base-path.test.mjs
         node rsjs/runtime/rsjs-runtime.form-reconciliation.test.mjs
+        node rsjs/runtime/rsjs-runtime.seed-once-fragment.test.mjs
         node rsjs/runtime/rsjs-runtime.text.test.mjs
         node rsjs_conformance/runtime/reactive_text.mjs
         node rsjs_conformance/runtime/query_mutation.mjs

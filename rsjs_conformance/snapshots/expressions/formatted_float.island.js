@@ -1,11 +1,12 @@
 import { signal, bind_text, bind_conditional, read_signal_initials, signal_initial, signal_initial_float, bind_input, bind_attr, bind_delegated_events, walk_path, hydrate, dispose_all, display_f32, format_text, format_text_attr, json_f32, narrow_f32 } from "/rsjs-runtime.js";
 
-hydrate("formattedfloatsnapshot_93349ee0", (root, __rsjs_disposers = []) => {
+hydrate("formattedfloatsnapshot_1df0f8da", (root, __rsjs_disposers = []) => {
     const __rsjs_signal_initials = read_signal_initials(root);
     const __sig_0 = signal(signal_initial_float(__rsjs_signal_initials, 0, null, true), Math.fround);
     const __sig_1 = signal(signal_initial_float(__rsjs_signal_initials, 1, null, true), Math.fround);
     const __sig_2 = signal(signal_initial_float(__rsjs_signal_initials, 2, null));
     const __sig_3 = signal(signal_initial(__rsjs_signal_initials, 3, null));
+    const __sig_4 = signal(signal_initial_float(__rsjs_signal_initials, 4, 10.0));
 
     function __handler_0(event) {
         let __local_0 = narrow_f32(__sig_0.get());
@@ -54,6 +55,9 @@ hydrate("formattedfloatsnapshot_93349ee0", (root, __rsjs_disposers = []) => {
 
     const __node_13 = walk_path(root, [0, 11], "data-rsjs-input-value", "13");
     __rsjs_disposers.push(bind_input(__node_13, "value", __sig_2, undefined, true, "f64"));
+
+    const __node_14 = walk_path(root, [0, 12], "data-rsjs-input-value", "14");
+    __rsjs_disposers.push(bind_input(__node_14, "value", __sig_4, undefined, true, "f64"));
 
     __rsjs_disposers.push(bind_attr(__node_3, "data-level", "value", () => display_f32(__sig_0.get()), [__sig_0]));
 

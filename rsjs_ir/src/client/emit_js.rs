@@ -116,6 +116,7 @@ pub struct ClientEmitContext {
     pub node_ref_prefix: String,
     pub node_name: Option<String>,
     pub(crate) f32_signals: HashSet<SignalId>,
+    pub(crate) inferred_signals: HashSet<SignalId>,
     pub(crate) f32_locals: HashSet<ClientLocalId>,
     pub(crate) optional_f32_locals: HashSet<ClientLocalId>,
     pub(crate) linked_helper_calls:
@@ -136,6 +137,7 @@ impl Default for ClientEmitContext {
             node_ref_prefix: "__ref_".to_string(),
             node_name: None,
             f32_signals: HashSet::new(),
+            inferred_signals: HashSet::new(),
             f32_locals: HashSet::new(),
             optional_f32_locals: HashSet::new(),
             linked_helper_calls: None,
@@ -166,7 +168,43 @@ impl ClientEmitContext {
         out: &mut String,
         expr: &ClientExpr,
     ) -> Result<(), ClientEmitError> {
-        self.emit_with_f32_conversion(out, expr, "display_f32")
+        if has_f32_source(expr, self) {
+            self.emit_with_f32_conversion(out, expr, "display_f32")
+        } else {
+            self.emit_inferred_read(out, expr, "_display_f32")
+        }
+    }
+
+    /// For signal(self.field) only rustc knows if the field is f32. Apply
+    /// the projection to the selected read, keeping the condition and other
+    /// uses (including query keys) in their original numeric representation.
+    pub(crate) fn emit_inferred_read(
+        &self,
+        out: &mut String,
+        expr: &ClientExpr,
+        projection: &str,
+    ) -> Result<(), ClientEmitError> {
+        match expr {
+            ClientExpr::SignalRead(id) if self.inferred_signals.contains(id) => {
+                let _ = write!(out, "{}.{projection}?.() ?? ", self.signal_name(*id));
+            }
+            ClientExpr::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                out.push('(');
+                emit_expr_with_context(out, condition, self)?;
+                out.push_str(" ? ");
+                self.emit_inferred_read(out, then_expr, projection)?;
+                out.push_str(" : ");
+                self.emit_inferred_read(out, else_expr, projection)?;
+                out.push(')');
+                return Ok(());
+            }
+            _ => {}
+        }
+        emit_expr_with_context(out, expr, self)
     }
 
     /// Match the server's numeric representation at structural keys,

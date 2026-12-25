@@ -578,9 +578,9 @@ export function json_f32(value) {
     return Number.isFinite(value) ? Number(rust_float_text(value, true)) : value;
 }
 
-// Inbound props have no width in a reusable child fragment. Expose the
-// number the child would have read from its signal seed, while tracking the
-// original cell so reads and subscriptions stay synchronous with the parent.
+// An untyped field can come from a parent signal or a local Rust initializer.
+// Keep reads in the JSON number representation for queries while projecting
+// text and attributes from the underlying f32 cell.
 export function f32_prop(source) {
     let previous, projected;
     function read(value) {
@@ -594,8 +594,8 @@ export function f32_prop(source) {
         ...source,
         get: () => read(source.get()),
         peek: () => read(source.peek()),
-        // The reusable child cannot infer the parent's width. Its ordinary
-        // attributes still need Rust Display, even on a shortest-digit tie.
+        __rsjs_float_width: 'f32',
+        _text_f32: () => rust_float_text(source.get(), true),
         _display_f32: () => display_f32(source.get()),
     };
 }
@@ -2011,6 +2011,20 @@ export function signal_initial_float(initials, index, fallback, f32 = false) {
     }
 }
 
+// The same JSON number (e.g. 325377.12) can be an f64 or the shortest
+// spelling of a different f32. Only rustc knows the type of signal(self.x).
+export function inferred_signal(root, index, fallback, seeds) {
+    const state = read_island_state(root);
+    const supplied = seeds != null && Object.prototype.hasOwnProperty.call(seeds, index);
+    if (Array.isArray(state?.f32) && state.f32.includes(index)) {
+        const value = supplied
+            ? narrow_f32(seeds[index])
+            : signal_initial_float(state.signals, index, fallback, true);
+        return f32_prop(signal(value, narrow_f32));
+    }
+    return signal(supplied ? seeds[index] : signal_initial(state?.signals, index, fallback));
+}
+
 function decode_typed_signal_seed(value, ty, path) {
     if (!ty || typeof ty !== 'object') {
         throw new TypeError(`rsjs typed hydration schema at ${path} is invalid`);
@@ -2606,9 +2620,12 @@ function float_control_text(node, value, width) {
     // A select only accepts exact option strings. Writing "1.0" for an
     // option whose value is "1" would clear the selection.
     if (node.options != null) {
-        if (Object.is(parse_float_input(node.value, width), value)) return node.value;
+        // Inferred cells expose a JSON number, while the option parser
+        // returns an exact f32. Compare both at the control's width.
+        const selected = width === 'f32' ? narrow_f32(value) : value;
+        if (Object.is(parse_float_input(node.value, width), selected)) return node.value;
         for (const option of node.options) {
-            if (Object.is(parse_float_input(option.value, width), value)) return option.value;
+            if (Object.is(parse_float_input(option.value, width), selected)) return option.value;
         }
     }
     return rust_float_text(value, width === 'f32');
@@ -2663,6 +2680,8 @@ export function bind_input(
         property === 'checked' || property === 'selected'
             ? !!node[property]
             : node[property];
+    // A Rust field's width can first be known when the island seed is read.
+    if (property === 'value') float_width ??= cell.__rsjs_float_width;
     const float = float_width === 'f32' || float_width === 'f64';
     let edited_float = REPR_REJECT;
     const on_user_edit = () => {
@@ -2688,7 +2707,7 @@ export function bind_input(
     // SharedState in another owner).
     if (
         preserve_dirty &&
-        form_control_is_dirty(node, property, ssr_baseline)
+        form_control_is_dirty(node, property, ssr_baseline, float)
     ) {
         on_user_edit();
     }
@@ -2780,7 +2799,7 @@ export function bind_input(
     return dispose;
 }
 
-function form_control_is_dirty(node, property, ssr_baseline) {
+function form_control_is_dirty(node, property, ssr_baseline, float) {
     if (property === 'checked' && 'defaultChecked' in node) {
         return !!node.checked !== !!node.defaultChecked;
     }
@@ -2790,6 +2809,17 @@ function form_control_is_dirty(node, property, ssr_baseline) {
     if (property === 'value') {
         const options = node.options;
         if (options != null && typeof options.length === 'number') {
+            // With no selected attribute a single-line select starts on
+            // its first enabled option. Treating that as a user edit can
+            // overwrite a float already adopted from another control.
+            if (float && !node.multiple && node.size <= 1 &&
+                !Array.prototype.some.call(options, option => option.defaultSelected)) {
+                const first = Array.prototype.findIndex.call(options, option =>
+                    !option.disabled && !(option.parentElement?.tagName === 'OPTGROUP' && option.parentElement.disabled));
+                // Firefox can start on an earlier option in a disabled
+                // optgroup. A user can only clear or select an enabled item.
+                return first >= 0 && (node.selectedIndex < 0 || node.selectedIndex > first);
+            }
             for (let index = 0; index < options.length; index += 1) {
                 const option = options[index];
                 if (
@@ -2804,6 +2834,16 @@ function form_control_is_dirty(node, property, ssr_baseline) {
             return false;
         }
         if ('defaultValue' in node) {
+            if (float && node.type === 'range') {
+                // Browsers can report "10" for value="10.0". A slider can
+                // also clamp or snap its initial value to a step. Let the
+                // browser apply those rules without disturbing a live edit.
+                const current = Number(node.value);
+                if (current === Number(node.defaultValue)) return false;
+                const initial = node.cloneNode(false);
+                initial.value = node.defaultValue;
+                return current !== Number(initial.value);
+            }
             return String(node.value ?? '') !== String(node.defaultValue ?? '');
         }
         return false;

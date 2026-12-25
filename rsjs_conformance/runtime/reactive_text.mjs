@@ -92,13 +92,17 @@ async function hydrateFloats(signals, inputValue = '', defaultValue = inputValue
   section.appendChild(input);
   const doubleInput = makeElement('input', { 'data-rsjs-input-value': '13' });
   section.appendChild(doubleInput);
+  const price = makeElement('input', { type: 'number', 'data-rsjs-input-value': '14' });
+  price.value = price.defaultValue = '10.0';
+  section.appendChild(price);
   root.appendChild(section);
   host.appendChild(root);
   const seed = makeElement('script', { type: 'application/json', 'data-rsjs-island': floatId });
-  seed.textContent = JSON.stringify({ signals });
+  seed.textContent = JSON.stringify({ signals: [...signals, 10] });
   host.appendChild(seed);
   installDocument(root);
   await importSnapshot(floatSnapshot, 'formatted-float.mjs');
+  assert(price.value === '10.0', 'a literal f64 input keeps its server spelling at hydration');
   return { button, input, doubleInput, ...nodes };
 }
 

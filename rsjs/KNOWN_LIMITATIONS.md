@@ -103,14 +103,18 @@ typed write supplies the width. `rsjs::div_f64` widens each operand after its
 own arithmetic, including constant expressions such as `0.1_f32 + 0.2`.
 A dynamic operand such as a conditional needs a typed `f32` source when its
 width would otherwise depend only on a literal suffix.
-A reusable child fragment receives the same numeric value as in
-its JSON seed. For formatted arithmetic in the child, give the local signal
-an explicit float type.
+For `let level = signal(self.level)`, Rust can identify an `f32` field when
+writing the island seed. Text and attribute bindings that read the signal
+directly or choose between signals use that width to reproduce their
+respective server spellings. The compiler still needs
+a typed signal for formatted arithmetic, including in reusable children.
 
 With `bind_value` on an island-local `Signal<f32>` or `Signal<f64>`, the input
 keeps the typed text, including trailing zeros. Clearing the field or entering
-an incomplete number leaves the signal at its last numeric value. A programmatic
-change to the signal refreshes the input using the server's float spelling.
+an incomplete number leaves the signal at its last numeric value. Writing that
+same number is a no-op, so a cleared field stays blank. Writing a different
+number refreshes the input using the server's float spelling. Use a string
+signal when a reset must also replace empty or incomplete input.
 
 Reactive float formatting requires a typed island signal, a memo over one, or
 an expression whose width such a signal establishes. A standalone float literal,

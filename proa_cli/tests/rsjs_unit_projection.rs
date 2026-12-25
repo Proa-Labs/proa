@@ -464,6 +464,9 @@ export const integer_signal = signal;
 export function computed(read) { return { get: read, subscribe() { return () => {}; }, _dispose() {} }; }
 export function read_signal_initials() { return []; }
 export function signal_initial(initials, index, fallback) { return initials[index] ?? fallback; }
+export function inferred_signal(_root, index, fallback, seeds = {}) {
+    return signal(Object.hasOwn(seeds, index) ? seeds[index] : fallback);
+}
 export const signal_initial_integer = signal_initial;
 export function checked_int_add(a, b) { return a + b; }
 export function checked_int_mul(a, b) { return a * b; }

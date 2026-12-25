@@ -5,7 +5,7 @@
 //
 // This file documents the M2 base-runtime public JS contract
 // exposed by `/rsjs-runtime.js`. The shape mirrors the named
-// exports from the JS module: signal, read_signal_initials,
+// exports from the JS module: signal, inferred_signal, read_signal_initials,
 // signal_initial, signal_initial_float, narrow_f32, display_f32, json_f32, f32_prop,
 // bind_text, bind_event, bind_input, bind_submit,
 // bind_attr, bind_conditional, hydrate, dispose_hydrated.
@@ -140,7 +140,7 @@ export function display_f32(value: number | null | undefined): string | null | u
 /** Shortest round-trip f32 value for a numeric JSON argument. */
 export function json_f32(value: number): number;
 export function json_f32(value: number | null | undefined): number | null | undefined;
-/** Project typed f32 reads to the seed representation of a child prop. */
+/** Project typed f32 reads to the seed representation of an untyped field. */
 export function f32_prop(source: Signal<number>): Signal<number>;
 
 /**
@@ -289,6 +289,14 @@ export function dispose_all(
  * state blob. Missing or malformed state returns an empty array.
  */
 export function read_signal_initials(root: HTMLElement): ReadonlyArray<unknown>;
+
+/** Construct a signal using the server's width for a field unknown to the macro. */
+export function inferred_signal(
+    root: HTMLElement,
+    index: number,
+    fallback: unknown,
+    seeds?: Readonly<Record<number, unknown>>,
+): Signal<unknown>;
 
 export interface SharedStateBinding {
     scope_id: number;

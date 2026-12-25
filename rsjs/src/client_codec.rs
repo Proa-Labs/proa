@@ -74,6 +74,13 @@ pub trait ClientEncode {
         self.encode_into(out);
     }
 
+    /// The macro cannot infer the type of a field in `signal(self.field)`.
+    /// Let rustc identify scalar f32 cells without inspecting JSON digits.
+    #[doc(hidden)]
+    fn is_f32_signal(&self) -> bool {
+        false
+    }
+
     /// Encode `self` to a fresh string. Convenience wrapper.
     fn encode(&self) -> String {
         let mut out = String::new();
@@ -647,9 +654,13 @@ macro_rules! impl_wide_int {
 impl_wide_int!(i64, u64, i128, u128, isize, usize);
 
 macro_rules! impl_float {
-    ($($t:ty),* $(,)?) => {
+    ($($t:ty => $is_f32:literal),* $(,)?) => {
         $(
             impl ClientEncode for $t {
+                fn is_f32_signal(&self) -> bool {
+                    $is_f32
+                }
+
                 fn encode_into(&self, out: &mut String) {
                     // Round-3 review #9: NaN, +Infinity, and -Infinity
                     // are valid f32/f64 values but not valid JSON. The
@@ -707,7 +718,7 @@ macro_rules! impl_float {
     };
 }
 
-impl_float!(f32, f64);
+impl_float!(f32 => true, f64 => false);
 
 impl ClientEncode for String {
     fn encode_into(&self, out: &mut String) {
@@ -735,6 +746,10 @@ impl<T: ClientEncode + ?Sized> ClientEncode for &T {
 
     fn encode_signal_into(&self, out: &mut String, scalar_float: bool) {
         (**self).encode_signal_into(out, scalar_float);
+    }
+
+    fn is_f32_signal(&self) -> bool {
+        (**self).is_f32_signal()
     }
 }
 
@@ -868,6 +883,9 @@ mod tests {
         }
 
         let midpoint = 325_377.0_f32 + 0.125;
+        assert!(ClientEncode::is_f32_signal(&&midpoint));
+        assert!(!Some(midpoint).is_f32_signal());
+        assert!(!325377.12_f64.is_f32_signal());
         for value in [midpoint, -midpoint, 0.1, -0.0, f32::from_bits(1), f32::MAX] {
             let wire = seed(value, true);
             let key = serde_json::to_string(&value).unwrap();

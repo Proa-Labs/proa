@@ -99,6 +99,7 @@ impl<L: proa_core::DataLoader> proa_core::WebRender<L> for OptionalFloatMutation
 
 pub struct LiveFloatKeySnapshot {
     pub level: f32,
+    pub same_digits: f64,
     pub saved: f32,
     pub selected: Option<f32>,
     pub levels: Vec<f64>,
@@ -146,6 +147,8 @@ impl<L: proa_core::DataLoader> proa_core::WebRenderSync<L> for LiveFloatKeySnaps
         );
         let levels: rsjs::Signal<Vec<f64>> = rsjs::signal(self.levels);
         let divisor = rsjs::signal(1.0_f64);
+        let local = rsjs::signal(self.level);
+        let wide = rsjs::signal(self.same_digits);
         proa_macros::html_sync! {
             <section>
                 <p>{current.data().as_str()}</p>
@@ -160,6 +163,8 @@ impl<L: proa_core::DataLoader> proa_core::WebRenderSync<L> for LiveFloatKeySnaps
                     });
                     ratio.set(rsjs::div_f64(level.get(), 3.0));
                     divisor.set(2.0);
+                    local.set(325377.125_f32);
+                    rsjs::local_storage::set_item("local", local.get());
                     rsjs::document::dispatch_event_with_detail("level:changed", level.get());
                 }}
                 ></button>
@@ -189,6 +194,14 @@ impl<L: proa_core::DataLoader> proa_core::WebRenderSync<L> for LiveFloatKeySnaps
                         rsjs::div_f64(0.1_f64 + 0.2, divisor.get()),
                     )}
                 </p>
+                <p
+                    data-level={local.get()}
+                    data-wide={wide.get()}
+                    data-picked={if divisor.get() == 1.0 { local.get() } else { saved.get() }}
+                >
+                    {local.get()}
+                </p>
+                <p>{if divisor.get() == 1.0 { local.get() } else { saved.get() }}</p>
             </section>
         }
         .render(cx)
@@ -2725,6 +2738,7 @@ fn formatted_float_live_query_keys_match_the_server_seed_table() {
         let mut cx = proa_core::WebContext::new();
         let fixture = LiveFloatKeySnapshot {
             level,
+            same_digits: wire_level,
             saved,
             selected: selection.map(|v| v as f32),
             levels: vec![1.0],
@@ -2741,15 +2755,28 @@ fn formatted_float_live_query_keys_match_the_server_seed_table() {
             assert!(queries.iter().any(|seed| seed["key"] == key), "{seeds}");
         }
         let html = cx.into_output().into_string();
+        let script = html
+            .split_once("</script>")
+            .unwrap()
+            .0
+            .rsplit_once('>')
+            .unwrap()
+            .1;
+        let state: serde_json::Value = serde_json::from_str(script).unwrap();
+        let seeds = &state["signals"];
+        assert_eq!(state["f32"], serde_json::json!([1, 7]), "{html}");
+        assert_eq!(seeds[7].as_f64(), Some(wire_level));
+        assert_eq!(seeds[8].as_f64(), Some(wire_level));
+        assert!(html.contains(&format!(r#"data-level="{level}""#)), "{html}");
+        assert!(
+            html.contains(&format!(r#"data-picked="{level}""#)),
+            "{html}"
+        );
+        assert!(
+            html.contains(&format!(r#"data-wide="{wire_level}""#)),
+            "{html}"
+        );
         if let Some(selected) = selection {
-            let signals = html
-                .split_once(r#""signals":"#)
-                .unwrap()
-                .1
-                .split_once("}</script>")
-                .unwrap()
-                .0;
-            let seeds: serde_json::Value = serde_json::from_str(signals).unwrap();
             assert_eq!(seeds[0].as_f64(), Some(wire_level), "{html}");
             assert_eq!(seeds[3].as_f64(), Some(selected), "{html}");
             assert!(
@@ -2881,7 +2908,13 @@ fn formatted_float_hydration_preserves_seed_values_and_f32_operation_boundaries(
         assert!(html.contains(&format!(">{compared:+}</p>")), "{html}");
         assert!(html.contains(&format!("{rendered}</p>")), "{html}");
         assert!(
-            html.contains(&format!(r#""signals":[1.0000001,1,"{wire}",true]"#)),
+            html.contains(&format!(r#""signals":[1.0000001,1,"{wire}",true,10]"#)),
+            "{html}"
+        );
+        // A literal float input uses the same spelling as a typed field.
+        let price = proa_core::render_to_string(10.0_f64);
+        assert!(
+            html.contains(&format!(r#"data-rsjs-input-value="14" value="{price}""#)),
             "{html}"
         );
     }

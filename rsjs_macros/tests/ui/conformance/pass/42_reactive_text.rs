@@ -91,6 +91,7 @@ impl<L: DataLoader> WebRenderSync<L> for FormattedFloatSnapshot {
         let lower: rsjs::Signal<f32> = signal(self.lower);
         let special: rsjs::Signal<f64> = signal(self.special);
         let flag: rsjs::Signal<bool> = signal(self.flag);
+        let price = signal(10.0_f64);
         html_sync! {
             <section>
                 <button
@@ -137,6 +138,7 @@ impl<L: DataLoader> WebRenderSync<L> for FormattedFloatSnapshot {
                 <p title={text!("{:.2}", special.get() + 1.0)}>{text!("{:+}", special.get())}</p>
                 <input bind_value={upper} />
                 <input bind_value={special} />
+                <input type="number" bind_value={price} />
             </section>
         }
         .render(cx)

@@ -173,9 +173,11 @@ html_sync! {
 
 For several related writes, wrap the handler work in `rsjs::batch(...)`. All values change synchronously, and DOM and subscriber work flushes once.
 
-When you bind an owner-local `Signal<f32>` or `Signal<f64>`, a numeric edit updates the signal and the input keeps the text you typed. For example, entering `2.50` stores the number `2.5`. Clearing the field or typing an incomplete number such as `-` leaves the signal at its last valid value. A programmatic change to the signal refreshes the input.
+When you bind an owner-local `Signal<f32>` or `Signal<f64>`, a numeric edit updates the signal and the input keeps the text you typed. For example, entering `2.50` stores the number `2.5`. Clearing the field or typing an incomplete number such as `-` leaves the signal at its last valid value.
 
-Use a string signal if you need to track empty or incomplete input in your application. Parse other numeric or structured values in a typed handler or on submit. Shared fields with a pinned fixed-width representation validate and coerce their input according to that field's schema.
+Writing a different number refreshes the input. Writing the same number is a no-op. If a user clears a field that held `10.0`, calling `price.set(10.0)` leaves it blank.
+
+Use a string signal if you need to track or reset empty or incomplete input. Parse other numeric or structured values in a typed handler or on submit. Shared fields with a pinned fixed-width representation validate and coerce their input according to that field's schema.
 
 The next section covers edits that land before the owner activates.
 

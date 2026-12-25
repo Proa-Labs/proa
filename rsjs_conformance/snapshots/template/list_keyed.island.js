@@ -1,8 +1,7 @@
-import { signal, bind_text, bind_conditional, read_signal_initials, signal_initial, bind_list, bind_delegated_events, hydrate, dispose_all } from "/rsjs-runtime.js";
+import { signal, bind_text, bind_conditional, inferred_signal, bind_list, bind_delegated_events, hydrate, dispose_all } from "/rsjs-runtime.js";
 
 hydrate("keyedlistsnapshot_81c5f337", (root, __rsjs_disposers = []) => {
-    const __rsjs_signal_initials = read_signal_initials(root);
-    const __sig_0 = signal(signal_initial(__rsjs_signal_initials, 0, null));
+    const __sig_0 = inferred_signal(root, 0, null);
 
     function __handler_0(event) {
         __sig_0.set(["Gamma", "Beta", "Alpha"]);

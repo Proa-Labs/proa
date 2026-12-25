@@ -1877,9 +1877,12 @@ fn emit_runtime_init_state_json(
     shared_state_initializers: &[SharedStateInitializer],
     reachable_signal_ids: &[SignalId],
 ) -> InitStateJsonTokens {
+    use rsjs_ir::client::ClientType;
+
     let mut tokens = quote! {
         let mut __rsjs_init_state_json = ::std::string::String::from("{\"signals\":[");
     };
+    let mut inferred_f32_ids = TokenStream::new();
 
     if let Some(max_id) = max_reachable_leaf_signal_id(island, reachable_signal_ids) {
         for id in 0..=max_id {
@@ -1907,10 +1910,32 @@ fn emit_runtime_init_state_json(
             }
             if signal_initializer_for(signal_initializers, sig.id).is_some() {
                 let local = signal_local_ident(sig.id);
-                let scalar_float = matches!(
-                    sig.ty,
-                    rsjs_ir::client::ClientType::F32 | rsjs_ir::client::ClientType::F64
-                );
+                // Opaque fields do not carry a width in the reusable JS
+                // fragment. Keep their numeric seeds usable as query keys,
+                // and record which cells need a separate f32 Display view.
+                let scalar_float = match sig.ty {
+                    ClientType::F32 | ClientType::F64 => quote!(true),
+                    ClientType::Unknown => {
+                        let is_f32 = format_ident!("__rsjs_is_f32_{}", id);
+                        let index = id.to_string();
+                        tokens.extend(quote! {
+                            let #is_f32 = ::rsjs::ClientEncode::is_f32_signal(&#local);
+                        });
+                        inferred_f32_ids.extend(quote! {
+                            if #is_f32 {
+                                if __rsjs_has_f32 {
+                                    __rsjs_init_state_json.push(',');
+                                } else {
+                                    __rsjs_init_state_json.push_str(",\"f32\":[");
+                                    __rsjs_has_f32 = true;
+                                }
+                                __rsjs_init_state_json.push_str(#index);
+                            }
+                        });
+                        quote!(#is_f32)
+                    }
+                    _ => quote!(false),
+                };
                 tokens.extend(quote! {
                     ::rsjs::ClientEncode::encode_signal_into(
                         &#local, &mut __rsjs_init_state_json, #scalar_float,
@@ -1927,6 +1952,17 @@ fn emit_runtime_init_state_json(
         }
     }
 
+    tokens.extend(quote! { __rsjs_init_state_json.push(']'); });
+    if !inferred_f32_ids.is_empty() {
+        tokens.extend(quote! {
+            let mut __rsjs_has_f32 = false;
+            #inferred_f32_ids
+            if __rsjs_has_f32 {
+                __rsjs_init_state_json.push(']');
+            }
+        });
+    }
+
     let required_stores: HashSet<SharedStoreId> = island
         .signals
         .iter()
@@ -1935,7 +1971,7 @@ fn emit_runtime_init_state_json(
         .collect();
     if required_stores.is_empty() {
         tokens.extend(quote! {
-            __rsjs_init_state_json.push_str("]}");
+            __rsjs_init_state_json.push('}');
             ::rsjs::__private::make_script_json_safe(&mut __rsjs_init_state_json);
         });
         return InitStateJsonTokens {
@@ -1945,7 +1981,7 @@ fn emit_runtime_init_state_json(
     }
 
     tokens.extend(quote! {
-        __rsjs_init_state_json.push_str("],\"shared\":[");
+        __rsjs_init_state_json.push_str(",\"shared\":[");
     });
 
     if let Some(max_store) = required_stores.iter().map(|id| id.0).max() {
@@ -4862,7 +4898,12 @@ fn emit_input_initial_attr(
                 Value::String(s) => s.clone(),
                 Value::Bool(b) => b.to_string(),
                 Value::Int(i) => i.to_string(),
-                Value::Float(f) => f.to_string(),
+                Value::Float(_) => {
+                    // Use the same float writer as field initializers and
+                    // bind_input. Display would turn 10.0 into "10".
+                    let local = signal_local_ident(signal);
+                    return Some(quote! { value={#local} });
+                }
                 Value::Null => String::new(),
                 // `Value` is `#[non_exhaustive]`; default to empty
                 // for any future variant the emitter has not learned.

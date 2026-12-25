@@ -184,9 +184,9 @@ const host = makeElement("body");
 host.appendChild(floatRoot);
 host.appendChild(floatSeed);
 installDocument(floatRoot);
-const saved = new Map();
+const storage = new Map();
 const posts = [];
-globalThis.window = { localStorage: { setItem: (key, value) => saved.set(key, value) } };
+globalThis.window = { localStorage: { setItem: (key, value) => storage.set(key, value) } };
 globalThis.fetch = async (url, init) => {
   posts.push({ url, body: init.body });
   return makeResponse("");
@@ -194,7 +194,7 @@ globalThis.fetch = async (url, init) => {
 await importSnapshot(floatPath, "optional-float-mutation.mjs");
 floatButton.dispatchEvent({ type: "click", target: floatButton });
 await waitFor(() => posts.length === 1, "guarded f32 payload should reach the mutation");
-assert(saved.get("amount") === "0.7", "the matched f32 local keeps its comparison width and storage digits");
+assert(storage.get("amount") === "0.7", "the matched f32 local keeps its comparison width and storage digits");
 assert(posts[0].url === "/api/amount" && posts[0].body === "0.7", "send the shortest f32 JSON number");
 floatButton.dispatchEvent({ type: "click", target: floatButton });
 await new Promise((resolve) => realSetTimeout(resolve, 0));
@@ -229,15 +229,20 @@ for (const [level, initialSelection, initialText, levelText] of [
   const bareItem = makeElement("p", { "data-rsjs-bind": "15" });
   const scroll = makeElement("p", { "data-rsjs-bind": "16" });
   const divisions = makeElement("p", { "data-rsjs-bind": "17" });
+  const local = makeElement("p", { "data-rsjs-bind": "18", "data-rsjs-attr": "18" });
+  const picked = makeElement("p", { "data-rsjs-bind": "19" });
   for (const child of [
     direct, derived, pick, selected, quotient, stored, branch, bare, memo,
-    price, barePrice, projected, choice, item, bareItem, scroll, divisions,
+    price, barePrice, projected, choice, item, bareItem, scroll, divisions, local, picked,
   ]) {
     keysSection.appendChild(child);
   }
   keysRoot.appendChild(keysSection);
   const signals = makeElement("script", { type: "application/json", "data-rsjs-island": keysId });
-  signals.textContent = JSON.stringify({ signals: [level, saved, null, initialSelection, 0, [1], 1] });
+  signals.textContent = JSON.stringify({
+    signals: [level, saved, null, initialSelection, 0, [1], 1, level, level],
+    f32: [1, 7],
+  });
   const keysHost = makeElement("body");
   keysHost.appendChild(keysRoot);
   keysHost.appendChild(signals);
@@ -260,6 +265,11 @@ for (const [level, initialSelection, initialText, levelText] of [
     return makeResponse('"refetched"');
   };
   await importSnapshot(keysPath, "live-float-keys.mjs");
+  assert(local.textContent === levelText, "untyped local f32 text keeps the server spelling");
+  assert(local.getAttribute("data-level") === (level < 0 ? "-325377.13" : String(level)), "untyped local f32 attributes use Rust Display");
+  assert(local.getAttribute("data-wide") === String(level), "an identical f64 seed stays wide");
+  assert(picked.textContent === levelText && local.getAttribute("data-picked") === local.getAttribute("data-level"),
+    "a conditional preserves the selected signal's text and attribute spellings");
   assert(branch.textContent === (level > 0 ? "0.1" : "0.7"), "one f32 arm sets the direct binding width");
   assert(bare.textContent === (level > 0 ? "0.7" : levelText), "bare text! uses the f32 arm in either position");
   assert(selected.textContent === initialText, "an optional f32 keeps its initial digits");
@@ -282,6 +292,11 @@ for (const [level, initialSelection, initialText, levelText] of [
   assert(selected.textContent === levelText, "None differs from Some(0) and f32 copies use the seed spelling");
   assert(details.length === 1 && details[0] === level, "event details carry the original JSON number");
   assert(stored.textContent === expected, "a write to an f64 signal preserves the full quotient");
+  assert(local.textContent === "325377.12" && local.getAttribute("data-level") === "325377.13",
+    "an untyped f32 write has distinct bare and Display spellings");
+  assert(storage.get("local") === "325377.13", "string APIs preserve the inferred f32 Display spelling");
+  assert(picked.textContent === "0.7" && local.getAttribute("data-picked") === "0.7",
+    "conditional text and attributes switch to the other inferred signal");
   assert(divisions.textContent === "0.150000006|6.666666402|0.000000000|0.150000000", "the updated numerator and denominator retain their widths");
   pick.dispatchEvent({ type: "click", target: pick });
   await Promise.resolve();

@@ -101,6 +101,7 @@ struct EmitContext {
     excluded_handlers: HashSet<EventHandlerId>,
     excluded_node_refs: HashSet<NodeRefId>,
     f32_signals: HashSet<SignalId>,
+    inferred_signals: HashSet<SignalId>,
     linked_helper_calls: Option<BTreeMap<HelperCallEdgeId, LinkedHelperCallTarget>>,
 }
 
@@ -120,6 +121,13 @@ impl EmitContext {
             .extend(island.signals.iter().filter_map(|signal| {
                 (env.signal_type(signal.id) == ClientType::F32).then_some(signal.id)
             }));
+        ctx.inferred_signals.extend(
+            island
+                .signals
+                .iter()
+                .filter(|signal| uses_inferred_signal(signal))
+                .map(|signal| signal.id),
+        );
         for mount in &island.component_fragment_mounts {
             ctx.excluded_nodes.extend(mount.owned_nodes.iter().copied());
             ctx.excluded_signals
@@ -140,6 +148,7 @@ impl EmitContext {
             excluded_handlers: HashSet::new(),
             excluded_node_refs: HashSet::new(),
             f32_signals: HashSet::new(),
+            inferred_signals: HashSet::new(),
             linked_helper_calls: None,
         }
     }
@@ -152,6 +161,7 @@ impl EmitContext {
     fn client_emit_context(&self) -> ClientEmitContext {
         let mut ctx = ClientEmitContext::default();
         ctx.f32_signals.clone_from(&self.f32_signals);
+        ctx.inferred_signals.clone_from(&self.inferred_signals);
         match &self.linked_helper_calls {
             Some(calls) => ctx.with_linked_helper_calls(calls.clone()),
             None => ctx,
@@ -2022,12 +2032,16 @@ fn runtime_import_line(
     };
     let uses_typed_seed_decoder =
         || local_leaf_signals().any(|sig| client_type_needs_typed_seed_decode(&sig.ty));
-    if local_leaf_signals().next().is_some() {
+    if local_leaf_signals().any(|sig| !uses_inferred_signal(sig)) {
         imports.push("read_signal_initials");
+    }
+    if local_leaf_signals().any(uses_inferred_signal) {
+        imports.push("inferred_signal");
     }
     if local_leaf_signals().any(|sig| {
         sig.integer_domain.is_none()
             && !matches!(sig.init, Value::BigInt(_))
+            && !uses_inferred_signal(sig)
             && !is_scalar_float(&sig.ty)
             && !client_type_needs_typed_seed_decode(&sig.ty)
     }) {
@@ -2180,6 +2194,14 @@ fn is_scalar_float(ty: &ClientType) -> bool {
     matches!(ty, ClientType::F32 | ClientType::F64)
 }
 
+fn uses_inferred_signal(decl: &crate::reactive::SignalDecl) -> bool {
+    decl.ty == ClientType::Unknown
+        && decl.derived.is_none()
+        && decl.shared.is_none()
+        && decl.integer_domain.is_none()
+        && !matches!(decl.init, Value::BigInt(_))
+}
+
 /// Whether a compound signal seed contains fixed-width integers that require
 /// recursive hydration decoding. Top-level integers use the stricter
 /// `signal_initial_integer` + `integer_signal` path; this predicate covers
@@ -2225,23 +2247,28 @@ fn emit_signals(
     if signals.is_empty() {
         return;
     }
-    if signals
-        .iter()
-        .any(|decl| decl.derived.is_none() && decl.shared.is_none())
-    {
-        out.push_str(INDENT);
-        if ctx.root_mode == RootMode::FragmentRoot {
-            out.push_str(
-                "const __rsjs_signal_initials = read_signal_initials(options.seedRoot ?? root);\n",
-            );
-        } else {
-            out.push_str("const __rsjs_signal_initials = read_signal_initials(root);\n");
-        }
-        if ctx.root_mode == RootMode::FragmentRoot {
-            out.push_str(
-                "    const __rsjs_signal_overrides = options.signals ?? {};\n    const __rsjs_signal_seeds = options.signalSeeds ?? {};\n",
-            );
-        }
+    let fragment = ctx.root_mode == RootMode::FragmentRoot;
+    let seed_root = if fragment {
+        "options.seedRoot ?? root"
+    } else {
+        "root"
+    };
+    let leaves = || {
+        signals
+            .iter()
+            .copied()
+            .filter(|s| s.derived.is_none() && s.shared.is_none())
+    };
+    if leaves().any(|decl| !uses_inferred_signal(decl)) {
+        let _ = writeln!(
+            out,
+            "    const __rsjs_signal_initials = read_signal_initials({seed_root});"
+        );
+    }
+    if fragment && leaves().next().is_some() {
+        out.push_str(
+            "    const __rsjs_signal_overrides = options.signals ?? {};\n    const __rsjs_signal_seeds = options.signalSeeds ?? {};\n",
+        );
     }
     let mut acquired_shared_stores = HashSet::new();
     for decl in signals {
@@ -2285,10 +2312,21 @@ fn emit_signals(
             continue;
         }
         let _ = write!(out, "    const {v}", v = signal_var(decl.id));
-        if ctx.root_mode == RootMode::FragmentRoot {
-            out.push_str(" = __rsjs_signal_overrides[");
-            let _ = write!(out, "{}", decl.id.0);
-            out.push_str("] ?? (Object.prototype.hasOwnProperty.call(__rsjs_signal_seeds, ");
+        out.push_str(" = ");
+        if fragment {
+            let _ = write!(out, "__rsjs_signal_overrides[{}] ?? ", decl.id.0);
+        }
+        if uses_inferred_signal(decl) {
+            let _ = write!(out, "inferred_signal({seed_root}, {}, ", decl.id.0);
+            emit_value(out, &decl.init);
+            if fragment {
+                out.push_str(", __rsjs_signal_seeds");
+            }
+            out.push_str(");\n");
+            continue;
+        }
+        if fragment {
+            out.push_str("(Object.prototype.hasOwnProperty.call(__rsjs_signal_seeds, ");
             let _ = write!(out, "{}", decl.id.0);
             out.push_str(") ? ");
             emit_linked_signal_seed_initializer(out, decl);
@@ -2297,7 +2335,6 @@ fn emit_signals(
             out.push_str(");\n");
             continue;
         }
-        out.push_str(" = ");
         emit_ssr_signal_initializer(out, decl);
         out.push_str(";\n");
     }
@@ -3462,7 +3499,15 @@ fn emit_bind_text_call(
     ctx: &EmitContext,
 ) {
     let _ = write!(out, "__rsjs_disposers.push(bind_text({node_name}, () => ");
-    emit_arena_expr_with_node(out, island, expr_id, node_context, ctx);
+    if float_text.is_none() && !ctx.inferred_signals.is_empty() {
+        let mut client_ctx = ctx.client_emit_context();
+        client_ctx.node_name = node_context.map(str::to_string);
+        client_ctx
+            .emit_inferred_read(out, island.exprs.client_expr(expr_id), "_text_f32")
+            .expect("text expression should emit");
+    } else {
+        emit_arena_expr_with_node(out, island, expr_id, node_context, ctx);
+    }
     out.push_str(", ");
     emit_dep_array(out, &deps.signals);
     let has_extra_handles = !deps.queries.is_empty() || !deps.mutations.is_empty();
@@ -3792,8 +3837,8 @@ fn emit_bind_input_call(
         property = binding.kind.as_dom_property(),
         signal = signal_var(binding.signal)
     );
-    // A DOM value is a string. Only typed, island-local float inputs parse
-    // edits into numbers. Shared fields retain their own representation.
+    // Supply any known width here. For an opaque field, bind_input can
+    // recover f32 from the seed. Shared fields keep their own representation.
     let local_type = island
         .signals
         .get(binding.signal.0 as usize)
@@ -3882,19 +3927,6 @@ fn emit_bind_attr_call(
     let mut client_ctx = ctx.client_emit_context();
     client_ctx.node_name = node_context.map(str::to_string);
     let expr = island.exprs.client_expr(binding.expr);
-    // A linked parent can supply an f32 for a field whose type the reusable
-    // child fragment doesn't know. Attribute reads use Display, while the
-    // ordinary getter retains the signal seed for text and query keys.
-    if let ClientExpr::SignalRead(id) = expr {
-        if ctx.root_mode == RootMode::FragmentRoot
-            && island
-                .signals
-                .get(id.0 as usize)
-                .is_some_and(|s| s.ty == ClientType::Unknown)
-        {
-            let _ = write!(out, "{}._display_f32?.() ?? ", signal_var(*id));
-        }
-    }
     client_ctx
         .emit_display_value(out, expr)
         .expect("attribute expression should emit");
