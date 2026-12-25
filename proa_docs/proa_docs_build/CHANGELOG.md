@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.4](https://github.com/Proa-Labs/proa/compare/proa_docs_build-v0.3.3...proa_docs_build-v0.3.4) - 2026-12-25
+
+### Other
+
+- Validate documentation paths and reject option-like Git revisions ([#198](https://github.com/Proa-Labs/proa/pull/198))
+- Apply one URL policy across rendered attributes, bindings and docs ([#188](https://github.com/Proa-Labs/proa/pull/188))
+
 ## [0.3.3](https://github.com/Proa-Labs/proa/compare/proa_docs_build-v0.3.2...proa_docs_build-v0.3.3) - 2026-12-15
 
 ### Other
