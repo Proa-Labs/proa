@@ -3259,8 +3259,7 @@ fn emit_server_expr(
             } else {
                 emit_numeric_operand_as_rust(right, query_initializers, unsuffixed)?
             };
-            let op = bin_op_rust(*op);
-            Some(ServerExpr::Rust(quote! { (#lhs #op #rhs) }))
+            Some(ServerExpr::Rust(emit_binary_as_rust(*op, lhs, rhs)))
         }
         ClientExpr::Conditional {
             condition,
@@ -3416,23 +3415,23 @@ fn emit_server_expr(
 /// suffix so rustc infers its width from the other operand. That matters most
 /// for shared-state reads: the shared local's Rust type is whatever the state
 /// struct declared, and the macro cannot see it, so any suffix it picked would
-/// be wrong for some state type. Literal-only arithmetic such as the
-/// `(0.1 + 0.2)` in `amount > (0.1 + 0.2)` stays unsuffixed throughout, so an
-/// `f32` peer types every nested literal as rustc does for the authored code.
+/// be wrong for some state type. A typed peer can supply the width through
+/// arithmetic and both arms of a conditional, e.g.
+/// `amount > (if flag { 0.1 + 0.2 } else { previous })`.
 fn emit_numeric_operand_as_rust(
     expr: &ClientExpr,
     query_initializers: &[QueryInitializer],
     unsuffixed: bool,
 ) -> Option<TokenStream> {
-    if unsuffixed {
-        if let Some(tokens) = emit_unsuffixed_literal_arithmetic(expr) {
-            return Some(tokens);
-        }
+    if !unsuffixed {
+        return emit_expr_as_rust(expr, query_initializers);
     }
-    emit_expr_as_rust(expr, query_initializers)
+    emit_contextual_float_as_rust(expr, query_initializers)
+        .or_else(|| emit_unsuffixed_integer_arithmetic(expr))
+        .or_else(|| emit_expr_as_rust(expr, query_initializers))
 }
 
-fn emit_unsuffixed_literal_arithmetic(expr: &ClientExpr) -> Option<TokenStream> {
+fn emit_unsuffixed_integer_arithmetic(expr: &ClientExpr) -> Option<TokenStream> {
     match expr {
         ClientExpr::Literal(Value::Int(int)) => {
             let lit = proc_macro2::Literal::i64_unsuffixed(*int);
@@ -3442,21 +3441,16 @@ fn emit_unsuffixed_literal_arithmetic(expr: &ClientExpr) -> Option<TokenStream> 
             let lit = proc_macro2::Literal::i128_unsuffixed(*int);
             Some(quote! { #lit })
         }
-        ClientExpr::Literal(Value::Float(float)) => {
-            let lit = proc_macro2::Literal::f64_unsuffixed(*float);
-            Some(quote! { #lit })
-        }
         ClientExpr::Binary { op, left, right } if op.is_float_arithmetic() => {
-            let left = emit_unsuffixed_literal_arithmetic(left)?;
-            let right = emit_unsuffixed_literal_arithmetic(right)?;
-            let op = bin_op_rust(*op);
-            Some(quote! { (#left #op #right) })
+            let left = emit_unsuffixed_integer_arithmetic(left)?;
+            let right = emit_unsuffixed_integer_arithmetic(right)?;
+            Some(emit_binary_as_rust(*op, left, right))
         }
         ClientExpr::Unary {
             op: ClientUnaryOp::Neg,
             expr,
         } => {
-            let expr = emit_unsuffixed_literal_arithmetic(expr)?;
+            let expr = emit_unsuffixed_integer_arithmetic(expr)?;
             Some(quote! { (-#expr) })
         }
         _ => None,
@@ -3689,6 +3683,9 @@ fn emit_browser_read_as_rust(
     }
 
     match read {
+        ClientBrowserRead::Window(
+            rsjs_ir::WindowField::ScrollX | rsjs_ir::WindowField::ScrollY,
+        ) => perf_ok(quote! { 0.0_f64 }),
         ClientBrowserRead::Window(_) => perf_ok(quote! { 0 }),
         ClientBrowserRead::Location(_) => perf_ok(quote! { "" }),
         ClientBrowserRead::Storage {
@@ -3743,8 +3740,10 @@ fn emit_browser_read_as_rust(
     }
 }
 
-fn bin_op_rust(op: ClientBinaryOp) -> TokenStream {
-    match op {
+fn emit_binary_as_rust(op: ClientBinaryOp, lhs: TokenStream, rhs: TokenStream) -> TokenStream {
+    let op = match op {
+        // Plain / would infer f32 division when one operand is an f32.
+        ClientBinaryOp::DynDiv => return quote! { ::rsjs::div_f64(#lhs, #rhs) },
         ClientBinaryOp::Add => quote! { + },
         ClientBinaryOp::Sub => quote! { - },
         ClientBinaryOp::Mul => quote! { * },
@@ -3768,11 +3767,12 @@ fn bin_op_rust(op: ClientBinaryOp) -> TokenStream {
         ClientBinaryOp::DynAdd => quote! { + },
         ClientBinaryOp::DynSub => quote! { - },
         ClientBinaryOp::DynMul => quote! { * },
-        ClientBinaryOp::DynDiv | ClientBinaryOp::DynDivInt => quote! { / },
+        ClientBinaryOp::DynDivInt => quote! { / },
         ClientBinaryOp::DynRem => quote! { % },
         ClientBinaryOp::DynEq => quote! { == },
         ClientBinaryOp::DynNe => quote! { != },
-    }
+    };
+    quote! { (#lhs #op #rhs) }
 }
 
 fn unary_op_rust(op: ClientUnaryOp) -> TokenStream {
@@ -4626,8 +4626,9 @@ pub(crate) fn text_arg_can_be_native_bool(
     }
 }
 
-/// Replay a proven float tree with unsuffixed literals at every depth so
-/// the Rust signal types establish its width even inside nested expressions.
+/// Replay float operands with unsuffixed literals at every depth. A typed
+/// signal can establish their width inside this tree or across a comparison.
+/// Conditions have their own type context, independent of their value arms.
 fn emit_contextual_float_as_rust(
     expr: &ClientExpr,
     query_initializers: &[QueryInitializer],
@@ -4640,17 +4641,18 @@ fn emit_contextual_float_as_rust(
         ClientExpr::Binary { op, left, right } if op.is_float_arithmetic() => {
             let left = emit_contextual_float_as_rust(left, query_initializers)?;
             let right = emit_contextual_float_as_rust(right, query_initializers)?;
-            let op = bin_op_rust(*op);
-            Some(quote! { (#left #op #right) })
+            Some(emit_binary_as_rust(*op, left, right))
         }
         ClientExpr::Conditional {
             condition,
             then_expr,
             else_expr,
         } => {
-            let condition = emit_expr_as_bool_rust(condition, query_initializers)?;
+            // Check the value arms first so non-float operands can fall back
+            // without replaying their condition twice.
             let then_expr = emit_contextual_float_as_rust(then_expr, query_initializers)?;
             let else_expr = emit_contextual_float_as_rust(else_expr, query_initializers)?;
+            let condition = emit_expr_as_bool_rust(condition, query_initializers)?;
             Some(quote! { if #condition { #then_expr } else { #else_expr } })
         }
         ClientExpr::Unary {

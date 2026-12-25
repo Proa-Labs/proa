@@ -440,6 +440,47 @@ impl Analyzer {
         None
     }
 
+    /// div_f64 converts each argument independently. Once literal suffixes
+    /// are erased, Rust could default a large u32 to i32 or parse an f32
+    /// directly as f64. Widen the original literal before building the IR.
+    fn lower_div_f64_operand(
+        &mut self,
+        expr: &Expr,
+        scope: &ExprScope<'_>,
+    ) -> syn::Result<FrontendExpr> {
+        let literal = match expr {
+            Expr::Paren(paren) => return self.lower_div_f64_operand(&paren.expr, scope),
+            Expr::Group(group) => return self.lower_div_f64_operand(&group.expr, scope),
+            Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Neg(_)) => &*unary.expr,
+            _ => expr,
+        };
+        if let Expr::Lit(ExprLit {
+            lit: Lit::Float(float),
+            ..
+        }) = literal
+        {
+            if float.suffix() == "f32" {
+                let value = f64::from(float.base10_parse::<f32>()?);
+                let value = if matches!(expr, Expr::Unary(_)) {
+                    -value
+                } else {
+                    value
+                };
+                return Ok(FrontendExpr::Literal(Value::Float(value)));
+            }
+        }
+        let operand = self.lower_reactive_expr_in(expr, scope)?;
+        if let FrontendExpr::Literal(Value::Int(value)) = operand {
+            if let Ok(number) = i32::try_from(value)
+                .map(f64::from)
+                .or_else(|_| u32::try_from(value).map(f64::from))
+            {
+                return Ok(FrontendExpr::Literal(Value::Float(number)));
+            }
+        }
+        Ok(operand)
+    }
+
     /// Lower a function call inside a reactive expression.
     ///
     /// A statically resolved function path must identify one standalone
@@ -494,8 +535,8 @@ impl Analyzer {
             match helper {
                 RsjsDivisionHelper::Float => {
                     reject_div_f64_turbofish(path)?;
-                    let lhs = self.lower_reactive_expr_in(&c.args[0], scope)?;
-                    let rhs = self.lower_reactive_expr_in(&c.args[1], scope)?;
+                    let lhs = self.lower_div_f64_operand(&c.args[0], scope)?;
+                    let rhs = self.lower_div_f64_operand(&c.args[1], scope)?;
                     return Ok(FrontendExpr::BinaryOp {
                         op: BinOp::DynDiv,
                         lhs: Box::new(lhs),

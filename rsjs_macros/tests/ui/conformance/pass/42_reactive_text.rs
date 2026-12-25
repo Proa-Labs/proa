@@ -93,18 +93,50 @@ impl<L: DataLoader> WebRenderSync<L> for FormattedFloatSnapshot {
         let flag: rsjs::Signal<bool> = signal(self.flag);
         html_sync! {
             <section>
-                <button type="button" on_click={|_| {
+                <button
+                    type="button"
+                    on_click={|_| {
+                    let current = upper.get();
+                    if current >= 0.7 {
+                        rsjs::local_storage::set_item("current", current);
+                    }
+                    match upper.get() {
+                        0.7 => rsjs::local_storage::set_item("matched", upper.get()),
+                        _ => rsjs::local_storage::remove_item("matched"),
+                    }
                     upper.update(|value| value + 0.000000059604644775390625 + 0.000000059604644775390625);
                     flag.update(|value| !value);
-                }}>"Change"</button>
-                <p>{text!("{:+}", upper.get() - lower.get())}</p>
+                }}
+                >
+                    "Change"
+                </button>
+                <p data-level={upper.get()}>{text!("{:+}", upper.get() - lower.get())}</p>
                 <p>{text!("{:+}", upper.get() + lower.get())}</p>
                 <p>{text!("{:.2}", if flag.get() { upper.get() } else { 0.0 })}</p>
                 <p>{text!("{:.9}", upper.get() * (0.1 + 0.2))}</p>
                 <p>{text!("{:.9}", if flag.get() { upper.get() } else { 0.1 + 0.2 })}</p>
                 <p>{text!("{:.2}", if upper.get() > (0.1 + 0.2) { upper.get() } else { 0.0 })}</p>
-                <p>{text!("{:+}", if upper.get() > (1.0 + 0.0000001) { upper.get() } else { lower.get() })}</p>
-                <p>{text!("{:+}", special.get())}</p>
+                <p>
+                    {text!("{:+}", if upper.get() > (1.0 + 0.0000001) { upper.get() } else { lower.get() })}
+                </p>
+                <p>
+                    {text!(
+                        "{:.9}|{:.9}",
+                        if upper.get() > (if flag.get() { 1.0000001 } else { 0.5 }) {
+                            upper.get()
+                        } else {
+                            lower.get()
+                        },
+                        if (if flag.get() { 0.1 + 0.2 } else { upper.get() }) < lower.get() {
+                            upper.get()
+                        } else {
+                            lower.get()
+                        }
+                    )}
+                </p>
+                <p title={text!("{:.2}", special.get() + 1.0)}>{text!("{:+}", special.get())}</p>
+                <input bind_value={upper} />
+                <input bind_value={special} />
             </section>
         }
         .render(cx)

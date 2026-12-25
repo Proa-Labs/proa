@@ -131,6 +131,18 @@ impl NumericAnchors {
     }
 }
 
+/// Server representation of an unformatted numeric text binding.
+/// Used by both direct bindings and bare `text!` arguments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BareFloatText {
+    /// A native Rust f32.
+    F32,
+    /// A native Rust f64.
+    F64,
+    /// A floating number rendered through serde_json::Value.
+    Json,
+}
+
 /// Island typing context: signal declarations, the expression arena
 /// (for typing memo-cell bodies), and the local environment of
 /// the block being typed.
@@ -406,8 +418,13 @@ impl<'a> TypeEnv<'a> {
             } => {
                 let then_ty = self.type_of_inner(then_expr, visiting);
                 let else_ty = self.type_of_inner(else_expr, visiting);
-                // A typed f32 arm gives a literal-only arm its width.
+                // Rust requires both value arms to agree. A typed f32 arm
+                // also pins a prop or shared field whose type the macro
+                // cannot see. Keep the stricter float_source check for
+                // precision formatting, which replays every operand on SSR.
                 match (&then_ty, &else_ty) {
+                    (ClientType::F32, ClientType::Unknown | ClientType::Dyn)
+                    | (ClientType::Unknown | ClientType::Dyn, ClientType::F32) => ClientType::F32,
                     (ClientType::F32, ClientType::F64)
                         if self.float_source(else_expr, visiting) == Some(false) =>
                     {
@@ -460,6 +477,8 @@ impl<'a> TypeEnv<'a> {
                 | ClientBinaryOp::And
                 | ClientBinaryOp::Or => ClientType::Bool,
                 ClientBinaryOp::DynEq | ClientBinaryOp::DynNe => ClientType::Bool,
+                // rsjs::div_f64 converts each input independently.
+                ClientBinaryOp::DynDiv => ClientType::F64,
                 // A representation-dispatching helper returns whatever
                 // representation its operands carried, so the result is itself
                 // runtime-pinned. Typing it `Dyn` (rather than `Unknown`) is
@@ -469,7 +488,6 @@ impl<'a> TypeEnv<'a> {
                 ClientBinaryOp::DynAdd
                 | ClientBinaryOp::DynSub
                 | ClientBinaryOp::DynMul
-                | ClientBinaryOp::DynDiv
                 | ClientBinaryOp::DynDivInt
                 | ClientBinaryOp::DynRem => ClientType::Dyn,
                 ClientBinaryOp::Checked { domain, .. } => domain.client_type(),
@@ -509,6 +527,86 @@ impl<'a> TypeEnv<'a> {
         }
     }
 
+    /// Choose the server's number spelling for a bare text slot. Use plain
+    /// value text when a client float type alone cannot establish it.
+    pub fn bare_float_text(&self, expr: &ClientExpr) -> Option<BareFloatText> {
+        self.bare_float_text_inner(expr, &mut Vec::new())
+    }
+
+    fn bare_float_text_inner(
+        &self,
+        expr: &ClientExpr,
+        visiting: &mut Vec<SignalId>,
+    ) -> Option<BareFloatText> {
+        use BareFloatText::{Json, F32, F64};
+        let native = match self.type_of_inner(expr, visiting) {
+            ClientType::F32 => F32,
+            ClientType::F64 => F64,
+            _ => return None,
+        };
+        match expr {
+            ClientExpr::SignalRead(id) => {
+                let Some(body) = self.signals.get(id.0 as usize)?.derived else {
+                    return Some(native);
+                };
+                let exprs = self.exprs?;
+                if visiting.contains(id) || body.0 as usize >= exprs.len() {
+                    return None;
+                }
+                visiting.push(*id);
+                let kind = self.bare_float_text_inner(exprs.client_expr(body), visiting);
+                visiting.pop();
+                kind
+            }
+            ClientExpr::QueryRead {
+                accessor: QueryAccessor::Data,
+                ..
+            }
+            | ClientExpr::Project { .. }
+            | ClientExpr::Coalesce { .. } => {
+                // A query serializes f32 through serde_json::Value (f64).
+                // A signal projection starts with ClientEncode, which can
+                // instead encode the same whole value as an integer.
+                let mut source = expr;
+                while let ClientExpr::Project { target, .. } | ClientExpr::Coalesce { target, .. } =
+                    source
+                {
+                    source = target;
+                }
+                matches!(
+                    source,
+                    ClientExpr::QueryRead {
+                        accessor: QueryAccessor::Data,
+                        ..
+                    }
+                )
+                .then_some(Json)
+            }
+            // Query timestamps and byte counts are JS numbers with plain
+            // integer text. Only percentages use the native float writer.
+            ClientExpr::QueryRead { accessor, .. } => {
+                (*accessor == QueryAccessor::DownloadPercent).then_some(native)
+            }
+            ClientExpr::Conditional {
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                let left = self.bare_float_text_inner(then_expr, visiting);
+                let right = self.bare_float_text_inner(else_expr, visiting);
+                match (left, right) {
+                    (Some(Json), Some(Json)) => Some(Json),
+                    (Some(Json), _) | (_, Some(Json)) => None,
+                    // A typed f32 arm gives the other arm its width even
+                    // when that arm reads an untyped prop or shared field.
+                    (Some(F32), _) | (_, Some(F32)) | (Some(F64), Some(F64)) => Some(native),
+                    _ => None,
+                }
+            }
+            _ => Some(native),
+        }
+    }
+
     /// Whether every value source can render as a native Rust float and a
     /// typed signal (possibly behind a memo) determines the width.
     pub fn float_width_proven(&self, expr: &ClientExpr) -> bool {
@@ -521,6 +619,27 @@ impl<'a> TypeEnv<'a> {
     fn float_source(&self, expr: &ClientExpr, visiting: &mut Vec<SignalId>) -> Option<bool> {
         match expr {
             ClientExpr::Literal(crate::value::Value::Float(_)) => Some(false),
+            ClientExpr::Binary {
+                op: ClientBinaryOp::DynDiv,
+                left,
+                right,
+            } => {
+                // The explicit conversion accepts bounded integer signals
+                // as well as float sources. Keep shared and query data out.
+                let mut operand = |arg: &ClientExpr| {
+                    if let ClientExpr::SignalRead(id) = arg {
+                        let decl = self.signals.get(id.0 as usize)?;
+                        if decl.shared.is_none()
+                            && decl.derived.is_none()
+                            && matches!(decl.ty, ClientType::I32 | ClientType::U32)
+                        {
+                            return Some(true);
+                        }
+                    }
+                    self.float_source(arg, visiting)
+                };
+                Some(operand(left)? | operand(right)?)
+            }
             ClientExpr::Binary { op, left, right } if op.is_float_arithmetic() => {
                 Some(self.float_source(left, visiting)? | self.float_source(right, visiting)?)
             }
@@ -573,7 +692,6 @@ impl<'a> TypeEnv<'a> {
                     | ClientBinaryOp::DynAdd
                     | ClientBinaryOp::DynSub
                     | ClientBinaryOp::DynMul
-                    | ClientBinaryOp::DynDiv
                     | ClientBinaryOp::DynDivInt
                     | ClientBinaryOp::DynRem
                     | ClientBinaryOp::Checked { .. },
@@ -975,6 +1093,26 @@ mod tests {
             unify_arithmetic(ClientType::I32, ClientType::F32),
             ClientType::F64
         );
+    }
+
+    #[test]
+    fn conditional_f32_display_width_does_not_prove_untyped_format_operands() {
+        for ty in [ClientType::Unknown, ClientType::Dyn] {
+            let mut b = IslandBuilder::new();
+            let typed = b.signal_typed(Value::Float(0.1), ClientType::F32);
+            let other = b.signal_typed(Value::Null, ty);
+            let island = b.build();
+            let env = TypeEnv::for_island(&island);
+            for (left, right) in [(typed, other), (other, typed)] {
+                let expr = ClientExpr::Conditional {
+                    condition: Box::new(ClientExpr::bool(true)),
+                    then_expr: Box::new(ClientExpr::signal_read(left)),
+                    else_expr: Box::new(ClientExpr::signal_read(right)),
+                };
+                assert_eq!(env.type_of(&expr), ClientType::F32);
+                assert!(!env.float_width_proven(&expr));
+            }
+        }
     }
 
     #[test]

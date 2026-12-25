@@ -717,6 +717,10 @@
         "ir_snapshot": "rsjs_conformance/snapshots/client_ir/query_mutation_authoring.body-ir.json",
         "js_snapshot": "rsjs_conformance/snapshots/query/query_mutation_authoring.island.js"
       },
+      "supporting_snapshots": [
+        "rsjs_conformance/snapshots/query/live_float_keys.island.js",
+        "rsjs_conformance/snapshots/query/optional_float_mutation.island.js"
+      ],
       "runtime_script": "rsjs_conformance/runtime/query_mutation.mjs",
       "fixtures": [
         {
@@ -1813,7 +1817,7 @@
     {
       "id": "reactive.text",
       "category": "expressions",
-      "description": "Direct text! slots and ordinary attributes preserve streaming SSR and track reactive arguments; client formatting supports integer display/radix and string display with literal width/alignment/precision, while other fmt traits remain server-only.",
+      "description": "Direct text! slots and ordinary attributes preserve streaming SSR and track reactive arguments. Client formatting supports integer display and radix, string display, and typed f32/f64 display with literal width, alignment and precision.",
       "status": "partial",
       "source_positions": [
         "text_binding",
@@ -1833,6 +1837,9 @@
         "ir_snapshot": "rsjs_conformance/snapshots/client_ir/reactive_text.body-ir.json",
         "js_snapshot": "rsjs_conformance/snapshots/expressions/reactive_text.island.js"
       },
+      "supporting_snapshots": [
+        "rsjs_conformance/snapshots/expressions/formatted_float.island.js"
+      ],
       "runtime_script": "rsjs_conformance/runtime/reactive_text.mjs",
       "fixtures": [
         {

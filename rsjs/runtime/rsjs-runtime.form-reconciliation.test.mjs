@@ -129,6 +129,21 @@ const {
 }
 
 {
+    const options = [
+        { value: '1', selected: true, defaultSelected: true },
+        { value: '0.70', selected: false, defaultSelected: false },
+    ];
+    const node = control('1', { options });
+    const value = signal(1, Math.fround);
+    const dispose = bind_input(node, 'value', value, undefined, true, 'f32');
+    assert(node.writes() === 0, 'hydration preserves the selected option spelling');
+    value.set(0.7);
+    await Promise.resolve();
+    assert(node.value === '0.70', 'a float update selects the matching option by its exact string');
+    dispose();
+}
+
+{
     const node = control('', {
         textContent: 'edited',
         ssrText: 'server',

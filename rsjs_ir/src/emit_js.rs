@@ -60,7 +60,7 @@
 
 use crate::abi::HelperCallEdgeId;
 use crate::analysis::dep_collector::{collect_deps, collect_reactive_deps, ReactiveDeps};
-use crate::analysis::typing::TypeEnv;
+use crate::analysis::typing::{BareFloatText, TypeEnv};
 use crate::analysis::{
     validate_client_root_helper_block_types, validate_client_root_helper_expr_types,
     ClientHelperTypeSite, ClientReachabilityRoot,
@@ -70,7 +70,7 @@ use crate::client::{
     emit_client_block_js_with_context_and_indent, emit_client_expr_js_with_context,
     write_client_type_json, ClientBlock, ClientBrowserEffect, ClientBrowserRead, ClientEmitContext,
     ClientEmitError, ClientExpr, ClientNodeRefEffect, ClientStmt, ClientType, ClientUnaryOp,
-    LinkedHelperCallTarget, LinkedHelperEmitError, LinkedHelperProgram, QueryAccessor,
+    LinkedHelperCallTarget, LinkedHelperEmitError, LinkedHelperProgram,
 };
 use crate::island::{HydrationStrategy, Island, ViewNode, ViewTreeRef};
 use crate::lists::{ListItemExpr, ListSource, ListTemplateNode};
@@ -895,6 +895,12 @@ impl FragmentReachability {
             &mutation_ids,
             &component_fragment_mounts,
         );
+        if forced_signal_ids
+            .iter()
+            .any(|id| ctx.f32_signals.contains(id))
+        {
+            numeric_runtime_helpers.insert("f32_prop");
+        }
         for handler in payload_handlers {
             uses_query_runtime_helpers |= client_block_uses_runtime_helpers(&handler.body);
             extend_numeric_runtime_helpers_from_block(&mut numeric_runtime_helpers, &handler.body);
@@ -1160,7 +1166,7 @@ fn emit_linked_fragment_exports(
         for signal in exported_signals {
             out.push_str("        options.expose.signals[");
             let _ = write!(out, "{}", signal.id.0);
-            let _ = writeln!(out, "] = {v};", v = signal_var(signal.id));
+            let _ = writeln!(out, "] = {};", prop_signal_var(signal.id, ctx));
         }
         out.push_str("    }\n");
     }
@@ -1628,6 +1634,11 @@ fn extend_numeric_runtime_helpers_from_block(
     helpers: &mut BTreeSet<&'static str>,
     block: &ClientBlock,
 ) {
+    // A Some(payload) binding or query result can introduce a scalar f32
+    // even in an island without any scalar f32 signals.
+    if !helpers.contains("display_f32") && crate::client::block_declares_f32(block) {
+        helpers.extend(crate::client::F32_RUNTIME_HELPERS);
+    }
     crate::walk_client_block(block, &mut |expression| {
         record_numeric_runtime_helper(helpers, expression);
     });
@@ -1723,6 +1734,15 @@ fn island_numeric_runtime_helpers(
     reachable_component_fragment_mounts: &[(NodeId, String)],
 ) -> BTreeSet<&'static str> {
     let mut helpers = BTreeSet::new();
+    if reachable_signal_ids
+        .iter()
+        .any(|id| ctx.f32_signals.contains(id))
+    {
+        helpers.extend(crate::client::F32_RUNTIME_HELPERS);
+        if !reachable_component_fragment_mounts.is_empty() {
+            helpers.insert("f32_prop");
+        }
+    }
     for_each_reachable_client_root(
         island,
         ctx,
@@ -2294,14 +2314,14 @@ fn emit_linked_signal_seed_initializer(out: &mut String, decl: &crate::reactive:
         out.push_str("integer_signal(__rsjs_signal_seeds[");
         let _ = write!(out, "{}", decl.id.0);
         let _ = write!(out, "], \"{domain}\")", domain = domain.as_str());
+    } else if decl.ty == ClientType::F32 {
+        let _ = write!(
+            out,
+            "signal(narrow_f32(__rsjs_signal_seeds[{}]), Math.fround)",
+            decl.id.0
+        );
     } else {
-        out.push_str("signal(__rsjs_signal_seeds[");
-        let _ = write!(out, "{}", decl.id.0);
-        if decl.ty == ClientType::F32 {
-            out.push_str("], Math.fround)");
-        } else {
-            out.push_str("])");
-        }
+        let _ = write!(out, "signal(__rsjs_signal_seeds[{}])", decl.id.0);
     }
 }
 
@@ -3343,7 +3363,7 @@ fn emit_component_fragment_mounts(
                     out.push_str(", ");
                 }
                 let _ = write!(out, "{}", alias.child.0);
-                let _ = write!(out, ": {sig}", sig = signal_var(alias.parent));
+                let _ = write!(out, ": {}", prop_signal_var(alias.parent, ctx));
             }
             out.push_str(" } }");
         }
@@ -3391,13 +3411,12 @@ fn emit_text_bindings(
     for (node, expr_id) in entries {
         out.push('\n');
         let deps = collect_reactive_deps(&island.exprs, expr_id);
-        let rust_float_text =
-            expression_uses_rust_float_text(island, &type_env, expr_id).then(|| {
-                if type_env.type_of(island.exprs.client_expr(expr_id)) == ClientType::F32 {
-                    "rust-f32"
-                } else {
-                    "rust-float"
-                }
+        let float_text = type_env
+            .bare_float_text(island.exprs.client_expr(expr_id))
+            .map(|kind| match kind {
+                BareFloatText::F32 => "rust-f32",
+                BareFloatText::F64 => "rust-float",
+                BareFloatText::Json => "json-float",
             });
         if node_is_in_for_loop(&island.view_tree, node) {
             let node_name = node_var(node);
@@ -3417,7 +3436,7 @@ fn emit_text_bindings(
                 &deps,
                 &node_name,
                 Some(&node_name),
-                rust_float_text,
+                float_text,
                 ctx,
             );
             out.push_str("    }\n");
@@ -3426,109 +3445,9 @@ fn emit_text_bindings(
             let node_name = node_var(node);
             out.push_str(INDENT);
             emit_bind_text_call(
-                out,
-                island,
-                expr_id,
-                &deps,
-                &node_name,
-                None,
-                rust_float_text,
-                ctx,
+                out, island, expr_id, &deps, &node_name, None, float_text, ctx,
             );
         }
-    }
-}
-
-/// Whether a text expression has an actual Rust f32/f64 value shape.
-///
-/// `ClientType::F64` alone is intentionally not enough evidence: a value can
-/// acquire an f64-shaped representation through a generic/runtime path without
-/// a statically proven Rust `Display` source. Walk the expression's value
-/// sources to distinguish float-producing paths from Number-shaped values with
-/// a different text-formatting contract.
-fn expression_uses_rust_float_text(
-    island: &Island,
-    type_env: &TypeEnv<'_>,
-    expr_id: ExprId,
-) -> bool {
-    expression_has_rust_float_source(
-        island,
-        type_env,
-        island.exprs.client_expr(expr_id),
-        &mut HashSet::new(),
-    )
-}
-
-fn expression_has_rust_float_source(
-    island: &Island,
-    type_env: &TypeEnv<'_>,
-    expr: &ClientExpr,
-    visiting_signals: &mut HashSet<SignalId>,
-) -> bool {
-    if !matches!(type_env.type_of(expr), ClientType::F32 | ClientType::F64) {
-        return false;
-    }
-
-    match expr {
-        ClientExpr::Literal(Value::Float(_)) => true,
-        ClientExpr::SignalRead(id) => {
-            let Some(signal) = island.signals.get(id.0 as usize) else {
-                return false;
-            };
-            if let Some(derived) = signal.derived {
-                if !visiting_signals.insert(*id) {
-                    return false;
-                }
-                let result = expression_has_rust_float_source(
-                    island,
-                    type_env,
-                    island.exprs.client_expr(derived),
-                    visiting_signals,
-                );
-                visiting_signals.remove(id);
-                result
-            } else {
-                matches!(signal.ty, ClientType::F32 | ClientType::F64)
-            }
-        }
-        ClientExpr::QueryRead {
-            id,
-            accessor: QueryAccessor::Data,
-        } => matches!(
-            type_env.query_data_type(*id),
-            ClientType::F32 | ClientType::F64
-        ),
-        ClientExpr::QueryRead {
-            accessor: QueryAccessor::DownloadPercent,
-            ..
-        } => true,
-        ClientExpr::BrowserRead(_)
-        | ClientExpr::EventRead(_)
-        | ClientExpr::EventCollectionRead { .. }
-        | ClientExpr::DomRead { .. }
-        | ClientExpr::NodeRefRead { .. }
-        | ClientExpr::Project { .. }
-        | ClientExpr::AsType { .. } => true,
-        ClientExpr::Unary { expr, .. } => {
-            expression_has_rust_float_source(island, type_env, expr, visiting_signals)
-        }
-        ClientExpr::Binary { left, right, .. } => {
-            expression_has_rust_float_source(island, type_env, left, visiting_signals)
-                || expression_has_rust_float_source(island, type_env, right, visiting_signals)
-        }
-        ClientExpr::Conditional {
-            then_expr,
-            else_expr,
-            ..
-        } => {
-            expression_has_rust_float_source(island, type_env, then_expr, visiting_signals)
-                && expression_has_rust_float_source(island, type_env, else_expr, visiting_signals)
-        }
-        ClientExpr::Coalesce { target, fallback } => {
-            matches!(fallback, Value::Float(_))
-                && expression_has_rust_float_source(island, type_env, target, visiting_signals)
-        }
-        _ => false,
     }
 }
 
@@ -3539,7 +3458,7 @@ fn emit_bind_text_call(
     deps: &ReactiveDeps,
     node_name: &str,
     node_context: Option<&str>,
-    rust_float_text: Option<&'static str>,
+    float_text: Option<&'static str>,
     ctx: &EmitContext,
 ) {
     let _ = write!(out, "__rsjs_disposers.push(bind_text({node_name}, () => ");
@@ -3551,7 +3470,7 @@ fn emit_bind_text_call(
         out.push_str(", ");
         emit_handle_array(out, deps);
     }
-    if let Some(kind) = rust_float_text {
+    if let Some(kind) = float_text {
         if !has_extra_handles {
             out.push_str(", []");
         }
@@ -3850,12 +3769,12 @@ fn emit_input_bindings(
             let value = format!("{}", node.0);
             let _ = writeln!(out, "{value}\"]')) {{", value = JsStr(&value));
             out.push_str("        ");
-            emit_bind_input_call(out, &node_name, binding, ctx);
+            emit_bind_input_call(out, &node_name, binding, island, ctx);
             out.push_str("    }\n");
         } else {
             emit_node_lookup(out, node, marker, declared, island, ctx);
             out.push_str(INDENT);
-            emit_bind_input_call(out, &node_name, binding, ctx);
+            emit_bind_input_call(out, &node_name, binding, island, ctx);
         }
     }
 }
@@ -3864,6 +3783,7 @@ fn emit_bind_input_call(
     out: &mut String,
     node_name: &str,
     binding: &InputBinding,
+    island: &Island,
     ctx: &EmitContext,
 ) {
     let _ = write!(
@@ -3872,8 +3792,25 @@ fn emit_bind_input_call(
         property = binding.kind.as_dom_property(),
         signal = signal_var(binding.signal)
     );
+    // A DOM value is a string. Only typed, island-local float inputs parse
+    // edits into numbers. Shared fields retain their own representation.
+    let local_type = island
+        .signals
+        .get(binding.signal.0 as usize)
+        .filter(|decl| decl.shared.is_none())
+        .map(|decl| &decl.ty);
+    let float = match (local_type, binding.kind) {
+        (Some(ClientType::F32), InputKind::Value | InputKind::Selected) => Some("f32"),
+        (Some(ClientType::F64), InputKind::Value | InputKind::Selected) => Some("f64"),
+        _ => None,
+    };
     if ctx.root_mode == RootMode::FragmentRoot {
         out.push_str(", undefined, options.preserveDirtyControls !== false");
+    } else if float.is_some() {
+        out.push_str(", undefined, true");
+    }
+    if let Some(width) = float {
+        let _ = write!(out, ", \"{width}\"");
     }
     out.push_str("));\n");
 }
@@ -3942,7 +3879,11 @@ fn emit_bind_attr_call(
         name = JsStr(&binding.name),
         kind = binding.kind.as_runtime_kind()
     );
-    emit_arena_expr_with_node(out, island, binding.expr, node_context, ctx);
+    let mut client_ctx = ctx.client_emit_context();
+    client_ctx.node_name = node_context.map(str::to_string);
+    client_ctx
+        .emit_display_value(out, island.exprs.client_expr(binding.expr))
+        .expect("attribute expression should emit");
     out.push_str(", ");
     emit_dep_array(out, &deps.signals);
     if !deps.queries.is_empty() || !deps.mutations.is_empty() {
@@ -4489,9 +4430,11 @@ fn emit_request_config_expr(out: &mut String, island: &Island, expr_id: ExprId, 
 fn emit_query_key_expr(out: &mut String, island: &Island, expr_id: ExprId, ctx: &EmitContext) {
     match island.exprs.client_expr(expr_id) {
         ClientExpr::QueryKey(_) => emit_arena_expr(out, island, expr_id, ctx),
-        _ => {
+        part => {
             out.push('[');
-            emit_arena_expr(out, island, expr_id, ctx);
+            ctx.client_emit_context()
+                .emit_json_value(out, part)
+                .expect("query key expression should emit");
             out.push(']');
         }
     }
@@ -4634,6 +4577,17 @@ fn emit_dep_array(out: &mut String, deps: &[SignalId]) {
 /// Generated identifier for a signal.
 fn signal_var(id: SignalId) -> String {
     format!("__sig_{}", id.0)
+}
+
+/// Child props see the same short decimal as the child's adjacent JSON seed.
+/// Keep the exact binary32 value for arithmetic inside the parent.
+fn prop_signal_var(id: SignalId, ctx: &EmitContext) -> String {
+    let signal = signal_var(id);
+    if ctx.f32_signals.contains(&id) {
+        format!("f32_prop({signal})")
+    } else {
+        signal
+    }
 }
 
 fn node_ref_var(id: NodeRefId) -> String {
@@ -5466,6 +5420,45 @@ mod tests {
     }
 
     #[test]
+    fn linked_and_direct_fragment_props_expose_f32_seed_values() {
+        use crate::builder::IslandBuilder;
+
+        let mut b = IslandBuilder::new();
+        let level = b.signal_typed(Value::Float(0.0), ClientType::F32);
+        let read = b.expr(ClientExpr::SignalRead(level));
+        let derived = b.memo(read);
+        let root = b.element("section", None);
+        let child = b.element("div", Some(root));
+        b.component_fragment_mount(
+            child,
+            "gauge".into(),
+            vec![],
+            vec![crate::ComponentFragmentSignalAlias {
+                child: SignalId(0),
+                parent: level,
+                prop_name: Some("level".into()),
+                source_anchor: None,
+            }],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        );
+        b.set_root(root);
+        let island = b.build();
+        let fragment =
+            emit_fragment_with_linked_exports(&island, "linked_gauge", &[level, derived], &[], &[]);
+        assert!(fragment.lines().next().unwrap().contains("f32_prop"));
+        assert!(fragment.contains("options.expose.signals[0] = f32_prop(__sig_0);"));
+        assert!(fragment.contains("options.expose.signals[1] = f32_prop(__sig_1);"));
+        assert!(fragment.contains("signal(narrow_f32(__rsjs_signal_seeds[0]), Math.fround)"));
+        let direct = emit(&island, "parent");
+        assert!(direct.lines().next().unwrap().contains("f32_prop"));
+        assert!(direct.contains("signals: { 0: f32_prop(__sig_0) }"));
+    }
+
+    #[test]
     fn linked_fragment_payload_handler_emits_browser_reads_and_writes_directly() {
         use crate::builder::IslandBuilder;
         use crate::{ClientBrowserEffect, ClientBrowserRead, LocationField};
@@ -5849,6 +5842,30 @@ mod tests {
             js.contains("bind_text(__node_2, () => __sig_1.get(), [__sig_1])"),
             "integer text should retain generic stringification; got:\n{js}"
         );
+    }
+
+    #[test]
+    fn div_f64_of_integers_uses_rust_float_text_directly_and_in_a_memo() {
+        use crate::builder::IslandBuilder;
+
+        let mut b = IslandBuilder::new();
+        let total = b.signal_typed(Value::Int(6), ClientType::U32);
+        let count = b.signal_typed(Value::Int(2), ClientType::U32);
+        let quotient = b.expr(ClientExpr::binary(
+            ClientBinaryOp::DynDiv,
+            ClientExpr::SignalRead(total),
+            ClientExpr::SignalRead(count),
+        ));
+        let derived = b.memo(quotient);
+        let read = b.expr(ClientExpr::SignalRead(derived));
+        let root = b.element("div", None);
+        b.text_node(root, quotient);
+        b.text_node(root, read);
+        b.set_root(root);
+
+        let js = emit(&b.build(), "WholeQuotient");
+        // The server emits 3.0 for this quotient. Generic JS text would emit 3.
+        assert_eq!(js.matches("\"rust-float\"").count(), 2, "{js}");
     }
 
     #[test]

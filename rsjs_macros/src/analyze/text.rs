@@ -5,6 +5,7 @@
 
 use super::*;
 use proa_dsl::text::{parse_expr, Segment};
+use rsjs_ir::analysis::typing::BareFloatText;
 
 impl Analyzer {
     pub(super) fn text_intrinsic_is_server_only(&self, expr: &Expr) -> syn::Result<bool> {
@@ -87,18 +88,20 @@ impl Analyzer {
             match segment {
                 Segment::Static(text) => parts.push(json!({"text": text})),
                 Segment::Bare { index } => {
-                    let ty = self.frontend_expr_type(&args[index], scope.handler_locals);
                     let client_arg =
                         lower_handler_ir_expr_to_client_expr(&args[index], parsed.span)?;
+                    let env = self.type_env(scope.handler_locals);
                     let attr_bool = crate::emit_rust::text_arg_can_be_native_bool(
                         &client_arg,
                         &query_initializers,
                     );
-                    let mut part = json!({"arg": index, "string": ty == ClientType::String,
-                        "attr_bool": attr_bool,
-                        "float": matches!(ty, ClientType::F32 | ClientType::F64)});
-                    if ty == ClientType::F32 {
-                        part["f32"] = json!(true);
+                    let float = env.bare_float_text(&client_arg);
+                    let mut part = json!({"arg": index, "string": env.type_of(&client_arg) == ClientType::String,
+                        "attr_bool": attr_bool, "float": float.is_some()});
+                    match float {
+                        Some(BareFloatText::F32) => part["f32"] = json!(true),
+                        Some(BareFloatText::Json) => part["json"] = json!(true),
+                        _ => {}
                     }
                     parts.push(part);
                 }

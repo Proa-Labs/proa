@@ -47,6 +47,163 @@ pub struct NodeRefsSnapshot;
 
 pub struct QueryMutationSnapshot;
 
+pub struct OptionalFloatMutationSnapshot {
+    pub amount: Option<f32>,
+}
+
+#[rsjs::rsjs(component, client)]
+impl<L: proa_core::DataLoader> proa_core::WebRender<L> for OptionalFloatMutationSnapshot {
+    fn render(
+        self,
+        cx: &mut proa_core::WebContext<L>,
+    ) -> proa_core::RenderOutcome<
+        impl std::future::Future<Output = Result<(), proa_core::WriteError>>,
+    > {
+        proa_core::RenderOutcome::pending(async move {
+            let amount: rsjs::Signal<Option<f32>> = rsjs::signal(self.amount);
+            let save = rsjs::mutation::<f32, ()>(
+                QueryKey::new(("save_amount",)),
+                rsjs::FetchRequest {
+                    url: "/api/amount",
+                    method: Some(rsjs::HttpMethod::Post),
+                    response: Some(rsjs::ResponseKind::Empty),
+                    ..Default::default()
+                },
+                (),
+            );
+            proa_macros::html! {
+                <button
+                    type="button"
+                    on_click={|_| {
+                    match amount.get() {
+                        Some(value) if value + 0.00000001 == 0.7
+                            && rsjs::div_f64(value, 1.0) < 0.7 => {
+                            if value >= 0.7 {
+                                rsjs::local_storage::set_item("amount", value);
+                                save.run(value);
+                            }
+                        }
+                        Some(_) => save.run(1.0),
+                        _ => {}
+                    }
+                    amount.set(None);
+                }}
+                ></button>
+            }
+            .render(cx)
+            .resolve()
+            .await
+        })
+    }
+}
+
+pub struct LiveFloatKeySnapshot {
+    pub level: f32,
+    pub saved: f32,
+    pub levels: Vec<f64>,
+    pub prices: Vec<f32>,
+}
+
+#[rsjs::rsjs(component, client)]
+impl<L: proa_core::DataLoader> proa_core::WebRenderSync<L> for LiveFloatKeySnapshot {
+    fn render(self, cx: &mut proa_core::WebContext<L>) -> Result<(), proa_core::WriteError> {
+        let level: rsjs::Signal<f32> = rsjs::signal(self.level);
+        // The inbound signal's width is known to Rust but not the macro.
+        let saved = rsjs::signal(self.saved);
+        let shown = rsjs::memo(|| {
+            if level.get() > 0.0 {
+                level.get() * 2.0
+            } else {
+                saved.get()
+            }
+        });
+        let selected = rsjs::signal::<Option<f32>>(None);
+        let ratio = rsjs::signal(0.0_f64);
+        let current: rsjs::Query<&'static str> = rsjs::query_with_initial(
+            QueryKey::new(("current", level.get())),
+            "A",
+            "/api/current",
+            rsjs::QueryOptions::default(),
+        );
+        let other: rsjs::Query<&'static str> = rsjs::query_with_initial(
+            QueryKey::new(("other", shown.get())),
+            "B",
+            "/api/other",
+            rsjs::QueryOptions::default(),
+        );
+        let price: rsjs::Query<f32> = rsjs::query_with_initial(
+            QueryKey::new(("price", level.get())),
+            self.level,
+            "/api/price",
+            rsjs::QueryOptions::default(),
+        );
+        let prices: rsjs::Query<Vec<f32>> = rsjs::query_with_initial(
+            QueryKey::new(("prices", level.get())),
+            self.prices,
+            "/api/prices",
+            rsjs::QueryOptions::default(),
+        );
+        let levels: rsjs::Signal<Vec<f64>> = rsjs::signal(self.levels);
+        proa_macros::html_sync! {
+            <section>
+                <p>{current.data().as_str()}</p>
+                <p>{other.data().as_str()}</p>
+                <button
+                    type="button"
+                    on_click={|_| {
+                    selected.set(if selected.get() == Some(level.get()) {
+                        None
+                    } else {
+                        Some(level.get())
+                    });
+                    ratio.set(rsjs::div_f64(level.get(), 3.0));
+                    rsjs::document::dispatch_event_with_detail("level:changed", level.get());
+                }}
+                ></button>
+                <p>{selected.get()}</p>
+                <p>{proa_macros::text!("{:.13}", rsjs::div_f64(level.get(), 3.0))}</p>
+                <p>{proa_macros::text!("{:.13}", ratio.get())}</p>
+                <p>{if level.get() > 0.0 { level.get() } else { saved.get() }}</p>
+                <p>
+                    {proa_macros::text!("{}", if level.get() > 0.0 { saved.get() } else { level.get() })}
+                </p>
+                <p>{shown.get()}</p>
+                <p>{price.data()}</p>
+                <p>{proa_macros::text!("{}", price.data())}</p>
+                <p>{prices.data()[0]}</p>
+                <p>
+                    {proa_macros::text!("{}", if level.get() > 0.0 { price.data() } else { prices.data()[0] })}
+                </p>
+                <p>{levels.get()[0]}</p>
+                <p>{proa_macros::text!("{}", levels.get()[0])}</p>
+                <p>{rsjs::window::scroll_y()}</p>
+            </section>
+        }
+        .render(cx)
+    }
+}
+
+pub struct FloatDivisionSnapshot;
+
+#[rsjs::rsjs(component, client)]
+impl<L: proa_core::DataLoader> proa_core::WebRenderSync<L> for FloatDivisionSnapshot {
+    fn render(self, cx: &mut proa_core::WebContext<L>) -> Result<(), proa_core::WriteError> {
+        let total = rsjs::signal(6_u32);
+        let count = rsjs::signal(2_u32);
+        let weight = rsjs::signal(0.1_f32);
+        proa_macros::html_sync! {
+            <section>
+                <p>{rsjs::div_f64(total.get(), 4_000_000_000_u32)}</p>
+                <p>{rsjs::div_f64(4_000_000_000_u32, count.get())}</p>
+                <p>{rsjs::div_f64(-0.1_f32, count.get())}</p>
+                <p>{proa_macros::text!("{:.13}", rsjs::div_f64(weight.get(), count.get()))}</p>
+                <p>{proa_macros::text!("{:.1}", rsjs::div_f64(total.get(), count.get()))}</p>
+            </section>
+        }
+        .render(cx)
+    }
+}
+
 pub struct SyncQuerySnapshot;
 
 #[rsjs::rsjs(component, client)]
@@ -2528,6 +2685,127 @@ fn reactive_text_ir_matches_conformance_snapshot() {
 }
 
 #[test]
+fn formatted_float_division_widens_each_literal_and_signal_independently() {
+    let html = proa_core::render_to_string(FloatDivisionSnapshot);
+    for expected in [
+        proa_core::render_to_string(rsjs::div_f64(6_u32, 4_000_000_000_u32)),
+        proa_core::render_to_string(rsjs::div_f64(4_000_000_000_u32, 2_u32)),
+        proa_core::render_to_string(rsjs::div_f64(-0.1_f32, 2_u32)),
+        format!("{:.13}", rsjs::div_f64(0.1_f32, 2_u32)),
+        format!("{:.1}", rsjs::div_f64(6_u32, 2_u32)),
+    ] {
+        assert!(html.contains(&format!(">{expected}</p>")), "{html}");
+    }
+}
+
+#[test]
+fn formatted_float_live_query_keys_match_the_server_seed_table() {
+    for (wire_level, wire_shown) in [(0.1, 0.2), (0.0, 0.7)] {
+        let level = wire_level as f32;
+        let saved = 0.7_f32;
+        let shown = if level > 0.0 { level * 2.0 } else { saved };
+        let mut cx = proa_core::WebContext::new();
+        let fixture = LiveFloatKeySnapshot {
+            level,
+            saved,
+            levels: vec![1.0],
+            prices: vec![saved],
+        };
+        proa_core::WebRenderSync::render(fixture, &mut cx).unwrap();
+        let seeds: serde_json::Value =
+            serde_json::from_str(&cx.rsjs_query_seed_table_json().unwrap()).unwrap();
+        let queries = seeds["queries"].as_array().unwrap();
+        for key in [
+            serde_json::json!(["current", wire_level]),
+            serde_json::json!(["other", wire_shown]),
+        ] {
+            assert!(queries.iter().any(|seed| seed["key"] == key), "{seeds}");
+        }
+        let html = cx.into_output().into_string();
+        assert_eq!(html.matches(">1</p>").count(), 2, "{html}");
+        assert!(html.contains(">0.0</p>"), "{html}");
+        // Query data is rendered from a JSON value, including the f32
+        // widened to the JSON number representation during serialization.
+        let json_price = serde_json::to_value(level).unwrap();
+        let json_saved = serde_json::to_value(saved).unwrap();
+        assert!(html.contains(&format!(">{json_saved}</p>")), "{html}");
+        assert!(
+            html.matches(&format!(">{json_price}</p>")).count() >= 2,
+            "{html}"
+        );
+        let expected = rsjs::div_f64(level, 3.0);
+        assert!(html.contains(&format!(">{expected:.13}</p>")), "{html}");
+        for value in [level, saved, shown] {
+            let text = proa_core::render_to_string(value);
+            assert!(html.contains(&format!(">{text}</p>")), "{html}");
+        }
+    }
+
+    let manifest = rsjs::manifest();
+    let island = manifest
+        .islands
+        .iter()
+        .find(|entry| entry.struct_name == "LiveFloatKeySnapshot")
+        .expect("live float query fixture registered");
+    assert_js_snapshot(
+        island.js_source,
+        "rsjs_conformance/snapshots/query/live_float_keys.island.js",
+    );
+}
+
+#[test]
+fn formatted_float_match_guards_and_mutation_payloads_keep_their_width() {
+    let manifest = rsjs::manifest();
+    let island = manifest
+        .islands
+        .iter()
+        .find(|entry| entry.struct_name == "OptionalFloatMutationSnapshot")
+        .expect("optional float mutation fixture registered");
+    assert_js_snapshot(
+        island.js_source,
+        "rsjs_conformance/snapshots/query/optional_float_mutation.island.js",
+    );
+}
+
+#[test]
+fn formatted_float_input_and_attribute_keep_their_server_spellings() {
+    for (upper, input, attr) in [
+        (0.1_f32, "0.1", "0.1"),
+        (1.0, "1.0", "1"),
+        (-0.0, "-0.0", "-0"),
+    ] {
+        let html = proa_core::render_to_string(reactive_text_fixture::FormattedFloatSnapshot {
+            upper,
+            lower: 0.0,
+            special: 0.0,
+            flag: true,
+        });
+        assert!(html.contains(&format!(r#"data-level="{attr}""#)), "{html}");
+        assert!(html.contains(&format!(r#" value="{input}""#)), "{html}");
+    }
+}
+
+#[test]
+fn formatted_float_comparisons_infer_conditional_operands_from_either_side() {
+    // 1.0000001 is below `upper` as an f64, but equal to it as an f32.
+    let upper = 1.0000001_f32;
+    let lower = 1.0_f32;
+    for flag in [true, false] {
+        let html = proa_core::render_to_string(reactive_text_fixture::FormattedFloatSnapshot {
+            upper,
+            lower,
+            special: 0.0,
+            flag,
+        });
+        let (first, second) = if flag { (lower, upper) } else { (upper, lower) };
+        assert!(
+            html.contains(&format!(">{first:.9}|{second:.9}</p>")),
+            "{html}"
+        );
+    }
+}
+
+#[test]
 fn formatted_float_hydration_preserves_seed_values_and_f32_operation_boundaries() {
     for (special, wire, rendered) in [
         (f64::NAN, "NaN", "NaN"),
@@ -2568,31 +2846,10 @@ fn formatted_float_hydration_preserves_seed_values_and_f32_operation_boundaries(
         .iter()
         .find(|entry| entry.struct_name == "FormattedFloatSnapshot")
         .expect("formatted float fixture registered");
-    let js = island.js_source;
-    assert!(
-        js.contains("signal_initial_float(__rsjs_signal_initials, 0, null, true), Math.fround)"),
-        "{js}"
-    );
-    assert!(
-        js.contains("Math.fround(Math.fround(__sig_0.get()) - Math.fround(__sig_1.get()))"),
-        "{js}"
-    );
-    assert!(
-        js.contains("Math.fround(Math.fround(__sig_0.get()) + Math.fround(__sig_1.get()))"),
-        "{js}"
-    );
-    assert!(
-        js.contains("__sig_3.get() ? Math.fround(__sig_0.get()) : 0.0"),
-        "{js}"
-    );
-    assert!(
-        js.contains("Math.fround(Math.fround(Math.fround(__sig_0.get()) + "),
-        "{js}"
-    );
-    assert!(
-        js.contains(
-            "(Math.fround(__sig_0.get()) > Math.fround(1.0 + 0.00000010000000116860974)) ? Math.fround(__sig_0.get()) : Math.fround(__sig_1.get())"
-        ),
-        "{js}"
+    // The runtime conformance test hydrates this exact module and dispatches
+    // its click handler to check comparisons and rounding across writes.
+    assert_js_snapshot(
+        island.js_source,
+        "rsjs_conformance/snapshots/expressions/formatted_float.island.js",
     );
 }

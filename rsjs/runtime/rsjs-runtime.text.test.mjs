@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert/strict';
-import { format_text, format_text_attr, signal, signal_initial_float, bind_text } from './rsjs-runtime.js';
+import { format_text, format_text_attr, signal, signal_initial_float, bind_text, json_f32, narrow_f32, f32_prop, memo } from './rsjs-runtime.js';
 
 const integer = (domain, extra = {}) => ({ arg: 0, domain, fill: ' ', align: 0,
     plus: false, alternate: false, zero: false, width: 0, precision: null, kind: 0, ...extra });
@@ -34,6 +34,13 @@ for (const [value, expected] of [[Infinity, 'inf'], [-Infinity, '-inf'], [NaN, '
 // (f32), integral values keep `.0`, zero keeps its sign, and an exact f32
 // shortest-digit tie takes the even digit (core::fmt would print .13).
 const f32Bits = (bits) => new Float32Array(new Uint32Array([bits]).buffer)[0];
+assert.equal(narrow_f32(null), null);
+assert.equal(narrow_f32(undefined), undefined);
+assert.equal(narrow_f32(0.7), Math.fround(0.7));
+assert.equal(JSON.stringify({ level: json_f32(Math.fround(0.1)) }), '{"level":0.1}');
+assert.equal(JSON.stringify(json_f32(-325377.125)), '-325377.12');
+assert.equal(JSON.stringify([Infinity, -Infinity, NaN, null].map(json_f32)), '[null,null,null,null]');
+assert.ok(Object.is(json_f32(-0), -0));
 for (const [value, f32, expected] of [
     [5, false, '5.0'],
     [0, false, '0.0'],
@@ -68,6 +75,22 @@ for (const [value, f32, expected] of [
 // Integer parts keep JS integer text.
 assert.equal(render({ arg: 0 }, 5), '5');
 
+// Direct query data is displayed from serde_json::Value on the server.
+for (const [value, expected] of [
+    [Math.fround(0.1), '0.10000000149011612'],
+    [-0, '-0.0'],
+    [1, '1.0'],
+    [1e16, '1e+16'],
+    [Math.fround(1e20), '1.0000000200408773e+20'],
+    [1e-6, '1e-6'],
+    [null, ''],
+]) {
+    assert.equal(render({ arg: 0, float: true, json: true }, value), expected);
+    const output = {};
+    bind_text(output, () => value, [], [], 'json-float');
+    assert.equal(output.textContent, expected);
+}
+
 // Formatted floats (`{:.1}`, `{:+}`, `{:08.2}`, `{:^9.1}`): expected strings
 // were produced by rustc's core::fmt. Precision rounds the exact binary value
 // half-to-even, unlike Number#toFixed (2.5 -> "2", 0.125 -> "0.12"); shortest
@@ -93,6 +116,9 @@ for (const [part, value, expected] of [
     [float({ precision: 3 }), 1e-7, '0.000'],
     [float({ precision: 1, plus: true }), 1.25, '+1.2'],
     [float({ precision: 1, plus: true }), NaN, 'NaN'],
+    // A nonnumeric value reaching the formatter must not enter digit extraction.
+    [float({ precision: 2 }), '-', 'NaN'],
+    [float({ width: 8 }), '-', '     NaN'],
     [float({ precision: 2, zero: true, width: 8 }), -1.5, '-0001.50'],
     [float({ precision: 2, zero: true, width: 8 }), NaN, '00000NaN'],
     [float({ precision: 2, zero: true, width: 8 }), -Infinity, '-0000inf'],
@@ -141,6 +167,32 @@ assert.equal(Math.fround(minimum.get() + minimum.get()), 2 ** -148);
 assert.equal(render({ arg: 0, float: true, f32: true }, a.get()), '1.0000001');
 b.set(0.1);
 assert.equal(b.get(), Math.fround(0.1));
+
+// A linked child uses its seed spelling for props and live query keys.
+// It still receives the original cell's updates and can unsubscribe.
+const prop = f32_prop(b);
+const sample = signal(prop.get());
+const child = { textContent: '' };
+const stop = bind_text(child, () => prop.get(), [prop]);
+const key = memo(() => JSON.stringify(['level', prop.get()]));
+assert.equal(child.textContent, '0.1');
+assert.equal(key.get(), '["level",0.1]');
+b.set(0.7);
+assert.equal(prop.peek(), 0.7);
+assert.equal(prop.get() >= 0.7, true);
+assert.equal(b.get(), Math.fround(0.7));
+await Promise.resolve();
+assert.equal(child.textContent, '0.7');
+assert.equal(key.get(), '["level",0.7]');
+assert.equal(sample.get(), 0.1);
+stop();
+key._dispose();
+b.set(-0);
+assert.ok(Object.is(prop.get(), -0));
+await Promise.resolve();
+assert.equal(child.textContent, '0.7');
+assert.equal(key.get(), '["level",0.7]');
+
 for (const [index, expected] of [[3, 'NaN'], [4, '+inf'], [5, '-inf']]) {
     for (const isF32 of [false, true]) {
         const value = signal_initial_float(initials, index, 0, isF32);

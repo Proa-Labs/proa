@@ -86,7 +86,7 @@ assert(price.textContent === "172.5", `query seed should hydrate price text, got
 assert(status.textContent === "success", `query seed should hydrate success status, got ${JSON.stringify(status.textContent)}`);
 assert(loaded.textContent === "0", `download loaded should start at 0, got ${JSON.stringify(loaded.textContent)}`);
 assert(total.textContent === "", `download total should start empty, got ${JSON.stringify(total.textContent)}`);
-assert(percent.textContent === "0", `download percent should start at 0, got ${JSON.stringify(percent.textContent)}`);
+assert(percent.textContent === "0.0", `download percent should start at 0.0, got ${JSON.stringify(percent.textContent)}`);
 assert(fetchCount.textContent === "1", `fetch count should include query seed, got ${JSON.stringify(fetchCount.textContent)}`);
 assert(feed.textContent === "ready", `stream text query should hydrate seed, got ${JSON.stringify(feed.textContent)}`);
 assert(mutationStatus.textContent === "idle", `mutation status should start idle, got ${JSON.stringify(mutationStatus.textContent)}`);
@@ -120,7 +120,7 @@ assert(calls[1].init.body === '{"symbol":"AAPL"}', `query refetch should use con
 assert(status.textContent === "success", `query status should return to success, got ${JSON.stringify(status.textContent)}`);
 assert(loaded.textContent === String(byteLength(queryBody)), `download loaded should track response bytes, got ${JSON.stringify(loaded.textContent)}`);
 assert(total.textContent === String(byteLength(queryBody)), `download total should track response bytes, got ${JSON.stringify(total.textContent)}`);
-assert(percent.textContent === "1", `download percent should complete, got ${JSON.stringify(percent.textContent)}`);
+assert(percent.textContent === "1.0", `download percent should complete at 1.0, got ${JSON.stringify(percent.textContent)}`);
 assert(fetchCount.textContent === "2", `fetch count should increment after refetch, got ${JSON.stringify(fetchCount.textContent)}`);
 assert(calls[2].url === "/api/feed", `stream query should refetch feed URL, got ${calls[2].url}`);
 assert(calls[2].init.method === "GET", `stream query method should be GET, got ${calls[2].init.method}`);
@@ -170,6 +170,115 @@ assert(
   unhandled.length === 0,
   `failed requests from generated handlers should not be unhandled rejections, got ${unhandled.map((reason) => reason?.message ?? String(reason)).join(" | ")}`,
 );
+
+// The guard rounds the addition at f32, then widens the exact 0.7_f32
+// (slightly below 0.7_f64) for div_f64. The request keeps the JSON number.
+const floatPath = "rsjs_conformance/snapshots/query/optional_float_mutation.island.js";
+const floatId = await assetIdFromSnapshot(floatPath);
+const floatRoot = makeElement("rsjs-island", { "data-rsjs-island-root": floatId });
+const floatButton = makeElement("button", { "data-rsjs-handler": "0" });
+floatRoot.appendChild(floatButton);
+const floatSeed = makeElement("script", { type: "application/json", "data-rsjs-island": floatId });
+floatSeed.textContent = JSON.stringify({ signals: [0.7] });
+const host = makeElement("body");
+host.appendChild(floatRoot);
+host.appendChild(floatSeed);
+installDocument(floatRoot);
+const saved = new Map();
+const posts = [];
+globalThis.window = { localStorage: { setItem: (key, value) => saved.set(key, value) } };
+globalThis.fetch = async (url, init) => {
+  posts.push({ url, body: init.body });
+  return makeResponse("");
+};
+await importSnapshot(floatPath, "optional-float-mutation.mjs");
+floatButton.dispatchEvent({ type: "click", target: floatButton });
+await waitFor(() => posts.length === 1, "guarded f32 payload should reach the mutation");
+assert(saved.get("amount") === "0.7", "the matched f32 local keeps its comparison width and storage digits");
+assert(posts[0].url === "/api/amount" && posts[0].body === "0.7", "send the shortest f32 JSON number");
+floatButton.dispatchEvent({ type: "click", target: floatButton });
+await new Promise((resolve) => realSetTimeout(resolve, 0));
+assert(posts.length === 1, "the cleared option stays absent on the next click");
+
+// A widened f32 key would miss the existing page entry and start a fetch.
+const keysPath = "rsjs_conformance/snapshots/query/live_float_keys.island.js";
+const keysId = await assetIdFromSnapshot(keysPath);
+for (const level of [0.1, 0]) {
+  const saved = 0.7;
+  const shown = level > 0 ? level * 2 : saved;
+  const keysRoot = makeElement("rsjs-island", { "data-rsjs-island-root": keysId });
+  const keysSection = makeElement("section");
+  const direct = makeElement("p", { "data-rsjs-bind": "1" });
+  const derived = makeElement("p", { "data-rsjs-bind": "2" });
+  const pick = makeElement("button", { "data-rsjs-handler": "3" });
+  const selected = makeElement("p", { "data-rsjs-bind": "4" });
+  const quotient = makeElement("p", { "data-rsjs-bind": "5" });
+  const stored = makeElement("p", { "data-rsjs-bind": "6" });
+  const branch = makeElement("p", { "data-rsjs-bind": "7" });
+  const bare = makeElement("p", { "data-rsjs-bind": "8" });
+  const memo = makeElement("p", { "data-rsjs-bind": "9" });
+  const price = makeElement("p", { "data-rsjs-bind": "10" });
+  const barePrice = makeElement("p", { "data-rsjs-bind": "11" });
+  const projected = makeElement("p", { "data-rsjs-bind": "12" });
+  const choice = makeElement("p", { "data-rsjs-bind": "13" });
+  const item = makeElement("p", { "data-rsjs-bind": "14" });
+  const bareItem = makeElement("p", { "data-rsjs-bind": "15" });
+  const scroll = makeElement("p", { "data-rsjs-bind": "16" });
+  for (const child of [
+    direct, derived, pick, selected, quotient, stored, branch, bare, memo,
+    price, barePrice, projected, choice, item, bareItem, scroll,
+  ]) {
+    keysSection.appendChild(child);
+  }
+  keysRoot.appendChild(keysSection);
+  const signals = makeElement("script", { type: "application/json", "data-rsjs-island": keysId });
+  signals.textContent = JSON.stringify({ signals: [level, saved, null, null, 0, [1]] });
+  const keysHost = makeElement("body");
+  keysHost.appendChild(keysRoot);
+  keysHost.appendChild(signals);
+  const table = makeElement("script", { type: "application/json", id: "rsjs-query-seed-table" });
+  table.textContent = JSON.stringify({ queries: [
+    { key: ["current", level], state: { data: "seeded direct" } },
+    { key: ["other", shown], state: { data: "seeded memo" } },
+    { key: ["price", level], state: { data: Math.fround(level) } },
+    { key: ["prices", level], state: { data: [Math.fround(saved)] } },
+  ] });
+  installDocument(keysRoot, [table]);
+  const details = [];
+  globalThis.document.dispatchEvent = (event) => {
+    if (event.type === "level:changed") details.push(event.detail);
+    return true;
+  };
+  const requests = [];
+  globalThis.fetch = async (url) => {
+    requests.push(url);
+    return makeResponse('"refetched"');
+  };
+  await importSnapshot(keysPath, "live-float-keys.mjs");
+  assert(branch.textContent === (level > 0 ? "0.1" : "0.7"), "one f32 arm sets the direct binding width");
+  assert(bare.textContent === (level > 0 ? "0.7" : "0.0"), "bare text! uses the f32 arm in either position");
+  assert(memo.textContent === String(shown), "a conditional memo keeps the f32 spelling");
+  const jsonPrice = level === 0 ? "0.0" : String(Math.fround(level));
+  assert(price.textContent === jsonPrice, "a query read retains the server's JSON number");
+  assert(barePrice.textContent === jsonPrice, "bare text! preserves a query's JSON number");
+  const jsonSaved = String(Math.fround(saved));
+  assert(projected.textContent === jsonSaved, "a query projection preserves the JSON number");
+  assert(choice.textContent === (level > 0 ? jsonPrice : jsonSaved), "conditional JSON reads keep their spelling");
+  assert(item.textContent === "1" && bareItem.textContent === "1", "signal projections use ClientEncode digits");
+  assert(scroll.textContent === "0.0", "a zero scroll offset is an f64");
+  const expected = (Math.fround(level) / 3).toFixed(13);
+  assert(quotient.textContent === expected, "div_f64 widens the f32 operand before division");
+  pick.dispatchEvent({ type: "click", target: pick });
+  await new Promise((resolve) => realSetTimeout(resolve, 0));
+  assert(requests.length === 0, `live f32 keys must reuse the SSR seeds, requested ${requests}`);
+  assert(direct.textContent === "seeded direct" && derived.textContent === "seeded memo", "both live keys resolve");
+  assert(selected.textContent === String(level), "None differs from Some(0) and f32 copies use the seed spelling");
+  assert(details.length === 1 && details[0] === level, "event details carry the original JSON number");
+  assert(stored.textContent === expected, "a write to an f64 signal preserves the full quotient");
+  pick.dispatchEvent({ type: "click", target: pick });
+  await Promise.resolve();
+  assert(selected.textContent === "", "a conditional None write clears the selected number");
+}
 
 finish("rsjs conformance runtime query mutation");
 

@@ -108,7 +108,8 @@ export function app_url(path) {
 //                                  proven float passes `text_kind =
 //                                  "rust-float"` (or `"rust-f32"`) so the
 //                                  text matches the server float writer
-//                                  (`5.0`, `1e-7`, `inf`, `-inf`).
+//                                  (`5.0`, `1e-7`, `inf`, `-inf`). Raw query
+//                                  numbers use `"json-float"` for serde_json.
 //   - bind_event(node, name, handler)
 //                                → addEventListener wrapper. Trivial; defined
 //                                  for symmetry with bind_text and so the
@@ -396,7 +397,9 @@ function rust_number_text(value) {
 //   (f32), with `.0` after integral values ("5.0", "-0.0", "0.00001");
 // - otherwise `d.ddde<exp>` without a `+` or padding ("1e-6", "1.5e16").
 // Formatted placeholders use core::fmt instead; see rust_float_abs_text.
-function rust_float_text(value, f32 = false) {
+// Raw query data passes through serde_json::Value. Its floating numbers
+// use f64 digits and an explicit plus sign for positive exponents.
+function rust_float_text(value, f32 = false, json = false) {
     if (typeof value !== 'number' || !Number.isFinite(value)) return rust_number_text(value);
     const number = f32 ? narrow_f32(value) : value;
     const sign = number < 0 || Object.is(number, -0) ? '-' : '';
@@ -406,7 +409,8 @@ function rust_float_text(value, f32 = false) {
     const text = raw.replace(/0+$/, '');
     const exp = raw.length - 1 + scale;
     if (exp < (f32 ? -6 : -5) || exp > (f32 ? 12 : 15)) {
-        return `${sign}${text[0]}${text.length > 1 ? '.' : ''}${text.slice(1)}e${exp}`;
+        const exponent = json && exp >= 0 ? `+${exp}` : exp;
+        return `${sign}${text[0]}${text.length > 1 ? '.' : ''}${text.slice(1)}e${exponent}`;
     }
     if (exp >= text.length - 1) return `${sign}${text}${'0'.repeat(exp - text.length + 1)}.0`;
     if (exp >= 0) return `${sign}${text.slice(0, exp + 1)}.${text.slice(exp + 1)}`;
@@ -528,7 +532,10 @@ function f32_round_trips(digits, scale, abs) {
 // shortest f32 text parsed to f64; Math.fround of that f64 can double-round
 // to the neighbouring f32, so when the value is not already an f32, prefer
 // the candidate whose shortest f32 text parses back to this exact number.
-function narrow_f32(value) {
+// Some(x) has the same client representation as x. Preserve the absence
+// sentinel when a comparison or conditional supplies the payload width.
+export function narrow_f32(value) {
+    if (value == null) return value;
     const nearest = Math.fround(value);
     if (nearest === value || !Number.isFinite(nearest) || nearest === 0) return nearest;
     FLOAT_VIEW.setFloat32(0, nearest);
@@ -553,6 +560,41 @@ function float_shortest_plain(abs, f32) {
     if (point <= 0) return '0.' + '0'.repeat(-point) + text;
     if (point >= text.length) return text + '0'.repeat(point - text.length);
     return text.slice(0, point) + '.' + text.slice(point);
+}
+
+// Ordinary attributes and string-valued browser APIs use Rust Display.
+// String(Math.fround(0.1)) would expose the widened f64 digits instead.
+export function display_f32(value) {
+    if (value == null) return value;
+    const number = Math.fround(value);
+    if (!Number.isFinite(number)) return rust_number_text(number);
+    const sign = number < 0 || Object.is(number, -0) ? '-' : '';
+    return sign + float_shortest_plain(Math.abs(number), true);
+}
+
+// Structural keys, payloads and optional signals use the same shortest f32
+// decimal as the server. Keep a number so JSON.stringify retains its type.
+export function json_f32(value) {
+    return Number.isFinite(value) ? Number(rust_float_text(value, true)) : value;
+}
+
+// Inbound props have no width in a reusable child fragment. Expose the
+// number the child would have read from its JSON seed, while tracking the
+// original cell so reads and subscriptions stay synchronous with the parent.
+export function f32_prop(source) {
+    let previous, projected;
+    function read(value) {
+        if (!Object.is(previous, value)) {
+            previous = value;
+            projected = json_f32(value);
+        }
+        return projected;
+    }
+    return {
+        ...source,
+        get: () => read(source.get()),
+        peek: () => read(source.peek()),
+    };
 }
 
 function float_fixed_exact(abs, precision) {
@@ -590,7 +632,7 @@ function render_text_plan(plan, values, attribute) {
         const value = values[part.arg];
         if (!Object.hasOwn(part, 'width')) {
             if (attribute && part.attr_bool && typeof value === 'boolean') return '';
-            if (part.float) return rust_float_text(value, part.f32 === true);
+            if (part.float) return rust_float_text(value, part.f32 === true, part.json === true);
             return typeof value === 'number' ? rust_number_text(value) : String(value ?? '');
         }
         let text;
@@ -602,7 +644,7 @@ function render_text_plan(plan, values, attribute) {
             // Rust prints NaN without a sign (even with `+`); every
             // other value, including -0.0 and values that round to zero,
             // keeps it.
-            const number = value == null ? null : part.f32 === true ? narrow_f32(value) : value;
+            const number = value == null ? null : part.f32 === true ? narrow_f32(value) : Number(value);
             if (number === null) {
                 text = '';
             } else if (Number.isNaN(number)) {
@@ -664,7 +706,7 @@ function render_text_plan(plan, values, attribute) {
  *                    a binding wants the value without creating a dep.
  */
 export function signal(initial, normalize = null) {
-    let value = initial;
+    let value = normalize !== null && initial != null ? normalize(initial) : initial;
     const subscribers = new Set();
     const cell = {
         get() {
@@ -2367,7 +2409,7 @@ function collect_reactive_disposers(effect, deps, extra_handles, apply) {
  *   - `text_kind` (optional): `"rust-float"` when the compiler proves
  *     the getter is an f32/f64 (`"rust-f32"` for f32). The text then
  *     matches proa's server float writer (`5.0`, `-0.0`, `1e-7`, `inf`,
- *     `-inf`) instead of JavaScript's `String(value)`.
+ *     `-inf`). Raw query numbers use `"json-float"` to match serde_json.
  *
  * If both `deps` and `extra_handles` are omitted (or not arrays),
  * the runtime falls back to a tracked first execution that discovers
@@ -2384,8 +2426,8 @@ export function bind_text(node, getter, deps, extra_handles, text_kind) {
     }
     const apply = () => {
         const value = getter();
-        node.textContent = text_kind === 'rust-float' || text_kind === 'rust-f32'
-            ? rust_float_text(value, text_kind === 'rust-f32')
+        node.textContent = text_kind === 'rust-float' || text_kind === 'rust-f32' || text_kind === 'json-float'
+            ? rust_float_text(value, text_kind === 'rust-f32', text_kind === 'json-float')
             : value == null ? '' : String(value);
     };
     const has_signals = Array.isArray(deps);
@@ -2549,6 +2591,26 @@ function delegated_event_options(eventName) {
         : false;
 }
 
+function parse_float_input(raw, width) {
+    const text = raw.trim();
+    if (text === '') return REPR_REJECT;
+    const number = text === 'inf' ? Infinity : text === '-inf' ? -Infinity : Number(text);
+    if (Number.isNaN(number) && text !== 'NaN') return REPR_REJECT;
+    return width === 'f32' ? narrow_f32(number) : number;
+}
+
+function float_control_text(node, value, width) {
+    // A select only accepts exact option strings. Writing "1.0" for an
+    // option whose value is "1" would clear the selection.
+    if (node.options != null) {
+        if (Object.is(parse_float_input(node.value, width), value)) return node.value;
+        for (const option of node.options) {
+            if (Object.is(parse_float_input(option.value, width), value)) return option.value;
+        }
+    }
+    return rust_float_text(value, width === 'f32');
+}
+
 /**
  * Two-way binding between a form-control DOM property and a signal.
  *
@@ -2577,6 +2639,7 @@ export function bind_input(
     cell,
     ssr_baseline,
     preserve_dirty = true,
+    float_width = null,
 ) {
     if (node == null) {
         console.warn('rsjs: bind_input called with null node; binding skipped');
@@ -2587,9 +2650,8 @@ export function bind_input(
     // Pull the user's edit into the cell. `checked` is a boolean, every other
     // property we surface is a string.
     //
-    // For an island-local cell the raw string is stored as-is: the IR layer is
-    // responsible for any type translation when an integer-typed signal binds
-    // to a text input (M7+). A *page-shared* field cell is different: it is
+    // Untyped island-local cells store the raw string. The float path below
+    // keeps a numeric signal alongside the user's text. A page-shared field is
     // representation-pinned by `shared_field_cell`, so its `set` coerces the
     // DOM string into the seed's representation. Without that, one number
     // input would replace a BigInt-backed field with the string `"5"` for
@@ -2598,8 +2660,19 @@ export function bind_input(
         property === 'checked' || property === 'selected'
             ? !!node[property]
             : node[property];
+    const float = float_width === 'f32' || float_width === 'f64';
+    let edited_float = REPR_REJECT;
     const on_user_edit = () => {
         const next = read_from_dom();
+        if (float) {
+            // Keep partial edits ("" or "-") in the control while the signal
+            // holds the last number. Do not echo a valid edit such as "0.70"
+            // back as "0.7" and move the caret, even on deferred hydration.
+            const number = parse_float_input(next, float_width);
+            if (number !== REPR_REJECT) cell.set(number);
+            edited_float = cell.peek();
+            return;
+        }
         if (!Object.is(cell.peek(), next)) {
             cell.set(next);
         }
@@ -2614,10 +2687,7 @@ export function bind_input(
         preserve_dirty &&
         form_control_is_dirty(node, property, ssr_baseline)
     ) {
-        const next = read_from_dom();
-        if (!Object.is(cell.peek(), next)) {
-            cell.set(next);
-        }
+        on_user_edit();
     }
 
     // Mirror signal -> DOM via an effect that re-applies the property
@@ -2644,13 +2714,16 @@ export function bind_input(
             // differ while still *denoting* the same value ("007" -> 7n). Only
             // mirror back when they denote different values; otherwise every
             // keystroke would rewrite the field mid-typing and move the caret.
-            if (cell.__rsjs_repr !== undefined) {
+            if (float) {
+                if (Object.is(edited_float, value)) return;
+                edited_float = REPR_REJECT;
+            } else if (cell.__rsjs_repr !== undefined) {
                 const from_dom = coerce_to_repr(node[property], cell.__rsjs_repr);
                 if (from_dom !== REPR_REJECT && Object.is(from_dom, value)) {
                     return;
                 }
             }
-            const next = value == null ? '' : String(value);
+            const next = float ? float_control_text(node, value, float_width) : value == null ? '' : String(value);
             // Skip the write when the DOM already matches. This
             // preserves user state across signal-triggered re-renders:
             //   - <input>:    text-input cursor / IME composition

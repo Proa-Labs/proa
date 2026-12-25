@@ -277,8 +277,10 @@ be omitted only when both operands independently prove the same supported
 domain; a shared operand always requires it at every call boundary, regardless
 of earlier helper uses. The type argument must be the primitive itself (or its
 canonical `core::primitive::*`/`std::primitive::*` path), not a reference,
-wrapper, alias, or lookalike path. Use `rsjs::div_f64(a, b)` only when
-conversion to fractional Number semantics is intentional.
+wrapper, alias, or lookalike path. For fractional division, `rsjs::div_f64(a, b)`
+converts each operand to `f64`. Both must implement `Into<f64>`, which includes
+`i32`, `u32`, `f32`, and `f64`. Rust does not provide this conversion for `i64`
+or `u64`.
 
 Each consuming island acquires the nearest provider ambiently, with no prop
 threading and no shared component tree:

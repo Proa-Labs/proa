@@ -99,7 +99,15 @@ Filed for M11+.
 
 Island-local `f32` signals use their Rust width at hydration and writes. The
 island emitter rounds arithmetic at each operation when an `f32` signal or a
-typed write supplies the width.
+typed write supplies the width. `rsjs::div_f64` widens each operand before
+division. A reusable child fragment receives the same numeric value as in
+its JSON seed. For formatted arithmetic in the child, give the local signal
+an explicit float type.
+
+With `bind_value` on an island-local `Signal<f32>` or `Signal<f64>`, the input
+keeps the typed text, including trailing zeros. Clearing the field or entering
+an incomplete number leaves the signal at its last numeric value. A programmatic
+change to the signal refreshes the input using the server's float spelling.
 
 Reactive float formatting requires a typed island signal, a memo over one, or
 an expression whose width such a signal establishes. A standalone float literal,

@@ -20,7 +20,7 @@ mod stmt;
 mod types;
 
 pub use builder::{ClientFunctionBuilder, ClientModuleBuilder};
-pub(crate) use emit_js::js_string_inner;
+pub(crate) use emit_js::{block_declares_f32, js_string_inner, F32_RUNTIME_HELPERS};
 pub use emit_js::{
     emit_block as emit_client_block_js,
     emit_block_with_context as emit_client_block_js_with_context,
@@ -442,6 +442,58 @@ mod tests {
         assert_eq!(
             crate::client::emit_client_expr_js(&mutation).unwrap(),
             "__rsjs_mutation_3.is_pending()"
+        );
+    }
+
+    #[test]
+    fn mutation_payloads_use_shortest_numbers_only_for_f32_sources() {
+        let mut ctx = crate::client::ClientEmitContext::default();
+        ctx.f32_signals.insert(SignalId(0));
+        let level = ClientExpr::signal_read(SignalId(0));
+        let block = ClientBlock::from_stmts(vec![
+            ClientStmt::RunMutation {
+                mutation: MutationId(0),
+                args: vec![level.clone()],
+            },
+            ClientStmt::RunMutation {
+                mutation: MutationId(1),
+                args: vec![level, ClientExpr::signal_read(SignalId(1))],
+            },
+        ]);
+        let mut js = String::new();
+        crate::client::emit_client_block_js_with_context(&mut js, &block, &ctx).unwrap();
+        assert_eq!(
+            js,
+            "__rsjs_mutation_0.run(json_f32(__sig_0.get()));\n\
+             __rsjs_mutation_1.run([json_f32(__sig_0.get()), __sig_1.get()]);\n"
+        );
+    }
+
+    #[test]
+    fn f32_handler_locals_can_be_cleared_and_forwarded_as_optional_payloads() {
+        let local = ClientLocalId(0);
+        let block = ClientBlock::from_stmts(vec![
+            ClientStmt::let_value(
+                local,
+                "next",
+                ClientType::F32,
+                ClientExpr::signal_read(SignalId(0)),
+            ),
+            ClientStmt::Assign {
+                local,
+                value: ClientExpr::Literal(Value::Null),
+            },
+            ClientStmt::CallbackInvoke {
+                callback: crate::types::CallbackSlotId(1),
+                payload: ClientExpr::Local(local),
+            },
+        ]);
+        let js = crate::client::emit_client_block_js(&block).unwrap();
+        assert_eq!(
+            js,
+            "let __local_0 = narrow_f32(__sig_0.get());\n\
+             __local_0 = null;\n\
+             if (root.__rsjs_callbacks?.__callback_1) root.__rsjs_callbacks.__callback_1(json_f32(__local_0));\n"
         );
     }
 

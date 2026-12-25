@@ -7,6 +7,7 @@
 //! through this backend. The isolated API remains useful for direct Client IR
 //! v3 tests and conformance snapshots.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::{self, Write};
 
@@ -25,10 +26,7 @@ use super::expr::{
     ClientLocalId, ClientUnaryOp,
 };
 use super::module::{ClientFunction, ClientImport, ClientModule};
-use super::stmt::{
-    ClientBlock, ClientBrowserEffect, ClientNodeRefEffect, ClientPlace, ClientSimpleClosure,
-    ClientStmt,
-};
+use super::stmt::{ClientBlock, ClientBrowserEffect, ClientNodeRefEffect, ClientPlace, ClientStmt};
 use super::types::ClientType;
 
 /// Error returned when an IR node has no v3 JS lowering yet.
@@ -118,6 +116,8 @@ pub struct ClientEmitContext {
     pub node_ref_prefix: String,
     pub node_name: Option<String>,
     pub(crate) f32_signals: HashSet<SignalId>,
+    pub(crate) f32_locals: HashSet<ClientLocalId>,
+    pub(crate) optional_f32_locals: HashSet<ClientLocalId>,
     pub(crate) linked_helper_calls:
         Option<BTreeMap<crate::abi::HelperCallEdgeId, LinkedHelperCallTarget>>,
 }
@@ -136,12 +136,67 @@ impl Default for ClientEmitContext {
             node_ref_prefix: "__ref_".to_string(),
             node_name: None,
             f32_signals: HashSet::new(),
+            f32_locals: HashSet::new(),
+            optional_f32_locals: HashSet::new(),
             linked_helper_calls: None,
         }
     }
 }
 
 impl ClientEmitContext {
+    // A guarded Some(value) match reuses the option temporary in the
+    // right side of is_present(tmp) && guard(tmp). Only that side sees
+    // the payload as f32. Rounding the option itself would turn null into 0.
+    fn after_presence_check(&self, test: &ClientExpr) -> Cow<'_, Self> {
+        let mut ctx = Cow::Borrowed(self);
+        if let ClientExpr::IsPresent { target } = test {
+            if let ClientExpr::Local(id) = target.as_ref() {
+                if self.optional_f32_locals.contains(id) {
+                    ctx.to_mut().f32_locals.insert(*id);
+                }
+            }
+        }
+        ctx
+    }
+
+    /// A number about to be consumed as text needs its original float width.
+    /// Other values retain the host API's normal coercion and null handling.
+    pub(crate) fn emit_display_value(
+        &self,
+        out: &mut String,
+        expr: &ClientExpr,
+    ) -> Result<(), ClientEmitError> {
+        self.emit_with_f32_conversion(out, expr, "display_f32")
+    }
+
+    /// Match the server's numeric representation at structural keys,
+    /// request payloads and writes to cells without a scalar f32 type.
+    pub(crate) fn emit_json_value(
+        &self,
+        out: &mut String,
+        expr: &ClientExpr,
+    ) -> Result<(), ClientEmitError> {
+        self.emit_with_f32_conversion(out, expr, "json_f32")
+    }
+
+    fn emit_with_f32_conversion(
+        &self,
+        out: &mut String,
+        expr: &ClientExpr,
+        helper: &str,
+    ) -> Result<(), ClientEmitError> {
+        let f32 = has_f32_source(expr, self);
+        if f32 {
+            out.push_str(helper);
+            out.push('(');
+        }
+        emit_expr_with_context(out, expr, self)?;
+        if f32 {
+            out.push(')');
+        }
+        Ok(())
+    }
+
     pub fn local_name(&self, id: ClientLocalId) -> String {
         self.local_names
             .get(&id)
@@ -331,7 +386,7 @@ pub fn emit_expr_with_context(
                 if i > 0 {
                     out.push_str(", ");
                 }
-                emit_expr_with_context(out, part, ctx)?;
+                ctx.emit_json_value(out, part)?;
             }
             out.push(']');
         }
@@ -487,16 +542,30 @@ pub fn emit_expr_with_context(
                 out.push_str("\")");
                 return Ok(());
             }
-            // A `Dyn*` operator has an operand whose JS representation the page
-            // seed pins, so it lowers to a helper call rather than an infix
-            // operator. `Math.trunc` must never be reached from here: it throws
-            // on a BigInt argument, and `num_div_int` branches instead.
+            // Dynamic operators dispatch on the operand representation.
+            // Math.trunc throws on a BigInt, so num_div_int branches instead.
             if let Some(helper) = op.dyn_helper_js() {
+                // Shared fields arrive as JSON numbers with no static width.
+                // For equality the typed peer establishes both operands' width.
+                let compare_f32 = matches!(op, ClientBinaryOp::DynEq | ClientBinaryOp::DynNe)
+                    && (has_f32_source(left, ctx) || has_f32_source(right, ctx));
                 out.push_str(helper);
                 out.push('(');
-                emit_expr_with_context(out, left, ctx)?;
-                out.push_str(", ");
-                emit_expr_with_context(out, right, ctx)?;
+                for (index, operand) in [left, right].into_iter().enumerate() {
+                    if index != 0 {
+                        out.push_str(", ");
+                    }
+                    // A Some guard can read a short JSON decimal before the
+                    // arm binds its f32 local. Recover each operand's own
+                    // width before div_f64 widens it for division.
+                    if compare_f32
+                        || (*op == ClientBinaryOp::DynDiv && has_f32_source(operand, ctx))
+                    {
+                        emit_f32_expr(out, operand, ctx)?;
+                    } else {
+                        emit_expr_with_context(out, operand, ctx)?;
+                    }
+                }
                 out.push(')');
                 return Ok(());
             }
@@ -511,7 +580,11 @@ pub fn emit_expr_with_context(
             out.push(' ');
             out.push_str(binary_op_js(*op));
             out.push(' ');
-            emit_expr_with_context(out, right, ctx)?;
+            if matches!(op, ClientBinaryOp::And) {
+                emit_expr_with_context(out, right, &ctx.after_presence_check(left))?;
+            } else {
+                emit_expr_with_context(out, right, ctx)?;
+            }
             out.push(')');
         }
         ClientExpr::QueryRead { id, accessor } => {
@@ -660,8 +733,22 @@ pub fn emit_block_with_context_and_indent(
     ctx: &ClientEmitContext,
     indent_level: usize,
 ) -> Result<(), ClientEmitError> {
+    // A handler may save a signal read in a local, including the temporary
+    // used by `match`. Keep its width in this scope and nested blocks only.
+    let mut ctx = Cow::Borrowed(ctx);
     for stmt in &block.stmts {
-        emit_stmt_inner(out, stmt, ctx, indent_level)?;
+        emit_stmt_inner(out, stmt, &ctx, indent_level)?;
+        if let ClientStmt::Let { local, ty, .. } = stmt {
+            match ty {
+                ClientType::F32 => {
+                    ctx.to_mut().f32_locals.insert(*local);
+                }
+                ClientType::Option(inner) if **inner == ClientType::F32 => {
+                    ctx.to_mut().optional_f32_locals.insert(*local);
+                }
+                _ => {}
+            }
+        }
     }
     Ok(())
 }
@@ -680,50 +767,44 @@ fn emit_stmt_inner(
             out.push_str(";\n");
         }
         ClientStmt::Let {
-            local,
-            value,
-            name: _,
-            ty: _,
+            local, value, ty, ..
         } => {
             out.push_str("let ");
             out.push_str(&ctx.local_name(*local));
             if let Some(value) = value {
                 out.push_str(" = ");
-                emit_expr_with_context(out, value, ctx)?;
+                emit_assignment_value(out, value, ctx, *ty == ClientType::F32)?;
             }
             out.push_str(";\n");
         }
         ClientStmt::Assign { local, value } => {
             out.push_str(&ctx.local_name(*local));
             out.push_str(" = ");
-            emit_expr_with_context(out, value, ctx)?;
+            emit_assignment_value(out, value, ctx, ctx.f32_locals.contains(local))?;
             out.push_str(";\n");
         }
         ClientStmt::AssignPlace { place, value } => {
             emit_place(out, place, ctx);
             out.push_str(" = ");
-            emit_expr_with_context(out, value, ctx)?;
+            emit_assignment_value(
+                out,
+                value,
+                ctx,
+                matches!(place, ClientPlace::Local(local) if ctx.f32_locals.contains(local)),
+            )?;
             out.push_str(";\n");
         }
         ClientStmt::SignalSet { id, value } => {
             out.push_str(&ctx.signal_name(*id));
             out.push_str(".set(");
-            if ctx.f32_signals.contains(id) {
-                emit_f32_expr(out, value, ctx)?;
-            } else {
-                emit_expr_with_context(out, value, ctx)?;
-            }
+            emit_assignment_value(out, value, ctx, ctx.f32_signals.contains(id))?;
             out.push_str(");\n");
         }
         ClientStmt::SignalUpdate { id, closure } => {
             out.push_str(&ctx.signal_name(*id));
             out.push_str(".update(");
-            if ctx.f32_signals.contains(id) {
-                out.push_str("(__c0) => ");
-                emit_f32_expr(out, &closure.body, ctx)?;
-            } else {
-                emit_closure(out, closure, ctx)?;
-            }
+            out.push_str("(__c0) => ");
+            emit_assignment_value(out, &closure.body, ctx, ctx.f32_signals.contains(id))?;
             out.push_str(");\n");
         }
         ClientStmt::EventPreventDefault => {
@@ -742,7 +823,7 @@ fn emit_stmt_inner(
                 if i > 0 {
                     out.push_str(", ");
                 }
-                emit_expr_with_context(out, arg, ctx)?;
+                ctx.emit_json_value(out, arg)?;
             }
             out.push_str(");\n");
         }
@@ -756,7 +837,7 @@ fn emit_stmt_inner(
             out.push_str(".__rsjs_callbacks.");
             out.push_str(&ctx.callback_name(*callback));
             out.push('(');
-            emit_expr_with_context(out, payload, ctx)?;
+            ctx.emit_json_value(out, payload)?;
             out.push_str(");\n");
         }
         // `run(...)` and `refetch()` return a promise that these statements
@@ -767,14 +848,14 @@ fn emit_stmt_inner(
             out.push_str(&ctx.mutation_name(*mutation));
             out.push_str(".run(");
             if args.len() == 1 {
-                emit_expr_with_context(out, &args[0], ctx)?;
+                ctx.emit_json_value(out, &args[0])?;
             } else {
                 out.push('[');
                 for (i, arg) in args.iter().enumerate() {
                     if i > 0 {
                         out.push_str(", ");
                     }
-                    emit_expr_with_context(out, arg, ctx)?;
+                    ctx.emit_json_value(out, arg)?;
                 }
                 out.push(']');
             }
@@ -919,9 +1000,27 @@ fn push_indent(out: &mut String, indent_level: usize) {
     }
 }
 
+pub(crate) const F32_RUNTIME_HELPERS: [&str; 3] = ["display_f32", "json_f32", "narrow_f32"];
+
+pub(crate) fn block_declares_f32(block: &ClientBlock) -> bool {
+    block.stmts.iter().any(|stmt| match stmt {
+        ClientStmt::Let { ty, .. } => *ty == ClientType::F32,
+        ClientStmt::If {
+            then_block,
+            else_block,
+            ..
+        } => block_declares_f32(then_block) || else_block.as_ref().is_some_and(block_declares_f32),
+        ClientStmt::Block(body) | ClientStmt::ForRange { body, .. } => block_declares_f32(body),
+        _ => false,
+    })
+}
+
 fn module_numeric_runtime_helpers(module: &ClientModule) -> BTreeSet<&'static str> {
     let mut helpers = BTreeSet::new();
     for function in &module.functions {
+        if block_declares_f32(&function.body) {
+            helpers.extend(F32_RUNTIME_HELPERS);
+        }
         crate::analysis::dep_collector::walk_client_block(&function.body, &mut |expr| match expr {
             ClientExpr::Binary { op, .. } => {
                 if let Some(helper) = op.dyn_helper_js() {
@@ -989,13 +1088,19 @@ fn emit_function(
     Ok(())
 }
 
-fn emit_closure(
+fn emit_assignment_value(
     out: &mut String,
-    closure: &ClientSimpleClosure,
+    value: &ClientExpr,
     ctx: &ClientEmitContext,
+    as_f32: bool,
 ) -> Result<(), ClientEmitError> {
-    out.push_str("(__c0) => ");
-    emit_expr_with_context(out, &closure.body, ctx)
+    if as_f32 {
+        emit_f32_expr(out, value, ctx)
+    } else {
+        // Some(value) is erased in the IR. Store the same JSON number an
+        // optional signal would have received from its serialized seed.
+        ctx.emit_json_value(out, value)
+    }
 }
 
 fn emit_call(
@@ -1089,7 +1194,8 @@ fn emit_call(
 fn has_f32_source(expr: &ClientExpr, ctx: &ClientEmitContext) -> bool {
     match expr {
         ClientExpr::SignalRead(id) => ctx.f32_signals.contains(id),
-        ClientExpr::Binary { op, left, right } if op.is_float_arithmetic() => {
+        ClientExpr::Local(id) => ctx.f32_locals.contains(id),
+        ClientExpr::Binary { op, left, right } if op.inherits_float_width() => {
             has_f32_source(left, ctx) || has_f32_source(right, ctx)
         }
         ClientExpr::Conditional {
@@ -1113,8 +1219,9 @@ fn emit_f32_expr(
     ctx: &ClientEmitContext,
 ) -> Result<(), ClientEmitError> {
     match expr {
+        ClientExpr::Literal(Value::Null) => out.push_str("null"),
         ClientExpr::Literal(Value::Float(value)) => emit_float(out, f64::from(*value as f32)),
-        ClientExpr::Binary { op, left, right } if op.is_float_arithmetic() => {
+        ClientExpr::Binary { op, left, right } if op.inherits_float_width() => {
             out.push_str("Math.fround(");
             emit_f32_expr(out, left, ctx)?;
             let _ = write!(out, " {} ", binary_op_js(*op));
@@ -1142,8 +1249,10 @@ fn emit_f32_expr(
             emit_f32_expr(out, expr, ctx)?;
             out.push(')');
         }
+        // Some(x) is erased. An untyped leaf or local may still be None,
+        // even when its peer establishes an f32 comparison or branch.
         _ => {
-            out.push_str("Math.fround(");
+            out.push_str("narrow_f32(");
             emit_expr_with_context(out, expr, ctx)?;
             out.push(')');
         }
@@ -1273,7 +1382,7 @@ fn emit_browser_effect(
         }
         ClientBrowserEffect::LocationSetHash { value } => {
             out.push_str("window.location.hash = String(");
-            emit_expr_with_context(out, value, ctx)?;
+            ctx.emit_display_value(out, value)?;
             out.push_str(");\n");
         }
         ClientBrowserEffect::LocationAssign { url } => {
@@ -1308,23 +1417,23 @@ fn emit_browser_effect(
         }
         ClientBrowserEffect::DocumentDispatchEvent { name, detail } => {
             out.push_str("document.dispatchEvent(new CustomEvent(String(");
-            emit_expr_with_context(out, name, ctx)?;
+            ctx.emit_display_value(out, name)?;
             out.push(')');
             if let Some(detail) = detail {
                 out.push_str(", { detail: ");
-                emit_expr_with_context(out, detail, ctx)?;
+                ctx.emit_json_value(out, detail)?;
                 out.push_str(" }");
             }
             out.push_str("));\n");
         }
         ClientBrowserEffect::DocumentSetTitle { title } => {
             out.push_str("document.title = String(");
-            emit_expr_with_context(out, title, ctx)?;
+            ctx.emit_display_value(out, title)?;
             out.push_str(");\n");
         }
         ClientBrowserEffect::ClipboardWriteText { text } => {
             out.push_str("navigator.clipboard?.writeText?.(String(");
-            emit_expr_with_context(out, text, ctx)?;
+            ctx.emit_display_value(out, text)?;
             out.push_str("));\n");
         }
         ClientBrowserEffect::ClipboardReadTextInto { target, fallback } => {
@@ -1381,25 +1490,25 @@ fn emit_browser_effect(
             out.push_str("try { window.");
             out.push_str(storage_area_js(*area));
             out.push_str("?.setItem?.(String(");
-            emit_expr_with_context(out, key, ctx)?;
+            ctx.emit_display_value(out, key)?;
             out.push_str("), String(");
-            emit_expr_with_context(out, value, ctx)?;
+            ctx.emit_display_value(out, value)?;
             out.push_str(")); } catch (_) {}\n");
         }
         ClientBrowserEffect::StorageRemoveItem { area, key } => {
             out.push_str("try { window.");
             out.push_str(storage_area_js(*area));
             out.push_str("?.removeItem?.(String(");
-            emit_expr_with_context(out, key, ctx)?;
+            ctx.emit_display_value(out, key)?;
             out.push_str(")); } catch (_) {}\n");
         }
         ClientBrowserEffect::UrlSetSearchParam { mode, key, value } => {
             out.push_str(
                 "try { const __url = new URL(window.location.href); __url.searchParams.set(String(",
             );
-            emit_expr_with_context(out, key, ctx)?;
+            ctx.emit_display_value(out, key)?;
             out.push_str("), String(");
-            emit_expr_with_context(out, value, ctx)?;
+            ctx.emit_display_value(out, value)?;
             out.push_str(")); window.history?.");
             out.push_str(url_history_method(*mode));
             out.push_str("?.(null, \"\", __url.href); } catch (_) {}\n");
@@ -1408,7 +1517,7 @@ fn emit_browser_effect(
             out.push_str(
                 "try { const __url = new URL(window.location.href); __url.searchParams.delete(String(",
             );
-            emit_expr_with_context(out, key, ctx)?;
+            ctx.emit_display_value(out, key)?;
             out.push_str(")); window.history?.");
             out.push_str(url_history_method(*mode));
             out.push_str("?.(null, \"\", __url.href); } catch (_) {}\n");
@@ -1526,7 +1635,7 @@ fn emit_node_ref_effect(
             out.push_str(".current != null) ");
             out.push_str(&var);
             out.push_str(".current.value = ");
-            emit_expr_with_context(out, value, ctx)?;
+            ctx.emit_display_value(out, value)?;
             out.push_str(";\n");
         }
         ClientNodeRefEffect::SetChecked(value) => {
@@ -1558,7 +1667,7 @@ fn emit_node_ref_effect(
             out.push_str(".current != null) ");
             out.push_str(&var);
             out.push_str(".current.textContent = ");
-            emit_expr_with_context(out, value, ctx)?;
+            ctx.emit_display_value(out, value)?;
             out.push_str(";\n");
         }
         ClientNodeRefEffect::AddClass(value) => {
@@ -1593,7 +1702,7 @@ fn emit_node_ref_effect(
                 emit_safe_url_expr(out, value, ctx)?;
             } else {
                 out.push_str("String(");
-                emit_expr_with_context(out, value, ctx)?;
+                ctx.emit_display_value(out, value)?;
                 out.push(')');
             }
             out.push_str(");\n");
@@ -1609,7 +1718,7 @@ fn emit_node_ref_effect(
             out.push_str(".current?.style?.setProperty(");
             emit_value(out, &Value::String(name.clone()));
             out.push_str(", String(");
-            emit_expr_with_context(out, value, ctx)?;
+            ctx.emit_display_value(out, value)?;
             out.push_str("));\n");
         }
     }
@@ -1703,7 +1812,7 @@ fn emit_browser_read(
             out.push_str("(() => { try { const __v = window.");
             out.push_str(browser_storage_area_js(*area));
             out.push_str("?.getItem?.(String(");
-            emit_expr_with_context(out, key, ctx)?;
+            ctx.emit_display_value(out, key)?;
             out.push_str(")); ");
             emit_storage_read_return(out, *value_type, fallback.as_deref(), ctx)?;
             out.push_str(" } catch (_) { return ");
@@ -1725,7 +1834,7 @@ fn emit_browser_read(
         }
         ClientBrowserRead::UrlSearchParam { key, fallback } => {
             out.push_str("(() => { try { const __params = new URLSearchParams((typeof window !== \"undefined\" && window.location) ? (window.location.search ?? \"\") : \"\"); const __v = __params.get(String(");
-            emit_expr_with_context(out, key, ctx)?;
+            ctx.emit_display_value(out, key)?;
             out.push_str(")); return __v == null ? String(");
             if let Some(fallback) = fallback {
                 emit_expr_with_context(out, fallback, ctx)?;
