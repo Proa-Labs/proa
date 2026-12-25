@@ -440,34 +440,68 @@ impl Analyzer {
         None
     }
 
+    /// Only value arms and arithmetic share the operand's width. A literal
+    /// in a condition or a nested call has its own type context.
+    pub(super) fn has_f32_operand(&self, expr: &Expr, scope: &ExprScope<'_>) -> bool {
+        let check = |value: &Expr| self.has_f32_operand(value, scope);
+        let block_has_f32 = |block: &Block| matches!(block.stmts.last(), Some(Stmt::Expr(value, None)) if check(value));
+        match expr {
+            Expr::Paren(paren) => check(&paren.expr),
+            Expr::Group(group) => check(&group.expr),
+            Expr::Unary(unary) => check(&unary.expr),
+            Expr::Binary(binary) => check(&binary.left) || check(&binary.right),
+            Expr::If(branch) => {
+                block_has_f32(&branch.then_branch)
+                    || branch
+                        .else_branch
+                        .as_ref()
+                        .is_some_and(|(_, arm)| check(arm))
+            }
+            Expr::Block(block) => block_has_f32(&block.block),
+            Expr::Path(path) => path.path.get_ident().is_some_and(|ident| {
+                let name = ident.to_string();
+                self.f32_prelude_aliases.contains(&name)
+                    && !scope.closure_param.is_some_and(|(n, _)| n == name)
+                    && !scope.inline_param.is_some_and(|(n, _)| n == name)
+                    && !scope.handler_param.is_some_and(|(n, _)| n == name)
+                    && !scope.handler_locals.iter().any(|local| local.name == name)
+            }),
+            _ => prelude::numeric_literal_suffix(expr) == Some("f32"),
+        }
+    }
+
     /// div_f64 converts each argument independently. Once literal suffixes
     /// are erased, Rust could default a large u32 to i32 or parse an f32
-    /// directly as f64. Widen the original literal before building the IR.
+    /// directly as f64. A literal-only f32 expression must also round each
+    /// intermediate result before we widen it into the IR's f64 literal.
     fn lower_div_f64_operand(
         &mut self,
         expr: &Expr,
         scope: &ExprScope<'_>,
     ) -> syn::Result<FrontendExpr> {
-        let literal = match expr {
+        let expr = match expr {
             Expr::Paren(paren) => return self.lower_div_f64_operand(&paren.expr, scope),
             Expr::Group(group) => return self.lower_div_f64_operand(&group.expr, scope),
-            Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Neg(_)) => &*unary.expr,
             _ => expr,
         };
-        if let Expr::Lit(ExprLit {
-            lit: Lit::Float(float),
-            ..
-        }) = literal
-        {
-            if float.suffix() == "f32" {
-                let value = f64::from(float.base10_parse::<f32>()?);
-                let value = if matches!(expr, Expr::Unary(_)) {
-                    -value
-                } else {
-                    value
-                };
-                return Ok(FrontendExpr::Literal(Value::Float(value)));
+        if self.has_f32_operand(expr, scope) {
+            if let Some(value) = constant_f32_operand(expr)? {
+                if !value.is_finite() {
+                    return Err(syn::Error::new(
+                        expr.span(),
+                        "a non-finite constant in `rsjs::div_f64` needs a typed float signal",
+                    ));
+                }
+                return Ok(FrontendExpr::Literal(Value::Float(f64::from(value))));
             }
+            let operand = self.lower_reactive_expr_in(expr, scope)?;
+            if self.frontend_expr_type(&operand, scope.handler_locals) != ClientType::F32 {
+                return Err(syn::Error::new(
+                    expr.span(),
+                    "`rsjs::div_f64` cannot preserve the f32 width of this dynamic operand from literals alone. Use a typed `Signal<f32>` in the operand.",
+                ));
+            }
+            return Ok(operand);
         }
         let operand = self.lower_reactive_expr_in(expr, scope)?;
         if let FrontendExpr::Literal(Value::Int(value)) = operand {
@@ -2891,6 +2925,39 @@ fn checked_int_literal_value(n: i128, suffix: &str, span: proc_macro2::Span) -> 
 enum RsjsDivisionHelper {
     Integer,
     Float,
+}
+
+/// Once an explicit suffix fixes the width, unsuffixed literals in the
+/// same arithmetic expression also parse and round at f32.
+fn constant_f32_operand(expr: &Expr) -> syn::Result<Option<f32>> {
+    Ok(match expr {
+        Expr::Paren(paren) => return constant_f32_operand(&paren.expr),
+        Expr::Group(group) => return constant_f32_operand(&group.expr),
+        Expr::Lit(ExprLit {
+            lit: Lit::Float(lit),
+            ..
+        }) if matches!(lit.suffix(), "" | "f32") => Some(lit.base10_parse::<f32>()?),
+        Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Neg(_)) => {
+            constant_f32_operand(&unary.expr)?.map(|value| -value)
+        }
+        Expr::Binary(binary) => {
+            let Some(left) = constant_f32_operand(&binary.left)? else {
+                return Ok(None);
+            };
+            let Some(right) = constant_f32_operand(&binary.right)? else {
+                return Ok(None);
+            };
+            Some(match binary.op {
+                syn::BinOp::Add(_) => left + right,
+                syn::BinOp::Sub(_) => left - right,
+                syn::BinOp::Mul(_) => left * right,
+                syn::BinOp::Div(_) => left / right,
+                syn::BinOp::Rem(_) => left % right,
+                _ => return Ok(None),
+            })
+        }
+        _ => None,
+    })
 }
 
 /// Recognize `rsjs::div_int(a, b)` / `rsjs::div_f64(a, b)`.

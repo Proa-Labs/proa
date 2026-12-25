@@ -99,8 +99,11 @@ Filed for M11+.
 
 Island-local `f32` signals use their Rust width at hydration and writes. The
 island emitter rounds arithmetic at each operation when an `f32` signal or a
-typed write supplies the width. `rsjs::div_f64` widens each operand before
-division. A reusable child fragment receives the same numeric value as in
+typed write supplies the width. `rsjs::div_f64` widens each operand after its
+own arithmetic, including constant expressions such as `0.1_f32 + 0.2`.
+A dynamic operand such as a conditional needs a typed `f32` source when its
+width would otherwise depend only on a literal suffix.
+A reusable child fragment receives the same numeric value as in
 its JSON seed. For formatted arithmetic in the child, give the local signal
 an explicit float type.
 

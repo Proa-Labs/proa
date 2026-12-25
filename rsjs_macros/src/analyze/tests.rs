@@ -21,6 +21,7 @@ fn test_analyzer() -> Analyzer {
         handlers: HashMap::new(),
         server_prelude_locals: HashSet::new(),
         client_prelude_locals: HashMap::new(),
+        f32_prelude_aliases: HashSet::new(),
         unsupported_client_prelude_locals: HashMap::new(),
         hir_sidecar: HirSidecar::default(),
         client_module_imports: Vec::new(),
@@ -5457,6 +5458,55 @@ fn reactive_text_rejects_floats_typed_only_by_literals() {
             "{literal}: {error}"
         );
         assert!(analyzer.server_expressions.is_empty());
+    }
+}
+
+#[test]
+fn div_f64_checks_aliased_operand_width_before_and_after_shadowing() {
+    let (mut analyzer, parent) = float_text_test_analyzer();
+    let (_, locals) = prelude_from_block(syn::parse_quote!({
+        let x = if count.get() > 0 { 0.1_f32 } else { 0.2_f32 };
+        let alias = x;
+        let annotated: f32 = if count.get() > 0 { 0.1 } else { 0.2 };
+        let x = price.get();
+    }));
+    analyzer.collect_client_prelude_locals(&locals).unwrap();
+    for arg in [quote::quote! { alias }, quote::quote! { annotated + 0.5 }] {
+        let expr =
+            syn::parse_quote! { proa_macros::text!("{:.9}", rsjs::div_f64(#arg, price.get())) };
+        let error = analyzer
+            .lower_text_binding_expr(&expr, parent, false)
+            .unwrap_err();
+        assert!(error.to_string().contains("typed `Signal<f32>`"), "{error}");
+    }
+    for arg in [quote::quote! { x }, quote::quote! { alias + amount.get() }] {
+        let expr = syn::parse_quote! { rsjs::div_f64(#arg, price.get()) };
+        analyzer
+            .lower_reactive_expr(&expr)
+            .unwrap_or_else(|err| panic!("{arg}: {err}"));
+    }
+}
+
+#[test]
+fn div_f64_does_not_silently_widen_untyped_conditional_arithmetic() {
+    let (mut analyzer, _) = float_text_test_analyzer();
+    for arg in [
+        quote::quote! { if count.get() > 0 { 0.1_f32 + 0.2 } else { 0.1 } },
+        quote::quote! { (if count.get() > 0 { 0.1 } else { 0.2_f32 }) + 0.2 },
+    ] {
+        let expr = syn::parse_quote! { rsjs::div_f64(#arg, price.get()) };
+        let error = analyzer.lower_reactive_expr(&expr).unwrap_err();
+        assert!(error.to_string().contains("typed `Signal<f32>`"), "{error}");
+    }
+    for arg in [
+        quote::quote! { if amount.get() > 0.1_f32 { price.get() } else { 0.2 } },
+        quote::quote! { if count.get() > 0 { amount.get() } else { 0.2_f32 } },
+        quote::quote! { rsjs::div_f64(0.1_f32, 1.0) + 0.2 },
+    ] {
+        let expr = syn::parse_quote! { rsjs::div_f64(price.get(), #arg) };
+        analyzer
+            .lower_reactive_expr(&expr)
+            .unwrap_or_else(|err| panic!("{arg}: {err}"));
     }
 }
 

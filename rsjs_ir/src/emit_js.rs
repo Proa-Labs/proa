@@ -3881,8 +3881,22 @@ fn emit_bind_attr_call(
     );
     let mut client_ctx = ctx.client_emit_context();
     client_ctx.node_name = node_context.map(str::to_string);
+    let expr = island.exprs.client_expr(binding.expr);
+    // A linked parent can supply an f32 for a field whose type the reusable
+    // child fragment doesn't know. Attribute reads use Display, while the
+    // ordinary getter retains the signal seed for text and query keys.
+    if let ClientExpr::SignalRead(id) = expr {
+        if ctx.root_mode == RootMode::FragmentRoot
+            && island
+                .signals
+                .get(id.0 as usize)
+                .is_some_and(|s| s.ty == ClientType::Unknown)
+        {
+            let _ = write!(out, "{}._display_f32?.() ?? ", signal_var(*id));
+        }
+    }
     client_ctx
-        .emit_display_value(out, island.exprs.client_expr(binding.expr))
+        .emit_display_value(out, expr)
         .expect("attribute expression should emit");
     out.push_str(", ");
     emit_dep_array(out, &deps.signals);

@@ -1,7 +1,7 @@
 import { signal, bind_text, bind_conditional, read_signal_initials, signal_initial, signal_initial_float, memo, bind_delegated_events, walk_path, hydrate, dispose_all, display_f32, format_text, json_f32, narrow_f32, num_div } from "/rsjs-runtime.js";
 import { rsjs, dispose_query, register_query, rebind_query } from "/rsjs-runtime-query.js";
 
-hydrate("livefloatkeysnapshot_51a29a0b", (root, __rsjs_disposers = []) => {
+hydrate("livefloatkeysnapshot_e8724040", (root, __rsjs_disposers = []) => {
     const __rsjs_signal_initials = read_signal_initials(root);
     const __sig_0 = signal(signal_initial_float(__rsjs_signal_initials, 0, null, true), Math.fround);
     const __sig_1 = signal(signal_initial(__rsjs_signal_initials, 1, null));
@@ -10,8 +10,9 @@ hydrate("livefloatkeysnapshot_51a29a0b", (root, __rsjs_disposers = []) => {
     const __sig_3 = signal(signal_initial(__rsjs_signal_initials, 3, null));
     const __sig_4 = signal(signal_initial_float(__rsjs_signal_initials, 4, 0.0));
     const __sig_5 = signal(signal_initial(__rsjs_signal_initials, 5, null));
+    const __sig_6 = signal(signal_initial_float(__rsjs_signal_initials, 6, 1.0));
     const __rsjs_query_registration_0 = () => ({
-        island: "livefloatkeysnapshot_51a29a0b",
+        island: "livefloatkeysnapshot_e8724040",
         query_id: 0,
         root,
         live_key: true,
@@ -27,7 +28,7 @@ hydrate("livefloatkeysnapshot_51a29a0b", (root, __rsjs_disposers = []) => {
     }, [__sig_0]);
     __rsjs_disposers.push(__rsjs_query_key_watcher_0._dispose);
     const __rsjs_query_registration_1 = () => ({
-        island: "livefloatkeysnapshot_51a29a0b",
+        island: "livefloatkeysnapshot_e8724040",
         query_id: 1,
         root,
         live_key: true,
@@ -43,7 +44,7 @@ hydrate("livefloatkeysnapshot_51a29a0b", (root, __rsjs_disposers = []) => {
     }, [__sig_2]);
     __rsjs_disposers.push(__rsjs_query_key_watcher_1._dispose);
     const __rsjs_query_registration_2 = () => ({
-        island: "livefloatkeysnapshot_51a29a0b",
+        island: "livefloatkeysnapshot_e8724040",
         query_id: 2,
         root,
         live_key: true,
@@ -59,7 +60,7 @@ hydrate("livefloatkeysnapshot_51a29a0b", (root, __rsjs_disposers = []) => {
     }, [__sig_0]);
     __rsjs_disposers.push(__rsjs_query_key_watcher_2._dispose);
     const __rsjs_query_registration_3 = () => ({
-        island: "livefloatkeysnapshot_51a29a0b",
+        island: "livefloatkeysnapshot_e8724040",
         query_id: 3,
         root,
         live_key: true,
@@ -78,6 +79,7 @@ hydrate("livefloatkeysnapshot_51a29a0b", (root, __rsjs_disposers = []) => {
     function __handler_0(event) {
         __sig_3.set(json_f32(((narrow_f32(__sig_3.get()) === narrow_f32(__sig_0.get())) ? null : narrow_f32(__sig_0.get()))));
         __sig_4.set(num_div(narrow_f32(__sig_0.get()), 3.0));
+        __sig_6.set(2.0);
         document.dispatchEvent(new CustomEvent(String("level:changed"), { detail: json_f32(__sig_0.get()) }));
     }
 
@@ -88,7 +90,7 @@ hydrate("livefloatkeysnapshot_51a29a0b", (root, __rsjs_disposers = []) => {
     __rsjs_disposers.push(bind_text(__node_2, () => rsjs.__as_str(__rsjs_query_1.data()), [], [__rsjs_query_1]));
 
     const __node_4 = walk_path(root, [0, 3], "data-rsjs-bind", "4");
-    __rsjs_disposers.push(bind_text(__node_4, () => __sig_3.get(), [__sig_3]));
+    __rsjs_disposers.push(bind_text(__node_4, () => __sig_3.get(), [__sig_3], [], "rust-f32"));
 
     const __node_5 = walk_path(root, [0, 4], "data-rsjs-bind", "5");
     __rsjs_disposers.push(bind_text(__node_5, () => format_text("{:.13}", "[{\"align\":0,\"alternate\":false,\"arg\":0,\"domain\":null,\"f32\":false,\"fill\":\" \",\"float\":true,\"kind\":0,\"plus\":false,\"precision\":13,\"string\":false,\"width\":0,\"zero\":false}]", num_div(narrow_f32(__sig_0.get()), 3.0)), [__sig_0]));
@@ -125,6 +127,9 @@ hydrate("livefloatkeysnapshot_51a29a0b", (root, __rsjs_disposers = []) => {
 
     const __node_16 = walk_path(root, [0, 15], "data-rsjs-bind", "16");
     __rsjs_disposers.push(bind_text(__node_16, () => ((typeof window !== "undefined") ? (window.scrollY ?? 0) : 0), [], [], "rust-float"));
+
+    const __node_17 = walk_path(root, [0, 16], "data-rsjs-bind", "17");
+    __rsjs_disposers.push(bind_text(__node_17, () => format_text("{:.9}|{:.9}|{:.9}|{:.9}", "[{\"align\":0,\"alternate\":false,\"arg\":0,\"domain\":null,\"f32\":false,\"fill\":\" \",\"float\":true,\"kind\":0,\"plus\":false,\"precision\":9,\"string\":false,\"width\":0,\"zero\":false},{\"text\":\"|\"},{\"align\":0,\"alternate\":false,\"arg\":1,\"domain\":null,\"f32\":false,\"fill\":\" \",\"float\":true,\"kind\":0,\"plus\":false,\"precision\":9,\"string\":false,\"width\":0,\"zero\":false},{\"text\":\"|\"},{\"align\":0,\"alternate\":false,\"arg\":2,\"domain\":null,\"f32\":false,\"fill\":\" \",\"float\":true,\"kind\":0,\"plus\":false,\"precision\":9,\"string\":false,\"width\":0,\"zero\":false},{\"text\":\"|\"},{\"align\":0,\"alternate\":false,\"arg\":3,\"domain\":null,\"f32\":false,\"fill\":\" \",\"float\":true,\"kind\":0,\"plus\":false,\"precision\":9,\"string\":false,\"width\":0,\"zero\":false}]", num_div(0.30000001192092896, __sig_6.get()), num_div(__sig_6.get(), 0.30000001192092896), num_div(0.0, __sig_6.get()), num_div((0.1 + 0.2), __sig_6.get())), [__sig_6]));
 
     __rsjs_disposers.push(bind_delegated_events(root, "click", new Map([["3", __handler_0]])));
     return () => dispose_all(__rsjs_disposers, "rsjs bindings");

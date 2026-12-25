@@ -503,7 +503,7 @@ mod query_page {
         {
             RenderOutcome::pending(async move {
                 let topic = rsjs::signal("rust");
-                let level: rsjs::Signal<f32> = rsjs::signal(0.1);
+                let level: rsjs::Signal<f32> = rsjs::signal(325377.125);
 
                 proa_macros::html! {
                     <main data-query-page>
@@ -1015,9 +1015,13 @@ fn main() {
         seeded_fragment.js_source
     );
     assert!(
-        query.contains("data-level=\"0.1\"")
-            && query.contains("[\"results\",\"rust\",0.1]"),
-        "the child attribute and live query key must share the f32 seed: {query}"
+        query.contains("data-level=\"325377.13\"")
+            && query.contains("[\"results\",\"rust\",325377.12]"),
+        "Display attributes and JSON keys choose different digits on an f32 tie: {query}"
+    );
+    assert!(
+        query_results_fragment.js_source.contains("._display_f32?.() ?? "),
+        "the child must read the parent's Display spelling for its ordinary attribute"
     );
     assert!(
         query_page_fragment.js_source.contains(" = f32_prop(__sig_"),

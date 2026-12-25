@@ -39,6 +39,14 @@ assert.equal(narrow_f32(undefined), undefined);
 assert.equal(narrow_f32(0.7), Math.fround(0.7));
 assert.equal(JSON.stringify({ level: json_f32(Math.fround(0.1)) }), '{"level":0.1}');
 assert.equal(JSON.stringify(json_f32(-325377.125)), '-325377.12');
+const midpoint = signal(-325377.125, Math.fround);
+const midpointProp = f32_prop(midpoint);
+assert.equal(midpointProp.get(), -325377.12);
+assert.equal(midpointProp._display_f32(), '-325377.13');
+midpoint.set(325377.125);
+assert.equal(midpointProp.peek(), 325377.12);
+assert.equal(midpointProp._display_f32(), '325377.13');
+assert.equal(narrow_f32(midpointProp.get()), midpoint.get());
 assert.equal(JSON.stringify([Infinity, -Infinity, NaN, null].map(json_f32)), '[null,null,null,null]');
 assert.ok(Object.is(json_f32(-0), -0));
 for (const [value, f32, expected] of [

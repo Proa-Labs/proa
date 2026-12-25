@@ -67,9 +67,10 @@ pub trait ClientEncode {
     /// Append the wire-format JSON for `self` to `out`.
     fn encode_into(&self, out: &mut String);
 
-    /// Write a scalar island seed, preserving non-finite floats.
+    /// Write a signal seed. Only scalar signals known to be floats have a
+    /// decoder for non-finite values.
     #[doc(hidden)]
-    fn encode_scalar_signal_into(&self, out: &mut String) {
+    fn encode_signal_into(&self, out: &mut String, _scalar_float: bool) {
         self.encode_into(out);
     }
 
@@ -672,15 +673,23 @@ macro_rules! impl_float {
                     }
                 }
 
-                fn encode_scalar_signal_into(&self, out: &mut String) {
-                    if self.is_nan() {
+                fn encode_signal_into(&self, out: &mut String, scalar_float: bool) {
+                    if self.is_finite() {
+                        // Signal copies, linked props and query keys project
+                        // f32 to the same shortest decimal as bare SSR text.
+                        // Display breaks exact ties differently (e.g. .13
+                        // instead of .12 for 325377.125_f32).
+                        let mut buf = zmij::Buffer::new();
+                        let number = buf.format_finite(*self);
+                        out.push_str(number.strip_suffix(".0").unwrap_or(number));
+                    } else if !scalar_float {
+                        out.push_str("null");
+                    } else if self.is_nan() {
                         out.push_str("\"NaN\"");
-                    } else if *self == <$t>::INFINITY {
-                        out.push_str("\"inf\"");
-                    } else if *self == <$t>::NEG_INFINITY {
+                    } else if self.is_sign_negative() {
                         out.push_str("\"-inf\"");
                     } else {
-                        self.encode_into(out);
+                        out.push_str("\"inf\"");
                     }
                 }
             }
@@ -724,8 +733,8 @@ impl<T: ClientEncode + ?Sized> ClientEncode for &T {
         (**self).encode_into(out);
     }
 
-    fn encode_scalar_signal_into(&self, out: &mut String) {
-        (**self).encode_scalar_signal_into(out);
+    fn encode_signal_into(&self, out: &mut String, scalar_float: bool) {
+        (**self).encode_signal_into(out, scalar_float);
     }
 }
 
@@ -734,6 +743,13 @@ impl<T: ClientEncode> ClientEncode for Option<T> {
         match self {
             None => out.push_str("null"),
             Some(v) => v.encode_into(out),
+        }
+    }
+
+    fn encode_signal_into(&self, out: &mut String, _scalar_float: bool) {
+        match self {
+            None => out.push_str("null"),
+            Some(v) => v.encode_signal_into(out, false),
         }
     }
 }
@@ -841,6 +857,33 @@ mod tests {
         // Finite floats stay byte-stable.
         assert_eq!(1.5f64.encode(), "1.5");
         assert_eq!((-0.0f64).encode(), "-0");
+    }
+
+    #[test]
+    fn float_seeds_match_json_keys_without_changing_general_payloads() {
+        fn seed(value: impl ClientEncode, scalar: bool) -> String {
+            let mut out = String::new();
+            value.encode_signal_into(&mut out, scalar);
+            out
+        }
+
+        let midpoint = 325_377.0_f32 + 0.125;
+        for value in [midpoint, -midpoint, 0.1, -0.0, f32::from_bits(1), f32::MAX] {
+            let wire = seed(value, true);
+            let key = serde_json::to_string(&value).unwrap();
+            assert_eq!(
+                wire.parse::<f64>().unwrap().to_bits(),
+                key.parse::<f64>().unwrap().to_bits()
+            );
+            assert_eq!(wire.parse::<f32>().unwrap().to_bits(), value.to_bits());
+            assert_eq!(seed(Some(value), false), wire);
+            assert_eq!(seed(value, false), wire);
+            assert_eq!(value.encode(), value.to_string());
+        }
+        assert_eq!(seed(Some(f32::NAN), false), "null");
+        assert_eq!(seed(None::<f32>, false), "null");
+        assert_eq!(seed(f32::INFINITY, false), "null");
+        assert_eq!(seed(f32::INFINITY, true), "\"inf\"");
     }
 
     #[test]

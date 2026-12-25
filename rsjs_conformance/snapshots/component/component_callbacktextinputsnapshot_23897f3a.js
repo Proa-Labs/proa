@@ -18,7 +18,7 @@ export function mount_callbacktextinputsnapshot_ff31ab03(root, options = {}) {
     __rsjs_disposers.push(bind_text(__node_1, () => __sig_0.get(), [__sig_0]));
 
     const __node_2 = walk_path(root, [1], "data-rsjs-attr", "2");
-    __rsjs_disposers.push(bind_attr(__node_2, "value", "value", () => __sig_0.get(), [__sig_0]));
+    __rsjs_disposers.push(bind_attr(__node_2, "value", "value", () => __sig_0._display_f32?.() ?? __sig_0.get(), [__sig_0]));
 
     __rsjs_disposers.push(bind_delegated_events(root, "input", new Map([["2", __handler_0]])));
     return () => dispose_all(__rsjs_disposers, "rsjs bindings");

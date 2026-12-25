@@ -100,6 +100,7 @@ impl<L: proa_core::DataLoader> proa_core::WebRender<L> for OptionalFloatMutation
 pub struct LiveFloatKeySnapshot {
     pub level: f32,
     pub saved: f32,
+    pub selected: Option<f32>,
     pub levels: Vec<f64>,
     pub prices: Vec<f32>,
 }
@@ -117,7 +118,7 @@ impl<L: proa_core::DataLoader> proa_core::WebRenderSync<L> for LiveFloatKeySnaps
                 saved.get()
             }
         });
-        let selected = rsjs::signal::<Option<f32>>(None);
+        let selected = rsjs::signal::<Option<f32>>(self.selected);
         let ratio = rsjs::signal(0.0_f64);
         let current: rsjs::Query<&'static str> = rsjs::query_with_initial(
             QueryKey::new(("current", level.get())),
@@ -144,6 +145,7 @@ impl<L: proa_core::DataLoader> proa_core::WebRenderSync<L> for LiveFloatKeySnaps
             rsjs::QueryOptions::default(),
         );
         let levels: rsjs::Signal<Vec<f64>> = rsjs::signal(self.levels);
+        let divisor = rsjs::signal(1.0_f64);
         proa_macros::html_sync! {
             <section>
                 <p>{current.data().as_str()}</p>
@@ -157,6 +159,7 @@ impl<L: proa_core::DataLoader> proa_core::WebRenderSync<L> for LiveFloatKeySnaps
                         Some(level.get())
                     });
                     ratio.set(rsjs::div_f64(level.get(), 3.0));
+                    divisor.set(2.0);
                     rsjs::document::dispatch_event_with_detail("level:changed", level.get());
                 }}
                 ></button>
@@ -177,6 +180,15 @@ impl<L: proa_core::DataLoader> proa_core::WebRenderSync<L> for LiveFloatKeySnaps
                 <p>{levels.get()[0]}</p>
                 <p>{proa_macros::text!("{}", levels.get()[0])}</p>
                 <p>{rsjs::window::scroll_y()}</p>
+                <p>
+                    {proa_macros::text!(
+                        "{:.9}|{:.9}|{:.9}|{:.9}",
+                        rsjs::div_f64(0.1_f32 + 0.2_f32, divisor.get()),
+                        rsjs::div_f64(divisor.get(), (0.1 + 0.2_f32) * 1.0),
+                        rsjs::div_f64((16777216.0_f32 + 1.0) - 16777216.0, divisor.get()),
+                        rsjs::div_f64(0.1_f64 + 0.2, divisor.get()),
+                    )}
+                </p>
             </section>
         }
         .render(cx)
@@ -2700,7 +2712,13 @@ fn formatted_float_division_widens_each_literal_and_signal_independently() {
 
 #[test]
 fn formatted_float_live_query_keys_match_the_server_seed_table() {
-    for (wire_level, wire_shown) in [(0.1, 0.2), (0.0, 0.7)] {
+    // At this midpoint Rust Display picks .13 while the bare renderer
+    // and serialized query key both pick .12.
+    for (wire_level, wire_shown, selection) in [
+        (0.1, 0.2, None),
+        (0.0, 0.7, Some(1.0)),
+        (-325377.12, 0.7, Some(325377.12)),
+    ] {
         let level = wire_level as f32;
         let saved = 0.7_f32;
         let shown = if level > 0.0 { level * 2.0 } else { saved };
@@ -2708,6 +2726,7 @@ fn formatted_float_live_query_keys_match_the_server_seed_table() {
         let fixture = LiveFloatKeySnapshot {
             level,
             saved,
+            selected: selection.map(|v| v as f32),
             levels: vec![1.0],
             prices: vec![saved],
         };
@@ -2722,6 +2741,33 @@ fn formatted_float_live_query_keys_match_the_server_seed_table() {
             assert!(queries.iter().any(|seed| seed["key"] == key), "{seeds}");
         }
         let html = cx.into_output().into_string();
+        if let Some(selected) = selection {
+            let signals = html
+                .split_once(r#""signals":"#)
+                .unwrap()
+                .1
+                .split_once("}</script>")
+                .unwrap()
+                .0;
+            let seeds: serde_json::Value = serde_json::from_str(signals).unwrap();
+            assert_eq!(seeds[0].as_f64(), Some(wire_level), "{html}");
+            assert_eq!(seeds[3].as_f64(), Some(selected), "{html}");
+            assert!(
+                html.contains(&format!(
+                    ">{}</p>",
+                    proa_core::render_to_string(selected as f32)
+                )),
+                "{html}"
+            );
+        }
+        let divisions = format!(
+            "{:.9}|{:.9}|{:.9}|{:.9}",
+            rsjs::div_f64(0.1_f32 + 0.2_f32, 1.0),
+            rsjs::div_f64(1.0, (0.1 + 0.2_f32) * 1.0),
+            rsjs::div_f64((16777216.0_f32 + 1.0) - 16777216.0, 1.0),
+            rsjs::div_f64(0.1_f64 + 0.2, 1.0),
+        );
+        assert!(html.contains(&format!(">{divisions}</p>")), "{html}");
         assert_eq!(html.matches(">1</p>").count(), 2, "{html}");
         assert!(html.contains(">0.0</p>"), "{html}");
         // Query data is rendered from a JSON value, including the f32

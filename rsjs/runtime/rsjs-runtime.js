@@ -572,14 +572,14 @@ export function display_f32(value) {
     return sign + float_shortest_plain(Math.abs(number), true);
 }
 
-// Structural keys, payloads and optional signals use the same shortest f32
-// decimal as the server. Keep a number so JSON.stringify retains its type.
+// ClientEncode.encode_signal_into and serde_json both round shortest f32
+// ties to even. Ordinary Display attributes use display_f32 instead.
 export function json_f32(value) {
     return Number.isFinite(value) ? Number(rust_float_text(value, true)) : value;
 }
 
 // Inbound props have no width in a reusable child fragment. Expose the
-// number the child would have read from its JSON seed, while tracking the
+// number the child would have read from its signal seed, while tracking the
 // original cell so reads and subscriptions stay synchronous with the parent.
 export function f32_prop(source) {
     let previous, projected;
@@ -594,6 +594,9 @@ export function f32_prop(source) {
         ...source,
         get: () => read(source.get()),
         peek: () => read(source.peek()),
+        // The reusable child cannot infer the parent's width. Its ordinary
+        // attributes still need Rust Display, even on a shortest-digit tie.
+        _display_f32: () => display_f32(source.get()),
     };
 }
 

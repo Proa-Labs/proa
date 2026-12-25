@@ -1907,18 +1907,15 @@ fn emit_runtime_init_state_json(
             }
             if signal_initializer_for(signal_initializers, sig.id).is_some() {
                 let local = signal_local_ident(sig.id);
-                if matches!(
+                let scalar_float = matches!(
                     sig.ty,
                     rsjs_ir::client::ClientType::F32 | rsjs_ir::client::ClientType::F64
-                ) {
-                    tokens.extend(quote! {
-                        ::rsjs::ClientEncode::encode_scalar_signal_into(&#local, &mut __rsjs_init_state_json);
-                    });
-                } else {
-                    tokens.extend(quote! {
-                        ::rsjs::ClientEncode::encode_into(&#local, &mut __rsjs_init_state_json);
-                    });
-                }
+                );
+                tokens.extend(quote! {
+                    ::rsjs::ClientEncode::encode_signal_into(
+                        &#local, &mut __rsjs_init_state_json, #scalar_float,
+                    );
+                });
             } else {
                 let mut json = String::new();
                 push_signal_seed(&mut json, &sig.init);

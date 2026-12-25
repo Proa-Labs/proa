@@ -542,6 +542,15 @@ impl<'a> TypeEnv<'a> {
         let native = match self.type_of_inner(expr, visiting) {
             ClientType::F32 => F32,
             ClientType::F64 => F64,
+            // A present optional signal renders its native inner value.
+            // The text binding already renders a missing value as empty.
+            ClientType::Option(inner) if matches!(expr, ClientExpr::SignalRead(_)) => {
+                match *inner {
+                    ClientType::F32 => F32,
+                    ClientType::F64 => F64,
+                    _ => return None,
+                }
+            }
             _ => return None,
         };
         match expr {

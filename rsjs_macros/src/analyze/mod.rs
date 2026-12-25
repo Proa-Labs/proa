@@ -137,6 +137,7 @@ pub(crate) fn analyze(parsed: &ParsedIsland) -> syn::Result<AnalysisOutput> {
             .map(|ident| ident.to_string())
             .collect(),
         client_prelude_locals: HashMap::new(),
+        f32_prelude_aliases: HashSet::new(),
         unsupported_client_prelude_locals: HashMap::new(),
         hir_sidecar: HirSidecar::default(),
         client_module_imports: Vec::new(),
@@ -641,6 +642,9 @@ struct Analyzer {
     /// reference rsjs declarations that were already replaced by generated
     /// initial-value locals.
     client_prelude_locals: HashMap<String, FrontendExpr>,
+    /// An alias can carry an f32 suffix that its lowered literals no longer
+    /// expose. Keep that fact until an independent div_f64 conversion.
+    f32_prelude_aliases: HashSet<String>,
     /// Ordinary prelude locals that mention client-reachable state but use Rust
     /// syntax the Client IR cannot lower.
     ///
@@ -2213,6 +2217,7 @@ struct PreludeClientBindingEnv {
     node_refs: HashMap<String, NodeRefId>,
     handlers: HashMap<String, HandlerLocal>,
     client_prelude_locals: HashMap<String, FrontendExpr>,
+    f32_prelude_aliases: HashSet<String>,
     unsupported_client_prelude_locals: HashMap<String, UnsupportedClientPreludeLocal>,
 }
 

@@ -18,7 +18,7 @@ export function mount_liveinboundfieldssnapshot_79734c02(root, options = {}) {
     __rsjs_disposers.push(bind_text(__node_1, () => __sig_1.get(), [__sig_1]));
 
     const __node_0 = walk_path(root, [], "data-rsjs-attr", "0");
-    __rsjs_disposers.push(bind_attr(__node_0, "class", "value", () => __sig_0.get(), [__sig_0]));
+    __rsjs_disposers.push(bind_attr(__node_0, "class", "value", () => __sig_0._display_f32?.() ?? __sig_0.get(), [__sig_0]));
 
     __rsjs_disposers.push(bind_delegated_events(root, "click", new Map([["2", __handler_0]])));
 

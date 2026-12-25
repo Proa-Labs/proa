@@ -203,7 +203,11 @@ assert(posts.length === 1, "the cleared option stays absent on the next click");
 // A widened f32 key would miss the existing page entry and start a fetch.
 const keysPath = "rsjs_conformance/snapshots/query/live_float_keys.island.js";
 const keysId = await assetIdFromSnapshot(keysPath);
-for (const level of [0.1, 0]) {
+for (const [level, initialSelection, initialText, levelText] of [
+  [0.1, null, "", "0.1"],
+  [0, 1, "1.0", "0.0"],
+  [-325377.12, 325377.12, "325377.12", "-325377.12"],
+]) {
   const saved = 0.7;
   const shown = level > 0 ? level * 2 : saved;
   const keysRoot = makeElement("rsjs-island", { "data-rsjs-island-root": keysId });
@@ -224,15 +228,16 @@ for (const level of [0.1, 0]) {
   const item = makeElement("p", { "data-rsjs-bind": "14" });
   const bareItem = makeElement("p", { "data-rsjs-bind": "15" });
   const scroll = makeElement("p", { "data-rsjs-bind": "16" });
+  const divisions = makeElement("p", { "data-rsjs-bind": "17" });
   for (const child of [
     direct, derived, pick, selected, quotient, stored, branch, bare, memo,
-    price, barePrice, projected, choice, item, bareItem, scroll,
+    price, barePrice, projected, choice, item, bareItem, scroll, divisions,
   ]) {
     keysSection.appendChild(child);
   }
   keysRoot.appendChild(keysSection);
   const signals = makeElement("script", { type: "application/json", "data-rsjs-island": keysId });
-  signals.textContent = JSON.stringify({ signals: [level, saved, null, null, 0, [1]] });
+  signals.textContent = JSON.stringify({ signals: [level, saved, null, initialSelection, 0, [1], 1] });
   const keysHost = makeElement("body");
   keysHost.appendChild(keysRoot);
   keysHost.appendChild(signals);
@@ -256,7 +261,9 @@ for (const level of [0.1, 0]) {
   };
   await importSnapshot(keysPath, "live-float-keys.mjs");
   assert(branch.textContent === (level > 0 ? "0.1" : "0.7"), "one f32 arm sets the direct binding width");
-  assert(bare.textContent === (level > 0 ? "0.7" : "0.0"), "bare text! uses the f32 arm in either position");
+  assert(bare.textContent === (level > 0 ? "0.7" : levelText), "bare text! uses the f32 arm in either position");
+  assert(selected.textContent === initialText, "an optional f32 keeps its initial digits");
+  assert(divisions.textContent === "0.300000012|3.333333201|0.000000000|0.300000000", "div_f64 widens only after the f32 operations");
   assert(memo.textContent === String(shown), "a conditional memo keeps the f32 spelling");
   const jsonPrice = level === 0 ? "0.0" : String(Math.fround(level));
   assert(price.textContent === jsonPrice, "a query read retains the server's JSON number");
@@ -272,9 +279,10 @@ for (const level of [0.1, 0]) {
   await new Promise((resolve) => realSetTimeout(resolve, 0));
   assert(requests.length === 0, `live f32 keys must reuse the SSR seeds, requested ${requests}`);
   assert(direct.textContent === "seeded direct" && derived.textContent === "seeded memo", "both live keys resolve");
-  assert(selected.textContent === String(level), "None differs from Some(0) and f32 copies use the seed spelling");
+  assert(selected.textContent === levelText, "None differs from Some(0) and f32 copies use the seed spelling");
   assert(details.length === 1 && details[0] === level, "event details carry the original JSON number");
   assert(stored.textContent === expected, "a write to an f64 signal preserves the full quotient");
+  assert(divisions.textContent === "0.150000006|6.666666402|0.000000000|0.150000000", "the updated numerator and denominator retain their widths");
   pick.dispatchEvent({ type: "click", target: pick });
   await Promise.resolve();
   assert(selected.textContent === "", "a conditional None write clears the selected number");
