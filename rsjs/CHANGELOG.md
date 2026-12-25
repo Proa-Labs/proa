@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Subscribe to live query updates with `QueryOptions::refetch_on_sse` and stream mutation responses with progress and cancellation.
 
-### Changed
+### Breaking changes
 
 - Exhaustive matches on `ResponseKind` now need arms for `StreamText` and `EventStream`.
 

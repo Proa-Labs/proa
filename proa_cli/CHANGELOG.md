@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.2.5](https://github.com/Proa-Labs/proa/compare/proa-cli-v0.2.4...proa-cli-v0.2.5) - 2026-12-25
 
+### Breaking changes
+
+If you use the linked build API from Rust, upgrade direct dependencies
+on `rsjs_ir` and `rsjs_transport` to 0.4.0. The public pipeline types now
+use these versions, including `LinkedCargoRequest::invocation`.
+
 ### Other
 
 - Constrain CLI update origins and destructive database operations ([#197](https://github.com/Proa-Labs/proa/pull/197))

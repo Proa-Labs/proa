@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.4.0](https://github.com/Proa-Labs/proa/compare/rsjs_ir-v0.3.3...rsjs_ir-v0.4.0) - 2026-12-25
 
+### Breaking changes
+
+- Add `sse: None` to `QueryDecl` literals for queries without an event stream.
+- Account for `MutationAccessor::IsCancelled` and `MutationAccessor::Progress`.
+  Later variants have different numeric discriminants. Use the named variants.
+
 ### Other
 
 - Guard client navigation and DOM attributes and validate JSON seeds ([#194](https://github.com/Proa-Labs/proa/pull/194))

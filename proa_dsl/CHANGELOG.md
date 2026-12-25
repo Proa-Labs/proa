@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.2.3](https://github.com/Proa-Labs/proa/compare/proa_dsl-v0.2.2...proa_dsl-v0.2.3) - 2026-12-25
 
+### Breaking changes
+
+The `dev_hot` module now uses `StaticManifest` and `StaticTemplate` from
+`proa_ir` 0.3.0. Upgrade direct dependencies on `proa_ir` and use `proa`
+0.4.5 when passing these values between crates. Older versions of the
+same types are incompatible.
+
 ### Other
 
 - update Cargo.toml dependencies

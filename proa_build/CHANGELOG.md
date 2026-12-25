@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.3.2](https://github.com/Proa-Labs/proa/compare/proa_build-v0.3.1...proa_build-v0.3.2) - 2026-12-25
 
+### Breaking changes
+
+If you use the linked build API from Rust, upgrade direct dependencies
+on `rsjs_ir` and `rsjs_transport` to 0.4.0. The public pipeline types now
+use these versions, including `LinkedCargoRequest::invocation`.
+
 ### Other
 
 - Let proa check and dev snapshot ELF binaries on NixOS ([#203](https://github.com/Proa-Labs/proa/pull/203))
