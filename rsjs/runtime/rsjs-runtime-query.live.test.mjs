@@ -451,3 +451,43 @@ test('a failed first fetch keeps its error when a later island brings an SSR see
         delete globalThis.document;
     }
 });
+
+test('a versioned push after a local write survives both pending reads', async () => {
+    const reads = [];
+    globalThis.fetch = () => new Promise(resolve => reads.push(resolve));
+    const h = observe();
+    const [source] = connections;
+    push(source, '1', 'first');
+    const pending = h.refetch();
+    set_data(cart, 'local');
+    push(source, '3', 'confirmed');
+    reads[0](snapshot('earlier', '2'));
+    assert.equal(await pending, 'confirmed');
+    assert.equal(reads.length, 2);
+    reads[1](snapshot('earlier', '2'));
+    assert.equal(await h.refetch(), 'confirmed');
+    assert.ok(!h.is_stale());
+    assert.equal(reads.length, 2);
+});
+
+for (const pushLast of [true, false]) {
+    test('only a later push restores server ordering, pushLast=' + pushLast, async () => {
+        const reads = [];
+        globalThis.fetch = () => new Promise(resolve => reads.push(resolve));
+        const h = observe();
+        const [source] = connections;
+        push(source, '1', 'first');
+        const pending = h.refetch();
+        set_data(cart, 'second');
+        reads[0](snapshot('old', '2'));
+        await pending;
+        const trailing = h.refetch();
+        if (!pushLast) push(source, '5', 'pushed');
+        set_data(cart, 'local');
+        if (pushLast) push(source, '5', 'pushed');
+        reads[1](snapshot('newer', '6'));
+        assert.equal(await trailing, pushLast ? 'newer' : 'local');
+        assert.ok(h.is_stale(), 'a later revision need not cover an unversioned write');
+        assert.equal(reads.length, 2);
+    });
+}
