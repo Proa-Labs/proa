@@ -161,3 +161,21 @@ fn debounced_handler_emits_wrapped_const_with_disposer() {
         "a debounce-only island must not import the interval helper, got:\n{js}"
     );
 }
+
+#[test]
+fn debounced_update_closures_use_dispatch_time_values() {
+    let mut b = IslandBuilder::new();
+    let text = b.signal(Value::String(String::new()));
+    let root = b.element("input", None);
+    let body = ClientBlock::from_stmts(vec![ClientStmt::signal_update(
+        text,
+        ClientSimpleClosure::new("old", ClientExpr::EventRead(EventValue::TargetValue)),
+    )]);
+    let handler = b.debounce_handler_from_ir(300, body);
+    b.bind_event(root, EventName::Input, handler);
+    b.set_root(root);
+
+    let js = emit_js::emit(&b.build(), "DebouncedUpdate");
+    assert!(js.contains("__sig_0.update((__c0) => __event_0);"), "{js}");
+    assert_eq!(js.matches("event.target?.value").count(), 1, "{js}");
+}
