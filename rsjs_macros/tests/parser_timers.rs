@@ -9,9 +9,8 @@
 //!   `interval` runtime import behind use, and stay out of the SSR
 //!   replay (nothing ticks on the server).
 //! - An `on_input={rsjs::debounce(|event| ..., delay_ms)}` attribute must
-//!   emit `const __handler_<id> = debounce((event) => { ... }, <delay_ms>);`
-//!   plus a `__rsjs_disposers.push(__handler_<id>._dispose);` line,
-//!   with the delegation table referencing the wrapped function.
+//!   capture event values synchronously, pass them to a trailing callback,
+//!   and register the wrapper's disposer with the owner.
 
 #[allow(unused_imports)]
 use proa_core::render_to_string;
@@ -124,7 +123,7 @@ fn debounced_handler_emits_wrapped_const_with_disposer() {
         .expect("DebouncedSearch island should be registered")
         .js_source;
     assert!(
-        js.contains("const __handler_0 = debounce((event) => {"),
+        js.contains("const __handler_0_run = debounce_event((__event_0) => {"),
         "the debounced attribute value should declare the runtime debounce wrapper, got:\n{js}"
     );
     assert!(
@@ -132,11 +131,12 @@ fn debounced_handler_emits_wrapped_const_with_disposer() {
         "the delay must be the second argument of the runtime wrapper, got:\n{js}"
     );
     assert!(
-        js.contains("__sig_0.set((event.target?.value ?? \"\"));"),
+        js.contains("__handler_0_run(event.__rsjsOwnerTarget, (event.target?.value ?? \"\"));")
+            && js.contains("__sig_0.set(__event_0);"),
         "the wrapped handler body should run the lowered handler statements, got:\n{js}"
     );
     assert!(
-        js.contains("__rsjs_disposers.push(__handler_0._dispose);"),
+        js.contains("__rsjs_disposers.push(__handler_0_run._dispose);"),
         "the debounce wrapper's _dispose must join the island disposer list, got:\n{js}"
     );
     assert!(
@@ -144,7 +144,7 @@ fn debounced_handler_emits_wrapped_const_with_disposer() {
         "the delegation table should reference the wrapped handler by name, got:\n{js}"
     );
     assert!(
-        js.contains("debounce") && js.contains("} from \"/rsjs-runtime.js\";"),
+        js.contains("debounce_event") && js.contains("} from \"/rsjs-runtime.js\";"),
         "the runtime import line should pull in the debounce helper, got:\n{js}"
     );
     assert!(

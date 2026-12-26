@@ -213,8 +213,8 @@ export function interval(ms: number, fn: () => void): Disposer;
 
 /**
  * Debounced function wrapper (trailing edge). Carries a `_dispose`
- * property that cancels any pending invocation; island init code
- * pushes it into the island's disposer list.
+ * property that cancels any pending invocation and ignores later calls.
+ * Island initialization registers it with the owner's disposers.
  */
 export interface DebouncedFunction<A extends unknown[]> {
     (...args: A): void;
@@ -230,6 +230,15 @@ export function debounce<A extends unknown[]>(
     fn: (...args: A) => void,
     delay_ms: number,
 ): DebouncedFunction<A>;
+
+/**
+ * Each repeated element has its own timer. A call is dropped if its
+ * element is disconnected when the timer fires.
+ */
+export function debounce_event<A extends unknown[]>(
+    fn: (...args: A) => void,
+    delay_ms: number,
+): DebouncedFunction<[EventTarget | null, ...A]>;
 
 /**
  * Item record returned by bind_list's `create` / `adopt` callbacks.

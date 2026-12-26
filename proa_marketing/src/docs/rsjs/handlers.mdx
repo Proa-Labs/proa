@@ -58,7 +58,7 @@ To say which element a handler runs on, give its event a type parameter.
 
 ## Debouncing a handler
 
-Use `rsjs::debounce(handler, delay_ms)` directly in an event attribute:
+Use `rsjs::debounce(handler, delay_ms)` directly in an event attribute.
 
 ```rust filename="src/components/search.rs"
 let query = signal(String::new());
@@ -71,19 +71,37 @@ html_sync! {
 }
 ```
 
-The handler runs once after 300 milliseconds without another call, with the
-most recent event. This is trailing-edge debounce: it does not run immediately
-on the first call. Pending work is canceled when the island is disposed.
-The analyzed form requires a closure as the first argument and an integer
-literal delay as the second; wrapping a previously declared named handler is
-not currently supported.
+After 300 milliseconds without another input event, the handler runs once
+with the last value the user typed. RSJS reads scalar event fields during
+dispatch, while `currentTarget` is still available. Later changes to the input
+do not affect that value. The callback reads signals when the timer fires.
+In a repeated template, each element has its own timer. Typing in one row
+does not cancel pending work in another. If that row's element is disconnected
+when its timer fires, RSJS drops its pending call. Use a synchronous handler
+to save edits that must survive removing the element.
 
-> **Good to know**: the linked build does not generate browser code for a
-> debounced handler yet. A component that uses `rsjs::debounce` passes plain
-> `cargo check`, then `proa check` stops at link time with an error that
-> names the component; `proa dev` and `proa build` run the same link step. Attach the closure without `rsjs::debounce` until
-> that support lands. See
-> [RSJS unsupported shapes at link time](/docs/guides/troubleshooting#rsjs-unsupported-shapes-at-link-time).
+Pass an inline closure and a literal delay from 0 to 2,147,483,647
+milliseconds. Use a synchronous handler for `prevent_default()`,
+`stop_propagation()`, file content reads and `event.current_target().check_validity()`.
+The last call can dispatch an `invalid` event. To capture the validity flag
+without dispatching validation, use `event.current_target().validity_valid()`.
+Read scalar fields directly
+instead of saving the event or a DOM element for later. Use literal indexes
+when reading event collections.
+
+## Intervals
+
+Use `rsjs::interval` in the component prelude for periodic browser work.
+The first tick follows the delay. Server rendering uses the initial value.
+
+```rust
+let seconds = signal(0_u32);
+rsjs::interval(1000, || seconds.update(|n| n + 1_u32));
+```
+
+The same delay limits apply to intervals. Disposing the owner stops its
+intervals and cancels pending debounced calls. For server polling, use
+[`interval_ms`](/docs/rsjs/queries-mutations#polling-on-an-interval) on a query.
 
 ## Typing events
 
