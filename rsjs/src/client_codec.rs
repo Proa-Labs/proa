@@ -81,6 +81,13 @@ pub trait ClientEncode {
         false
     }
 
+    /// DOM values are decimal strings. Only rustc knows the signedness
+    /// and width of an inferred scalar such as `signal(self.quantity)`.
+    #[doc(hidden)]
+    fn input_number_domain(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Only rustc can distinguish wide integers from user strings in an
     /// inferred signal seed. The value hook also handles unsized references.
     #[doc(hidden)]
@@ -696,6 +703,10 @@ macro_rules! impl_narrow_int {
     ($($t:ty),* $(,)?) => {
         $(
             impl ClientEncode for $t {
+                fn input_number_domain(&self) -> Option<&'static str> {
+                    Some(stringify!($t))
+                }
+
                 fn encode_into(&self, out: &mut String) {
                     let _ = write!(out, "{}", self);
                 }
@@ -720,6 +731,10 @@ macro_rules! impl_wide_int {
     ($($t:ty),* $(,)?) => {
         $(
             impl ClientEncode for $t {
+                fn input_number_domain(&self) -> Option<&'static str> {
+                    Some(stringify!($t))
+                }
+
                 fn signal_wide_paths(&self) -> SignalWidePaths {
                     Self::signal_wide_type()
                 }
@@ -756,6 +771,10 @@ macro_rules! impl_float {
             impl ClientEncode for $t {
                 fn is_f32_signal(&self) -> bool {
                     $is_f32
+                }
+
+                fn input_number_domain(&self) -> Option<&'static str> {
+                    Some(stringify!($t))
                 }
 
                 fn encode_into(&self, out: &mut String) {
@@ -847,6 +866,10 @@ impl<T: ClientEncode + ?Sized> ClientEncode for &T {
 
     fn is_f32_signal(&self) -> bool {
         (**self).is_f32_signal()
+    }
+
+    fn input_number_domain(&self) -> Option<&'static str> {
+        (**self).input_number_domain()
     }
 
     fn signal_wide_paths(&self) -> SignalWidePaths {
