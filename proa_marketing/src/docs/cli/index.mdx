@@ -146,6 +146,7 @@ cargo proa fmt --check --verify src
 | `proa registry list` | Print configured component registry aliases. |
 | `proa ui add` | Install a source component or block from the Proa UI registries. |
 | `proa ui search`, `view`, `installed`, `diff` | Search the catalog, inspect a component without writing it, list installed components, and show local drift. |
+| `proa rsjs bytes <capture.har>` | Report RSJS requests and body sizes by document path. |
 | `proa rsjs explain` | Explain why an rsjs impl emitted browser JS or stayed server-only. |
 | `proa rsjs crossings` | Print redacted public data crossing records from rsjs strategy sidecars. |
 | `proa site check` | Validate the expected site structure. |
@@ -233,13 +234,55 @@ Several commands support machine-readable output:
 | `init`, `registry list`, `add` | `--json` |
 | `db status`, `deploy coolify` | `--json` |
 | `config validate`, `ui add` | `--json` |
-| `rsjs explain`, `rsjs crossings`, `font list` | `--json` |
+| `rsjs bytes`, `rsjs explain`, `rsjs crossings`, `font list` | `--json` |
 | `new site` | `--dry-run --json` |
 | `generate component`, `layout`, `data` | `--dry-run json` |
 | `generate page`, `endpoint`, `model`, `migration` | `--json`, with or without `--dry-run` |
 | `site check`, `site routes`, `site status`, `site inspect` | `--json` |
 | `lint` | `--json` or `--github` |
 | `chunks` | `--json` |
+
+## Measure RSJS requests
+
+Export a page load as a HAR file from the browser's Network panel. Keep it
+local because the archive can include authenticated requests. Use separate
+captures for a first visit and a repeat visit. Exercise any interactions that
+load deferred modules before exporting.
+
+```bash
+proa rsjs bytes first.har
+proa rsjs bytes repeat.har --route /catalog --json
+```
+
+The command reads the file locally and makes no requests. It reports successful
+GETs for the canonical RSJS runtime files, generated modules under
+`rsjs/island/` and Proa's fingerprinted runtime files. It recognizes those
+paths under a base path or CDN. Custom names can be missed. Each request
+counts, including repeated loads of one file.
+
+The [HAR response fields](https://webperfwg.org/specs/HAR/Overview.html)
+supply the received body bytes (`bodySize`, excluding headers) and decoded
+bytes (`content.size`). A 304 has a zero-byte body. A negative or missing
+size makes the corresponding total unknown (`null` in JSON). A total of zero
+with no matching modules sums only the requests in the capture. Exporters
+can omit cache hits or include body sizes for cached responses.
+
+When the exporter supplies `response._transferSize`, the CLI lists it
+separately as `transfer_bytes`. This optional field can include headers. For
+example, a cached response may have zero transfer and a nonzero body size.
+The CLI leaves transfer unknown when the field is absent.
+
+Entries without a HAR page reference form a single group. Other entries
+are grouped by page reference. The CLI assigns a route only for a single
+document in a group, using its URL path without query or fragment. When
+the browser omits the resource type, the CLI checks `Sec-Fetch-Dest`. When
+both are absent, it treats HTML responses outside known RSJS paths as
+documents. Other HTML responses such as a missing image's error page can
+make that fallback ambiguous. HTTP error documents count, since they can
+also load modules. Redirects and failed module requests are ignored. An unassigned group has
+`route: null`. Use the actual document path with
+`--route`, including any base path. The report includes those paths and module
+filenames. Review them before sharing.
 
 ## File Selection
 
