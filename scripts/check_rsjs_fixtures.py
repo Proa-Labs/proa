@@ -46,6 +46,8 @@ def main():
         env = os.environ.copy()
         env["CARGO_TARGET_DIR"] = str(Path(env.get("CARGO_TARGET_DIR", ROOT / "target")).resolve())
         subprocess.run(["cargo", "check"], cwd=project, env=env, check=True)
+        # Remove path-specific linked caches with this temporary workspace.
+        env["CARGO_TARGET_DIR"] = str(project / "target")
         subprocess.run(
             [cli, "build", "--profile", "dev", "--no-check", "--no-assets"],
             cwd=project, env=env, check=True,
