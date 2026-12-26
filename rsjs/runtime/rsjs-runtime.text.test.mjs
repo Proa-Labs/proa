@@ -6,7 +6,12 @@ import { format_text, format_text_attr, signal, signal_initial_float, bind_text,
 
 const integer = (domain, extra = {}) => ({ arg: 0, domain, fill: ' ', align: 0,
     plus: false, alternate: false, zero: false, width: 0, precision: null, kind: 0, ...extra });
-const render = (part, value) => format_text('', JSON.stringify([part]), value);
+const render = (part, value) => {
+    const plan = Object.freeze([Object.freeze(part)]);
+    const result = format_text('', plan, value);
+    assert.equal(result, format_text('', JSON.stringify(plan), value));
+    return result;
+};
 
 // Rust fmt parity: padding includes signs/prefixes, signed radix output uses
 // the source width, and string precision/width count Unicode scalars.
@@ -220,6 +225,9 @@ for (const value of [true, false]) {
     assert.equal(format_text_attr('', nativeBool, value), 'Active: ');
     assert.equal(format_text('', nativeBool, value), `Active: ${value}`);
     assert.equal(format_text_attr('', jsonBool, value), `Active: ${value}`);
+    assert.equal(format_text_attr('', JSON.parse(nativeBool), value), 'Active: ');
+    assert.equal(format_text('', JSON.parse(nativeBool), value), `Active: ${value}`);
+    assert.equal(format_text_attr('', JSON.parse(jsonBool), value), `Active: ${value}`);
 }
 assert.equal(format_text_attr('', nativeBool, '<bool & text>'), 'Active: <bool & text>');
 
@@ -228,7 +236,7 @@ const label = signal('<tag & value>');
 const parts = [{ text: 'Subtotal: $' }, { arg: 0 }, { text: '.' },
     integer('u32', { arg: 1, width: 2, zero: true }), { text: ' ' }, { arg: 2 }];
 const node = { textContent: '' };
-bind_text(node, () => format_text('', JSON.stringify(parts),
+bind_text(node, () => format_text('', parts,
     Math.trunc(count.get() / 100), count.get() % 100, label.get()), [count, label]);
 assert.equal(node.textContent, 'Subtotal: $1.05 <tag & value>');
 count.set(1050);

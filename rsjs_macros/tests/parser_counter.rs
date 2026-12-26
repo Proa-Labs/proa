@@ -573,8 +573,8 @@ fn rsjs_rebinds_signal_derived_query_keys_with_one_coalesced_watcher() {
         "signal-derived keys should emit stable-handle rebind machinery, got:\n{js}"
     );
     assert!(
-        js.contains("}, [__sig_0]);")
-            && js.contains("__rsjs_disposers.push(__rsjs_query_key_watcher_0._dispose);"),
+        js.contains("}, [__sig_0], __rsjs_query_0);")
+            && js.contains("__rsjs_disposers.push(__rsjs_query_key_watcher_0);"),
         "repeated key reads should coalesce to one disposer-owned dependency, got:\n{js}"
     );
 }

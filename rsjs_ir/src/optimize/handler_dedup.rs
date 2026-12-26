@@ -5,7 +5,8 @@
 //!
 //! Two `<button on_click={...}>` bindings whose handlers are
 //! byte-equivalent (same statement sequence, same expressions, same
-//! captured signals) ought to share one handler in the emitted JS.
+//! captured signals) can share one handler in the emitted JS unless
+//! either handler owns a debounce timer.
 //! This pass identifies such duplicates in
 //! [`crate::island::Island::handlers`], picks a canonical handler
 //! per equivalence class (the lowest-id one), rewrites every
@@ -15,7 +16,7 @@
 //!
 //! # Equivalence
 //!
-//! Two handlers are equivalent iff their stored Client IR v3 blocks are
+//! Ordinary handlers are equivalent iff their stored Client IR v3 blocks are
 //! equal (structural `PartialEq` over [`crate::client::ClientBlock`]).
 //!
 //! Equivalence is over signal *ids*, not signal *values*. Two
@@ -100,23 +101,18 @@ impl IslandPass for HandlerDedup {
         // well below the noise floor of macro expansion. If it ever
         // becomes a hotspot we can hash handler bodies and bucket
         // them; the surface stays the same.
-        // Equivalence keys on the Client IR v3 body AND the debounce
-        // window: two handlers with identical bodies but different
-        // `debounce(..., delay_ms)` wrappers (or one wrapped, one not) must
-        // stay distinct because the wrapper is part of the emitted
-        // declaration.
-        let keys = island
-            .handlers
-            .iter()
-            .map(|handler| (handler.body_ir(), handler.debounce_ms()))
-            .collect::<Vec<_>>();
+        // Debounced bindings each own an independent timer. Merging
+        // equal bodies would let typing in one field cancel the other.
         let mut canonical: HashMap<EventHandlerId, EventHandlerId> = HashMap::new();
-        for i in 0..island.handlers.len() {
-            let h_i = &island.handlers[i];
+        for (i, h_i) in island.handlers.iter().enumerate() {
+            if h_i.debounce_ms().is_some() {
+                canonical.insert(h_i.id, h_i.id);
+                continue;
+            }
             // Look for a prior handler this one duplicates.
             let mut canon = h_i.id;
-            for (prev_idx, h_prev) in island.handlers.iter().take(i).enumerate() {
-                if keys[prev_idx] == keys[i] {
+            for h_prev in island.handlers.iter().take(i) {
+                if h_prev.debounce_ms().is_none() && h_prev.body_ir() == h_i.body_ir() {
                     canon = h_prev.id;
                     break;
                 }
@@ -239,6 +235,26 @@ mod tests {
         for ((_, _), bound) in &island.bindings.event_bindings {
             assert_eq!(*bound, h1);
         }
+    }
+
+    #[test]
+    fn identical_debounced_handlers_keep_independent_timers() {
+        let mut b = IslandBuilder::new();
+        let count = b.signal(Value::Int(0));
+        let root = b.element("div", None);
+        for handler in [
+            b.debounce_handler_from_ir(300, increment_block(count)),
+            b.debounce_handler_from_ir(300, increment_block(count)),
+            b.handler_from_ir(increment_block(count)),
+            b.debounce_handler_from_ir(500, increment_block(count)),
+        ] {
+            let button = b.element("button", Some(root));
+            b.bind_event(button, EventName::Click, handler);
+        }
+        b.set_root(root);
+        let mut island = b.build();
+        assert!(!HandlerDedup::new().run(&mut island).changed);
+        assert_eq!(island.handlers.len(), 4);
     }
 
     #[test]
