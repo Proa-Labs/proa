@@ -127,9 +127,11 @@ export interface SubscribableHandle {
     subscribe(listener: () => void): unknown;
 }
 
+/** Generated text! layout or its legacy JSON encoding. */
+type TextPlan = ReadonlyArray<Readonly<Record<string, unknown>>> | string;
 /** Compiler-owned text! layout. Arguments are rendered as raw DOM text. */
-export function format_text(template: string, plan: string, ...values: unknown[]): string;
-export function format_text_attr(template: string, plan: string, ...values: unknown[]): string;
+export function format_text(template: string, plan: TextPlan, ...values: unknown[]): string;
+export function format_text_attr(template: string, plan: TextPlan, ...values: unknown[]): string;
 
 /** Recover the f32 payload without converting a missing option to zero. */
 export function narrow_f32(value: number): number;
