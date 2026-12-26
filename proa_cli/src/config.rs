@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 #[path = "config/runner/model.rs"]
 mod model;
 mod rust;
-pub(crate) use rust::DevConfigRunner;
+pub(crate) use rust::{cargo_target_directory, DevConfigRunner};
 
 pub use model::{Config, DatabaseDriver, CONFIG_FILE};
 pub(crate) use model::{DEFAULT_BUILD_COMMAND, DEFAULT_DEV_COMMAND, DEFAULT_PUBLIC_DIRECTORY};

@@ -1433,6 +1433,53 @@ pub fn validate_component_plan_bytes(
     })
 }
 
+/// Final occurrences of a definition for diagnostic tools. No compiler
+/// payloads, authored values, helper bodies or input paths are included.
+pub struct ComponentInspection {
+    pub fragment_asset_id: String,
+    pub standalone_candidate_id: Option<u32>,
+    pub sites: Vec<FinalComponentSite>,
+}
+
+/// Build all diagnostic selections in one pass. Selecting the full codegen
+/// graph for every definition would repeatedly clone the whole application.
+pub fn inspect_component_sites(
+    plan_id: [u8; 32],
+    bytes: &[u8],
+) -> Result<BTreeMap<String, ComponentInspection>, String> {
+    let value = validate_plan_header(bytes, &hex_id(&plan_id))?;
+    let plan = ValidatedComponentPlan::from_value(plan_id, &value)?;
+    let mut sites: BTreeMap<_, _> = plan
+        .global
+        .sites
+        .into_iter()
+        .map(|site| (site.candidate_id, site))
+        .collect();
+    let mut output = BTreeMap::new();
+    for (definition, fragment_asset_id) in plan.fragments {
+        let key = inspection_record_name(&definition.cargo_unit_id, &definition.record_id);
+        let candidates = plan.candidates_by_definition.get(&definition);
+        let selected = candidates
+            .into_iter()
+            .flatten()
+            .map(|id| {
+                sites
+                    .remove(id)
+                    .ok_or_else(|| format!("missing final component site {id}"))
+            })
+            .collect::<Result<_, _>>()?;
+        output.insert(
+            key,
+            ComponentInspection {
+                fragment_asset_id,
+                standalone_candidate_id: plan.standalone.get(&definition).copied(),
+                sites: selected,
+            },
+        );
+    }
+    Ok(output)
+}
+
 /// One validated graph and one set of content identities for a complete plan.
 /// Unit projection selects local records from this state without re-decoding
 /// the JSON, re-validating topology, or re-hashing every fragment and owner.
@@ -3925,6 +3972,19 @@ const fn lower_hex(byte: u8) -> Option<u8> {
     }
 }
 
+/// Optional diagnostic output, outside Cargo unit inputs and the plan ABI.
+/// Only the descriptor wrapper opts in. These files never drive code generation.
+pub const INSPECTION_DIR_ENV: &str = "PROA_RSJS_INSPECTION_DIR";
+
+/// Fixed-width key scoped to a particular definition in a particular Cargo unit.
+pub fn inspection_record_name(unit: &[u8; 32], record: &[u8; 32]) -> String {
+    let hash = Sha256::new()
+        .chain_update(unit)
+        .chain_update(record)
+        .finalize();
+    hex_id(&hash.into()) + ".json"
+}
+
 pub fn hex_id(id: &[u8; 32]) -> String {
     use std::fmt::Write as _;
 
@@ -4169,6 +4229,21 @@ mod tests {
             validate_component_plan_bytes(CHILD_UNIT, CHILD_RECORD, PLAN_ID, &bytes).unwrap();
         assert_ne!(child.sites, first.sites);
         assert_eq!(child.all_sites, first.all_sites);
+
+        let diagnostics = inspect_component_sites(PLAN_ID, &bytes).unwrap();
+        for (unit, record, selected) in [
+            (PARENT_UNIT, PARENT_RECORD, first),
+            (CHILD_UNIT, CHILD_RECORD, child),
+        ] {
+            let actual = &diagnostics[&inspection_record_name(&unit, &record)];
+            assert_eq!(actual.sites, selected.sites);
+            assert_eq!(actual.fragment_asset_id, selected.fragment_asset_id);
+            assert_eq!(
+                actual.standalone_candidate_id,
+                selected.standalone_candidate_id
+            );
+        }
+        assert!(inspect_component_sites([0; 32], &bytes).is_err());
     }
 
     use serde_json::json;

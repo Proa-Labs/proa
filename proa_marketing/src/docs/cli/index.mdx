@@ -147,7 +147,7 @@ cargo proa fmt --check --verify src
 | `proa ui add` | Install a source component or block from the Proa UI registries. |
 | `proa ui search`, `view`, `installed`, `diff` | Search the catalog, inspect a component without writing it, list installed components, and show local drift. |
 | `proa rsjs explain` | Explain why an rsjs impl emitted browser JS or stayed server-only. |
-| `proa rsjs crossings` | Print redacted public data crossing records from rsjs strategy sidecars. |
+| `proa rsjs crossings` | List redacted client crossings for the selected components. |
 | `proa site check` | Validate the expected site structure. |
 | `proa site routes` | Print the routes the site registers. |
 | `proa site status` | Print a capability summary: starter, database, Markdown, components, and styling. |
@@ -160,6 +160,43 @@ cargo proa fmt --check --verify src
 | `proa font sync` | Vendor and lock every font declared in code, or verify with `--offline`. |
 | `proa font list` | List fonts recorded in `proa-fonts.lock`. |
 | `proa completions` | Generate shell completions for the `proa` binary. |
+
+## Inspect a linked component
+
+Run the check and the inspection commands from the same project root. For a
+component named `Counter`, use the following commands.
+
+```bash
+proa check
+proa rsjs explain Counter
+proa rsjs crossings Counter --json
+```
+
+The latest successful whole-project `proa check` or `proa build` selects the
+package, binary, profile, target and plan. To inspect a different binary, run
+the check with `--bin` first. Use the same Cargo target directory for both
+commands. Each site can own browser code, share another component’s owner, or
+stay on the server. Roots and crossings describe the local analysis of those
+component definitions. They describe potential data transfers. No response values
+are recorded.
+
+The JSON `inspection.mode` distinguishes a linked snapshot (`linked`), plain
+Cargo sidecars (`provisional`) and a missing report (`unavailable`). Check
+`inspection.missing` for incomplete coverage and `staleness` on an explanation
+or `inspection.stale` on a crossing report after editing source files. These
+checks flag an anchored impl that changed or could not be verified. Rebuild
+to see changes to its callers. Failed
+builds leave the previous snapshot intact. Cargo must be able to read the
+manifest to locate the snapshot. When two definitions share a name, use a
+definition key from the diagnostic as the selector. For a linked explanation,
+`sidecar_path` identifies the whole snapshot. Use `inspection.definition_key`
+to select the same definition again. A strategy sidecar path selects a
+provisional record.
+
+If diagnostic files were unavailable during compilation, run `proa check`
+with a fresh writable `CARGO_TARGET_DIR`. Keep that setting when inspecting
+the result so Cargo can regenerate missing records. Older project macros
+may need an update to emit linked diagnostics.
 
 ## Start a build
 
