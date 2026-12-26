@@ -1,4 +1,4 @@
-import { signal, bind_text, bind_conditional, read_signal_initials, inferred_signal, signal_initial, signal_initial_float, memo, bind_attr, bind_delegated_events, walk_path, hydrate, dispose_all, display_f32, format_text, json_f32, narrow_f32, num_div } from "/rsjs-runtime.js";
+import { signal, bind_text, bind_conditional, read_signal_initials, inferred_signal, signal_initial, signal_initial_float, memo, watch_query_key, bind_attr, bind_delegated_events, walk_path, hydrate, dispose_all, display_f32, format_text, json_f32, narrow_f32, num_div } from "/rsjs-runtime.js";
 import { rsjs, dispose_query, register_query, rebind_query } from "/rsjs-runtime-query.js";
 
 hydrate("livefloatkeysnapshot_fba8ffb2", (root, __rsjs_disposers = []) => {
@@ -24,11 +24,10 @@ hydrate("livefloatkeysnapshot_fba8ffb2", (root, __rsjs_disposers = []) => {
     });
     const __rsjs_query_0 = register_query(__rsjs_query_registration_0());
     __rsjs_disposers.push(() => dispose_query(__rsjs_query_0));
-    const __rsjs_query_key_watcher_0 = memo(() => {
+    const __rsjs_query_key_watcher_0 = watch_query_key(() => {
         rebind_query(__rsjs_query_0, __rsjs_query_registration_0());
-        return null;
-    }, [__sig_0]);
-    __rsjs_disposers.push(__rsjs_query_key_watcher_0._dispose);
+    }, [__sig_0], __rsjs_query_0);
+    __rsjs_disposers.push(__rsjs_query_key_watcher_0);
     const __rsjs_query_registration_1 = () => ({
         island: "livefloatkeysnapshot_fba8ffb2",
         query_id: 1,
@@ -40,11 +39,10 @@ hydrate("livefloatkeysnapshot_fba8ffb2", (root, __rsjs_disposers = []) => {
     });
     const __rsjs_query_1 = register_query(__rsjs_query_registration_1());
     __rsjs_disposers.push(() => dispose_query(__rsjs_query_1));
-    const __rsjs_query_key_watcher_1 = memo(() => {
+    const __rsjs_query_key_watcher_1 = watch_query_key(() => {
         rebind_query(__rsjs_query_1, __rsjs_query_registration_1());
-        return null;
-    }, [__sig_2]);
-    __rsjs_disposers.push(__rsjs_query_key_watcher_1._dispose);
+    }, [__sig_2], __rsjs_query_1);
+    __rsjs_disposers.push(__rsjs_query_key_watcher_1);
     const __rsjs_query_registration_2 = () => ({
         island: "livefloatkeysnapshot_fba8ffb2",
         query_id: 2,
@@ -56,11 +54,10 @@ hydrate("livefloatkeysnapshot_fba8ffb2", (root, __rsjs_disposers = []) => {
     });
     const __rsjs_query_2 = register_query(__rsjs_query_registration_2());
     __rsjs_disposers.push(() => dispose_query(__rsjs_query_2));
-    const __rsjs_query_key_watcher_2 = memo(() => {
+    const __rsjs_query_key_watcher_2 = watch_query_key(() => {
         rebind_query(__rsjs_query_2, __rsjs_query_registration_2());
-        return null;
-    }, [__sig_0]);
-    __rsjs_disposers.push(__rsjs_query_key_watcher_2._dispose);
+    }, [__sig_0], __rsjs_query_2);
+    __rsjs_disposers.push(__rsjs_query_key_watcher_2);
     const __rsjs_query_registration_3 = () => ({
         island: "livefloatkeysnapshot_fba8ffb2",
         query_id: 3,
@@ -72,11 +69,10 @@ hydrate("livefloatkeysnapshot_fba8ffb2", (root, __rsjs_disposers = []) => {
     });
     const __rsjs_query_3 = register_query(__rsjs_query_registration_3());
     __rsjs_disposers.push(() => dispose_query(__rsjs_query_3));
-    const __rsjs_query_key_watcher_3 = memo(() => {
+    const __rsjs_query_key_watcher_3 = watch_query_key(() => {
         rebind_query(__rsjs_query_3, __rsjs_query_registration_3());
-        return null;
-    }, [__sig_0]);
-    __rsjs_disposers.push(__rsjs_query_key_watcher_3._dispose);
+    }, [__sig_0], __rsjs_query_3);
+    __rsjs_disposers.push(__rsjs_query_key_watcher_3);
 
     function __handler_0(event) {
         __sig_3.set(json_f32(((narrow_f32(__sig_3.get()) === narrow_f32(__sig_0.get())) ? null : narrow_f32(__sig_0.get()))));

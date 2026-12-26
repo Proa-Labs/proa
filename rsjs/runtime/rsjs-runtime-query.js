@@ -669,13 +669,14 @@ function mutation_state_script_for(root, island) {
 }
 
 /**
- * Notify every subscriber of an entry that its value changed. Each
- * subscriber receives the entry's current data (the .data() projection
- * is what most consumers want; the handle exposes raw status etc.).
+ * Deliver the current data to all subscribers on a write, or only the
+ * subscriptions that moved to this entry on a live key change.
  */
-function notify(entry) {
-    const snapshot = Array.from(entry.subscribers);
+function notify(entry, subscribers = entry.subscribers) {
+    const snapshot = Array.from(subscribers);
     for (const fn of snapshot) {
+        // An earlier callback may have disposed or moved this subscription.
+        if (!entry.subscribers.has(fn)) continue;
         try {
             fn(entry.data);
         } catch (e) {
@@ -1842,26 +1843,26 @@ function make_handle(entry, options = query_observer_options()) {
     };
     entry.observers.add(observer);
     const handle = {
-        data: () => observer.entry.data,
-        status: () => observer.entry.status,
-        is_loading: () => observer.entry.status === 'loading',
-        is_success: () => observer.entry.status === 'success',
-        is_error: () => observer.entry.status === 'error',
-        is_refetching: () => observer.entry.status === 'refetching',
+        data: () => read().data,
+        status: () => read().status,
+        is_loading: () => read().status === 'loading',
+        is_success: () => read().status === 'success',
+        is_error: () => read().status === 'error',
+        is_refetching: () => read().status === 'refetching',
         // Staleness is computed on demand: an entry is stale if its
         // `is_stale` flag has been imperatively set (e.g. via
         // `invalidate()`), or if its `stale_time_ms` policy threshold
         // has elapsed since the last successful fetch. Computing this
         // on every read (rather than via a one-shot timer) means the
         // staleness window naturally re-arms after every refetch.
-        is_stale: () => observer_is_stale(observer.entry, observer),
-        error: () => observer.entry.error,
-        data_updated_at: () => observer.entry.data_updated_at,
-        error_updated_at: () => observer.entry.error_updated_at,
-        fetch_count: () => observer.entry.fetch_count,
-        download_loaded: () => observer.entry.download_loaded,
-        download_total: () => observer.entry.download_total,
-        download_percent: () => observer.entry.download_percent,
+        is_stale: () => observer_is_stale(read(), observer),
+        error: () => read().error,
+        data_updated_at: () => read().data_updated_at,
+        error_updated_at: () => read().error_updated_at,
+        fetch_count: () => read().fetch_count,
+        download_loaded: () => read().download_loaded,
+        download_total: () => read().download_total,
+        download_percent: () => read().download_percent,
         // Imperative actions (M8). Mutations land in M9.
         refetch: () => refetch(observer.entry),
         invalidate: () => invalidate(observer.entry),
@@ -1895,8 +1896,14 @@ function make_handle(entry, options = query_observer_options()) {
                 recompute_query_entry_policy(subscribed_entry);
             };
         },
-        getSnapshot: () => observer.entry.data,
+        getSnapshot: () => read().data,
     };
+    // Only a generated live key installs this hook. Other query handles
+    // remain independent of the core scheduler.
+    function read() {
+        handle.__rsjs_before_read?.();
+        return observer.entry;
+    }
     QUERY_HANDLE_OBSERVERS.set(handle, observer);
     return handle;
 }
@@ -1961,7 +1968,12 @@ export function rebind_query(handle, options) {
     observer.options = observer_options;
     if (next_entry === previous_entry) {
         recompute_query_entry_policy(previous_entry);
-        refetch_stale_if_observed(previous_entry, observer);
+        // A generated watcher checks even a failed dependency on the
+        // inactive side of a branch. Re-evaluating an identical key is
+        // not a freshness trigger. Keep explicit rebind policy intact.
+        if (!options.live_key || !handle.__rsjs_before_read) {
+            refetch_stale_if_observed(previous_entry, observer);
+        }
         return false;
     }
 
@@ -1995,11 +2007,7 @@ export function rebind_query(handle, options) {
     if (observer.subscribers.size) next_entry.active_observers.add(observer);
     recompute_query_entry_policy(next_entry);
 
-    if (active) {
-        for (const subscription of Array.from(observer.subscribers)) {
-            subscription(next_entry.data);
-        }
-    }
+    if (active) notify(next_entry, observer.subscribers);
     return true;
 }
 

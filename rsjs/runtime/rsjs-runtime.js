@@ -305,7 +305,8 @@ const MANAGED_MODULE_RUNTIME_INSTANCE = {};
 // downstream subscriber for the NEXT microtask. We snapshot-and-clear
 // `pending_effects` before iterating, so re-entrant writes don't
 // recurse within a single flush.
-const pending_effects = new Set();
+let pending_effects = new Set();
+let flushing_effects = null;
 let scheduled = false;
 let batch_depth = 0;
 // Non-null only while one owner initializer is running synchronously. Form
@@ -325,6 +326,7 @@ function schedule(effect) {
     if (effect?.active === false) {
         return;
     }
+    if (effect.query_key) effect.queued = true;
     pending_effects.add(effect);
     schedule_flush();
 }
@@ -337,15 +339,28 @@ let current_update = null;
 let current_memo = null;
 
 function run_update(effect) {
+    // Re-evaluate from scratch. A different branch may no longer read
+    // the query whose pending key suspended the previous update.
+    if (effect.waiting_on) {
+        effect.waiting_on.delete(effect);
+        effect.waiting_on = null;
+    }
     const previous = current_update;
     const previous_memo = current_memo;
     current_update = effect;
-    // A query rebind inside a memo can synchronously publish to bindings.
-    // Their reads belong to those bindings, not to the enclosing memo.
+    // A synchronous publication can run bindings inside a memo. Their
+    // reads belong to those bindings, not to the enclosing memo.
     current_memo = null;
     try {
         effect.run();
+        if (effect.query_key && effect.waiters?.size) {
+            for (const binding of effect.waiters) {
+                if (!flushing_effects?.has(binding)) schedule(binding);
+            }
+            effect.waiters.clear();
+        }
     } catch (error) {
+        if (effect.query_key) effect.queued = true;
         if (error !== WAIT_FOR_MEMO) throw error;
     } finally {
         current_update = previous;
@@ -377,6 +392,9 @@ function suspend_memo(output) {
         if (cell.failed) continue;
         cell.failed = true;
         for (const consumer of cell.consumers) {
+            // A failed memo publishes no value. Let a key check whether
+            // its current branch actually reads the failed dependency.
+            if (consumer.query_key && !consumer.queued) schedule(consumer);
             const derived = consumer.memo_output;
             if (derived?.inputs?.has(cell)) pending.push(derived);
         }
@@ -384,12 +402,25 @@ function suspend_memo(output) {
 }
 
 function flush() {
-    const batch = Array.from(pending_effects);
-    pending_effects.clear();
+    // Keep the unprocessed part of this batch visible to live keys.
+    const batch = pending_effects;
+    flushing_effects = batch;
+    pending_effects = new Set();
     scheduled = false;
     let errors;
     for (const effect of batch) {
+        batch.delete(effect);
         if (effect.active === false) continue;
+        if (effect.query_key) {
+            if (pending_effects.has(effect)) continue;
+            // A pending memo can return an unchanged value and never
+            // wake the watcher. Keep this request until its inputs settle.
+            if (has_pending_memo(effect)) {
+                schedule(effect);
+                continue;
+            }
+            effect.queued = false;
+        }
         // A recovery in this batch schedules consumers for the next
         // microtask, even when another input had already queued them.
         if (effect.resuming) {
@@ -402,6 +433,7 @@ function flush() {
             (errors ??= []).push(error);
         }
     }
+    flushing_effects = null;
     // Retain the host's uncaught microtask error channel, including the
     // original thrown value for a single failure. Never discard later work.
     if (errors?.length === 1) throw errors[0];
@@ -1030,6 +1062,7 @@ export function memo(fn, deps) {
     let dispose;
     if (Array.isArray(deps)) {
         const effect = { active: true, deps: new Set(), run: apply, memo_output: inner };
+        inner.producer = effect;
         dispose = collect_reactive_disposers(effect, deps, null);
         try {
             apply();
@@ -1040,6 +1073,7 @@ export function memo(fn, deps) {
     } else {
         const effect = tracked_effect(apply);
         effect.memo_output = inner;
+        inner.producer = effect;
         dispose = once_disposer(() => dispose_effect(effect));
     }
     inner.initializing = false;
@@ -1072,6 +1106,58 @@ export function memo(fn, deps) {
         _unsubscribe: inner._unsubscribe,
         _dispose: dispose,
     };
+}
+
+// Check only the memo chain this key reads. Unrelated writes during a
+// flush must not starve a ready query or cause it to rebind twice.
+function has_pending_memo(effect) {
+    if (!flushing_effects?.size && pending_effects.size === 0) return false;
+    const inputs = new Set(effect.deps);
+    for (const cell of inputs) {
+        if (cell.producer && (flushing_effects?.has(cell.producer) || pending_effects.has(cell.producer))) return true;
+        if (cell.inputs) {
+            for (const input of cell.inputs) inputs.add(input);
+        }
+    }
+    return false;
+}
+
+/** The initial registration already read the key. Watch subsequent changes. */
+export function watch_query_key(run, deps, handle) {
+    const effect = { active: true, deps: new Set(), run, query_key: true };
+    const off = collect_reactive_disposers(effect, deps, null);
+    if (!handle) return off;
+    // A child can be initialized from the last committed value while
+    // its parent memo is suspended. Guard subsequent updates immediately.
+    for (const dep of effect.deps) {
+        if (dep.failed) {
+            schedule(effect);
+            break;
+        }
+    }
+    // Like memo.get(), guard actual reads only. Static dependency lists
+    // include both sides of a conditional, even when a branch is closed.
+    handle.__rsjs_before_read = () => {
+        const binding = current_update;
+        if (!binding?.query_handles?.includes(handle)) return;
+        if (effect.queued) {
+            // A failed key can wait indefinitely. A successful evaluation
+            // wakes the binding even when the key itself is unchanged.
+            binding.waiting_on = effect.waiters ??= new Set();
+            binding.waiting_on.add(binding);
+            throw WAIT_FOR_MEMO;
+        }
+        // A memo-only key is not queued until its final input changes.
+        if (has_pending_memo(effect)) {
+            schedule(binding);
+            throw WAIT_FOR_MEMO;
+        }
+    };
+    return once_disposer(() => {
+        delete handle.__rsjs_before_read;
+        effect.waiters?.clear();
+        off();
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -2515,7 +2601,7 @@ function dispose_effect(effect) {
     }
 }
 
-function collect_reactive_disposers(effect, deps, extra_handles) {
+function collect_reactive_disposers(effect, deps, extra_handles, handles = extra_handles) {
     const disposers = [];
     try {
         if (Array.isArray(deps)) {
@@ -2529,6 +2615,7 @@ function collect_reactive_disposers(effect, deps, extra_handles) {
             }
         }
         if (Array.isArray(extra_handles)) {
+            effect.query_handles = handles;
             // Query and mutation handles publish synchronously, outside
             // flush(). A suspended binding will read the latest snapshot
             // when its memo recovers.
@@ -2547,6 +2634,7 @@ function collect_reactive_disposers(effect, deps, extra_handles) {
     } catch (error) {
         effect.active = false;
         pending_effects.delete(effect);
+        effect.waiting_on?.delete(effect);
         dispose_all(disposers, 'binding subscription rollback');
         effect.deps.clear();
         throw error;
@@ -2554,6 +2642,7 @@ function collect_reactive_disposers(effect, deps, extra_handles) {
     return once_disposer(() => {
         effect.active = false;
         pending_effects.delete(effect);
+        effect.waiting_on?.delete(effect);
         dispose_all(disposers, 'binding subscription');
         effect.deps.clear();
     });
@@ -3522,7 +3611,7 @@ export function bind_component_lifecycle(control, branch, mount, scope) {
     };
     let unsubscribe = noop_disposer;
     try {
-        unsubscribe = collect_reactive_disposers(effect, lifecycle_deps, lifecycle_handles);
+        unsubscribe = collect_reactive_disposers(effect, lifecycle_deps, lifecycle_handles, control.handles);
         transition(true);
         initializing = false;
     } catch (error) {
