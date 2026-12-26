@@ -129,6 +129,8 @@ jobs:
           export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
           PROA_CLI="$CARGO_TARGET_DIR/debug/proa" \
             node --test --test-concurrency=1 scripts/rsjs-browser/*.test.mjs
+      - name: Link RSJS compile-pass fixtures
+        run: python3 scripts/check_rsjs_fixtures.py --cli "${CARGO_TARGET_DIR:-target}/debug/proa"
       - name: Compile framework documentation and link RSJS examples
         run: python3 scripts/check_docs_examples.py --cli "${CARGO_TARGET_DIR:-target}/debug/proa"
       - name: Test browser documentation tools
