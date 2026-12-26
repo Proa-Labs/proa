@@ -14,7 +14,7 @@ impl<L: DataLoader> WebRenderSync<L> for Calculator {
         let divisor = signal(2_u32);
         let saved = signal(1_u32);
         let denominator = signal(2_u32);
-        let quotient = rsjs::memo(|| rsjs::div_int::<u32>(8_u32, denominator.get()));
+        let quotient = rsjs::memo(|| 8 / denominator.get());
         let row = signal(1_u32);
         let result: rsjs::Query<&'static str> = rsjs::query_with_initial(
             rsjs::QueryKey::new(("result", row.get(), quotient.get())),
@@ -30,7 +30,7 @@ impl<L: DataLoader> WebRenderSync<L> for Calculator {
         );
         proa_macros::html_sync! {
             <section>
-                <p id="answer">{rsjs::div_int::<u32>(8_u32, divisor.get())}</p>
+                <p id="answer">{8 / divisor.get()}</p>
                 <p id="saved">{saved.get()}</p>
                 <p id="selected">{result.data().as_str()}</p>
                 <p id="next">{next.data().as_str()}</p>
@@ -44,7 +44,7 @@ impl<L: DataLoader> WebRenderSync<L> for Calculator {
                 >
                     "Divide by zero"
                 </button>
-                <button type="button" id="repair" on_click={|_| divisor.set(4_u32)}>
+                <button type="button" id="repair" on_click={|_| divisor.set(3_u32)}>
                     "Repair"
                 </button>
                 <button
