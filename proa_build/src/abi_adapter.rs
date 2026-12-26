@@ -1602,17 +1602,6 @@ fn adapt_component_with_projection_roles(
         &shared_state_acquisitions,
     )?;
     validate_query_key_prop_targets(linked.definition, &inbound_inputs, &legacy_graph)?;
-    let bound_handler_ids = legacy_graph
-        .bindings
-        .events
-        .iter()
-        .map(|binding| binding.handler)
-        .collect::<BTreeSet<_>>();
-    let bound_handler_count = legacy_graph
-        .handlers
-        .iter()
-        .filter(|handler| bound_handler_ids.contains(&handler.id))
-        .count();
     let legacy_expression_browser_operation_count = legacy_graph
         .expressions
         .iter()
@@ -1625,19 +1614,21 @@ fn adapt_component_with_projection_roles(
                 "legacy expression browser-operation count overflows usize",
             )
         })?;
-    let legacy_handler_browser_operation_count = legacy_graph
-        .handlers
-        .iter()
-        .filter(|handler| bound_handler_ids.contains(&handler.id))
-        .map(|handler| handler.browser_operations.len())
-        .try_fold(0_usize, |count, operations| count.checked_add(operations))
-        .ok_or_else(|| {
-            invalid(
-                "component",
-                linked.definition,
-                "legacy handler browser-operation count overflows usize",
-            )
-        })?;
+    let (bound_handler_count, legacy_handler_browser_operation_count) =
+        live_callbacks(&legacy_graph)
+            .try_fold((0_usize, 0_usize), |(count, operations), callback| {
+                Some((
+                    count.checked_add(1)?,
+                    operations.checked_add(callback.browser_operations.len())?,
+                ))
+            })
+            .ok_or_else(|| {
+                invalid(
+                    "component",
+                    linked.definition,
+                    "legacy handler browser-operation count overflows usize",
+                )
+            })?;
     let legacy_browser_operation_count = legacy_expression_browser_operation_count
         .checked_add(legacy_handler_browser_operation_count)
         .ok_or_else(|| {
@@ -1794,6 +1785,7 @@ fn adapt_component_with_projection_roles(
         && legacy_graph.signals.is_empty()
         && legacy_graph.expressions.is_empty()
         && legacy_graph.handlers.is_empty()
+        && legacy_graph.intervals.is_empty()
         && legacy_graph.callback_slots.is_empty()
         && legacy_graph.bindings.text.is_empty()
         && legacy_graph.bindings.attributes.is_empty()
@@ -1817,6 +1809,7 @@ fn adapt_component_with_projection_roles(
         || !legacy_graph.signals.is_empty()
         || !legacy_graph.expressions.is_empty()
         || !legacy_graph.handlers.is_empty()
+        || !legacy_graph.intervals.is_empty()
         || !legacy_graph.callback_slots.is_empty()
         || !legacy_graph.bindings.text.is_empty()
         || !legacy_graph.bindings.attributes.is_empty()
@@ -5330,6 +5323,43 @@ fn ensure_strict_component_codegen_order(
     Ok(())
 }
 
+/// Bound events and interval subscriptions use the same capture and
+/// operation edges. Reserve origins in stable event-then-timer order.
+struct LiveCallback<'a> {
+    origin: OriginKind,
+    effect: EffectKind,
+    dependencies: &'a ClientBlockExternalDependencies,
+    browser_operations: &'a [LegacyBrowserOperation],
+    client_operations: &'a [LegacyClientOperation],
+}
+
+fn live_callbacks(graph: &LegacyClientGraph) -> impl Iterator<Item = LiveCallback<'_>> {
+    let bound = graph
+        .bindings
+        .events
+        .iter()
+        .map(|event| event.handler)
+        .collect::<BTreeSet<_>>();
+    graph
+        .handlers
+        .iter()
+        .filter(move |handler| bound.contains(&handler.id))
+        .map(|handler| LiveCallback {
+            origin: OriginKind::EventHandler,
+            effect: EffectKind::EventHandler,
+            dependencies: &handler.dependencies,
+            browser_operations: &handler.browser_operations,
+            client_operations: &handler.client_operations,
+        })
+        .chain(graph.intervals.iter().map(|timer| LiveCallback {
+            origin: OriginKind::Timer,
+            effect: EffectKind::Subscription,
+            dependencies: &timer.dependencies,
+            browser_operations: &timer.browser_operations,
+            client_operations: &timer.client_operations,
+        }))
+}
+
 fn populate_legacy_client_graph(
     definition: TransportDefinitionId,
     descriptor: &mut ComponentDescriptor,
@@ -5527,17 +5557,8 @@ fn populate_legacy_client_graph(
         )?;
     }
 
-    let bound_handler_ids = graph
-        .bindings
-        .events
-        .iter()
-        .map(|binding| binding.handler)
-        .collect::<BTreeSet<_>>();
     let mut bound_ordinal = 0_u32;
-    for handler in &graph.handlers {
-        if !bound_handler_ids.contains(&handler.id) {
-            continue;
-        }
+    for handler in live_callbacks(graph) {
         let origin = origin_layout.handler(definition, bound_ordinal)?;
         bound_ordinal = bound_ordinal.checked_add(1).ok_or_else(|| {
             invalid(
@@ -5547,8 +5568,8 @@ fn populate_legacy_client_graph(
             )
         })?;
         let effect = next_effect_id(definition, descriptor)?;
-        descriptor.origins.insert(origin, OriginKind::EventHandler);
-        descriptor.effects.insert(effect, EffectKind::EventHandler);
+        descriptor.origins.insert(origin, handler.origin);
+        descriptor.effects.insert(effect, handler.effect);
         push_dependency(
             definition,
             descriptor,
@@ -5560,7 +5581,7 @@ fn populate_legacy_client_graph(
         push_legacy_external_dependencies(
             definition,
             descriptor,
-            &handler.dependencies,
+            handler.dependencies,
             value_layout,
             &callback_values,
             &helper_ids,
@@ -5571,7 +5592,7 @@ fn populate_legacy_client_graph(
         populate_query_operations(
             definition,
             descriptor,
-            &handler.client_operations,
+            handler.client_operations,
             DependencyEndpoint::Effect(effect),
             &query_origins,
             &queries_by_id,
@@ -5580,7 +5601,7 @@ fn populate_legacy_client_graph(
         populate_mutation_operations(
             definition,
             descriptor,
-            &handler.client_operations,
+            handler.client_operations,
             DependencyEndpoint::Effect(effect),
             &mutation_origins,
             &mutations_by_id,
@@ -5589,7 +5610,7 @@ fn populate_legacy_client_graph(
         populate_shared_state_operations(
             definition,
             descriptor,
-            &handler.client_operations,
+            handler.client_operations,
             DependencyEndpoint::Effect(effect),
             value_layout,
             &callback_values,
@@ -5599,7 +5620,7 @@ fn populate_legacy_client_graph(
         populate_node_ref_operations(
             definition,
             descriptor,
-            &handler.client_operations,
+            handler.client_operations,
             DependencyEndpoint::Effect(effect),
             &node_ref_effects,
             origin,
@@ -5607,7 +5628,7 @@ fn populate_legacy_client_graph(
         populate_browser_operations(
             definition,
             descriptor,
-            &handler.browser_operations,
+            handler.browser_operations,
             DependencyEndpoint::Effect(effect),
             value_layout,
             &callback_values,
@@ -11210,20 +11231,12 @@ fn resolve_active_shared_state_plan(
             &signals,
         )?;
     }
-    let bound_handlers = graph
-        .bindings
-        .events
-        .iter()
-        .map(|binding| binding.handler)
-        .collect::<BTreeSet<_>>();
-    for handler in &graph.handlers {
-        if bound_handlers.contains(&handler.id) {
-            operation_shapes_supported &= validate_shared_state_operation_shapes(
-                definition,
-                &handler.client_operations,
-                &signals,
-            )?;
-        }
+    for handler in live_callbacks(graph) {
+        operation_shapes_supported &= validate_shared_state_operation_shapes(
+            definition,
+            handler.client_operations,
+            &signals,
+        )?;
     }
 
     Ok(ActiveSharedStatePlan {

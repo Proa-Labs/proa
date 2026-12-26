@@ -2466,6 +2466,44 @@ fn ordinary_server_local_query_key_remains_locator_backed() {
 }
 
 #[test]
+fn debounce_rejects_dispatching_validation_but_allows_the_validity_flag() {
+    let mut analyzer = test_analyzer();
+    let input = analyzer.builder.element("input", None);
+    let validate: Expr = syn::parse_quote! {
+        rsjs::debounce(|event| {
+            if event.current_target().checked() {
+                console::log(event.current_target().check_validity());
+            }
+        }, 250)
+    };
+    let error = match analyzer.lower_handler(&validate, input) {
+        Ok(_) => panic!("must not fire invalid events while taking snapshots"),
+        Err(error) => error.to_string(),
+    };
+    assert!(
+        error.contains("check_validity") && error.contains("validity_valid"),
+        "{error}"
+    );
+    let inspect: Expr = syn::parse_quote! {
+        rsjs::debounce(|event| console::log(event.current_target().validity_valid()), 250)
+    };
+    analyzer.lower_handler(&inspect, input).unwrap();
+}
+
+#[test]
+fn timer_literals_must_fit_the_browser_delay_range() {
+    for name in ["debounce", "interval"] {
+        let delay = |expr| super::prelude::timer_ms_literal(&expr, name);
+        assert_eq!(delay(syn::parse_quote!(0)).unwrap(), 0);
+        assert_eq!(delay(syn::parse_quote!(2147483647)).unwrap(), 2147483647);
+        assert!(delay(syn::parse_quote!(2147483648))
+            .unwrap_err()
+            .to_string()
+            .contains("browser timer delays"));
+    }
+}
+
+#[test]
 fn interval_binds_the_signal_visible_at_its_statement_position() {
     let (statements, lets) = prelude_from_block(syn::parse_quote! {{
         let tick = rsjs::signal(0_i32);

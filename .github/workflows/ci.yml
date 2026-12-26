@@ -121,6 +121,8 @@ jobs:
         run: |
           cargo run --locked -p proa-cli --bin proa -- \
             test --root proa_marketing --locked -p proa_marketing --bin proa_marketing
+      - name: Link RSJS compile-pass fixtures
+        run: python3 scripts/check_rsjs_fixtures.py --cli "${CARGO_TARGET_DIR:-target}/debug/proa"
       - name: Test linked RSJS applications in Chromium
         run: |
           corepack enable

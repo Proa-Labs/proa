@@ -3264,7 +3264,16 @@ pub(super) fn timer_ms_literal(expr: &Expr, what: &str) -> syn::Result<u64> {
     match expr {
         Expr::Lit(ExprLit {
             lit: Lit::Int(int), ..
-        }) => int.base10_parse::<u64>(),
+        }) => {
+            let ms = int.base10_parse::<u64>()?;
+            if ms > i32::MAX as u64 {
+                return Err(syn::Error::new(
+                    int.span(),
+                    "browser timer delays must fit in 0..=2147483647 milliseconds",
+                ));
+            }
+            Ok(ms)
+        }
         other => {
             let (signature, parameter, example) = if what == "debounce" {
                 (

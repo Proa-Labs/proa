@@ -12,7 +12,8 @@ pub struct KeyedTodoList;
 #[rsjs(component, client)]
 impl<L: proa_core::DataLoader, B: WriteBuf> WebRenderSync<L, B> for KeyedTodoList {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
-        let items = signal(vec!["Alpha".to_string(), "Beta".to_string()]);
+        let items: rsjs::Signal<Vec<String>> =
+            rsjs::signal(vec!["Alpha".to_string(), "Beta".to_string()]);
 
         proa_macros::html_sync! {
             <div>

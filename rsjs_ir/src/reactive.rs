@@ -138,13 +138,9 @@ pub struct EventHandler {
     /// Trailing-edge debounce window in milliseconds, or `None` for an
     /// ordinary handler.
     ///
-    /// When set, the JS emitter declares the handler as `const
-    /// __handler_<id> = debounce((event) => { ... }, <delay_ms>);` and pushes
-    /// the wrapper's `_dispose` into the island disposer list so a
-    /// removed island never fires a pending trailing call. Delegation
-    /// tables reference the wrapped function by the same
-    /// `__handler_<id>` name, so nothing downstream of the declaration
-    /// changes shape.
+    /// When set, the JS emitter captures event values during dispatch,
+    /// calls the debounced body with those snapshots and registers its
+    /// disposer with the owning island.
     pub(crate) debounce_ms: Option<u64>,
 }
 
@@ -161,7 +157,7 @@ impl EventHandler {
     }
 
     /// Construct a debounced event handler from Client IR v3. The
-    /// emitted JS wraps the body with the runtime's `debounce(fn, delay_ms)`
+    /// emitted JS wraps the body with the runtime's `debounce_event(fn, delay_ms)`
     /// and ties the wrapper's `_dispose` to island teardown.
     pub fn from_ir_debounced(id: EventHandlerId, ms: u64, body_ir: ClientBlock) -> Self {
         Self {
