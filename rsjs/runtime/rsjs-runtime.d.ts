@@ -197,6 +197,13 @@ export function memo<T>(
     deps?: ReadonlyArray<Signal<unknown>>,
 ): ReadonlySignal<T>;
 
+/** Generated live queries rebind once their memo inputs have settled. */
+export function watch_query_key(
+    run: () => void,
+    deps: ReadonlyArray<Signal<unknown> | ReadonlySignal<unknown>>,
+    handle?: object,
+): Disposer;
+
 /**
  * Run `fn` every `ms` milliseconds until the returned disposer runs.
  * Island init code pushes the disposer into the island's disposer
@@ -625,6 +632,11 @@ export function bind_delegated_events(
  * immutable SSR default cannot overwrite the freshly seeded child signal.
  * For local float value bindings, `float_width` keeps the signal numeric
  * while the control retains the user's editable representation.
+ * Local i32/u32/i64/u64 cells accept only in-range decimal edits.
+ * Radio changes reconcile bound peers. A successful form reset updates
+ * bound cells in a batch after the browser has restored its defaults.
+ * Mount detached controls synchronously. Dispose and rebind if moving
+ * a control into a different document or shadow root after mounting.
  *
  * A null `node` logs a warning and skips.
  */
