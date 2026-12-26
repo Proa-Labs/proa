@@ -359,12 +359,18 @@ impl ClientBlock {
                         return;
                     }
                 }
-                ClientExpr::DomRead { target, .. }
+                ClientExpr::DomRead { target, accessor }
                     if matches!(target.as_ref(), ClientExpr::EventCurrentTarget) =>
                 {
                     // The walker visits this scalar projection immediately
                     // before its target. Capture the value, never the element.
                     direct_target = true;
+                    // checkValidity() can dispatch an invalid event, even
+                    // when the delayed branch would never have run.
+                    if matches!(accessor, super::expr::NodeRefAccessor::CheckValidity) {
+                        error = Some("check_validity() on the event target requires a synchronous handler. Use validity_valid() to snapshot the validity flag");
+                        return;
+                    }
                 }
                 ClientExpr::EventCurrentTarget => {
                     if !direct_target {

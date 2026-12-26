@@ -435,6 +435,43 @@ fn main() {
     assert!(stderr.contains("RSJS_PLAN_ID"), "{stderr}");
     assert!(stderr.contains("cargo proa build"), "{stderr}");
 
+    // Keep the linker's source locations covered separately from the
+    // synchronous-operation error the debounce macro diagnoses below.
+    let unknown_type = initial_source
+        .replace(
+            "let value =",
+            r#"let items = rsjs::signal(vec!["item".to_string()]);
+        let value ="#,
+        )
+        .replace(
+            "<section>",
+            r#"<section>
+                <ul>
+                    {for item in items.get() {
+                        proa_macros::html_sync! {
+                            <li key={item}>{item}</li>
+                        }
+                    }}
+                </ul>"#,
+        );
+    let (line, binding) = unknown_type
+        .lines()
+        .enumerate()
+        .find(|(_, text)| text.contains("let items ="))
+        .unwrap();
+    let column = binding.find("rsjs::signal").unwrap() + 1;
+    fs::write(&source, &unknown_type).unwrap();
+    let failed_link = run_check(temp.path(), &target);
+    assert!(!failed_link.status.success());
+    let message = String::from_utf8_lossy(&failed_link.stderr).replace('\\', "/");
+    assert!(
+        message.contains(&format!("src/main.rs:{}:{column}:", line + 1))
+            && message.contains("signal `items`")
+            && message.contains("no client type")
+            && !message.contains("CargoUnitId(["),
+        "{message}"
+    );
+
     let supported = initial_source.replace(
         "on_input={update()}",
         "on_input={rsjs::debounce(|event| value.set(event.value()), 300)}",

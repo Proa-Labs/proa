@@ -82,7 +82,10 @@ to save edits that must survive removing the element.
 
 Pass an inline closure and a literal delay from 0 to 2,147,483,647
 milliseconds. Use a synchronous handler for `prevent_default()`,
-`stop_propagation()` and reading file contents. Read scalar fields directly
+`stop_propagation()`, file content reads and `event.current_target().check_validity()`.
+The last call can dispatch an `invalid` event. To capture the validity flag
+without dispatching validation, use `event.current_target().validity_valid()`.
+Read scalar fields directly
 instead of saving the event or a DOM element for later. Use literal indexes
 when reading event collections.
 
