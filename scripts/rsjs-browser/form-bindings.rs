@@ -115,6 +115,17 @@ impl<L: DataLoader> WebRenderSync<L> for Profile {
                 />
                 <button id="restore" type="button" on_click={|_| form.reset()}>"Clear"</button>
                 <button id="native" type="reset">"Reset"</button>
+                <button
+                    type="button"
+                    id="replace"
+                    on_click={|_| {
+                    form.reset();
+                    seats.set(10_u32);
+                    seats.set(9_u32);
+                }}
+                >
+                    "Replace"
+                </button>
                 <button id="pick" type="button" on_click={|_| standard.set(true)}>
                     "Standard"
                 </button>

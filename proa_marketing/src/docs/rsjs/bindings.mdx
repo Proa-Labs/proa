@@ -32,8 +32,6 @@ For an input, the server output includes its initial value and a hydration marke
 
 The `data-rsjs-*` name and ID are compiler-owned implementation details. Do not author or query them from application code.
 
-> **Good to know**: the runtime binding surface also targets a textarea's `value` property. The current SSR emitter does not yet synthesize the textarea's initial text content from the cell seed. Treat first-paint/no-JS textarea parity as a current limitation.
-
 Use a binding when one DOM property maps directly to one writable cell. Use a named typed [event handler](/docs/rsjs/handlers) when the edit also needs parsing, validation, normalization, or multiple writes. Never use both mechanisms to perform the same write.
 
 Booleans follow the same one-property rule under a different attribute name.

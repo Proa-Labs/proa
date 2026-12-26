@@ -782,7 +782,11 @@ export function signal(initial, normalize = null) {
 
 function signal_cell(initial, normalize, subscribers) {
     let value = normalize !== null && initial != null ? normalize(initial) : initial;
+    let revision = 0;
     const cell = {
+        // Reset reconciliation must distinguish a no-op from two writes
+        // that return to the same value before a batched effect runs.
+        _revision() { return revision; },
         get() {
             if (CURRENT_EFFECT !== null) {
                 subscribers.add(CURRENT_EFFECT);
@@ -796,6 +800,7 @@ function signal_cell(initial, normalize, subscribers) {
                 return;
             }
             value = next;
+            revision++;
             // Enqueue every subscriber for the next microtask flush
             // instead of running them inline. The synchronous read
             // path (`get()` / `peek()`) still observes `next`
@@ -955,6 +960,7 @@ export function integer_signal(initial, domain) {
     const inner = signal(normalize(initial));
     return {
         __rsjs_input_domain: domain,
+        _revision: inner._revision,
         get: inner.get,
         set(next) {
             inner.set(normalize(next));
@@ -2869,6 +2875,7 @@ function register_form_control(node, property, cell, read, apply) {
                             }
                         }
                         if (last && entry.node.form === last.form &&
+                            last.revision === entry.cell._revision?.() &&
                             Object.is(last.value, entry.cell.peek())) {
                             entry.read();
                         } else if (pending.deferred) {
@@ -2893,7 +2900,7 @@ function register_form_control(node, property, cell, read, apply) {
                 const value = entry.cell.peek();
                 const pending = entry.reset ??= { events: [], deferred: false };
                 // A shadow tree can clear event.target after dispatch.
-                pending.events.push({ event, form, value });
+                pending.events.push({ event, form, value, revision: entry.cell._revision?.() });
                 if (pending.events.length > 1) continue;
                 affected.push(entry);
                 // Even a microtask can run before a later native listener

@@ -298,6 +298,12 @@ for (const [domain, initial, low, high, below, above] of [
     assert(node.value === 'next', 'a later write takes precedence over a reset');
     reset({ target: form });
     node.value = 'default';
+    current.set('intermediate');
+    current.set('next');
+    await wait();
+    assert(current.peek() === 'next' && node.value === 'next', 'two later writes can return to the starting value');
+    reset({ target: form });
+    node.value = 'default';
     current.set('next');
     await wait();
     assert(current.peek() === 'default', 'a no-op set does not cancel a native reset');

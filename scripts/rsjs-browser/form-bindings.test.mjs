@@ -89,11 +89,45 @@ linkedTest('form-bindings', async ({ page, hydrate }) => {
         assert.equal(await read('bio-state'), '\nfirst & last');
     }
 
+    // A round trip back to the same value is still a post-reset edit.
+    await page.fill('#seats', '9');
+    await page.click('#replace');
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)));
+    await verify('true|one|1.5|9|false', 'false|original|true');
+    assert.equal(await page.inputValue('#seats'), '9');
+
     // A hidden value reflects the content attribute. It has no separate
     // default for reset to restore before a pending mirror write runs.
     await page.click('#save');
     await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)));
     assert.equal(await page.inputValue('#record'), 'new');
+
+    // The explicit post-reset selection wins in either binding order.
+    for (const order of [[0, 1, 2], [2, 1, 0]]) {
+        const selected = await page.evaluate(async order => {
+            const { bind_input, signal } = await import('/rsjs-runtime.js');
+            const form = document.body.appendChild(document.createElement('form'));
+            const cells = [signal(true), signal(false), signal(false)];
+            const radios = cells.map((cell, i) => {
+                const node = document.createElement('input');
+                node.type = 'radio';
+                node.name = 'choice';
+                node.defaultChecked = i === 0;
+                return form.appendChild(node);
+            });
+            const release = order.map(i => bind_input(radios[i], 'checked', cells[i]));
+            radios[1].click();
+            await Promise.resolve();
+            form.reset();
+            cells[2].set(true);
+            await new Promise(resolve => setTimeout(resolve, 0));
+            const result = cells.map((cell, i) => [cell.peek(), radios[i].checked]);
+            for (const dispose of release) dispose();
+            form.remove();
+            return result;
+        }, order);
+        assert.deepEqual(selected, [[false, false], [false, false], [true, true]]);
+    }
 
     // Public bindings can also mount from an inert template. Both controls
     // move into a shadow tree during the same synchronous mount.
