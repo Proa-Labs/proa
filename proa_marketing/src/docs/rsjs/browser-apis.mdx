@@ -49,7 +49,7 @@ Use the analyzed surface: event attributes, event accessors, node refs, `rsjs::`
 | Clipboard | `write_text(...)`, `read_text_into(&signal)`, `read_text_into_or(&signal, fallback)` inside user-gesture handlers. |
 | Fetch | Use `query_with_initial(...)` and `mutation(...)`; RSJS rejects raw `fetch` and XHR. |
 | Encoding | `utf8_bytes`, `utf8_string`, `base64_*`, `base64url_*`. |
-| Timers | `rsjs::interval(...)` and `rsjs::debounce(...)`; RSJS does not expose raw `setTimeout`. The linked build does not generate browser code for either yet, so a component that uses one fails `proa check` and `proa build` at link time. To poll server data, set [`interval_ms`](/docs/rsjs/queries-mutations#polling-on-an-interval) on a query. |
+| Timers | Use [`rsjs::interval`](/docs/rsjs/handlers#intervals) for periodic work and `rsjs::debounce` for a trailing event handler. The owner cancels both on disposal. For server polling, set [`interval_ms`](/docs/rsjs/queries-mutations#polling-on-an-interval) on a query. |
 | WebAuthn | JSON ceremony helpers: `create_json_into(...)`, `get_json_into(...)`, and fallback variants. |
 
 ## Handling events

@@ -8,44 +8,68 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium, firefox, webkit } from 'playwright';
 
 const repo = fileURLToPath(new URL('../../', import.meta.url));
 
-function compile(source) {
-    const dir = mkdtempSync(join(tmpdir(), 'rsjs-linked-'));
-    try {
-        const name = source.replaceAll('-', '_');
-        const bin = join(dir, process.platform === 'win32' ? 'fixture.exe' : 'fixture');
-        const app = join(dir, 'app');
-        mkdirSync(join(app, 'src'), { recursive: true });
-        for (const file of ['rust-toolchain.toml', 'Cargo.lock']) {
-            copyFileSync(join(repo, file), join(app, file));
-        }
-        const dependencies = ['rsjs', 'proa_core', 'proa_macros'].map(
-            crate => `${crate} = { path = ${JSON.stringify(join(repo, crate))} }`,
-        );
-        writeFileSync(join(app, 'Cargo.toml'), `[package]
-name = "rsjs_${name}"
+// All linked cases in this process share one temporary Cargo workspace.
+// Each is still a distinct binary with its own linked plan and browser.
+const app = mkdtempSync(join(tmpdir(), 'rsjs-linked-app-'));
+after(() => rmSync(app, { recursive: true, force: true }));
+mkdirSync(join(app, 'src'));
+for (const file of ['rust-toolchain.toml', 'Cargo.lock']) {
+    copyFileSync(join(repo, file), join(app, file));
+}
+const dependencies = ['rsjs', 'proa_core', 'proa_macros'].map(
+    crate => `${crate} = { path = ${JSON.stringify(join(repo, crate))} }`,
+);
+const binary = source => `rsjs_${source.replaceAll('-', '_')}`;
+const bins = [];
+for (const file of readdirSync(new URL('.', import.meta.url)).filter(name => name.endsWith('.rs')).sort()) {
+    copyFileSync(new URL(file, import.meta.url), join(app, 'src', file));
+    if (file !== 'fixture.rs') {
+        bins.push(`[[bin]]\nname = "${binary(file.slice(0, -3))}"\npath = "src/${file}"`);
+    }
+}
+writeFileSync(join(app, 'Cargo.toml'), `[package]
+name = "rsjs_browser_fixtures"
 version = "0.0.0"
 edition = "2024"
 publish = false
+autobins = false
 
 [workspace]
 
 [dependencies]
 ${dependencies.join('\n')}
+
+${bins.join('\n\n')}
 `);
-        copyFileSync(new URL(`./${source}.rs`, import.meta.url), join(app, 'src/main.rs'));
-        copyFileSync(new URL('./fixture.rs', import.meta.url), join(app, 'src/fixture.rs'));
-        const args = ['build', '--root', app, '--profile', 'dev', '--no-check', '--no-assets', '--artifact-out', bin];
-        const options = { cwd: repo, stdio: 'inherit' };
+
+function compile(source) {
+    const dir = mkdtempSync(join(tmpdir(), 'rsjs-linked-'));
+    try {
+        const bin = join(dir, process.platform === 'win32' ? 'fixture.exe' : 'fixture');
+        const args = [
+            'build', '--root', app, '--bin', binary(source), '--profile', 'dev',
+            '--no-check', '--no-assets', '--artifact-out', bin,
+        ];
+        // The workspace path is part of the linked cache key. Its Cargo
+        // outputs must be removed with it, including in CI with a shared target.
+        const options = {
+            cwd: repo, stdio: 'inherit',
+            env: { ...process.env, CARGO_TARGET_DIR: join(app, 'target') },
+        };
         if (process.env.PROA_CLI) {
             execFileSync(resolve(process.env.PROA_CLI), args, options);
         } else {
-            execFileSync('cargo', ['run', '--locked', '-p', 'proa-cli', '--bin', 'proa', '--', ...args], options);
+            // Reuse the CLI itself across runs, outside the fixture workspace.
+            const cliTarget = process.env.CARGO_TARGET_DIR || join(repo, 'target');
+            execFileSync('cargo', [
+                'run', '--locked', '--target-dir', cliTarget, '-p', 'proa-cli', '--bin', 'proa', '--', ...args,
+            ], options);
         }
         const out = join(dir, 'output');
         mkdirSync(out);

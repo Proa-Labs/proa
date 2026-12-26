@@ -120,6 +120,8 @@ pub(crate) type TextPlans = Option<std::sync::Arc<BTreeMap<String, usize>>>;
 #[derive(Debug, Clone)]
 pub struct ClientEmitContext {
     pub event_name: String,
+    /// Precomputed scalar arguments of a trailing event callback.
+    pub(crate) event_captures: Vec<ClientExpr>,
     pub root_name: String,
     pub local_prefix: String,
     pub local_names: BTreeMap<ClientLocalId, String>,
@@ -142,6 +144,7 @@ impl Default for ClientEmitContext {
     fn default() -> Self {
         Self {
             event_name: "event".to_string(),
+            event_captures: Vec::new(),
             root_name: "root".to_string(),
             local_prefix: "__local_".to_string(),
             local_names: BTreeMap::new(),
@@ -414,6 +417,10 @@ pub fn emit_expr_with_context(
     expr: &ClientExpr,
     ctx: &ClientEmitContext,
 ) -> Result<(), ClientEmitError> {
+    if let Some(index) = ctx.event_captures.iter().position(|saved| saved == expr) {
+        let _ = write!(out, "__event_{index}");
+        return Ok(());
+    }
     if matches!(
         expr,
         ClientExpr::Binary { .. } | ClientExpr::Conditional { .. }

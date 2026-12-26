@@ -121,7 +121,7 @@ export function app_url(path) {
 //                                → one listener per event-name on the island
 //                                  root; dispatches to per-handler functions
 //                                  by reading `data-rsjs-handler` on the
-//                                  click target's closest matching ancestor.
+//                                  matching elements inside the same owner.
 //                                  Replaces N `bind_event` + N `walk_path`
 //                                  calls with a single listener registration
 //                                  during hydrate.
@@ -305,7 +305,8 @@ const MANAGED_MODULE_RUNTIME_INSTANCE = {};
 // downstream subscriber for the NEXT microtask. We snapshot-and-clear
 // `pending_effects` before iterating, so re-entrant writes don't
 // recurse within a single flush.
-const pending_effects = new Set();
+let pending_effects = new Set();
+let flushing_effects = null;
 let scheduled = false;
 let batch_depth = 0;
 // Non-null only while one owner initializer is running synchronously. Form
@@ -325,6 +326,7 @@ function schedule(effect) {
     if (effect?.active === false) {
         return;
     }
+    if (effect.query_key) effect.queued = true;
     pending_effects.add(effect);
     schedule_flush();
 }
@@ -337,15 +339,28 @@ let current_update = null;
 let current_memo = null;
 
 function run_update(effect) {
+    // Re-evaluate from scratch. A different branch may no longer read
+    // the query whose pending key suspended the previous update.
+    if (effect.waiting_on) {
+        effect.waiting_on.delete(effect);
+        effect.waiting_on = null;
+    }
     const previous = current_update;
     const previous_memo = current_memo;
     current_update = effect;
-    // A query rebind inside a memo can synchronously publish to bindings.
-    // Their reads belong to those bindings, not to the enclosing memo.
+    // A synchronous publication can run bindings inside a memo. Their
+    // reads belong to those bindings, not to the enclosing memo.
     current_memo = null;
     try {
         effect.run();
+        if (effect.query_key && effect.waiters?.size) {
+            for (const binding of effect.waiters) {
+                if (!flushing_effects?.has(binding)) schedule(binding);
+            }
+            effect.waiters.clear();
+        }
     } catch (error) {
+        if (effect.query_key) effect.queued = true;
         if (error !== WAIT_FOR_MEMO) throw error;
     } finally {
         current_update = previous;
@@ -377,6 +392,9 @@ function suspend_memo(output) {
         if (cell.failed) continue;
         cell.failed = true;
         for (const consumer of cell.consumers) {
+            // A failed memo publishes no value. Let a key check whether
+            // its current branch actually reads the failed dependency.
+            if (consumer.query_key && !consumer.queued) schedule(consumer);
             const derived = consumer.memo_output;
             if (derived?.inputs?.has(cell)) pending.push(derived);
         }
@@ -384,12 +402,25 @@ function suspend_memo(output) {
 }
 
 function flush() {
-    const batch = Array.from(pending_effects);
-    pending_effects.clear();
+    // Keep the unprocessed part of this batch visible to live keys.
+    const batch = pending_effects;
+    flushing_effects = batch;
+    pending_effects = new Set();
     scheduled = false;
     let errors;
     for (const effect of batch) {
+        batch.delete(effect);
         if (effect.active === false) continue;
+        if (effect.query_key) {
+            if (pending_effects.has(effect)) continue;
+            // A pending memo can return an unchanged value and never
+            // wake the watcher. Keep this request until its inputs settle.
+            if (has_pending_memo(effect)) {
+                schedule(effect);
+                continue;
+            }
+            effect.queued = false;
+        }
         // A recovery in this batch schedules consumers for the next
         // microtask, even when another input had already queued them.
         if (effect.resuming) {
@@ -402,6 +433,7 @@ function flush() {
             (errors ??= []).push(error);
         }
     }
+    flushing_effects = null;
     // Retain the host's uncaught microtask error channel, including the
     // original thrown value for a single failure. Never discard later work.
     if (errors?.length === 1) throw errors[0];
@@ -784,7 +816,11 @@ export function signal(initial, normalize = null) {
 
 function signal_cell(initial, normalize, subscribers) {
     let value = normalize !== null && initial != null ? normalize(initial) : initial;
+    let revision = 0;
     const cell = {
+        // Reset reconciliation must distinguish a no-op from two writes
+        // that return to the same value before a batched effect runs.
+        _revision() { return revision; },
         get() {
             if (CURRENT_EFFECT !== null) {
                 subscribers.add(CURRENT_EFFECT);
@@ -798,6 +834,7 @@ function signal_cell(initial, normalize, subscribers) {
                 return;
             }
             value = next;
+            revision++;
             // Enqueue every subscriber for the next microtask flush
             // instead of running them inline. The synchronous read
             // path (`get()` / `peek()`) still observes `next`
@@ -956,6 +993,8 @@ export function integer_signal(initial, domain) {
     };
     const inner = signal(normalize(initial));
     return {
+        __rsjs_input_domain: domain,
+        _revision: inner._revision,
         get: inner.get,
         set(next) {
             inner.set(normalize(next));
@@ -1032,6 +1071,7 @@ export function memo(fn, deps) {
     let dispose;
     if (Array.isArray(deps)) {
         const effect = { active: true, deps: new Set(), run: apply, memo_output: inner };
+        inner.producer = effect;
         dispose = collect_reactive_disposers(effect, deps, null);
         try {
             apply();
@@ -1042,6 +1082,7 @@ export function memo(fn, deps) {
     } else {
         const effect = tracked_effect(apply);
         effect.memo_output = inner;
+        inner.producer = effect;
         dispose = once_disposer(() => dispose_effect(effect));
     }
     inner.initializing = false;
@@ -1074,6 +1115,58 @@ export function memo(fn, deps) {
         _unsubscribe: inner._unsubscribe,
         _dispose: dispose,
     };
+}
+
+// Check only the memo chain this key reads. Unrelated writes during a
+// flush must not starve a ready query or cause it to rebind twice.
+function has_pending_memo(effect) {
+    if (!flushing_effects?.size && pending_effects.size === 0) return false;
+    const inputs = new Set(effect.deps);
+    for (const cell of inputs) {
+        if (cell.producer && (flushing_effects?.has(cell.producer) || pending_effects.has(cell.producer))) return true;
+        if (cell.inputs) {
+            for (const input of cell.inputs) inputs.add(input);
+        }
+    }
+    return false;
+}
+
+/** The initial registration already read the key. Watch subsequent changes. */
+export function watch_query_key(run, deps, handle) {
+    const effect = { active: true, deps: new Set(), run, query_key: true };
+    const off = collect_reactive_disposers(effect, deps, null);
+    if (!handle) return off;
+    // A child can be initialized from the last committed value while
+    // its parent memo is suspended. Guard subsequent updates immediately.
+    for (const dep of effect.deps) {
+        if (dep.failed) {
+            schedule(effect);
+            break;
+        }
+    }
+    // Like memo.get(), guard actual reads only. Static dependency lists
+    // include both sides of a conditional, even when a branch is closed.
+    handle.__rsjs_before_read = () => {
+        const binding = current_update;
+        if (!binding?.query_handles?.includes(handle)) return;
+        if (effect.queued) {
+            // A failed key can wait indefinitely. A successful evaluation
+            // wakes the binding even when the key itself is unchanged.
+            binding.waiting_on = effect.waiters ??= new Set();
+            binding.waiting_on.add(binding);
+            throw WAIT_FOR_MEMO;
+        }
+        // A memo-only key is not queued until its final input changes.
+        if (has_pending_memo(effect)) {
+            schedule(binding);
+            throw WAIT_FOR_MEMO;
+        }
+    };
+    return once_disposer(() => {
+        delete handle.__rsjs_before_read;
+        effect.waiters?.clear();
+        off();
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -1111,23 +1204,31 @@ export function interval(ms, fn) {
  * disposer list so teardown never fires a stale handler.
  */
 export function debounce(fn, delay_ms) {
-    let id = null;
-    const wrapped = (...args) => {
-        if (id !== null) {
-            clearTimeout(id);
-        }
-        id = setTimeout(() => {
-            id = null;
-            fn(...args);
-        }, delay_ms);
-    };
-    wrapped._dispose = once_disposer(() => {
-        if (id !== null) {
-            clearTimeout(id);
-            id = null;
-        }
-    });
+    const dispatch = debounce_event(fn, delay_ms);
+    const wrapped = (...args) => dispatch(null, ...args);
+    wrapped._dispose = dispatch._dispose;
     return wrapped;
+}
+
+// A repeated template shares one handler declaration. Each occurrence
+// has its own trailing call, including document and window listeners.
+export function debounce_event(fn, delay_ms) {
+    const timers = new Map();
+    let active = true;
+    const dispatch = (owner, ...args) => {
+        if (!active) return;
+        if (timers.has(owner)) clearTimeout(timers.get(owner));
+        timers.set(owner, setTimeout(() => {
+            timers.delete(owner);
+            if (owner?.isConnected !== false) fn(...args);
+        }, delay_ms));
+    };
+    dispatch._dispose = once_disposer(() => {
+        active = false;
+        for (const id of timers.values()) clearTimeout(id);
+        timers.clear();
+    });
+    return dispatch;
 }
 
 const EMPTY_SIGNAL_INITIALS = Object.freeze([]);
@@ -2143,6 +2244,7 @@ export function inferred_signal(root, index, fallback, seeds) {
     // A wide integer and a user string can have identical JSON seeds.
     // Only promote paths marked by rustc, including SeedOnce overrides.
     const wide = state?.wide?.[index];
+    const input_domain = state?.input_domains?.[index];
     if (wide === true) {
         const initial = supplied
             ? signal_initial_wide([seeds[index]], 0, fallback)
@@ -2150,6 +2252,7 @@ export function inferred_signal(root, index, fallback, seeds) {
         const cell = signal(initial);
         const set = cell.set;
         cell.__rsjs_repr = 'bigint';
+        if (input_domain) cell.__rsjs_input_domain = input_domain;
         // signal.update and form bindings both write through cell.set.
         cell.set = next => {
             check_wide_input(next);
@@ -2177,7 +2280,20 @@ export function inferred_signal(root, index, fallback, seeds) {
             : signal_initial_float(state.signals, index, fallback, true);
         return f32_prop(signal(value, narrow_f32));
     }
-    return signal(supplied ? seeds[index] : signal_initial(state?.signals, index, fallback));
+    if (input_domain === 'f64') {
+        const value = supplied
+            ? signal_initial_float([seeds[index]], 0, fallback)
+            : signal_initial_float(state.signals, index, fallback);
+        const cell = signal(value);
+        cell.__rsjs_float_width = 'f64';
+        // Existing fragments use this optional hook for inferred float
+        // text. Keep the width of the source, including signed zero.
+        cell._text_f32 = () => rust_float_text(cell.get());
+        return cell;
+    }
+    const cell = signal(supplied ? seeds[index] : signal_initial(state?.signals, index, fallback));
+    if (input_domain) cell.__rsjs_input_domain = input_domain;
+    return cell;
 }
 
 function decode_typed_signal_seed(value, ty, path) {
@@ -2517,7 +2633,7 @@ function dispose_effect(effect) {
     }
 }
 
-function collect_reactive_disposers(effect, deps, extra_handles) {
+function collect_reactive_disposers(effect, deps, extra_handles, handles = extra_handles) {
     const disposers = [];
     try {
         if (Array.isArray(deps)) {
@@ -2531,6 +2647,7 @@ function collect_reactive_disposers(effect, deps, extra_handles) {
             }
         }
         if (Array.isArray(extra_handles)) {
+            effect.query_handles = handles;
             // Query and mutation handles publish synchronously, outside
             // flush(). A suspended binding will read the latest snapshot
             // when its memo recovers.
@@ -2549,6 +2666,7 @@ function collect_reactive_disposers(effect, deps, extra_handles) {
     } catch (error) {
         effect.active = false;
         pending_effects.delete(effect);
+        effect.waiting_on?.delete(effect);
         dispose_all(disposers, 'binding subscription rollback');
         effect.deps.clear();
         throw error;
@@ -2556,6 +2674,7 @@ function collect_reactive_disposers(effect, deps, extra_handles) {
     return once_disposer(() => {
         effect.active = false;
         pending_effects.delete(effect);
+        effect.waiting_on?.delete(effect);
         dispose_all(disposers, 'binding subscription');
         effect.deps.clear();
     });
@@ -2712,7 +2831,7 @@ function with_rsjs_current_target(event, target, handler, owner = target) {
  * Delegated event-listener registration. One listener attaches to the
  * island root and dispatches to the right handler based on the
  * `data-rsjs-handler` marker attribute carried by the SSR-rendered
- * element nearest to the click target.
+ * elements in this owner.
  *
  * `handlers` is a `Map<string, (event: Event) => void>` keyed by the
  * stringified `NodeId` (matching the `data-rsjs-handler` attribute
@@ -2726,13 +2845,9 @@ function with_rsjs_current_target(event, target, handler, owner = target) {
  * registrations to 60 (one per island root), and removes 300
  * `walk_path` calls from the hydrate critical path.
  *
- * Bubbling note: we use `closest('[data-rsjs-handler]')` so that a
- * click on a nested element inside a handler-bearing element (e.g. an
- * `<svg>` icon inside a `<button on_click=...>`) still resolves to
- * the parent handler. The containment and owner checks ensure we
- * never fire for a marker outside this owner, including a
- * same-numbered marker in a nested component fragment or explicit
- * island.
+ * Each event type has its own map. Walk past unrelated markers and
+ * invoke matching handlers from the target out to this root. Nested
+ * components and explicit islands own their entire subtrees.
  */
 export function bind_delegated_events(root, eventName, handlers) {
     if (root == null) {
@@ -2742,22 +2857,54 @@ export function bind_delegated_events(root, eventName, handlers) {
         return noop_disposer;
     }
     const options = delegated_event_options(eventName);
+    let active = true;
     const listener = (event) => {
+        if (!active) return;
+        // A capture listener can see a descendant's focus/scroll/etc. Only
+        // the actual target owns a non-bubbling event.
+        const direct = options !== false || event.bubbles === false;
         let target = event.target;
-        // `event.target` may be a Text node or other non-Element; walk
-        // up to the nearest Element before calling `closest`.
-        if (target != null && target.nodeType !== 1) {
-            target = target.parentElement;
+        if (!direct && target?.nodeType !== 1) target = target?.parentElement;
+        if (target?.nodeType !== 1 || !root.contains(target)) return;
+        if (marker_owner(target) !== marker_owner(root)) return;
+
+        // Snapshot the matching path before any handler can move its node.
+        // The common single-handler case needs no array.
+        let first, first_handler, path;
+        for (let node = target; node; node = node.parentElement) {
+            const id = node.getAttribute('data-rsjs-handler');
+            const handler = id == null ? null : handlers.get(id);
+            if (handler != null) {
+                if (!first) {
+                    first = node;
+                    first_handler = handler;
+                } else {
+                    (path ??= [[first, first_handler]]).push([node, handler]);
+                }
+            }
+            if (direct || node === root) break;
         }
-        if (target == null || typeof target.closest !== 'function') return;
-        const match = target.closest('[data-rsjs-handler]');
-        if (match == null || !root.contains(match)) return;
-        if (marker_owner(match) !== marker_owner(root)) return;
-        const handler = handlers.get(match.getAttribute('data-rsjs-handler'));
-        if (handler != null) with_rsjs_current_target(event, match, handler);
+        if (!first) return;
+        if (!path) return with_rsjs_current_target(event, first, first_handler);
+
+        // As with native listeners, a thrown error does not stop propagation.
+        let errors;
+        for (const [node, handler] of path) {
+            try {
+                with_rsjs_current_target(event, node, handler);
+            } catch (error) {
+                (errors ??= []).push(error);
+            }
+            if (!active || event.cancelBubble) break;
+        }
+        if (errors?.length === 1) throw errors[0];
+        if (errors) throw new AggregateError(errors, 'rsjs: multiple event handlers failed');
     };
     root.addEventListener(eventName, listener, options);
-    return once_disposer(() => root.removeEventListener(eventName, listener, options));
+    return once_disposer(() => {
+        active = false;
+        root.removeEventListener(eventName, listener, options);
+    });
 }
 
 function delegated_event_options(eventName) {
@@ -2765,6 +2912,7 @@ function delegated_event_options(eventName) {
     // listeners must observe them in the capture phase.
     return eventName === 'focus' || eventName === 'blur' || eventName === 'scroll'
         || eventName === 'pointerenter' || eventName === 'pointerleave'
+        || eventName === 'toggle' || eventName === 'beforetoggle'
         ? { capture: true }
         : false;
 }
@@ -2777,19 +2925,138 @@ function parse_float_input(raw, width) {
     return width === 'f32' ? narrow_f32(number) : number;
 }
 
-function float_control_text(node, value, width) {
-    // A select only accepts exact option strings. Writing "1.0" for an
-    // option whose value is "1" would clear the selection.
+function parse_integer_input(raw, domain) {
+    // Never round through Number or accept BigInt's radix prefixes and
+    // empty-string zero. Bound the conversion even for a very long paste.
+    const parts = /^([+-]?)0*([0-9]{1,20})$/.exec(raw);
+    if (!parts) return REPR_REJECT;
+    const [min, max, wide] = integer_domain(domain);
+    const negative = parts[1] === '-';
+    if (negative && min === 0n) return REPR_REJECT;
+    const magnitude = BigInt(parts[2]);
+    const value = negative ? -magnitude : magnitude;
+    if (value < min || value > max) return REPR_REJECT;
+    return wide ? value : Number(value);
+}
+
+function numeric_control_text(node, value, parse, float_width) {
+    // Selects only accept exact option strings such as "007" and "1.0".
     if (node.options != null) {
-        // Inferred cells expose a JSON number, while the option parser
-        // returns an exact f32. Compare both at the control's width.
-        const selected = width === 'f32' ? narrow_f32(value) : value;
-        if (Object.is(parse_float_input(node.value, width), selected)) return node.value;
+        const selected = float_width === 'f32' ? narrow_f32(value) : value;
+        if (Object.is(parse(node.value), selected)) return node.value;
         for (const option of node.options) {
-            if (Object.is(parse_float_input(option.value, width), selected)) return option.value;
+            if (Object.is(parse(option.value), selected)) return option.value;
         }
     }
-    return rust_float_text(value, width === 'f32');
+    return float_width ? rust_float_text(value, float_width === 'f32') : String(value);
+}
+
+// Native radio changes and resets can affect controls in other owners.
+// Share one set of capture listeners per document or shadow tree. Inspect
+// current form ownership and names, including controls using form="...".
+const form_trees = new WeakMap();
+
+function form_tree(node) {
+    const root = node.getRootNode?.();
+    return root?.host ? root : node.ownerDocument;
+}
+
+function register_form_control(node, property, cell, read, apply) {
+    if (!('form' in node) || property === 'textContent') return;
+    const tree = form_tree(node);
+    if (!tree?.addEventListener) return;
+    let group = form_trees.get(tree);
+    if (!group) {
+        const bindings = new Set();
+        const radio = selected => {
+            if (selected?.type !== 'radio' || !selected.checked || !selected.name) return;
+            // Only the newly checked radio gets input/change. Read the DOM
+            // after the browser has unchecked the other members, even if the
+            // selected radio itself has no binding.
+            batch(() => {
+                for (const entry of bindings) {
+                    const peer = entry.node;
+                    if (entry.property === 'checked' && peer.type === 'radio' &&
+                        peer.name === selected.name && peer.form === selected.form &&
+                        peer.getRootNode() === selected.getRootNode()) {
+                        entry.read();
+                    }
+                }
+            });
+        };
+        const on_radio = event => radio(event.target);
+        const reset = event => {
+            const form = event.target;
+            const affected = [];
+            const reconcile = () => batch(() => {
+                let errors;
+                for (const entry of affected) {
+                    if (!bindings.has(entry)) continue;
+                    const pending = entry.reset;
+                    entry.reset = null;
+                    try {
+                        let last;
+                        for (let i = pending.events.length - 1; i >= 0; i--) {
+                            if (!pending.events[i].event.defaultPrevented) {
+                                last = pending.events[i];
+                                break;
+                            }
+                        }
+                        if (last && entry.node.form === last.form &&
+                            last.revision === entry.cell._revision?.() &&
+                            Object.is(last.value, entry.cell.peek())) {
+                            entry.read();
+                        } else if (pending.deferred) {
+                            // Cancellation or a changed signal wins.
+                            entry.apply();
+                        }
+                    } catch (error) {
+                        // A throwing custom cell must not leave the rest of
+                        // the form permanently waiting for this task.
+                        (errors ??= []).push(error);
+                    }
+                }
+                if (errors?.length === 1) throw errors[0];
+                if (errors) throw new AggregateError(errors, 'rsjs: form reset failed');
+            });
+            for (const entry of bindings) {
+                if (entry.node.form !== form) continue;
+                // These value properties reflect the content attribute. A
+                // reset leaves them alone, including a queued signal write.
+                if (entry.property === 'value' &&
+                    /^(hidden|checkbox|radio|button|submit|reset|image)$/.test(entry.node.type)) continue;
+                const value = entry.cell.peek();
+                const pending = entry.reset ??= { events: [], deferred: false };
+                // A shadow tree can clear event.target after dispatch.
+                pending.events.push({ event, form, value, revision: entry.cell._revision?.() });
+                if (pending.events.length > 1) continue;
+                affected.push(entry);
+                // Even a microtask can run before a later native listener
+                // cancels the reset. Read defaults after the default action.
+                if (affected.length === 1) setTimeout(reconcile, 0);
+            }
+        };
+        group = { bindings, radio, on_radio, reset };
+        form_trees.set(tree, group);
+        tree.addEventListener('input', on_radio, true);
+        tree.addEventListener('change', on_radio, true);
+        tree.addEventListener('reset', reset, true);
+    }
+    const entry = { node, property, cell, read, apply, reset: null };
+    group.bindings.add(entry);
+    return {
+        tree,
+        entry,
+        radio: group.radio,
+        dispose() {
+            group.bindings.delete(entry);
+            if (group.bindings.size) return;
+            tree.removeEventListener('input', group.on_radio, true);
+            tree.removeEventListener('change', group.on_radio, true);
+            tree.removeEventListener('reset', group.reset, true);
+            form_trees.delete(tree);
+        },
+    };
 }
 
 /**
@@ -2826,39 +3093,40 @@ export function bind_input(
         console.warn('rsjs: bind_input called with null node; binding skipped');
         return noop_disposer;
     }
-    // Round-3 review #8: the parameter is renamed from `signal` to
-    // `cell` so it does not shadow the module-level `signal` export.
-    // Pull the user's edit into the cell. `checked` is a boolean, every other
-    // property we surface is a string.
-    //
-    // Untyped island-local cells store the raw string. The float path below
-    // keeps a numeric signal alongside the user's text. A page-shared field is
-    // representation-pinned by `shared_field_cell`, so its `set` coerces the
-    // DOM string into the seed's representation. Without that, one number
-    // input would replace a BigInt-backed field with the string `"5"` for
-    // every island on the page bound to the same provider scope.
-    const read_from_dom = () =>
-        property === 'checked' || property === 'selected'
+    // Parse local numeric values at the DOM boundary. Keep the regular
+    // checked integer setter strict. Shared fields retain their pinned
+    // representation and use their own write coercion.
+    if (property === 'value') float_width ??= cell.__rsjs_float_width;
+    const domain = property === 'value' && cell.__rsjs_input_domain;
+    const parse = domain
+        ? text => parse_integer_input(text, domain)
+        : float_width === 'f32' || float_width === 'f64'
+            ? text => parse_float_input(text, float_width)
+            : null;
+    let edited_value = REPR_REJECT;
+    let edited_text;
+    const on_user_edit = () => {
+        const next = property === 'checked' || property === 'selected'
             ? !!node[property]
             : node[property];
-    // A Rust field's width can first be known when the island seed is read.
-    if (property === 'value') float_width ??= cell.__rsjs_float_width;
-    const float = float_width === 'f32' || float_width === 'f64';
-    let edited_float = REPR_REJECT;
-    const on_user_edit = () => {
-        const next = read_from_dom();
-        if (float) {
-            // Keep partial edits ("" or "-") in the control while the signal
-            // holds the last number. Do not echo a valid edit such as "0.70"
-            // back as "0.7" and move the caret, even on deferred hydration.
-            const number = parse_float_input(next, float_width);
+        if (parse) {
+            // Preserve partial and out-of-range edits, the user's spelling
+            // and the caret until a different value arrives from the cell.
+            const number = parse(next);
             if (number !== REPR_REJECT) cell.set(number);
-            edited_float = cell.peek();
+            edited_value = cell.peek();
+            edited_text = next;
             return;
         }
-        if (!Object.is(cell.peek(), next)) {
-            cell.set(next);
-        }
+        if (!Object.is(cell.peek(), next)) cell.set(next);
+    };
+
+    const reconcile = () => {
+        // Reset visits untouched controls too. Preserve an absent or opaque
+        // value when its spelling already matches. Parsed fields always
+        // adopt the restored text so it replaces any earlier edit marker.
+        if (!parse && property === 'value' && node.value === String(cell.peek() ?? '')) return;
+        on_user_edit();
     };
 
     // Users can edit a control before a deferred owner activates. Compare the
@@ -2868,7 +3136,7 @@ export function bind_input(
     // SharedState in another owner).
     if (
         preserve_dirty &&
-        form_control_is_dirty(node, property, ssr_baseline, float)
+        form_control_is_dirty(node, property, ssr_baseline, parse !== null)
     ) {
         on_user_edit();
     }
@@ -2878,7 +3146,14 @@ export function bind_input(
     // the current cell value so the rendered HTML and the signal's
     // initial value agree on first run, even when the SSR-time output
     // forgot to write the attribute.
+    let control;
     const apply = () => {
+        // A pre-reset edit may already have queued a mirror write. Do not
+        // overwrite the restored DOM before the reset task gets to read it.
+        if (control?.entry.reset) {
+            control.entry.reset.deferred = true;
+            return;
+        }
         const value = cell.get();
         if (property === 'checked' || property === 'selected') {
             // Boolean properties: still skip the write when the DOM
@@ -2890,6 +3165,13 @@ export function bind_input(
             const next = !!value;
             if (node[property] !== next) {
                 node[property] = next;
+                if (next && property === 'checked' && node.type === 'radio') {
+                    // A single flush can check several radios. Let the
+                    // browser finish all writes before adopting the winner.
+                    queueMicrotask(() => {
+                        if (effect.active && node.checked) control?.radio(node);
+                    });
+                }
             }
         } else {
             // A representation-pinned cell rejects or normalizes what the user
@@ -2897,16 +3179,21 @@ export function bind_input(
             // differ while still *denoting* the same value ("007" -> 7n). Only
             // mirror back when they denote different values; otherwise every
             // keystroke would rewrite the field mid-typing and move the caret.
-            if (float) {
-                if (Object.is(edited_float, value)) return;
-                edited_float = REPR_REJECT;
+            if (parse) {
+                // A reset can replace the text while a later signal write
+                // returns to the same number the user had just entered.
+                if (Object.is(edited_value, value) && node[property] === edited_text) return;
+                edited_value = REPR_REJECT;
+                edited_text = undefined;
             } else if (cell.__rsjs_repr !== undefined) {
                 const from_dom = coerce_to_repr(node[property], cell.__rsjs_repr);
                 if (from_dom !== REPR_REJECT && Object.is(from_dom, value)) {
                     return;
                 }
             }
-            const next = float ? float_control_text(node, value, float_width) : value == null ? '' : String(value);
+            const next = parse
+                ? numeric_control_text(node, value, parse, float_width)
+                : value == null ? '' : String(value);
             // Skip the write when the DOM already matches. This
             // preserves user state across signal-triggered re-renders:
             //   - <input>:    text-input cursor / IME composition
@@ -2932,6 +3219,7 @@ export function bind_input(
     const dispose = once_disposer(() => {
         effect.active = false;
         pending_effects.delete(effect);
+        control?.dispose();
         node.removeEventListener('input', on_user_edit);
         node.removeEventListener('change', on_user_edit);
         if (typeof unsubscribe === 'function') {
@@ -2947,6 +3235,16 @@ export function bind_input(
     try {
         node.addEventListener('input', on_user_edit);
         node.addEventListener('change', on_user_edit);
+        control = register_form_control(node, property, cell, reconcile, apply);
+        if (control && node.isConnected === false) {
+            // A fragment can bind before its synchronous mount adopts it
+            // from an inert template document into the destination tree.
+            queueMicrotask(() => {
+                if (!effect.active || control.tree === form_tree(node)) return;
+                control.dispose();
+                control = register_form_control(node, property, cell, reconcile, apply);
+            });
+        }
         unsubscribe = cell._subscribe(effect);
         if (ACTIVE_OWNER_INITIALIZATION !== null) {
             ACTIVE_OWNER_INITIALIZATION.form_commits.push(apply);
@@ -2960,7 +3258,7 @@ export function bind_input(
     return dispose;
 }
 
-function form_control_is_dirty(node, property, ssr_baseline, float) {
+function form_control_is_dirty(node, property, ssr_baseline, numeric) {
     if (property === 'checked' && 'defaultChecked' in node) {
         return !!node.checked !== !!node.defaultChecked;
     }
@@ -2972,8 +3270,8 @@ function form_control_is_dirty(node, property, ssr_baseline, float) {
         if (options != null && typeof options.length === 'number') {
             // With no selected attribute a single-line select starts on
             // its first enabled option. Treating that as a user edit can
-            // overwrite a float already adopted from another control.
-            if (float && !node.multiple && node.size <= 1 &&
+            // overwrite a number already adopted from another control.
+            if (numeric && !node.multiple && node.size <= 1 &&
                 !Array.prototype.some.call(options, option => option.defaultSelected)) {
                 const first = Array.prototype.findIndex.call(options, option =>
                     !option.disabled && !(option.parentElement?.tagName === 'OPTGROUP' && option.parentElement.disabled));
@@ -2995,7 +3293,7 @@ function form_control_is_dirty(node, property, ssr_baseline, float) {
             return false;
         }
         if ('defaultValue' in node) {
-            if (float && node.type === 'range') {
+            if (numeric && node.type === 'range') {
                 // Browsers can report "10" for value="10.0". A slider can
                 // also clamp or snap its initial value to a step. Let the
                 // browser apply those rules without disturbing a live edit.
@@ -3524,7 +3822,7 @@ export function bind_component_lifecycle(control, branch, mount, scope) {
     };
     let unsubscribe = noop_disposer;
     try {
-        unsubscribe = collect_reactive_disposers(effect, lifecycle_deps, lifecycle_handles);
+        unsubscribe = collect_reactive_disposers(effect, lifecycle_deps, lifecycle_handles, control.handles);
         transition(true);
         initializing = false;
     } catch (error) {
@@ -3541,6 +3839,92 @@ export function bind_component_lifecycle(control, branch, mount, scope) {
         unsubscribe();
         deactivate();
     });
+}
+
+// Atomic moves preserve focus, selection and other browser-owned state.
+// On older engines restore focus and the caret for the one row that moved.
+function place_list_row(container, node, before) {
+    if (node.parentNode !== container) {
+        container.insertBefore(node, before);
+        return;
+    }
+    if (typeof container.moveBefore === 'function') {
+        container.moveBefore(node, before);
+        return;
+    }
+    const root = container.getRootNode?.() ?? container.ownerDocument;
+    const active = root?.activeElement;
+    if (!active || (active !== node && !node.contains?.(active))) {
+        container.insertBefore(node, before);
+        return;
+    }
+    let field = active;
+    while (field.shadowRoot?.activeElement) field = field.shadowRoot.activeElement;
+    const { selectionStart, selectionEnd, selectionDirection } = field;
+    container.insertBefore(node, before);
+    // A blur listener may have intentionally focused another control.
+    const next = root.activeElement;
+    if (next && next !== active && next !== root.body) return;
+    // A shadow root has no active element after focus moves outside
+    // it. Check the active element in each enclosing tree as well.
+    let tree = root;
+    while (tree.host) {
+        const host = tree.host;
+        tree = host.getRootNode();
+        const focused = tree.activeElement;
+        if (focused && focused !== host && focused !== tree.body) return;
+    }
+    field.focus?.({ preventScroll: true });
+    if (selectionStart != null && typeof field.setSelectionRange === 'function') {
+        field.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+    }
+}
+
+function place_list_rows(container, desired) {
+    // Hydration, unchanged rows and appends need no placement scratch space.
+    let start = 0;
+    let cursor = container.firstChild;
+    while (start < desired.length && desired[start].node === cursor) {
+        start++;
+        cursor = cursor.nextSibling;
+    }
+    if (start === desired.length) return;
+    if (cursor == null) {
+        for (let i = start; i < desired.length; i++) {
+            container.insertBefore(desired[i].node, null);
+        }
+        return;
+    }
+
+    // Read the actual sibling order, including SSR adoption and recovery
+    // after a suspended update. Rows that can stay in place form an
+    // increasing subsequence of their desired indices. Keep the longest.
+    const positions = new Map();
+    for (let i = start; i < desired.length; i++) positions.set(desired[i].node, i);
+    const previous = new Int32Array(desired.length - start);
+    const tails = [];
+    while (cursor != null) {
+        const index = positions.get(cursor);
+        // Unmanaged siblings stay together after the managed prefix.
+        if (index === undefined) break;
+        let low = 0, high = tails.length;
+        if (high && tails[high - 1] < index) low = high;
+        while (low < high) {
+            const mid = (low + high) >>> 1;
+            if (tails[mid] < index) low = mid + 1;
+            else high = mid;
+        }
+        previous[index - start] = low ? tails[low - 1] : -1;
+        tails[low] = index;
+        cursor = cursor.nextSibling;
+    }
+    let keep = tails[tails.length - 1];
+    for (let i = desired.length - 1; i >= start; i--) {
+        const node = desired[i].node;
+        if (i === keep) keep = previous[i - start];
+        else place_list_row(container, node, cursor ?? null);
+        cursor = node;
+    }
 }
 
 /**
@@ -3573,10 +3957,9 @@ export function bind_component_lifecycle(control, branch, mount, scope) {
  *
  * Reconciliation is keyed and order-preserving: removals dispose,
  * existing keys update in place when `Object.is(prev, next)` fails,
- * and a single forward pass moves nodes with `insertBefore` only when
- * they are out of position. Disposal of the binding stops updates and
- * runs every item disposer but leaves the current DOM in place, the
- * same contract as the other bind_* primitives.
+ * and reorders retain a longest sequence of already ordered nodes.
+ * Connected rows use `moveBefore` where available. Disposal stops
+ * updates and runs every item disposer, leaving the DOM in place.
  *
  * This runtime slice canonicalizes keys with `String(...)`. Consequently the
  * string `"1"` and numeric `1` currently collide. Preserving their distinct
@@ -3728,18 +4111,7 @@ export function bind_list(container, getter, options) {
         }
         adoptable.clear();
 
-        // Placement pass: one forward walk; insertBefore only when a
-        // node is not already in position. insertBefore moves nodes
-        // that are already connected, so this handles insert and
-        // reorder uniformly.
-        let prev = null;
-        for (const record of desired) {
-            const ref = prev === null ? container.firstChild : prev.node.nextSibling;
-            if (ref !== record.node) {
-                container.insertBefore(record.node, ref ?? null);
-            }
-            prev = record;
-        }
+        place_list_rows(container, desired);
     };
 
     const dispose_items = () => {
