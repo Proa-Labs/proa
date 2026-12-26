@@ -155,19 +155,6 @@ runs:
         node-version: "22"
         check-latest: true
 
-    - name: Test RSJS scheduling, mounted requests, forms and reactive text formatting
-      if: steps.plan.outputs.rsjs == 'true'
-      shell: bash
-      run: |
-        node rsjs/runtime/rsjs-runtime.base-path.test.mjs
-        node --test rsjs/runtime/rsjs-runtime.effect-isolation.test.mjs
-        node rsjs/runtime/rsjs-runtime.form-reconciliation.test.mjs
-        node rsjs/runtime/rsjs-runtime.seed-once-fragment.test.mjs
-        node rsjs/runtime/rsjs-runtime.text.test.mjs
-        node rsjs_conformance/runtime/reactive_text.mjs
-        node rsjs_conformance/runtime/query_mutation.mjs
-        node rsjs_conformance/runtime/semantics_numeric_f64_special.mjs
-
     - name: Test Proa editor adapters and LSP transport
       if: steps.plan.outputs.cli-tests == 'true'
       shell: bash

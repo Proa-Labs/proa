@@ -484,8 +484,11 @@ mod tests {
         let first = begin(root.path()).unwrap();
         let second = begin(root.path()).unwrap();
         assert!(first.path().is_dir());
-        // Simulate process exit without the normal TempDir destructor.
+        // Model an abandoned directory with no live lease. A concurrent
+        // child process can briefly inherit the descriptor, so dropping our
+        // handle alone need not release the lock before the next scan.
         let abandoned = first.dir.keep();
+        first._lease.unlock().unwrap();
         drop(first._lease);
         let third = begin(root.path()).unwrap();
         assert!(!abandoned.exists());

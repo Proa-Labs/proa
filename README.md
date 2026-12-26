@@ -270,13 +270,30 @@ Prerequisites:
 - Node.js 22 or newer for browser conformance tests and JavaScript comparison
   engines
 
-Run the workspace checks from the repository root:
+Run the workspace checks from the repository root. Some RSJS applications
+require a linked build. A plain `cargo test --workspace` tries to link the demo
+without its browser plan and stops at the RSJS build guard. Use the same
+[test selection as CI](scripts/README.md#rust-validation-in-ci) for the Rust
+suites, then run the linked acceptance tests separately.
 
 ```bash
-cargo fmt --all
-cargo check --workspace --all-targets
-cargo test --workspace --no-fail-fast
+cargo fmt --all --check
+cargo check --locked --workspace --all-targets
+mkdir -p target
+python3 scripts/rust_ci.py plan --plan target/rust-ci-plan.json
+python3 scripts/rust_ci.py libraries --plan target/rust-ci-plan.json
+python3 scripts/rust_ci.py integration --plan target/rust-ci-plan.json
 python3 scripts/proa_perf_lint.py
+```
+
+The pull request acceptance suite tests the CLI, the pizza example and
+generated sites. It runs several builds in parallel. The marketing site has
+its own linked test command.
+
+```bash
+bash scripts/run_proa_cli_acceptance.sh pr
+cargo run --locked -p proa-cli --bin proa -- \
+    test --root proa_marketing --locked -p proa_marketing --bin proa_marketing
 ```
 
 Run the marketing site and documentation locally with:

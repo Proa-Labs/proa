@@ -1628,7 +1628,7 @@ fn untyped_signal_shape_names_the_binding_and_the_annotation_to_add() {
     assert!(
         shape
             .help
-            .contains("`let total: rsjs::Signal<i64> = rsjs::signal(...);`"),
+            .contains("`let total: rsjs::Signal<T> = rsjs::signal(...);`"),
         "{}",
         shape.help
     );
