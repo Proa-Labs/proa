@@ -677,20 +677,14 @@ function mutation_state_script_for(root, island) {
  * is what most consumers want; the handle exposes raw status etc.).
  */
 function notify(entry) {
-    const previous = entry.notifying;
-    entry.notifying = true;
-    try {
-        const snapshot = Array.from(entry.subscribers);
-        for (const fn of snapshot) {
-            try {
-                fn(entry.data);
-            } catch (e) {
-                // A misbehaving subscriber must not break the runtime.
-                console.warn('rsjs: query subscriber threw', e);
-            }
+    const snapshot = Array.from(entry.subscribers);
+    for (const fn of snapshot) {
+        try {
+            fn(entry.data);
+        } catch (e) {
+            // A misbehaving subscriber must not break the runtime.
+            console.warn('rsjs: query subscriber threw', e);
         }
-    } finally {
-        entry.notifying = previous;
     }
 }
 
@@ -1927,7 +1921,18 @@ function make_handle(entry, options) {
             }
             let active = true;
             const subscription = (value) => {
-                if (active) cb(value);
+                if (!active || observer.disposed) return;
+                // Both ordinary notifications and a live key move deliver a
+                // snapshot here. An equal, synchronous echo is not a write.
+                // Capture the entry because cb can move the handle again.
+                const source = observer.entry;
+                const previous = source.notifying;
+                source.notifying = true;
+                try {
+                    cb(value);
+                } finally {
+                    source.notifying = previous;
+                }
             };
             const current_entry = observer.entry;
             current_entry.observers.add(observer);

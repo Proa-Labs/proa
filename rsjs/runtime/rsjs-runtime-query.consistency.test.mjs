@@ -282,6 +282,49 @@ test('echoing a snapshot from its own subscriber does not trigger a refetch loop
     assert.ok(!cart.is_stale());
 });
 
+test('a snapshot echo while rebinding leaves the destination fetch intact', async () => {
+    const reads = pending_reads();
+    const next = ['cart', 43];
+    set_data(key, { qty: 1 });
+    set_data(next, { qty: 2 });
+    const cart = register_query(config);
+    const seen = [];
+    cart.subscribe(value => {
+        seen.push(value.qty);
+        set_data(next, { ...value });
+    });
+
+    rebind_query(cart, { ...config, key: next, options: { stale_time_ms: 0 } });
+    assert.deepEqual(seen, [2]);
+    assert.equal(reads.length, 1);
+    const request = cart.refetch();
+    reads[0](Response.json({ qty: 3 }));
+    await request;
+    await tick();
+    assert.equal(reads.length, 1);
+    assert.deepEqual(seen, [2, 3]);
+    assert.deepEqual(cart.data(), { qty: 3 });
+});
+
+test('a snapshot echo while rebinding preserves rollback of a provisional value', async () => {
+    const reads = pending_reads();
+    const next = ['cart', 43];
+    set_data(key, 'one');
+    set_data(next, 'two');
+    const cart = register_query(config);
+    const mutation = register_mutation({
+        key: ['edit'], runner: '/edit', invalidates: [next],
+        options: { optimistic_update: 'draft' },
+    });
+    const request = mutation.run({});
+    cart.subscribe(value => set_data(next, value));
+    rebind_query(cart, { ...config, key: next });
+    assert.equal(cart.data(), 'draft');
+    reads[0](new Response(null, { status: 422 }));
+    await assert.rejects(request, /422/);
+    assert.equal(cart.data(), 'two');
+});
+
 test('a synchronous snapshot echo leaves a fetch error visible', async () => {
     const reads = pending_reads();
     set_data(key, { qty: 1 });
