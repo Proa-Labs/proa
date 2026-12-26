@@ -329,15 +329,83 @@ function schedule(effect) {
     schedule_flush();
 }
 
+// A subscription can span both sides of a conditional. Only block an
+// update that actually reads a failed memo, and never report its error twice.
+const WAIT_FOR_MEMO = Symbol('rsjs.wait_for_memo');
+const UNCOMMITTED_ITEM = Symbol('rsjs.uncommitted_item');
+let current_update = null;
+let current_memo = null;
+
+function run_update(effect) {
+    const previous = current_update;
+    const previous_memo = current_memo;
+    current_update = effect;
+    // A query rebind inside a memo can synchronously publish to bindings.
+    // Their reads belong to those bindings, not to the enclosing memo.
+    current_memo = null;
+    try {
+        effect.run();
+    } catch (error) {
+        if (error !== WAIT_FOR_MEMO) throw error;
+    } finally {
+        current_update = previous;
+        current_memo = previous_memo;
+    }
+}
+
+// Child bindings mount from the last committed values. Their first reads
+// must not inherit a parent lifecycle or list update's suspension guard.
+function mount_child(create, ...args) {
+    const previous = current_update;
+    const previous_memo = current_memo;
+    current_update = null;
+    current_memo = null;
+    try {
+        return create(...args);
+    } finally {
+        current_update = previous;
+        current_memo = previous_memo;
+    }
+}
+
+// Mark the transitive computations whose cached values used this memo.
+// Do this before the next job in the same batch can read a stale result.
+function suspend_memo(output) {
+    const pending = [output];
+    while (pending.length) {
+        const cell = pending.pop();
+        if (cell.failed) continue;
+        cell.failed = true;
+        for (const consumer of cell.consumers) {
+            const derived = consumer.memo_output;
+            if (derived?.inputs?.has(cell)) pending.push(derived);
+        }
+    }
+}
+
 function flush() {
     const batch = Array.from(pending_effects);
     pending_effects.clear();
     scheduled = false;
+    let errors;
     for (const effect of batch) {
-        if (effect?.active !== false) {
-            effect.run();
+        if (effect.active === false) continue;
+        // A recovery in this batch schedules consumers for the next
+        // microtask, even when another input had already queued them.
+        if (effect.resuming) {
+            if (pending_effects.has(effect)) continue;
+            effect.resuming = false;
+        }
+        try {
+            run_update(effect);
+        } catch (error) {
+            (errors ??= []).push(error);
         }
     }
+    // Retain the host's uncaught microtask error channel, including the
+    // original thrown value for a single failure. Never discard later work.
+    if (errors?.length === 1) throw errors[0];
+    if (errors) throw new AggregateError(errors, 'rsjs: multiple reactive effects failed');
 }
 
 /**
@@ -709,8 +777,11 @@ function render_text_plan(plan, values, attribute) {
  *                    a binding wants the value without creating a dep.
  */
 export function signal(initial, normalize = null) {
+    return signal_cell(initial, normalize, new Set());
+}
+
+function signal_cell(initial, normalize, subscribers) {
     let value = normalize !== null && initial != null ? normalize(initial) : initial;
-    const subscribers = new Set();
     const cell = {
         get() {
             if (CURRENT_EFFECT !== null) {
@@ -916,7 +987,8 @@ export function integer_signal(initial, domain) {
  *
  * Recomputation is microtask-batched like every other effect, and the
  * inner cell's `Object.is` equality means downstream subscribers only
- * run when the derived value actually changed. A write to an input
+ * run when the derived value actually changed, or when recovering
+ * from a failed recomputation. A write to an input
  * during flush N recomputes during flush N; dependents of the memo
  * observe the new value at flush N+1 (write-during-flush semantics,
  * see the scheduler comment block).
@@ -926,14 +998,39 @@ export function integer_signal(initial, domain) {
  * island's disposer list alongside binding disposers.
  */
 export function memo(fn, deps) {
-    const inner = signal(undefined);
+    const consumers = new Set();
+    const inner = signal_cell(undefined, null, consumers);
+    inner.consumers = consumers;
+    inner.initializing = true;
     const apply = () => {
-        inner.set(fn());
+        const previous = current_memo;
+        current_memo = inner;
+        inner.inputs?.clear();
+        let next;
+        try {
+            next = fn();
+        } catch (error) {
+            suspend_memo(inner);
+            if (error === WAIT_FOR_MEMO) return;
+            throw error;
+        } finally {
+            current_memo = previous;
+        }
+        if (inner.failed && !inner.initializing) {
+            inner.failed = false;
+            // A consumer's other inputs could have changed while suspended.
+            // Wake it even if this memo returned to its last good value.
+            for (const consumer of consumers) {
+                consumer.resuming = true;
+                schedule(consumer);
+            }
+        }
+        inner.set(next);
     };
     let dispose;
     if (Array.isArray(deps)) {
-        const effect = { active: true, deps: new Set(), run: apply };
-        dispose = collect_reactive_disposers(effect, deps, null, apply);
+        const effect = { active: true, deps: new Set(), run: apply, memo_output: inner };
+        dispose = collect_reactive_disposers(effect, deps, null);
         try {
             apply();
         } catch (error) {
@@ -942,10 +1039,24 @@ export function memo(fn, deps) {
         }
     } else {
         const effect = tracked_effect(apply);
+        effect.memo_output = inner;
         dispose = once_disposer(() => dispose_effect(effect));
     }
+    inner.initializing = false;
     return {
-        get: inner.get,
+        get() {
+            // Subscribe tracked readers before suspending so recovery can
+            // wake a binding that first encountered this memo during failure.
+            const value = inner.get();
+            if (current_memo) (current_memo.inputs ??= new Set()).add(inner);
+            if (inner.failed) {
+                // A memo mounted during a failure can seed from the last
+                // good value. Its consumers must still wait on later reads.
+                if (current_memo?.initializing) current_memo.failed = true;
+                else if (current_memo || consumers.has(current_update)) throw WAIT_FOR_MEMO;
+            }
+            return value;
+        },
         peek: inner.peek,
         set() {
             throw new Error(
@@ -2362,7 +2473,7 @@ function dispose_effect(effect) {
     }
 }
 
-function collect_reactive_disposers(effect, deps, extra_handles, apply) {
+function collect_reactive_disposers(effect, deps, extra_handles) {
     const disposers = [];
     try {
         if (Array.isArray(deps)) {
@@ -2376,9 +2487,15 @@ function collect_reactive_disposers(effect, deps, extra_handles, apply) {
             }
         }
         if (Array.isArray(extra_handles)) {
+            // Query and mutation handles publish synchronously, outside
+            // flush(). A suspended binding will read the latest snapshot
+            // when its memo recovers.
+            const on_change = () => {
+                if (effect.active) run_update(effect);
+            };
             for (const handle of extra_handles) {
                 if (handle && typeof handle.subscribe === 'function') {
-                    const unsubscribe = handle.subscribe(apply);
+                    const unsubscribe = handle.subscribe(on_change);
                     if (typeof unsubscribe === 'function') {
                         disposers.push(unsubscribe);
                     }
@@ -2451,7 +2568,7 @@ export function bind_text(node, getter, deps, extra_handles, text_kind) {
     const has_handles = Array.isArray(extra_handles) && extra_handles.length > 0;
     if (has_signals || has_handles) {
         const effect = { active: true, deps: new Set(), run: apply };
-        const dispose = collect_reactive_disposers(effect, deps, extra_handles, apply);
+        const dispose = collect_reactive_disposers(effect, deps, extra_handles);
         try {
             apply();
         } catch (error) {
@@ -2935,7 +3052,7 @@ export function bind_attr(node, name, kind, getter, deps, extra_handles) {
     const has_handles = Array.isArray(extra_handles) && extra_handles.length > 0;
     if (has_signals || has_handles) {
         const effect = { active: true, deps: new Set(), run: apply };
-        const dispose = collect_reactive_disposers(effect, deps, extra_handles, apply);
+        const dispose = collect_reactive_disposers(effect, deps, extra_handles);
         try {
             apply();
         } catch (error) {
@@ -3170,7 +3287,7 @@ export function bind_conditional(getter, deps, then_nodes, else_nodes, extra_han
         try {
             apply();
         } catch (error) {
-            if (initializing) {
+            if (initializing || error === WAIT_FOR_MEMO) {
                 throw error;
             }
             // Conditional visibility and linked component lifetime may
@@ -3186,12 +3303,7 @@ export function bind_conditional(getter, deps, then_nodes, else_nodes, extra_han
             deps: new Set(),
             run: apply_transition,
         };
-        const dispose = collect_reactive_disposers(
-            effect,
-            deps,
-            extra_handles,
-            apply_transition,
-        );
+        const dispose = collect_reactive_disposers(effect, deps, extra_handles);
         try {
             apply_transition();
             initializing = false;
@@ -3342,7 +3454,7 @@ export function bind_component_lifecycle(control, branch, mount, scope) {
             if (active_disposer !== null) {
                 return;
             }
-            const mounted = mount();
+            const mounted = mount_child(mount);
             if (typeof mounted !== 'function') {
                 throw new TypeError(
                     'rsjs/component-lifecycle: mount must return a disposer',
@@ -3350,6 +3462,7 @@ export function bind_component_lifecycle(control, branch, mount, scope) {
             }
             active_disposer = once_disposer(mounted);
         } catch (error) {
+            if (error === WAIT_FOR_MEMO) throw error;
             deactivate();
             if (strict) {
                 throw error;
@@ -3367,12 +3480,7 @@ export function bind_component_lifecycle(control, branch, mount, scope) {
     };
     let unsubscribe = noop_disposer;
     try {
-        unsubscribe = collect_reactive_disposers(
-            effect,
-            lifecycle_deps,
-            lifecycle_handles,
-            () => transition(initializing),
-        );
+        unsubscribe = collect_reactive_disposers(effect, lifecycle_deps, lifecycle_handles);
         transition(true);
         initializing = false;
     } catch (error) {
@@ -3488,7 +3596,8 @@ export function bind_list(container, getter, options) {
         }
     }
 
-    let records = [];
+    // Own each row as soon as it is created. If another row suspends
+    // reconciliation, even rows not yet inserted still need cleanup.
     const by_key = new Map();
 
     const apply = () => {
@@ -3518,16 +3627,23 @@ export function bind_list(container, getter, options) {
                 if (!Object.is(record.item, item)) {
                     record.item = item;
                     if (typeof record.update === 'function') {
-                        record.update(item, index);
+                        try {
+                            record.update(item, index);
+                        } catch (error) {
+                            // The DOM may already be partially updated. Retry
+                            // even if the list reverts to the previous item.
+                            record.item = UNCOMMITTED_ITEM;
+                            throw error;
+                        }
                     }
                 }
             } else {
                 const ssr_node = adoptable.get(k);
                 if (ssr_node !== undefined) {
                     adoptable.delete(k);
-                    record = normalize(adopt(ssr_node, item, index), item) ?? normalize(ssr_node, item);
+                    record = normalize(mount_child(adopt, ssr_node, item, index), item) ?? normalize(ssr_node, item);
                 } else {
-                    record = normalize(create(item, index), item);
+                    record = normalize(mount_child(create, item, index), item);
                 }
                 if (record == null) {
                     continue;
@@ -3540,7 +3656,7 @@ export function bind_list(container, getter, options) {
 
         // Removal pass: anything keyed that is no longer wanted leaves
         // the DOM and runs its disposer.
-        for (const record of records) {
+        for (const record of by_key.values()) {
             if (!seen.has(record.key)) {
                 by_key.delete(record.key);
                 // A structural binding owns the complete lifetime of the
@@ -3580,11 +3696,10 @@ export function bind_list(container, getter, options) {
             }
             prev = record;
         }
-        records = desired;
     };
 
     const dispose_items = () => {
-        for (const record of records) {
+        for (const record of by_key.values()) {
             if (typeof record.dispose === 'function') {
                 try {
                     record.dispose();
@@ -3597,26 +3712,24 @@ export function bind_list(container, getter, options) {
 
     const has_signals = Array.isArray(deps);
     const has_handles = Array.isArray(extra_handles) && extra_handles.length > 0;
-    if (has_signals || has_handles) {
-        const effect = { active: true, deps: new Set(), run: apply };
-        const dispose = collect_reactive_disposers(effect, deps, extra_handles, apply);
-        try {
+    let dispose;
+    try {
+        if (has_signals || has_handles) {
+            const effect = { active: true, deps: new Set(), run: apply };
+            dispose = collect_reactive_disposers(effect, deps, extra_handles);
             apply();
-        } catch (error) {
-            // `bind_list` has not returned its disposer to the owner yet.
-            // Unsubscribe eagerly so the owner's partial-init rollback cannot
-            // leave this failed binding scheduled.
-            dispose();
-            throw error;
+        } else {
+            const effect = tracked_effect(apply);
+            dispose = () => dispose_effect(effect);
         }
-        return once_disposer(() => {
-            dispose();
-            dispose_items();
-        });
+    } catch (error) {
+        // A failed initial mount has no owner disposer yet.
+        dispose?.();
+        dispose_items();
+        throw error;
     }
-    const effect = tracked_effect(apply);
     return once_disposer(() => {
-        dispose_effect(effect);
+        dispose();
         dispose_items();
     });
 }

@@ -155,11 +155,12 @@ runs:
         node-version: "22"
         check-latest: true
 
-    - name: Test mounted RSJS requests, forms and reactive text formatting
+    - name: Test RSJS scheduling, mounted requests, forms and reactive text formatting
       if: steps.plan.outputs.rsjs == 'true'
       shell: bash
       run: |
         node rsjs/runtime/rsjs-runtime.base-path.test.mjs
+        node --test rsjs/runtime/rsjs-runtime.effect-isolation.test.mjs
         node rsjs/runtime/rsjs-runtime.form-reconciliation.test.mjs
         node rsjs/runtime/rsjs-runtime.seed-once-fragment.test.mjs
         node rsjs/runtime/rsjs-runtime.text.test.mjs
