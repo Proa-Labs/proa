@@ -11,6 +11,8 @@ use clap::{Args, Subcommand};
 use crate::lifecycle::inspection;
 use crate::util::resolve_config_root;
 
+mod bytes;
+
 #[derive(Debug, Args)]
 pub(crate) struct RsjsArgs {
     #[command(subcommand)]
@@ -19,6 +21,17 @@ pub(crate) struct RsjsArgs {
 
 #[derive(Debug, Subcommand)]
 enum RsjsCommand {
+    /// Report RSJS response sizes by page from a local HTTP Archive.
+    Bytes {
+        /// HAR exported from the browser's Network panel.
+        capture: PathBuf,
+        /// Limit the report to the exact captured document path.
+        #[arg(long)]
+        route: Option<String>,
+        /// Emit JSON with a module list per page.
+        #[arg(long)]
+        json: bool,
+    },
     /// Explain why an rsjs impl emitted browser JS or stayed server-only.
     Explain(RsjsExplainArgs),
     /// List redacted client crossings for the selected components.
@@ -51,6 +64,21 @@ struct RsjsCrossingsArgs {
 
 pub(crate) fn run(args: RsjsArgs) -> Result<()> {
     match args.command {
+        RsjsCommand::Bytes {
+            capture,
+            route,
+            json,
+        } => {
+            let mut pages = bytes::measure(&capture)?;
+            if let Some(route) = route {
+                pages.retain(|page| page.route.as_deref() == Some(&route));
+                anyhow::ensure!(
+                    !pages.is_empty(),
+                    "no unambiguous document with that path in the HAR"
+                );
+            }
+            bytes::print(&pages, json)
+        }
         RsjsCommand::Explain(args) => {
             let root = resolve_config_root(args.root)?;
             inspection::explain(&root, &args.selector, args.json)
