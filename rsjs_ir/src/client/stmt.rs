@@ -339,6 +339,79 @@ pub struct ClientBlock {
 }
 
 impl ClientBlock {
+    /// Scalar event projections that must be evaluated during dispatch,
+    /// in first-use order. The trailing callback never retains a DOM event.
+    pub fn debounce_captures(&self) -> Result<Vec<ClientExpr>, &'static str> {
+        self.check_delayed_actions()?;
+        let mut captures = Vec::new();
+        let mut error = None;
+        let mut direct_target = false;
+        crate::walk_client_block(self, &mut |expr| {
+            match expr {
+                ClientExpr::EventRead(_)
+                | ClientExpr::EventAttribute { .. }
+                | ClientExpr::EventCollectionLen(_)
+                | ClientExpr::EventPayload { .. }
+                | ClientExpr::EventTargetWithinNodeRef { .. } => {}
+                ClientExpr::EventCollectionRead { index, .. } => {
+                    if !matches!(index.as_ref(), ClientExpr::Literal(_)) {
+                        error = Some("use a literal index for a delayed event collection read");
+                        return;
+                    }
+                }
+                ClientExpr::DomRead { target, .. }
+                    if matches!(target.as_ref(), ClientExpr::EventCurrentTarget) =>
+                {
+                    // The walker visits this scalar projection immediately
+                    // before its target. Capture the value, never the element.
+                    direct_target = true;
+                }
+                ClientExpr::EventCurrentTarget => {
+                    if !direct_target {
+                        error = Some("read a scalar directly from event.current_target() instead of retaining the element");
+                    }
+                    direct_target = false;
+                    return;
+                }
+                _ => return,
+            }
+            if !captures.contains(expr) {
+                captures.push(expr.clone());
+            }
+        });
+        error.map_or(Ok(captures), Err)
+    }
+
+    fn check_delayed_actions(&self) -> Result<(), &'static str> {
+        for stmt in &self.stmts {
+            match stmt {
+                ClientStmt::EventPreventDefault | ClientStmt::EventStopPropagation => {
+                    return Err(
+                        "prevent_default and stop_propagation require a synchronous handler",
+                    );
+                }
+                ClientStmt::BrowserEffect(ClientBrowserEffect::EventFileTextInto { .. }) => {
+                    return Err("read file contents in a synchronous event handler");
+                }
+                ClientStmt::If {
+                    then_block,
+                    else_block,
+                    ..
+                } => {
+                    then_block.check_delayed_actions()?;
+                    if let Some(other) = else_block {
+                        other.check_delayed_actions()?;
+                    }
+                }
+                ClientStmt::Block(body) | ClientStmt::ForRange { body, .. } => {
+                    body.check_delayed_actions()?
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     pub fn new() -> Self {
         Self::default()
     }

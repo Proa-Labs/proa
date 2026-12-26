@@ -435,11 +435,15 @@ fn main() {
     assert!(stderr.contains("RSJS_PLAN_ID"), "{stderr}");
     assert!(stderr.contains("cargo proa build"), "{stderr}");
 
-    // A real proc macro under the linked rustc wrapper must point back into the authored file.
-    let unsupported = initial_source.replace(
+    let supported = initial_source.replace(
         "on_input={update()}",
         "on_input={rsjs::debounce(|event| value.set(event.value()), 300)}",
     );
+    fs::write(&source, &supported).unwrap();
+    assert_success(&run_check(temp.path(), &target));
+
+    // A real proc macro under the linked rustc wrapper must point back into the authored file.
+    let unsupported = supported.replace("value.set(event.value())", "event.prevent_default()");
     let (line, expression) = unsupported
         .lines()
         .enumerate()
@@ -451,11 +455,16 @@ fn main() {
     assert!(!check.status.success());
     let stderr = String::from_utf8_lossy(&check.stderr).replace('\\', "/");
     assert!(
-        stderr.contains(&format!("src/main.rs:{}:{column}:", line + 1)),
+        stderr.lines().any(|text| {
+            text.split_once(&format!("src/main.rs:{}:{column}", line + 1))
+                .is_some_and(|(_, rest)| !rest.starts_with(|c: char| c.is_ascii_digit()))
+        }),
         "{stderr}"
     );
     assert!(
-        stderr.contains("rsjs::debounce") && !stderr.contains("CargoUnitId(["),
+        stderr.contains("rsjs::debounce")
+            && stderr.contains("synchronous handler")
+            && !stderr.contains("CargoUnitId(["),
         "{stderr}"
     );
 }

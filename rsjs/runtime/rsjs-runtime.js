@@ -1109,23 +1109,31 @@ export function interval(ms, fn) {
  * disposer list so teardown never fires a stale handler.
  */
 export function debounce(fn, delay_ms) {
-    let id = null;
-    const wrapped = (...args) => {
-        if (id !== null) {
-            clearTimeout(id);
-        }
-        id = setTimeout(() => {
-            id = null;
-            fn(...args);
-        }, delay_ms);
-    };
-    wrapped._dispose = once_disposer(() => {
-        if (id !== null) {
-            clearTimeout(id);
-            id = null;
-        }
-    });
+    const dispatch = debounce_event(fn, delay_ms);
+    const wrapped = (...args) => dispatch(null, ...args);
+    wrapped._dispose = dispatch._dispose;
     return wrapped;
+}
+
+// A repeated template shares one handler declaration. Each occurrence
+// has its own trailing call, including document and window listeners.
+export function debounce_event(fn, delay_ms) {
+    const timers = new Map();
+    let active = true;
+    const dispatch = (owner, ...args) => {
+        if (!active) return;
+        if (timers.has(owner)) clearTimeout(timers.get(owner));
+        timers.set(owner, setTimeout(() => {
+            timers.delete(owner);
+            if (owner?.isConnected !== false) fn(...args);
+        }, delay_ms));
+    };
+    dispatch._dispose = once_disposer(() => {
+        active = false;
+        for (const id of timers.values()) clearTimeout(id);
+        timers.clear();
+    });
+    return dispatch;
 }
 
 const EMPTY_SIGNAL_INITIALS = Object.freeze([]);

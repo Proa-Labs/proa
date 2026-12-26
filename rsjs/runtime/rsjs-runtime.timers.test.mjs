@@ -68,6 +68,8 @@ function sleep(ms) {
     }, 30);
     handler();
     handler._dispose();
+    handler();
+    handler._dispose();
     await sleep(80);
     assert(fired === 0, 'dispose cancels the pending trailing call');
 }

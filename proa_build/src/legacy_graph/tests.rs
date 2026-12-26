@@ -1656,13 +1656,20 @@ fn debounced_handler_shape_names_the_wrapper_and_its_position() {
     descriptor["handlers"][0]["debounce_ms"] = json!(300);
     descriptor["handlers"][0]["source_anchor"] = json!({"start_line": 21, "start_column": 28});
 
+    let graph = parse_legacy_client_graph(&descriptor, &BTreeSet::new()).unwrap();
+    assert!(graph.unsupported_features.is_empty());
+    assert_eq!(graph.handlers[0].debounce_ms, Some(300));
+
+    descriptor["handlers"][0]["body_ir"] = block_json(&ClientBlock::from_stmts(vec![
+        ClientStmt::EventPreventDefault,
+    ]));
     let inline = only_shape(&descriptor);
     assert_eq!(
         inline.construct,
-        "an inline event handler is wrapped in `rsjs::debounce(.., 300)`"
+        "an inline event handler uses `rsjs::debounce` with an operation that needs a live event"
     );
     assert!(
-        inline.help.contains("without `rsjs::debounce`"),
+        inline.help.contains("synchronous handler"),
         "{}",
         inline.help
     );
@@ -1671,7 +1678,7 @@ fn debounced_handler_shape_names_the_wrapper_and_its_position() {
     descriptor["handlers"][0]["source_name"] = json!("on_search");
     assert_eq!(
         only_shape(&descriptor).construct,
-        "event handler `on_search` is wrapped in `rsjs::debounce(.., 300)`"
+        "event handler `on_search` uses `rsjs::debounce` with an operation that needs a live event"
     );
 }
 
@@ -1882,14 +1889,51 @@ fn misplaced_payload_and_interval_shapes_name_their_owner() {
         }]),
     );
     let graph = parse_legacy_client_graph(&interval, &BTreeSet::new()).unwrap();
+    assert!(graph.unsupported_features.is_empty());
+    assert_eq!(graph.intervals.len(), 1);
+    assert_eq!(graph.intervals[0].browser_operations.len(), 1);
+    interval["intervals"][0]["body_ir"] =
+        block_json(&ClientBlock::from_stmts(vec![ClientStmt::Expr(
+            ClientExpr::EventRead(EventValue::CurrentTargetValue),
+        )]));
     assert_eq!(
-        graph.unsupported_features,
-        vec!["intervals", "unsupported_shapes"]
+        only_shape(&interval).construct,
+        "the `rsjs::interval` callback that runs every 1000 ms reads event data outside an event handler"
     );
-    assert_eq!(
-        graph.unsupported_shapes[0].construct,
-        "the `rsjs::interval` callback that runs every 1000 ms calls a browser API"
+}
+
+#[test]
+fn timer_dependencies_are_live_and_delays_are_checked() {
+    let mut descriptor = base_descriptor();
+    add_query(&mut descriptor, 11);
+    add_node_ref(&mut descriptor, 4, Some("input"), None);
+    descriptor.insert(
+        "intervals".to_owned(),
+        json!([{
+            "ms": 1000,
+            "body_ir_version": CLIENT_IR_SCHEMA,
+            "body_ir": block_json(&ClientBlock::from_stmts(vec![
+                ClientStmt::QueryRefetch { query: QueryId(11) },
+                ClientStmt::Expr(ClientExpr::NodeRefRead {
+                    id: NodeRefId(4),
+                    accessor: NodeRefAccessor::Value,
+                }),
+            ])),
+        }]),
     );
+    let graph = parse_legacy_client_graph(&descriptor, &BTreeSet::new()).unwrap();
+    assert_eq!(graph.reachable_queries, vec![11]);
+    assert_eq!(graph.reachable_node_refs, vec![4]);
+    assert_eq!(graph.intervals[0].client_operations.len(), 2);
+    descriptor["intervals"][0]["ms"] = json!(2147483648_u64);
+    let error = parse_legacy_client_graph(&descriptor, &BTreeSet::new()).unwrap_err();
+    assert!(error.contains("timer delay"), "{error}");
+    descriptor["intervals"][0]["ms"] = json!(0);
+    descriptor["intervals"][0]["body_ir"] =
+        block_json(&ClientBlock::from_stmts(vec![ClientStmt::QueryRefetch {
+            query: QueryId(99),
+        }]));
+    assert!(parse_legacy_client_graph(&descriptor, &BTreeSet::new()).is_err());
 }
 
 #[test]
@@ -1898,6 +1942,9 @@ fn unsupported_shapes_are_deduplicated_and_ordered_by_source_position() {
     // Two constructs with positions, declared out of source order, and one
     // without a position.
     descriptor["handlers"][0]["debounce_ms"] = json!(250);
+    descriptor["handlers"][0]["body_ir"] = block_json(&ClientBlock::from_stmts(vec![
+        ClientStmt::EventPreventDefault,
+    ]));
     descriptor["handlers"][0]["source_anchor"] = json!({"start_line": 40, "start_column": 5});
     descriptor["signals"][0]["ty"] = type_json(&ClientType::Unknown);
     descriptor["signals"][0]["source_name"] = json!("total");

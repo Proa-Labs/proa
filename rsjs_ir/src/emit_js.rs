@@ -2099,7 +2099,7 @@ fn runtime_import_line(
         handler.debounce_ms().is_some()
             && handler_is_bound_to_included_node(island, ctx, handler.id)
     }) {
-        imports.push("debounce");
+        imports.push("debounce_event");
     }
     if island
         .bindings
@@ -2768,23 +2768,34 @@ fn emit_handlers_v3(
             continue;
         }
         if let Some(ms) = handler.debounce_ms() {
-            // Debounced handler: the runtime `debounce(fn, delay_ms)` wrapper
-            // owns the trailing-edge timer; the delegation tables
-            // reference the wrapped function by the usual
-            // `__handler_<id>` name, and the wrapper's `_dispose`
-            // joins the island disposer list so teardown cancels any
-            // pending trailing call.
-            out.push('\n');
-            let _ = write!(out, "    const {v}", v = handler_var(handler.id));
-            out.push_str(" = debounce((event) => {");
-            out.push('\n');
-            emit_client_block_js_with_context_and_indent(out, handler.body_ir(), &client_ctx, 2)?;
+            // Dispatch-time projections are evaluated before delegation
+            // releases currentTarget. Only scalar arguments cross the timer.
+            let mut delayed = client_ctx.clone();
+            delayed.event_captures = handler
+                .body_ir()
+                .debounce_captures()
+                .map_err(ClientEmitError::UnsupportedStmt)?;
+            let name = handler_var(handler.id);
+            let _ = write!(out, "\n    const {name}_run = debounce_event((");
+            for i in 0..delayed.event_captures.len() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                let _ = write!(out, "__event_{i}");
+            }
+            out.push_str(") => {\n");
+            emit_client_block_js_with_context_and_indent(out, handler.body_ir(), &delayed, 2)?;
             let _ = writeln!(out, "    }}, {ms});");
-            let _ = writeln!(
+            let _ = writeln!(out, "    __rsjs_disposers.push({name}_run._dispose);");
+            let _ = write!(
                 out,
-                "    __rsjs_disposers.push({v}._dispose);",
-                v = handler_var(handler.id)
+                "    function {name}(event) {{\n        {name}_run(event.__rsjsOwnerTarget"
             );
+            for capture in &delayed.event_captures {
+                out.push_str(", ");
+                emit_client_expr_js_with_context(out, capture, &client_ctx)?;
+            }
+            out.push_str(");\n    }\n");
             continue;
         }
         out.push('\n');

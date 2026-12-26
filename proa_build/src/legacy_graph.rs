@@ -26,7 +26,6 @@ const CLIENT_IR_SCHEMA: u64 = CLIENT_IR_SCHEMA_VERSION as u64;
 const UNSUPPORTED_FEATURE_ORDER: &[&str] = &[
     "queries",
     "mutations",
-    "intervals",
     "shared_backed_signals",
     "client_imports",
     "unsupported_shapes",
@@ -48,6 +47,8 @@ pub(crate) struct LegacyClientGraph {
     pub(crate) expressions: Vec<LegacyExpression>,
     /// DOM/event handlers in strictly increasing legacy-ID order.
     pub(crate) handlers: Vec<LegacyBoundHandler>,
+    /// Owner-scoped timers in declaration order. Every interval is live.
+    pub(crate) intervals: Vec<LegacyInterval>,
     /// Component callback slots in strictly increasing legacy-ID order.
     pub(crate) callback_slots: Vec<LegacyCallbackSlot>,
     /// Query declarations in strictly increasing legacy-ID order.
@@ -291,6 +292,16 @@ pub(crate) struct LegacyBoundHandler {
     /// Browser capability operations in stable Client IR preorder.
     pub(crate) browser_operations: Vec<LegacyBrowserOperation>,
     /// All browser/query/SharedState operations in stable structural preorder.
+    pub(crate) client_operations: Vec<LegacyClientOperation>,
+}
+
+/// A scheduled callback has no event binding or handler ID. Its body
+/// remains in the producer descriptor for codegen, like an event handler.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LegacyInterval {
+    pub(crate) ms: u64,
+    pub(crate) dependencies: ClientBlockExternalDependencies,
+    pub(crate) browser_operations: Vec<LegacyBrowserOperation>,
     pub(crate) client_operations: Vec<LegacyClientOperation>,
 }
 
@@ -580,7 +591,7 @@ pub(crate) fn parse_legacy_client_graph_with_inbound_signals(
     validate_query_refs(&queries, &declarations)?;
     validate_mutation_refs(&mutations, &declarations)?;
     validate_mutation_initializers(descriptor, &declarations)?;
-    validate_intervals(descriptor, &declarations, &mut unsupported)?;
+    let intervals = parse_intervals(descriptor, &declarations, &shared_fields, &mut unsupported)?;
     let bindings = parse_bindings(descriptor, &view, &declarations, &mut unsupported)?;
     for signal in extra_signal_roots {
         require_declared(
@@ -595,6 +606,7 @@ pub(crate) fn parse_legacy_client_graph_with_inbound_signals(
         &signals,
         &expressions,
         &handlers,
+        &intervals,
         &bindings,
         &keyed_collections,
         extra_signal_roots,
@@ -603,6 +615,7 @@ pub(crate) fn parse_legacy_client_graph_with_inbound_signals(
         &signals,
         &expressions,
         &handlers,
+        &intervals,
         &bindings,
         extra_signal_roots,
         &resource_reachability.expressions,
@@ -648,6 +661,15 @@ pub(crate) fn parse_legacy_client_graph_with_inbound_signals(
             &mut unsupported,
         );
     }
+    for timer in &intervals {
+        record_nested_client_operations(
+            &ShapeOwner::interval(timer.ms),
+            &timer.client_operations,
+            true,
+            &names,
+            &mut unsupported,
+        );
+    }
     let (unsupported_features, unsupported_shapes) = unsupported.into_parts();
 
     Ok(LegacyClientGraph {
@@ -655,6 +677,7 @@ pub(crate) fn parse_legacy_client_graph_with_inbound_signals(
         signals,
         expressions,
         handlers,
+        intervals,
         callback_slots,
         queries,
         reachable_queries: resource_reachability.queries.into_iter().collect(),
@@ -679,6 +702,13 @@ struct ShapeOwner {
 }
 
 impl ShapeOwner {
+    fn interval(ms: u64) -> Self {
+        Self {
+            label: format!("the `rsjs::interval` callback that runs every {ms} ms"),
+            source_anchor: None,
+        }
+    }
+
     /// Arena expressions carry no authored name or position.
     fn template_expression() -> Self {
         Self {
@@ -1339,20 +1369,21 @@ fn parse_handlers(
             browser_operations,
             client_operations,
         };
-        if let Some(debounce_ms) = debounce_ms {
-            let owner = ShapeOwner::handler(&handler);
-            unsupported.shape(
-                UnsupportedClientShape::new(
-                    format!(
-                        "{} is wrapped in `rsjs::debounce(.., {debounce_ms})`",
-                        owner.label
-                    ),
-                    "the browser build cannot generate debounced handlers yet; pass the \
-                     handler to the event attribute without `rsjs::debounce`, and it then runs \
-                     on every event",
-                )
-                .at(owner.source_anchor),
-            );
+        if let Some(ms) = debounce_ms {
+            check_timer_delay(ms)?;
+            if let Err(help) = handler.body.debounce_captures() {
+                let owner = ShapeOwner::handler(&handler);
+                unsupported.shape(
+                    UnsupportedClientShape::new(
+                        format!(
+                            "{} uses `rsjs::debounce` with an operation that needs a live event",
+                            owner.label
+                        ),
+                        help,
+                    )
+                    .at(owner.source_anchor),
+                );
+            }
         }
         handlers.push(handler);
     }
@@ -2711,6 +2742,7 @@ fn collect_reachable_node_refs(
     signals: &[LegacySignal],
     expressions: &[LegacyExpression],
     handlers: &[LegacyBoundHandler],
+    intervals: &[LegacyInterval],
     bindings: &LegacyDomBindings,
     extra_signal_roots: &BTreeSet<u32>,
     extra_expression_roots: &BTreeSet<u32>,
@@ -2734,6 +2766,9 @@ fn collect_reachable_node_refs(
         .map(|binding| binding.node_ref)
         .collect::<BTreeSet<_>>();
     let mut work = Vec::new();
+    for interval in intervals {
+        enqueue_node_ref_dependencies(&interval.dependencies, &mut reachable, &mut work);
+    }
     work.extend(
         extra_signal_roots
             .iter()
@@ -2853,7 +2888,7 @@ enum ResourceReachabilityWork {
 
 /// Close query/mutation reachability from actual browser obligations.
 ///
-/// Rendered expression bindings, bound event handlers, and authenticated
+/// Rendered expression bindings, bound event handlers, intervals, and authenticated
 /// cross-component signal exports are roots. A reached query or mutation pulls
 /// in the exact expressions required to register that resource. Those
 /// expressions may in turn depend on signals or another resource. Merely
@@ -2865,6 +2900,7 @@ fn collect_resource_reachability(
     signals: &[LegacySignal],
     expressions: &[LegacyExpression],
     handlers: &[LegacyBoundHandler],
+    intervals: &[LegacyInterval],
     bindings: &LegacyDomBindings,
     keyed_collections: &[LegacyKeyedCollection],
     extra_signal_roots: &BTreeSet<u32>,
@@ -2891,6 +2927,9 @@ fn collect_resource_reachability(
         .collect::<BTreeMap<_, _>>();
 
     let mut work = Vec::new();
+    for interval in intervals {
+        enqueue_resource_dependencies(&interval.dependencies, &mut work);
+    }
     work.extend(
         extra_signal_roots
             .iter()
@@ -3160,21 +3199,28 @@ fn validate_nullable_string(object: &Map<String, Value>, field: &str) -> Result<
     }
 }
 
-fn validate_intervals(
+fn check_timer_delay(ms: u64) -> Result<(), String> {
+    if ms > i32::MAX as u64 {
+        return Err(format!("timer delay {ms} exceeds 2147483647 milliseconds"));
+    }
+    Ok(())
+}
+
+fn parse_intervals(
     descriptor: &Map<String, Value>,
     declarations: &DeclaredIds<'_>,
+    shared_fields: &BTreeMap<u32, LegacySharedFieldRef>,
     unsupported: &mut UnsupportedFeatures,
-) -> Result<(), String> {
+) -> Result<Vec<LegacyInterval>, String> {
     let Some(values) = optional_array(descriptor, "intervals")? else {
-        return Ok(());
+        return Ok(Vec::new());
     };
-    if !values.is_empty() {
-        unsupported.insert("intervals");
-    }
+    let mut intervals = Vec::with_capacity(values.len());
     for (index, value) in values.iter().enumerate() {
         let interval = object_value(value, &format!("intervals[{index}]"))?;
         require_known_fields("interval", interval, &["body_ir", "body_ir_version", "ms"])?;
         let ms = required_u64(interval, "ms")?;
+        check_timer_delay(ms)?;
         require_exact_u64(interval, "body_ir_version", CLIENT_IR_SCHEMA)?;
         let body = parse_canonical_block(
             interval
@@ -3184,19 +3230,30 @@ fn validate_intervals(
         )?;
         let dependencies = collect_client_block_external_dependencies(&body)
             .map_err(|error| format!("interval {index} is not dependency-closed: {error:?}"))?;
+        let owner = ShapeOwner::interval(ms);
         validate_external_dependencies(
             &format!("interval {index}"),
-            &ShapeOwner {
-                label: format!("the `rsjs::interval` callback that runs every {ms} ms"),
-                source_anchor: None,
-            },
+            &owner,
             &dependencies,
             DependencyContext::Interval,
             declarations,
             unsupported,
         )?;
+        // A forged descriptor must not smuggle dispatch-only actions or
+        // event target tests into a callback that never receives an event.
+        if !dependencies.uses_event_payload
+            && !matches!(body.debounce_captures(), Ok(c) if c.is_empty())
+        {
+            return Err(format!("interval {index} requires a live event"));
+        }
+        intervals.push(LegacyInterval {
+            ms,
+            dependencies,
+            browser_operations: collect_handler_browser_operations(&body)?,
+            client_operations: collect_handler_client_operations(&body, shared_fields)?,
+        });
     }
-    Ok(())
+    Ok(intervals)
 }
 
 #[derive(Clone, Copy)]
@@ -3265,18 +3322,6 @@ fn validate_external_dependencies(
     }
     if !dependencies.client_module_calls.is_empty() {
         unsupported.insert("client_imports");
-    }
-    if matches!(context, DependencyContext::Interval)
-        && (dependencies.uses_browser_read || dependencies.uses_browser_write)
-    {
-        unsupported.shape(
-            UnsupportedClientShape::new(
-                format!("{} calls a browser API", owner.label),
-                "the browser build cannot generate `rsjs::interval` timers yet; remove the \
-                 interval",
-            )
-            .at(owner.source_anchor),
-        );
     }
     // Each payload is supplied by one kind of caller, so a read anywhere else
     // has no value to lower. The analyzer delivers a `for` loop value to a

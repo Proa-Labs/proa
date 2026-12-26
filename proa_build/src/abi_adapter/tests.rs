@@ -3627,6 +3627,49 @@ fn conditional_predicate_graph_cannot_recommit_without_its_rustc_relocation() {
 }
 
 #[test]
+fn an_interval_without_a_bound_handler_is_a_live_subscription() {
+    let id = definition(0x15);
+    let mut descriptor = static_descriptor(Value::Null);
+    descriptor["client_origin_permission"] = json!("origin_capable");
+    descriptor["signals"] = json!([{
+        "id": 3,
+        "init": {"kind": "int", "value": 0},
+        "integer_domain": "i32",
+        "source_name": "count",
+        "ty": {"kind": "i32"}
+    }]);
+    descriptor["counts"]["signals"] = json!(1);
+    descriptor["intervals"] = json!([{
+        "ms": 1000,
+        "body_ir_version": CLIENT_IR_SCHEMA,
+        "body_ir": {
+            "kind": "block",
+            "stmts": [{
+                "kind": "signal_set",
+                "signal": 3,
+                "value": {"kind": "literal", "value": {"kind": "int", "value": 1}}
+            }]
+        }
+    }]);
+    let linked = component_payload(id, descriptor, 0x26);
+    let adapted = adapt_component(&context(Some(id)), &linked).unwrap();
+    let canonical = adapted.canonical().expect("timer is a canonical effect");
+    let DescriptorBody::Component(body) = &canonical.envelope.body else {
+        panic!("expected component descriptor");
+    };
+    assert_eq!(body.origins[&OriginId::new(1)], OriginKind::Timer);
+    assert_eq!(
+        body.effects[&LocalEffectId::new(0)],
+        EffectKind::Subscription
+    );
+    assert!(body.dependencies.values().any(|edge| {
+        edge.kind == DependencyEdgeKind::Capture
+            && edge.from == DependencyEndpoint::Value(LocalValueId::new(0))
+            && edge.to == DependencyEndpoint::Effect(LocalEffectId::new(0))
+    }));
+}
+
+#[test]
 fn counter_with_sparse_handlers_lowers_to_three_browser_effects() {
     let definition = definition(0x15);
     let mut descriptor = static_descriptor(Value::Null);
