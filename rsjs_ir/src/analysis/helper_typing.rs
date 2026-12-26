@@ -758,10 +758,16 @@ impl RootHelperTypeVerifier<'_, '_> {
                 let left = self.infer_expr(left)?;
                 let right = self.infer_expr(right)?;
                 let contains_helper = left.contains_helper || right.contains_helper;
-                let ty = if contains_helper {
-                    infer_binary_type(*op, left.ty, right.ty)?
-                } else {
+                let ty = if !contains_helper {
                     ClientHelperInferredType::Exact(self.env.type_of(expression))
+                } else if matches!(op, ClientBinaryOp::DynEq | ClientBinaryOp::DynNe)
+                    && root_equality_compatible(&left.ty, &right.ty)
+                {
+                    // A component may lower equality before it knows a helper's
+                    // return type. Keep dynamic operators out of helper bodies.
+                    ClientHelperInferredType::Exact(ClientType::Bool)
+                } else {
+                    infer_binary_type(*op, left.ty, right.ty)?
                 };
                 Ok(RootExprInference {
                     ty,
@@ -1693,6 +1699,34 @@ fn infer_float_binary(
     }
 }
 
+// num_eq/num_ne compare exact Numbers and BigInts by value. A contextual
+// Number literal may therefore match a resolved wide return type, provided
+// its digits survive as a Number and its sign fits the Rust domain.
+fn root_equality_compatible(
+    left: &ClientHelperInferredType,
+    right: &ClientHelperInferredType,
+) -> bool {
+    use ClientHelperInferredType::{Exact, NumberIntegerLiteral, WideIntegerLiteral};
+
+    match (left, right) {
+        (Exact(ty), NumberIntegerLiteral { min, max })
+        | (NumberIntegerLiteral { min, max }, Exact(ty))
+            if ty.is_wide_int() =>
+        {
+            min.unsigned_abs() < 1 << 53
+                && max.unsigned_abs() < 1 << 53
+                && is_assignable(
+                    &WideIntegerLiteral {
+                        min: *min,
+                        max: *max,
+                    },
+                    ty,
+                )
+        }
+        _ => comparison_compatible(left, right),
+    }
+}
+
 fn comparison_compatible(
     left: &ClientHelperInferredType,
     right: &ClientHelperInferredType,
@@ -1822,6 +1856,58 @@ mod tests {
             edge,
             authored_path: format!("crate::{name}"),
             name: name.to_owned(),
+        }
+    }
+
+    #[test]
+    fn linked_caller_equality_checks_the_resolved_helper_signature() {
+        let edge = HelperCallEdgeId::new(0);
+        let compare = |op, value| {
+            ClientExpr::binary(
+                op,
+                ClientExpr::call(helper_ref(edge, "stay_length"), vec![]),
+                ClientExpr::int(value),
+            )
+        };
+        for result in [ClientType::U32, ClientType::U64] {
+            let targets =
+                BTreeMap::from([(edge, ClientHelperTargetSignature::new(vec![], result))]);
+            let check = |expr: &ClientExpr| {
+                validate_client_root_helper_expr_types(
+                    expr,
+                    TypeEnv::new(&[], None),
+                    &targets,
+                    Some((&ClientType::Bool, ClientHelperTypeSite::IfCondition)),
+                )
+            };
+            for op in [ClientBinaryOp::DynEq, ClientBinaryOp::DynNe] {
+                // The component does not know the helper's return type until linking.
+                let comparison = compare(op, 1);
+                check(&comparison).expect("valid comparison with a contextual integer");
+                assert!(matches!(
+                    check(&compare(op, -1)),
+                    Err(ClientHelperBodyTypeError::InvalidBinaryOperands { .. })
+                ));
+
+                let reversed = ClientExpr::binary(
+                    op,
+                    ClientExpr::int(1),
+                    ClientExpr::call(helper_ref(edge, "stay_length"), vec![]),
+                );
+                check(&reversed).expect("a contextual literal can also appear on the left");
+                assert!(check(&compare(op, 9_007_199_254_740_993)).is_err());
+
+                // A standalone helper body must still use closed, typed operators.
+                let body = ClientBlock::from_stmts(vec![ClientStmt::Return(Some(comparison))]);
+                assert!(matches!(
+                    validate_client_helper_block_types(&body, &[], &ClientType::Bool, &targets),
+                    Err(ClientHelperBodyTypeError::InvalidBinaryOperands { .. })
+                ));
+            }
+            assert!(matches!(
+                check(&compare(ClientBinaryOp::DynAdd, 1)),
+                Err(ClientHelperBodyTypeError::InvalidBinaryOperands { .. })
+            ));
         }
     }
 
