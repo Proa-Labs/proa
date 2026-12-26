@@ -302,6 +302,10 @@ where
     command
         .args(&forwarded_args)
         .env(CARGO_UNIT_ID_ENV, &cargo_unit_id_hex)
+        .env(
+            rsjs_ir::final_plan::INSPECTION_DIR_ENV,
+            source_exclusion.join("rsjs/inspection"),
+        )
         .env(DESCRIPTOR_PHASE_ENV, "1");
     if let DescriptorCarrierMode::Native(linker) = &carrier {
         command
@@ -971,7 +975,8 @@ fn rustc_visible_environment() -> Result<BTreeMap<String, String>, WrapperError>
     Ok(environment)
 }
 
-const WRAPPER_CONTROL_ENVIRONMENT: [&str; 20] = [
+const WRAPPER_CONTROL_ENVIRONMENT: [&str; 21] = [
+    rsjs_ir::final_plan::INSPECTION_DIR_ENV,
     handoff::DIRECTORY,
     super::descriptor_objects::LINKER_PROGRAM_ENV,
     super::descriptor_objects::LINKER_CARRIER_ENV,

@@ -3,9 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Debounced handlers: `on_input={rsjs::debounce(|event| ..., 30)}`
-// lowers to `const __handler_0 = debounce((event) => { ... }, 30);`
-// with the wrapper's `_dispose` in the island disposer list and the
-// delegation table referencing the wrapped function. A burst of input
+// snapshots the value at dispatch and registers the trailing callback's
+// disposer with the owner. A burst of input
 // events must collapse to exactly one trailing call carrying the last
 // value: the island counts handler invocations in a second signal.
 
@@ -41,6 +40,9 @@ for (const value of ["a", "ab", "abc"]) {
   input.value = value;
   input.dispatchEvent({ type: "input", target: input });
 }
+
+// An unrelated DOM edit is not another event in the burst.
+input.value = "unrelated";
 
 // Inside the window nothing may have fired yet (trailing edge only).
 await Promise.resolve();

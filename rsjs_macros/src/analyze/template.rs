@@ -23,6 +23,51 @@ fn reserved_rsjs_attribute_error(raw_name: &str, span: proc_macro2::Span) -> Opt
     })
 }
 
+fn check_input_type(
+    kind: InputKind,
+    ty: &ClientType,
+    name: &str,
+    span: proc_macro2::Span,
+) -> syn::Result<()> {
+    // Shared fields and opaque Rust initializers acquire their representation
+    // from the page seed. Diagnose only statically incompatible cells here.
+    if matches!(
+        ty,
+        ClientType::Unknown | ClientType::Dyn | ClientType::Struct(_) | ClientType::Enum(_)
+    ) {
+        return Ok(());
+    }
+    let help = match kind {
+        InputKind::Checked if *ty != ClientType::Bool => {
+            "use a boolean signal for checked state or bind_value for text and numbers"
+        }
+        InputKind::Value | InputKind::Selected if matches!(ty, ClientType::Option(inner) if **inner == ClientType::String) =>
+        {
+            // Option<&str> renders through AttrValue and edits supply a string.
+            return Ok(());
+        }
+        InputKind::Value | InputKind::Selected
+            if !matches!(
+                ty,
+                ClientType::String
+                    | ClientType::I32
+                    | ClientType::U32
+                    | ClientType::I64
+                    | ClientType::U64
+                    | ClientType::F32
+                    | ClientType::F64
+            ) =>
+        {
+            "use a string or numeric signal for the value, or bind_checked for a boolean"
+        }
+        _ => return Ok(()),
+    };
+    Err(syn::Error::new(
+        span,
+        format!("rsjs/input-binding-type: `{name}` cannot write to this signal. {help}"),
+    ))
+}
+
 impl Analyzer {
     /// Walk the HTML root and find the (single) top-level element.
     pub(super) fn walk_root(&mut self, root: &HtmlRoot) -> syn::Result<()> {
@@ -282,6 +327,9 @@ impl Analyzer {
                         value.span(),
                         &format!("bind it with `{raw_name}`"),
                     )?;
+                    if let Some(ty) = self.builder.signal_ty(signal_id) {
+                        check_input_type(kind, ty, &raw_name, name_ident.span())?;
+                    }
                     Ok(signal_id)
                 }) {
                     Ok(signal_id) => self.builder.bind_input(id, kind, signal_id),

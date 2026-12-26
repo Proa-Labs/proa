@@ -126,6 +126,12 @@ impl Analyzer {
         };
         let statements = self.lower_handler_closure_hir_body(closure, &scope)?;
         let mut lowered = lower_handler_hir_to_client_lowering(statements)?;
+        lowered.body_ir.debounce_captures().map_err(|help| {
+            syn::Error::new(
+                call.span(),
+                format!("rsjs::debounce cannot delay this operation. {help}"),
+            )
+        })?;
         lowered.debounce_ms = Some(ms);
         Ok(lowered)
     }

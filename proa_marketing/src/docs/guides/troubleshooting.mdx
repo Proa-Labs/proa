@@ -154,23 +154,15 @@ Rust compilation because the graph is only complete at link time. Open the
 source location printed beside the unsupported expression and apply the
 suggested change. When the compiler cannot recover an exact location, use the
 path it prints after `component`, such as
-`my_site::components::search::Search`.
+`my_site::components::search::Search`. Other feature names, such as
+`client_imports`, also refer to the component named in the diagnostic.
 
-The same error lists other feature names in place of `unsupported_shapes`.
-These constructs pass plain `cargo check` and are rejected when `proa check`,
-`proa dev`, or `proa build` links the browser graph:
-
-| Construct in the named component | Feature reported | Write instead |
-| --- | --- | --- |
-| `rsjs::debounce(\|event\| ..., 300)` in an event attribute | `unsupported_shapes` | Attach the closure, or a named `rsjs::event_handler(...)`, without `rsjs::debounce`. |
-| `rsjs::interval(ms, \|\| ...)` | `intervals` | To poll server data, set [`interval_ms`](/docs/rsjs/queries-mutations#describing-fetch-requests) on a query. |
-
-Several other rejected constructs fail earlier, at compile time, with a
-message that names the construct. Plain `cargo check` reports them, so clear
-these first:
+Some constructs fail earlier during plain `cargo check`. Resolve these
+errors before retrying the linked build.
 
 | Compile error | Cause | Write instead |
 | --- | --- | --- |
+| `rsjs::debounce cannot delay this operation` | The callback needs the event during dispatch. | Use a synchronous handler for event cancellation or reading file contents. For delayed work, [read scalar event fields directly](/docs/rsjs/handlers). |
 | `` does not recognise the method `.to_string` in a reactive expression `` | `.to_string()` on a value that is not a string literal, such as a handler payload. | Keep the value a `&'static str` end to end (`signal("standard")`, then `selected.set(value)`), or call `.to_string()` on a literal: `mode.set("edit".to_string())`. |
 | `` `#[rsjs]` body must contain a top-level element `` | The template root is an expression, such as a bare `{rsjs::SharedStateProvider { ... }}`, or text. | Wrap the root in one element. See [Shared state](/docs/rsjs/shared-state#providing-state-to-a-subtree). |
 | `rsjs/integer-domain-unproven` | Arithmetic on a signal seeded from a prop, such as `signal(self.start)`, whose integer type the macro cannot see. | Annotate the signal: `let count: rsjs::Signal<i64> = signal(self.start);`. |
