@@ -363,8 +363,15 @@ on_window_scroll
 on_submit
 ```
 
-`on_focus`, `on_blur`, and `on_scroll` are delegated through capture because
-native `focus`, `blur`, and element `scroll` do not bubble.
+Bubbling events visit matching handlers from child to parent within one
+owner. An unrelated handler on a child does not intercept a parent click.
+Call `event.stop_propagation()` to stop the walk. A nested island or
+component fragment has its own handler map.
+
+`on_focus`, `on_blur`, `on_scroll`, `on_pointerenter`, `on_pointerleave`,
+`on_toggle` and `on_beforetoggle` use capture because the native events
+do not bubble. Only the element that received the event runs its handler.
+
 `on_document_*` handlers attach to the owner document for the source element,
 expose `CurrentTarget<dom::Document>`, and are intended for outside-click and
 Escape-key overlay behavior.
