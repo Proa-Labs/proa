@@ -954,6 +954,7 @@ export function integer_signal(initial, domain) {
     };
     const inner = signal(normalize(initial));
     return {
+        __rsjs_input_domain: domain,
         get: inner.get,
         set(next) {
             inner.set(normalize(next));
@@ -2141,6 +2142,7 @@ export function inferred_signal(root, index, fallback, seeds) {
     // A wide integer and a user string can have identical JSON seeds.
     // Only promote paths marked by rustc, including SeedOnce overrides.
     const wide = state?.wide?.[index];
+    const input_domain = state?.input_domains?.[index];
     if (wide === true) {
         const initial = supplied
             ? signal_initial_wide([seeds[index]], 0, fallback)
@@ -2148,6 +2150,7 @@ export function inferred_signal(root, index, fallback, seeds) {
         const cell = signal(initial);
         const set = cell.set;
         cell.__rsjs_repr = 'bigint';
+        if (input_domain) cell.__rsjs_input_domain = input_domain;
         // signal.update and form bindings both write through cell.set.
         cell.set = next => {
             check_wide_input(next);
@@ -2175,7 +2178,20 @@ export function inferred_signal(root, index, fallback, seeds) {
             : signal_initial_float(state.signals, index, fallback, true);
         return f32_prop(signal(value, narrow_f32));
     }
-    return signal(supplied ? seeds[index] : signal_initial(state?.signals, index, fallback));
+    if (input_domain === 'f64') {
+        const value = supplied
+            ? signal_initial_float([seeds[index]], 0, fallback)
+            : signal_initial_float(state.signals, index, fallback);
+        const cell = signal(value);
+        cell.__rsjs_float_width = 'f64';
+        // Existing fragments use this optional hook for inferred float
+        // text. Keep the width of the source, including signed zero.
+        cell._text_f32 = () => rust_float_text(cell.get());
+        return cell;
+    }
+    const cell = signal(supplied ? seeds[index] : signal_initial(state?.signals, index, fallback));
+    if (input_domain) cell.__rsjs_input_domain = input_domain;
+    return cell;
 }
 
 function decode_typed_signal_seed(value, ty, path) {
@@ -2775,19 +2791,137 @@ function parse_float_input(raw, width) {
     return width === 'f32' ? narrow_f32(number) : number;
 }
 
-function float_control_text(node, value, width) {
-    // A select only accepts exact option strings. Writing "1.0" for an
-    // option whose value is "1" would clear the selection.
+function parse_integer_input(raw, domain) {
+    // Never round through Number or accept BigInt's radix prefixes and
+    // empty-string zero. Bound the conversion even for a very long paste.
+    const parts = /^([+-]?)0*([0-9]{1,20})$/.exec(raw);
+    if (!parts) return REPR_REJECT;
+    const [min, max, wide] = integer_domain(domain);
+    const negative = parts[1] === '-';
+    if (negative && min === 0n) return REPR_REJECT;
+    const magnitude = BigInt(parts[2]);
+    const value = negative ? -magnitude : magnitude;
+    if (value < min || value > max) return REPR_REJECT;
+    return wide ? value : Number(value);
+}
+
+function numeric_control_text(node, value, parse, float_width) {
+    // Selects only accept exact option strings such as "007" and "1.0".
     if (node.options != null) {
-        // Inferred cells expose a JSON number, while the option parser
-        // returns an exact f32. Compare both at the control's width.
-        const selected = width === 'f32' ? narrow_f32(value) : value;
-        if (Object.is(parse_float_input(node.value, width), selected)) return node.value;
+        const selected = float_width === 'f32' ? narrow_f32(value) : value;
+        if (Object.is(parse(node.value), selected)) return node.value;
         for (const option of node.options) {
-            if (Object.is(parse_float_input(option.value, width), selected)) return option.value;
+            if (Object.is(parse(option.value), selected)) return option.value;
         }
     }
-    return rust_float_text(value, width === 'f32');
+    return float_width ? rust_float_text(value, float_width === 'f32') : String(value);
+}
+
+// Native radio changes and resets can affect controls in other owners.
+// Share one set of capture listeners per document or shadow tree. Inspect
+// current form ownership and names, including controls using form="...".
+const form_trees = new WeakMap();
+
+function form_tree(node) {
+    const root = node.getRootNode?.();
+    return root?.host ? root : node.ownerDocument;
+}
+
+function register_form_control(node, property, cell, read, apply) {
+    if (!('form' in node) || property === 'textContent') return;
+    const tree = form_tree(node);
+    if (!tree?.addEventListener) return;
+    let group = form_trees.get(tree);
+    if (!group) {
+        const bindings = new Set();
+        const radio = selected => {
+            if (selected?.type !== 'radio' || !selected.checked || !selected.name) return;
+            // Only the newly checked radio gets input/change. Read the DOM
+            // after the browser has unchecked the other members, even if the
+            // selected radio itself has no binding.
+            batch(() => {
+                for (const entry of bindings) {
+                    const peer = entry.node;
+                    if (entry.property === 'checked' && peer.type === 'radio' &&
+                        peer.name === selected.name && peer.form === selected.form &&
+                        peer.getRootNode() === selected.getRootNode()) {
+                        entry.read();
+                    }
+                }
+            });
+        };
+        const on_radio = event => radio(event.target);
+        const reset = event => {
+            const form = event.target;
+            const affected = [];
+            const reconcile = () => batch(() => {
+                let errors;
+                for (const entry of affected) {
+                    if (!bindings.has(entry)) continue;
+                    const pending = entry.reset;
+                    entry.reset = null;
+                    try {
+                        let last;
+                        for (let i = pending.events.length - 1; i >= 0; i--) {
+                            if (!pending.events[i].event.defaultPrevented) {
+                                last = pending.events[i];
+                                break;
+                            }
+                        }
+                        if (last && entry.node.form === last.form &&
+                            Object.is(last.value, entry.cell.peek())) {
+                            entry.read();
+                        } else if (pending.deferred) {
+                            // Cancellation or a changed signal wins.
+                            entry.apply();
+                        }
+                    } catch (error) {
+                        // A throwing custom cell must not leave the rest of
+                        // the form permanently waiting for this task.
+                        (errors ??= []).push(error);
+                    }
+                }
+                if (errors?.length === 1) throw errors[0];
+                if (errors) throw new AggregateError(errors, 'rsjs: form reset failed');
+            });
+            for (const entry of bindings) {
+                if (entry.node.form !== form) continue;
+                // These value properties reflect the content attribute. A
+                // reset leaves them alone, including a queued signal write.
+                if (entry.property === 'value' &&
+                    /^(hidden|checkbox|radio|button|submit|reset|image)$/.test(entry.node.type)) continue;
+                const value = entry.cell.peek();
+                const pending = entry.reset ??= { events: [], deferred: false };
+                // A shadow tree can clear event.target after dispatch.
+                pending.events.push({ event, form, value });
+                if (pending.events.length > 1) continue;
+                affected.push(entry);
+                // Even a microtask can run before a later native listener
+                // cancels the reset. Read defaults after the default action.
+                if (affected.length === 1) setTimeout(reconcile, 0);
+            }
+        };
+        group = { bindings, radio, on_radio, reset };
+        form_trees.set(tree, group);
+        tree.addEventListener('input', on_radio, true);
+        tree.addEventListener('change', on_radio, true);
+        tree.addEventListener('reset', reset, true);
+    }
+    const entry = { node, property, cell, read, apply, reset: null };
+    group.bindings.add(entry);
+    return {
+        tree,
+        entry,
+        radio: group.radio,
+        dispose() {
+            group.bindings.delete(entry);
+            if (group.bindings.size) return;
+            tree.removeEventListener('input', group.on_radio, true);
+            tree.removeEventListener('change', group.on_radio, true);
+            tree.removeEventListener('reset', group.reset, true);
+            form_trees.delete(tree);
+        },
+    };
 }
 
 /**
@@ -2824,39 +2958,40 @@ export function bind_input(
         console.warn('rsjs: bind_input called with null node; binding skipped');
         return noop_disposer;
     }
-    // Round-3 review #8: the parameter is renamed from `signal` to
-    // `cell` so it does not shadow the module-level `signal` export.
-    // Pull the user's edit into the cell. `checked` is a boolean, every other
-    // property we surface is a string.
-    //
-    // Untyped island-local cells store the raw string. The float path below
-    // keeps a numeric signal alongside the user's text. A page-shared field is
-    // representation-pinned by `shared_field_cell`, so its `set` coerces the
-    // DOM string into the seed's representation. Without that, one number
-    // input would replace a BigInt-backed field with the string `"5"` for
-    // every island on the page bound to the same provider scope.
-    const read_from_dom = () =>
-        property === 'checked' || property === 'selected'
+    // Parse local numeric values at the DOM boundary. Keep the regular
+    // checked integer setter strict. Shared fields retain their pinned
+    // representation and use their own write coercion.
+    if (property === 'value') float_width ??= cell.__rsjs_float_width;
+    const domain = property === 'value' && cell.__rsjs_input_domain;
+    const parse = domain
+        ? text => parse_integer_input(text, domain)
+        : float_width === 'f32' || float_width === 'f64'
+            ? text => parse_float_input(text, float_width)
+            : null;
+    let edited_value = REPR_REJECT;
+    let edited_text;
+    const on_user_edit = () => {
+        const next = property === 'checked' || property === 'selected'
             ? !!node[property]
             : node[property];
-    // A Rust field's width can first be known when the island seed is read.
-    if (property === 'value') float_width ??= cell.__rsjs_float_width;
-    const float = float_width === 'f32' || float_width === 'f64';
-    let edited_float = REPR_REJECT;
-    const on_user_edit = () => {
-        const next = read_from_dom();
-        if (float) {
-            // Keep partial edits ("" or "-") in the control while the signal
-            // holds the last number. Do not echo a valid edit such as "0.70"
-            // back as "0.7" and move the caret, even on deferred hydration.
-            const number = parse_float_input(next, float_width);
+        if (parse) {
+            // Preserve partial and out-of-range edits, the user's spelling
+            // and the caret until a different value arrives from the cell.
+            const number = parse(next);
             if (number !== REPR_REJECT) cell.set(number);
-            edited_float = cell.peek();
+            edited_value = cell.peek();
+            edited_text = next;
             return;
         }
-        if (!Object.is(cell.peek(), next)) {
-            cell.set(next);
-        }
+        if (!Object.is(cell.peek(), next)) cell.set(next);
+    };
+
+    const reconcile = () => {
+        // Reset visits untouched controls too. Preserve an absent or opaque
+        // value when its spelling already matches. Parsed fields always
+        // adopt the restored text so it replaces any earlier edit marker.
+        if (!parse && property === 'value' && node.value === String(cell.peek() ?? '')) return;
+        on_user_edit();
     };
 
     // Users can edit a control before a deferred owner activates. Compare the
@@ -2866,7 +3001,7 @@ export function bind_input(
     // SharedState in another owner).
     if (
         preserve_dirty &&
-        form_control_is_dirty(node, property, ssr_baseline, float)
+        form_control_is_dirty(node, property, ssr_baseline, parse !== null)
     ) {
         on_user_edit();
     }
@@ -2876,7 +3011,14 @@ export function bind_input(
     // the current cell value so the rendered HTML and the signal's
     // initial value agree on first run, even when the SSR-time output
     // forgot to write the attribute.
+    let control;
     const apply = () => {
+        // A pre-reset edit may already have queued a mirror write. Do not
+        // overwrite the restored DOM before the reset task gets to read it.
+        if (control?.entry.reset) {
+            control.entry.reset.deferred = true;
+            return;
+        }
         const value = cell.get();
         if (property === 'checked' || property === 'selected') {
             // Boolean properties: still skip the write when the DOM
@@ -2888,6 +3030,13 @@ export function bind_input(
             const next = !!value;
             if (node[property] !== next) {
                 node[property] = next;
+                if (next && property === 'checked' && node.type === 'radio') {
+                    // A single flush can check several radios. Let the
+                    // browser finish all writes before adopting the winner.
+                    queueMicrotask(() => {
+                        if (effect.active && node.checked) control?.radio(node);
+                    });
+                }
             }
         } else {
             // A representation-pinned cell rejects or normalizes what the user
@@ -2895,16 +3044,21 @@ export function bind_input(
             // differ while still *denoting* the same value ("007" -> 7n). Only
             // mirror back when they denote different values; otherwise every
             // keystroke would rewrite the field mid-typing and move the caret.
-            if (float) {
-                if (Object.is(edited_float, value)) return;
-                edited_float = REPR_REJECT;
+            if (parse) {
+                // A reset can replace the text while a later signal write
+                // returns to the same number the user had just entered.
+                if (Object.is(edited_value, value) && node[property] === edited_text) return;
+                edited_value = REPR_REJECT;
+                edited_text = undefined;
             } else if (cell.__rsjs_repr !== undefined) {
                 const from_dom = coerce_to_repr(node[property], cell.__rsjs_repr);
                 if (from_dom !== REPR_REJECT && Object.is(from_dom, value)) {
                     return;
                 }
             }
-            const next = float ? float_control_text(node, value, float_width) : value == null ? '' : String(value);
+            const next = parse
+                ? numeric_control_text(node, value, parse, float_width)
+                : value == null ? '' : String(value);
             // Skip the write when the DOM already matches. This
             // preserves user state across signal-triggered re-renders:
             //   - <input>:    text-input cursor / IME composition
@@ -2930,6 +3084,7 @@ export function bind_input(
     const dispose = once_disposer(() => {
         effect.active = false;
         pending_effects.delete(effect);
+        control?.dispose();
         node.removeEventListener('input', on_user_edit);
         node.removeEventListener('change', on_user_edit);
         if (typeof unsubscribe === 'function') {
@@ -2945,6 +3100,16 @@ export function bind_input(
     try {
         node.addEventListener('input', on_user_edit);
         node.addEventListener('change', on_user_edit);
+        control = register_form_control(node, property, cell, reconcile, apply);
+        if (control && node.isConnected === false) {
+            // A fragment can bind before its synchronous mount adopts it
+            // from an inert template document into the destination tree.
+            queueMicrotask(() => {
+                if (!effect.active || control.tree === form_tree(node)) return;
+                control.dispose();
+                control = register_form_control(node, property, cell, reconcile, apply);
+            });
+        }
         unsubscribe = cell._subscribe(effect);
         if (ACTIVE_OWNER_INITIALIZATION !== null) {
             ACTIVE_OWNER_INITIALIZATION.form_commits.push(apply);
@@ -2958,7 +3123,7 @@ export function bind_input(
     return dispose;
 }
 
-function form_control_is_dirty(node, property, ssr_baseline, float) {
+function form_control_is_dirty(node, property, ssr_baseline, numeric) {
     if (property === 'checked' && 'defaultChecked' in node) {
         return !!node.checked !== !!node.defaultChecked;
     }
@@ -2970,8 +3135,8 @@ function form_control_is_dirty(node, property, ssr_baseline, float) {
         if (options != null && typeof options.length === 'number') {
             // With no selected attribute a single-line select starts on
             // its first enabled option. Treating that as a user edit can
-            // overwrite a float already adopted from another control.
-            if (float && !node.multiple && node.size <= 1 &&
+            // overwrite a number already adopted from another control.
+            if (numeric && !node.multiple && node.size <= 1 &&
                 !Array.prototype.some.call(options, option => option.defaultSelected)) {
                 const first = Array.prototype.findIndex.call(options, option =>
                     !option.disabled && !(option.parentElement?.tagName === 'OPTGROUP' && option.parentElement.disabled));
@@ -2993,7 +3158,7 @@ function form_control_is_dirty(node, property, ssr_baseline, float) {
             return false;
         }
         if ('defaultValue' in node) {
-            if (float && node.type === 'range') {
+            if (numeric && node.type === 'range') {
                 // Browsers can report "10" for value="10.0". A slider can
                 // also clamp or snap its initial value to a step. Let the
                 // browser apply those rules without disturbing a live edit.

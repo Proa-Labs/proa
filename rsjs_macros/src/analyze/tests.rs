@@ -233,6 +233,34 @@ fn direct_inbound_projection_reuses_one_latent_identity_until_linking() {
 }
 
 #[test]
+fn two_way_inputs_reject_incompatible_known_cells_at_the_attribute() {
+    for (ty, template) in [
+        (
+            ClientType::Bool,
+            quote::quote!(<input bind_value={field} />),
+        ),
+        (
+            ClientType::U64,
+            quote::quote!(<input bind_checked={field} />),
+        ),
+        (
+            ClientType::vec(ClientType::String),
+            quote::quote!(<select bind_selected={field}></select>),
+        ),
+    ] {
+        let mut analyzer = test_analyzer();
+        let id = analyzer.builder.signal_typed(Value::Null, ty);
+        analyzer.signals.insert("field".into(), id);
+        let root = syn::parse2::<HtmlRoot>(template).unwrap();
+        let error = analyzer.walk_root(&root).unwrap_err();
+        assert!(
+            error.to_string().contains("rsjs/input-binding-type"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn inbound_live_prop_is_not_a_writable_input_binding_source() {
     let mut analyzer = test_analyzer();
     analyzer.client_origin_allowed = false;
