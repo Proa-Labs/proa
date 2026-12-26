@@ -115,8 +115,10 @@ jobs:
         with:
           node-version: "22"
           check-latest: true
-      - name: Test RSJS query and mutation runtime
-        run: node --test rsjs/runtime/rsjs-runtime-query*.test.mjs rsjs/runtime/rsjs-runtime-query.smoke.mjs
+      - name: Test the RSJS runtime and execute the conformance corpus
+        run: |
+          node --test rsjs/runtime/*.test.mjs rsjs/runtime/*.smoke.mjs
+          node rsjs_conformance/run-runtime.mjs
       - name: Test marketing with its linked island manifest
         run: |
           cargo run --locked -p proa-cli --bin proa -- \

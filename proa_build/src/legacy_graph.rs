@@ -1104,8 +1104,8 @@ fn parse_signals(
                     ),
                     // proa-perf-ok: compiler help prints a Rust type annotation
                     format!(
-                        "annotate the binding with the value type, for example \
-                         `let {}: rsjs::Signal<i64> = rsjs::signal(...);`",
+                        "annotate the binding as `let {}: rsjs::Signal<T> = rsjs::signal(...);` \
+                         and replace `T` with the initial value's type",
                         source_name.unwrap_or("value")
                     ),
                 )

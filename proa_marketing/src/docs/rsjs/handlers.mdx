@@ -134,6 +134,27 @@ Pass a string literal as the attribute name to `closest_attr`, `target_attr`, or
 
 On local bindings these methods read the element the handler runs on; a callback prop moves the resulting value up to the parent. Exact `Document` and `Window` current targets do not offer element-only reads.
 
+## How events reach handlers
+
+A click on a span inside a button reaches the button even if the span has
+a mouseover handler. If both elements handle clicks, the span runs first
+and the button runs second. Each sees its own current target. Call
+`event.stop_propagation()` in the span's handler to handle the click there
+alone. Delegation stays within the current island or component fragment.
+
+### Upgrading nested handlers
+
+- Earlier versions stopped at the closest marked element. Check nested
+  handlers for the same bubbling event, including clicks and key presses,
+  so one event does not perform an action twice.
+- Clicks inside an unmarked part of a nested island or component fragment
+  could reach a parent handler. They now stay inside the owner. Use a
+  `Handler<T>` callback for a child action that should notify the parent.
+- Focus, blur, element scroll, pointer entry and pointer exit previously
+  reached some ancestors. They now run only on their target, as do toggle
+  and beforetoggle. Move a group's `on_focus` handler to each input whose
+  focus should trigger that action.
+
 ## Passing callbacks to children
 
 Use `rsjs::Handler<T>` when a reusable child owns markup but notifies state its direct parent owns. The child declares the DOM handler, and the parent creates the typed callback edge.
