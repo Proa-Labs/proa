@@ -62,10 +62,12 @@ export interface QueryHandle<T = unknown> {
     /**
      * True iff the cache entry is currently stale.
      *
-     * An entry is stale when either:
+     * An entry is stale when any of the following holds:
      *   - it has been imperatively invalidated via `invalidate()` (or
      *     by a mutation's invalidation list), and no successful
      *     refetch has yet completed, OR
+     *   - a pending fetch finished after a newer client write, and no
+     *     subsequent refetch has validated that write, OR
      *   - at least this handle's `stale_time_ms` threshold has
      *     elapsed since the last successful fetch.
      *
@@ -92,12 +94,14 @@ export interface QueryHandle<T = unknown> {
 
     /**
      * Manually trigger a refetch, ignoring cache freshness.
-     * Resolves with the new value once the fetch completes; rejects
+     * Resolves with the current value when the fetch completes. Rejects
      * when the request fails, times out, or is aborted by page
      * teardown.
      *
-     * A failed request is also recorded on the handle (`status()`
-     * becomes `'error'`, `error()` returns the failure), so the
+     * A failed current request is also recorded on the handle (`status()`
+     * becomes `'error'`, `error()` returns the failure). A later cache
+     * write supersedes both success and failure of an earlier read.
+     * Explicit callers still receive the rejection. In either case the
      * promise may be discarded: an unobserved failure does not raise
      * `unhandledrejection`. Await or chain the promise to handle the
      * failure at the call site. A chain without a rejection handler
@@ -118,7 +122,9 @@ export interface QueryHandle<T = unknown> {
      * that touches this key. On a registration handle, the first
      * subscription adds that observer's interval/focus/reconnect policy
      * to the entry-level scheduler; the final unsubscribe removes it and
-     * recomputes the remaining policy union. Returns an unsubscribe function.
+     * recomputes the remaining policy union. Public `rsjs.query` handles are
+     * retained by the cache only while subscribed and can be reused afterward.
+     * Returns an unsubscribe function.
      *
      * Use this with React's `useSyncExternalStore`, Vue's
      * `watchEffect`, Svelte's `writable` adapter, etc.
@@ -314,10 +320,14 @@ export function dispose_page_query_state(): void;
 export function get_entry(key: QueryKey): unknown | undefined;
 
 /**
- * Imperatively replace an entry's data. Used by M9 optimistic
- * updates: a mutation's optimistic block calls `set_data(key,
- * next)` synchronously to snap the UI into the optimistic shape,
- * then rolls back on rejection.
+ * Replace cached data and clear any current error, even for a structurally
+ * equal value. If a request was pending, its result cannot replace the write.
+ * Active observers share one trailing read. An inactive entry or another
+ * conflict during that read stays stale until the next subscription, poll
+ * or explicit request. Echoing an equal snapshot synchronously from that
+ * entry's own subscriber is a no-op. Avoid asynchronous write-back of
+ * snapshots. Those writes are indistinguishable from new client edits
+ * and can keep superseding server responses.
  */
 export function set_data(key: QueryKey, data: unknown): void;
 
