@@ -32,8 +32,6 @@ For an input, the server output includes its initial value and a hydration marke
 
 The `data-rsjs-*` name and ID are compiler-owned implementation details. Do not author or query them from application code.
 
-> **Good to know**: the runtime binding surface also targets a textarea's `value` property. The current SSR emitter does not yet synthesize the textarea's initial text content from the cell seed. Treat first-paint/no-JS textarea parity as a current limitation.
-
 Use a binding when one DOM property maps directly to one writable cell. Use a named typed [event handler](/docs/rsjs/handlers) when the edit also needs parsing, validation, normalization, or multiple writes. Never use both mechanisms to perform the same write.
 
 Booleans follow the same one-property rule under a different attribute name.
@@ -96,7 +94,26 @@ html_sync! {
 }
 ```
 
-A `<select>` binds a string rather than a boolean, and it carries one extra name.
+Give each radio its own boolean signal. Selecting a radio updates its
+bound peers with the same nonempty name, form owner and DOM tree. An
+unbound radio can also clear the selected member of that group.
+
+A native reset button and `form.reset()` restore the browser's default
+control values. On a single select, mark the default option with `selected`.
+An empty bound `<textarea>` gets its initial text from the signal. An
+explicit body supplies its own native reset default. For local integer and
+float signals, a blank option leaves the last valid number in the signal.
+Shared numeric fields keep their existing conversion of blank input to zero.
+In a later task, RSJS adopts the restored
+values in one batch, including controls in another island associated through
+`form="..."`. A canceled reset leaves the signals alone. The reset event
+itself runs before the browser restores those defaults. Reading a signal
+immediately after `form.reset()` can still return its edited value.
+
+A reset supersedes earlier signal writes in the same handler for controls with
+a separate default. Hidden inputs keep their pending writes. To override a
+reset, set a different value after calling `form.reset()`. Setting a signal
+to its current value has no effect.
 
 ## Binding select values
 
@@ -173,11 +190,42 @@ html_sync! {
 
 For several related writes, wrap the handler work in `rsjs::batch(...)`. All values change synchronously, and DOM and subscriber work flushes once.
 
+### Integer edits
+
+Bind a local `i32`, `u32`, `i64` or `u64` signal directly. A complete
+decimal edit updates the signal. The control keeps leading zeros and the
+caret stays in place. Empty, fractional, incomplete or out-of-range edits
+leave the previous number in the signal. A later write of a different
+number refreshes the control.
+
+```rust
+let quantity = signal(7_u32);
+let record = signal(42_u64);
+html_sync! {
+    <div>
+        <input aria-label="Quantity" type="number" bind_value={quantity} />
+        <input aria-label="Record" type="text" inputmode="numeric" bind_value={record} />
+        <p>{record.get()}</p>
+    </div>
+}
+```
+
+Prefer a text input for large IDs. The decimal parser preserves all digits
+of `9007199254740993` without converting the text to a JavaScript Number.
+A numeric select can use an option spelling like `"007"` for the value
+`7`. If you need to validate each edit or distinguish a blank field from
+the last valid number, use `let draft = signal(String::new());` and parse
+it on submission. For other integer widths or structured values, parse
+the text in a typed handler or on submission.
+For boolean controls use `bind_checked`.
+
+### Floating-point edits
+
 When you bind an owner-local `Signal<f32>` or `Signal<f64>`, a numeric edit updates the signal and the input keeps the text you typed. For example, entering `2.50` stores the number `2.5`. Clearing the field or typing an incomplete number such as `-` leaves the signal at its last valid value.
 
 Writing a different number refreshes the input. Writing the same number is a no-op. If a user clears a field that held `10.0`, calling `price.set(10.0)` leaves it blank.
 
-Use a string signal if you need to track or reset empty or incomplete input. Parse other numeric or structured values in a typed handler or on submit. Shared fields with a pinned fixed-width representation validate and coerce their input according to that field's schema.
+Use a string signal if you need to track or reset empty or incomplete input. Shared fields keep their existing Number or BigInt representation. A shared seed alone does not tell the browser an integer's signedness or full range.
 
 The next section covers edits that land before the owner activates.
 
@@ -229,9 +277,9 @@ The table below collects the rules behind these patterns.
 | Rule | Reason |
 | --- | --- |
 | Bind one DOM property to one writable cell per element | Competing bindings create ambiguous ownership. |
-| `bind_value` reads the control's text | Local float signals store the numeric value of a complete edit. String signals preserve the entire edit. |
+| `bind_value` reads the control's text | Local integer and float signals store the numeric value of a complete edit. String signals preserve the entire edit. |
 | `bind_checked` writes booleans | It mirrors the control's `checked` property. |
-| `bind_selected` reads the selected option's value | Like `bind_value`, it parses numeric options for local float signals. |
+| `bind_selected` reads the selected option's value | Like `bind_value`, it parses numeric options for local integer and float signals. |
 | Keep `name` attributes on posted fields | Native form submission reads the DOM, not RSJS state directly. |
 | Use handlers for side effects | Bindings stay direct property synchronization. |
 

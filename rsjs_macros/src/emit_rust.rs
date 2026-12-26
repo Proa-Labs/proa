@@ -1882,6 +1882,7 @@ fn emit_runtime_init_state_json(
     let mut tokens = quote! {
         let mut __rsjs_init_state_json = ::std::string::String::from("{\"signals\":[");
     };
+    let mut bound_inputs = Vec::new();
     let mut inferred = Vec::new();
 
     if let Some(max_id) = max_reachable_leaf_signal_id(island, reachable_signal_ids) {
@@ -1921,7 +1922,19 @@ fn emit_runtime_init_state_json(
                             let #is_f32 = ::rsjs::ClientEncode::is_f32_signal(&#local);
                         });
                         inferred.push((id.to_string(), local.clone(), is_f32.clone()));
-                        quote!(#is_f32)
+                        if island.bindings.input_bindings.values().any(|b| {
+                            b.signal == sig.id
+                                && matches!(b.kind, InputKind::Value | InputKind::Selected)
+                        }) {
+                            let domain = format_ident!("__rsjs_input_domain_{}", id);
+                            tokens.extend(quote! {
+                                let #domain = ::rsjs::ClientEncode::input_number_domain(&#local);
+                            });
+                            bound_inputs.push((id.to_string(), domain.clone()));
+                            quote!(#is_f32 || #domain == Some("f64"))
+                        } else {
+                            quote!(#is_f32)
+                        }
                     }
                     _ => quote!(false),
                 };
@@ -1972,6 +1985,38 @@ fn emit_runtime_init_state_json(
             let mut __rsjs_has_wide = false;
             #(#wide)*
             if __rsjs_has_wide {
+                __rsjs_init_state_json.push('}');
+            }
+        });
+    }
+
+    // Do not pay for form metadata on unrelated signals. These entries
+    // describe the DOM adapter only, not the domain of emitted arithmetic.
+    if !bound_inputs.is_empty() {
+        let entries = bound_inputs.iter().map(|(index, input_domain)| {
+            let key = syn::LitStr::new(&format!("\"{index}\":\""), proc_macro2::Span::call_site());
+            quote! {
+                // Only fixed spellings may reach the JSON writer. Inferred
+                // f32 already has a separate seed marker for all signal uses.
+                if let Some(domain @ ("i32" | "u32" | "i64" | "u64" | "f64")) =
+                    #input_domain
+                {
+                    if __rsjs_has_input_domains {
+                        __rsjs_init_state_json.push(',');
+                    } else {
+                        __rsjs_init_state_json.push_str(",\"input_domains\":{");
+                        __rsjs_has_input_domains = true;
+                    }
+                    __rsjs_init_state_json.push_str(#key);
+                    __rsjs_init_state_json.push_str(domain);
+                    __rsjs_init_state_json.push('"');
+                }
+            }
+        });
+        tokens.extend(quote! {
+            let mut __rsjs_has_input_domains = false;
+            #(#entries)*
+            if __rsjs_has_input_domains {
                 __rsjs_init_state_json.push('}');
             }
         });
@@ -4070,6 +4115,7 @@ fn emit_view_node(
             // text/select inputs (always emitted) and `checked` for
             // checkboxes (emitted only when truthy, matching the HTML
             // boolean-attribute convention).
+            let mut textarea_initial = None;
             let (input_marker, input_initial): (Option<TokenStream>, Option<TokenStream>) =
                 match island.bindings.input_bindings.get(&node_id) {
                     Some(binding) => {
@@ -4088,12 +4134,29 @@ fn emit_view_node(
                         );
                         let marker =
                             emit_static_marker_attr(marker_attr, id_lit, linked_site_ident);
-                        let initial = emit_input_initial_attr(
-                            binding.kind,
-                            binding.signal,
-                            island,
-                            signal_initializers,
-                        );
+                        let initial = if tag.eq_ignore_ascii_case("textarea")
+                            && binding.kind == InputKind::Value
+                        {
+                            // Textareas take the native reset default from their
+                            // escaped contents. Preserve any authored default.
+                            if children.is_empty()
+                                && !island.bindings.text_bindings.contains_key(&node_id)
+                            {
+                                textarea_initial = Some(signal_text_value_tokens(
+                                    binding.signal,
+                                    island,
+                                    signal_initializers,
+                                ));
+                            }
+                            None
+                        } else {
+                            emit_input_initial_attr(
+                                binding.kind,
+                                binding.signal,
+                                island,
+                                signal_initializers,
+                            )
+                        };
                         (Some(marker), initial)
                     }
                     None => (None, None),
@@ -4249,6 +4312,7 @@ fn emit_view_node(
 
             quote! {
                 < #tag_open #(#static_attr_tokens)* #(#server_attr_tokens)* #(#payload_attr_tokens)* #list_key_attr #(#attr_initials)* #bind_attr #attr_marker #ref_marker #handler_attr #input_marker #input_initial #cond_marker #cond_style >
+                    #textarea_initial
                     #text_binding_inline
                     #(#child_tokens)*
                 </ #tag_close >
@@ -4526,36 +4590,7 @@ fn emit_text_binding_initial_value(
 ) -> TokenStream {
     let expr = island.exprs.client_expr(expr_id);
     match expr {
-        ClientExpr::SignalRead(sig) => {
-            let local = signal_local_ident(*sig);
-            let signal = island.signals.iter().find(|signal| signal.id == *sig);
-            let value =
-                if signal.is_some_and(|signal| matches!(&signal.ty, rsjs_ir::ClientType::String)) {
-                    // String-like signal initializers may be `String`, `&str`, or a
-                    // borrowed shared-state `&String`. `AsRef<str>` borrows all
-                    // three without moving or cloning the render local.
-                    quote! { ::core::convert::AsRef::<str>::as_ref(&#local) }
-                } else if signal.is_some_and(|signal| signal.shared.is_some()) {
-                    // A shared field's local is whatever `__rsjs_replay_<field>()`
-                    // returned: `&str` for the string-like shapes, a value for
-                    // scalars. Both render directly, and neither clones. The macro
-                    // cannot know which one it is (see
-                    // `Analyzer::shared_field_client_type`) and does not need to.
-                    quote! { #local }
-                } else if signal_initializer_for(signal_initializers, *sig).is_some() {
-                    // TODO(rsjs-live-read-borrow): synthetic inbound LiveRead
-                    // signals currently share the local-state initializer
-                    // path, so a String rendered as text incurs a second SSR
-                    // clone/allocation. The linked-site String fixture locks
-                    // correctness; a later initializer-provenance change can
-                    // distinguish LiveInbound from LocalStateSeed and move or
-                    // borrow exactly once without widening this ABI slice.
-                    quote! { #local.clone() }
-                } else {
-                    quote! { #local }
-                };
-            text_binding_value_tokens(value, false)
-        }
+        ClientExpr::SignalRead(sig) => signal_text_value_tokens(*sig, island, signal_initializers),
         ClientExpr::Literal(value) => {
             let (_, lit) = render_value_as_rust(value);
             text_binding_value_tokens(quote! { #lit }, false)
@@ -4567,6 +4602,40 @@ fn emit_text_binding_initial_value(
             emit_text_binding_default(other)
         }
     }
+}
+
+fn signal_text_value_tokens(
+    sig: SignalId,
+    island: &Island,
+    signal_initializers: &[SignalInitializer],
+) -> TokenStream {
+    let local = signal_local_ident(sig);
+    let signal = island.signals.iter().find(|signal| signal.id == sig);
+    let value = if signal.is_some_and(|signal| matches!(&signal.ty, rsjs_ir::ClientType::String)) {
+        // String-like signal initializers may be `String`, `&str`, or a
+        // borrowed shared-state `&String`. `AsRef<str>` borrows all
+        // three without moving or cloning the render local.
+        quote! { ::core::convert::AsRef::<str>::as_ref(&#local) }
+    } else if signal.is_some_and(|signal| signal.shared.is_some()) {
+        // A shared field's local is whatever `__rsjs_replay_<field>()`
+        // returned: `&str` for the string-like shapes, a value for
+        // scalars. Both render directly, and neither clones. The macro
+        // cannot know which one it is (see
+        // `Analyzer::shared_field_client_type`) and does not need to.
+        quote! { #local }
+    } else if signal_initializer_for(signal_initializers, sig).is_some() {
+        // TODO(rsjs-live-read-borrow): synthetic inbound LiveRead
+        // signals currently share the local-state initializer
+        // path, so a String rendered as text incurs a second SSR
+        // clone/allocation. The linked-site String fixture locks
+        // correctness; a later initializer-provenance change can
+        // distinguish LiveInbound from LocalStateSeed and move or
+        // borrow exactly once without widening this ABI slice.
+        quote! { #local.clone() }
+    } else {
+        quote! { #local }
+    };
+    text_binding_value_tokens(value, false)
 }
 
 fn text_binding_value_tokens(value: TokenStream, is_async: bool) -> TokenStream {
@@ -4916,6 +4985,7 @@ fn emit_input_initial_attr(
                 Value::String(s) => s.clone(),
                 Value::Bool(b) => b.to_string(),
                 Value::Int(i) => i.to_string(),
+                Value::BigInt(i) => i.to_string(),
                 Value::Float(_) => {
                     // Use the same float writer as field initializers and
                     // bind_input. Display would turn 10.0 into "10".
