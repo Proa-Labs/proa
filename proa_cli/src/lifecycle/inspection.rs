@@ -11,14 +11,17 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, ensure, Context, Result};
 use rsjs_ir::final_plan::{
-    hex_id, inspect_component_sites, inspection_record_name, FinalOwnerRole,
+    hex_id, inspect_component_sites, inspection_record_name, FinalOwnerActivationStrategy,
+    FinalOwnerRole,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::{LinkedBuild, PreparedLinkedCargo};
-use crate::rsjs;
+use crate::rsjs::{self, ExplainedHydrationStrategy};
+
+const SNAPSHOT_VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize)]
 struct Snapshot {
@@ -56,6 +59,41 @@ struct Site {
     standalone: bool,
     role: Role,
     owner_asset_id: Option<String>,
+    owner_strategy: Option<ExplainedHydrationStrategy>,
+}
+
+// The final plan calls immediate hydration "eager". Keep the public CLI
+// spelling and preserve the event or media query when comparing sites.
+fn owner_strategy(strategy: FinalOwnerActivationStrategy) -> ExplainedHydrationStrategy {
+    use FinalOwnerActivationStrategy::*;
+    let (kind, argument) = match strategy {
+        Eager => ("immediate", None),
+        Visible => ("visible", None),
+        Idle => ("idle", None),
+        Interaction { event } => ("interaction", event),
+        Media { query } => ("media", Some(query)),
+    };
+    ExplainedHydrationStrategy {
+        kind: kind.to_owned(),
+        label: match argument {
+            Some(value) => format!("{kind}:{value}"),
+            None => kind.to_owned(),
+        },
+        ignored: false,
+    }
+}
+
+impl Linked {
+    fn common_hydration(&self) -> Option<ExplainedHydrationStrategy> {
+        let mut strategies = self
+            .sites
+            .iter()
+            .filter_map(|site| site.owner_strategy.as_ref());
+        let first = strategies.next()?;
+        strategies
+            .all(|other| other == first)
+            .then(|| first.clone())
+    }
 }
 
 #[derive(Serialize, Deserialize, PartialEq)]
@@ -87,7 +125,8 @@ fn prior_records(path: &Path) -> BTreeMap<String, Value> {
     fs::read(path)
         .ok()
         .and_then(|raw| serde_json::from_slice::<Snapshot>(&raw).ok())
-        .filter(|snapshot| snapshot.version == 1)
+        // Version 1 lacks owner timing, but its diagnostic records are reusable.
+        .filter(|snapshot| matches!(snapshot.version, 1 | SNAPSHOT_VERSION))
         .map(|snapshot| {
             snapshot
                 .components
@@ -104,7 +143,7 @@ fn write_snapshot(prepared: &PreparedLinkedCargo, output: &LinkedBuild) -> Resul
     let path = index_path(&request.descriptor.working_directory, target)?;
     let plan_id = *output.semantic().plan_id.as_bytes();
     let mut snapshot = Snapshot {
-        version: 1,
+        version: SNAPSHOT_VERSION,
         build: Build {
             package_id: request.root.package_id.clone(),
             target_name: request.root.target_name.clone(),
@@ -166,6 +205,7 @@ fn write_snapshot(prepared: &PreparedLinkedCargo, output: &LinkedBuild) -> Resul
                         FinalOwnerRole::ServerOnly => Role::ServerOnly,
                     },
                     owner_asset_id: site.owner_asset_id,
+                    owner_strategy: site.owner_strategy.map(owner_strategy),
                 })
                 .collect();
             let fragment_asset_id = sites
@@ -255,7 +295,7 @@ fn lookup(root: &Path, selector: Option<&str>) -> Result<Option<(PathBuf, Snapsh
         )
     })?;
     ensure!(
-        snapshot.version == 1,
+        snapshot.version == SNAPSHOT_VERSION,
         "unsupported RSJS inspection version; run proa check"
     );
     if let Some(selector) = selector {
@@ -324,7 +364,7 @@ fn report<T: Serialize>(
             );
             for site in &component.linked.sites {
                 println!(
-                    "Site {}{}: {} ({})",
+                    "Site {}{}: {} ({}), hydration {}",
                     site.candidate_id,
                     if site.standalone { " (standalone)" } else { "" },
                     match site.role {
@@ -332,7 +372,10 @@ fn report<T: Serialize>(
                         Role::Root => "owner",
                         Role::Member => "fused member",
                     },
-                    site.owner_asset_id.as_deref().unwrap_or("no browser asset")
+                    site.owner_asset_id.as_deref().unwrap_or("no browser asset"),
+                    site.owner_strategy
+                        .as_ref()
+                        .map_or("none", |strategy| strategy.label.as_str())
                 );
             }
         }
@@ -402,9 +445,17 @@ pub(crate) fn explain(root: &Path, selector: &str, json: bool) -> Result<()> {
         explanation.emitted.uses_mutations = false;
         explanation.emitted.uses_shared_state = false;
         explanation.runtime_features.clear();
-    }
-    if let Some(hydration) = &mut explanation.hydration_strategy {
-        hydration.ignored = roots == 0;
+        // A server-only component has no start time. Only a requested delay
+        // is worth explaining as ignored, never the default "immediate".
+        explanation.hydration_strategy = explanation
+            .hydration_strategy
+            .filter(|strategy| strategy.kind != "immediate");
+        if let Some(hydration) = &mut explanation.hydration_strategy {
+            hydration.ignored = true;
+        }
+    } else {
+        // A fused component activates with its owner, even without a wrapper.
+        explanation.hydration_strategy = linked.common_hydration();
     }
     if component.record["render_strategy"] != component.strategy() {
         explanation.next_actions.clear();
@@ -460,4 +511,37 @@ pub(crate) fn crossings(root: &Path, selector: Option<&str>, json: bool) -> Resu
         &stale,
         rsjs::print_crossing_report,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use FinalOwnerActivationStrategy::{Interaction, Media};
+
+    #[test]
+    fn shared_timing_requires_the_same_activation_condition() {
+        let member = |candidate_id, event: &str| Site {
+            candidate_id,
+            standalone: false,
+            role: Role::Member,
+            owner_asset_id: Some(format!("owner-{candidate_id}")),
+            owner_strategy: Some(owner_strategy(Interaction {
+                event: Some(event.to_owned()),
+            })),
+        };
+        let mut linked = Linked {
+            fragment_asset_id: Some("shared".to_owned()),
+            sites: vec![member(0, "click"), member(1, "click")],
+        };
+        assert_eq!(
+            linked.common_hydration().unwrap().label,
+            "interaction:click"
+        );
+        linked.sites[1] = member(1, "focus");
+        assert_eq!(linked.common_hydration(), None);
+        let media = owner_strategy(Media {
+            query: "(min-width: 900px)".to_owned(),
+        });
+        assert_eq!(media.label, "media:(min-width: 900px)");
+    }
 }

@@ -107,7 +107,7 @@ pub struct ExplainedDeadPrimitive {
     pub detail: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExplainedHydrationStrategy {
     pub kind: String,
     pub label: String,

@@ -193,6 +193,15 @@ definition key from the diagnostic as the selector. For a linked explanation,
 to select the same definition again. A strategy sidecar path selects a
 provisional record.
 
+For each use of a component, `explain` shows when the browser makes it
+interactive. A parent and child that share browser code also share a start
+time. For example, a child that waits until it is visible can make the
+parent wait too. In JSON, `inspection.selection.sites[].owner_strategy` gives
+the timing for that use, or `null` for a server-only use. If different
+browser uses start at different times, `hydration_strategy` is `null`.
+A server-only component has no start time. If it requested a delay, the
+report marks that setting as ignored.
+
 If diagnostic files were unavailable during compilation, run `proa check`
 with a fresh writable `CARGO_TARGET_DIR`. Keep that setting when inspecting
 the result so Cargo can regenerate missing records. Older project macros

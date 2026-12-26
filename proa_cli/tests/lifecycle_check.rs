@@ -358,8 +358,22 @@ fn main() {
     assert!(stdout.contains("proa_linked_check_fixture"), "{stdout}");
     assert!(stdout.contains("final Cargo check artifacts:"), "{stdout}");
 
-    // A cached check does not expand fresh units. It can still recover the
-    // exact record from the prior snapshot after the temporary mirrors go away.
+    // A version 1 snapshot has local diagnostics, but no linked timing.
+    // Refuse to guess until a check refreshes it, even on a full cache hit.
+    let first = inspection_json(temp.path(), &target, &["explain", "StatusBadge"]);
+    let snapshot = Path::new(first["sidecar_path"].as_str().unwrap());
+    let mut old: serde_json::Value = serde_json::from_slice(&fs::read(snapshot).unwrap()).unwrap();
+    old["version"] = 1.into();
+    old["components"][0]["linked"]["sites"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("owner_strategy");
+    fs::write(snapshot, serde_json::to_vec(&old).unwrap()).unwrap();
+    let obsolete = inspect(temp.path(), &target, &["explain", "StatusBadge"]);
+    assert!(!obsolete.status.success());
+    assert!(String::from_utf8_lossy(&obsolete.stderr).contains("proa check"));
+
+    // Reuse the exact diagnostic record when temporary mirrors are gone.
     let records = target.join("rsjs/inspection");
     fs::remove_dir_all(&records).unwrap();
     let unchanged = run_check(temp.path(), &target);
@@ -399,6 +413,11 @@ fn main() {
     let explain = |name: &str| inspection_json(temp.path(), &target, &["explain", name]);
     let index = || inspection_json(temp.path(), &target, &["crossings"]);
     let badge = explain("StatusBadge");
+    assert_eq!(badge["hydration_strategy"]["kind"], "immediate");
+    assert_eq!(
+        badge["inspection"]["selection"],
+        first["inspection"]["selection"]
+    );
     assert_eq!(badge["inspection"]["mode"], "linked");
     assert_eq!(badge["inspection"]["build"]["plan_id"], first_plan);
     assert_eq!(badge["inspection"]["selection"]["sites"][0]["role"], "root");
@@ -503,6 +522,7 @@ fn main() {
         explain(keys[0])["source"]["analysis_id"],
         explain(keys[1])["source"]["analysis_id"]
     );
+    check_linked_hydration(temp.path(), &target, &plans);
     fs::write(&source, &changed_source).unwrap();
 
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
@@ -635,4 +655,91 @@ fn main() {
             && !stderr.contains("CargoUnitId(["),
         "{stderr}"
     );
+}
+
+// A live value couples the two components. Only the child specifies a delay,
+// but both must wait for the browser owner selected by the final plan.
+fn check_linked_hydration(root: &Path, target: &Path, plans: &Path) {
+    fs::write(
+        root.join("src/main.rs"),
+        r#"
+use proa_core::{DataLoader, WebContext, WebRenderSync, WriteBuf, WriteError};
+use rsjs::rsjs;
+
+struct Count {
+    value: u32,
+}
+
+#[rsjs(component, client, strategy = "visible")]
+impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Count {
+    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+        proa_macros::html_sync! {
+            <output>{self.value}</output>
+        }
+        .render(cx)
+    }
+}
+
+struct Cart;
+
+struct Title {}
+
+#[rsjs(component)]
+impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Title {
+    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+        proa_macros::html_sync! {
+            <h2>"Cart"</h2>
+        }
+        .render(cx)
+    }
+}
+
+#[rsjs(component, client)]
+impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Cart {
+    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+        let count = rsjs::signal(1_u32);
+        proa_macros::html_sync! {
+            <section>
+                {Title {}}
+                <button on_click={|_| count.set(count.get() + 1_u32)}>"Add"</button>
+                {Count { value: count.get() }}
+            </section>
+        }
+        .render(cx)
+    }
+}
+
+fn main() {
+    let _ = Cart;
+}
+"#,
+    )
+    .unwrap();
+    let checked = run_check(root, target);
+    assert_success(&checked);
+    let title = inspection_json(root, target, &["explain", "Title"]);
+    assert_eq!(title["render_strategy"], "ServerOnly");
+    assert!(title["hydration_strategy"].is_null());
+    let plan_path = plans.join(format!("{}.semantic-plan.json", linked_plan(&checked)));
+    let plan: serde_json::Value = serde_json::from_slice(&fs::read(plan_path).unwrap()).unwrap();
+    let owner = &plan["owners"][0];
+    assert_eq!(owner["strategy"]["kind"], "visible");
+    let candidates = owner["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 2);
+    for (name, role) in [("Cart", "root"), ("Count", "member")] {
+        let report = inspection_json(root, target, &["explain", name]);
+        let timing = &report["hydration_strategy"];
+        assert_eq!(timing["kind"], owner["strategy"]["kind"]);
+        assert_eq!(timing["label"], "visible");
+        assert_eq!(timing["ignored"], false);
+        let sites = report["inspection"]["selection"]["sites"]
+            .as_array()
+            .unwrap();
+        let active = sites.iter().find(|site| site["role"] == role).unwrap();
+        assert_eq!(&active["owner_strategy"], timing);
+        assert!(candidates.contains(&active["candidate_id"]));
+        for site in sites.iter().filter(|site| site["role"] == "server_only") {
+            assert_eq!(site.get("owner_strategy"), Some(&serde_json::Value::Null));
+        }
+    }
 }
