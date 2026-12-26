@@ -629,7 +629,7 @@ fn host_build(root: &Path, host: &str, package: &Path) -> Command {
     build
 }
 
-fn cargo_target_directory(root: &Path) -> Result<PathBuf> {
+pub(crate) fn cargo_target_directory(root: &Path) -> Result<PathBuf> {
     #[derive(serde::Deserialize)]
     struct Metadata {
         target_directory: PathBuf,
@@ -643,10 +643,10 @@ fn cargo_target_directory(root: &Path) -> Result<PathBuf> {
             "--offline",
         ])
         .output()
-        .context("query Cargo target directory for Rust config")?;
+        .context("query Cargo target directory")?;
     if !output.status.success() {
         bail!(
-            "Cargo metadata for Rust config failed: {}",
+            "Cargo metadata for target directory failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
     }

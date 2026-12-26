@@ -28,6 +28,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 mod dev_ui;
+pub(crate) mod inspection;
 mod public_assets;
 mod readiness;
 mod reload;
@@ -1477,6 +1478,7 @@ pub(crate) fn build_with_verbosity(mut options: BuildOptions, verbose: bool) -> 
         );
         println!("  Use --artifact-out PATH to export the executable.");
     }
+    inspection::publish(&prepared, &output);
     Ok(())
 }
 
@@ -1591,6 +1593,7 @@ pub fn check(mut options: CheckOptions) -> Result<()> {
     let output = run_linked_build(&prepared).context("linked RSJS check failed")?;
     print_linked_cache_reuse(LinkedCargoAction::Check, &output);
     print_linked_cargo_output(LinkedCargoAction::Check, &prepared.request, &output);
+    inspection::publish(&prepared, &output);
     Ok(())
 }
 

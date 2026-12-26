@@ -32,6 +32,23 @@ fn run_check(root: &Path, target: &Path) -> Output {
         .unwrap()
 }
 
+fn inspect(root: &Path, target: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_cargo-proa"))
+        .current_dir(root)
+        .env("CARGO_TARGET_DIR", target)
+        .arg("rsjs")
+        .args(args)
+        .arg("--json")
+        .output()
+        .unwrap()
+}
+
+fn inspection_json(root: &Path, target: &Path, args: &[&str]) -> serde_json::Value {
+    let output = inspect(root, target, args);
+    assert_success(&output);
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
 fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
@@ -201,6 +218,10 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for StatusBadge {
         "{unchanged_cache:?}"
     );
 
+    let badge = inspection_json(&app, &target, &["explain", "StatusBadge"]);
+    assert_eq!(badge["inspection"]["build"]["plan_id"], linked_plan(&first));
+    assert!(badge["staleness"].is_null(), "{badge}");
+
     // Dropping the dependency leaves nothing to link. The next full build
     // observes the empty plan, and the build after it runs in a single pass.
     fs::write(&manifest, package).unwrap();
@@ -212,8 +233,20 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for StatusBadge {
         "{}",
         stdout(&emptied)
     );
+    let empty = inspection_json(&app, &target, &["crossings"]);
+    assert_eq!(empty["inspection"]["mode"], "linked");
+    assert_eq!(empty["sidecar_count"], 0);
+    assert!(!inspect(&app, &target, &["explain", "StatusBadge"])
+        .status
+        .success());
     let single_pass = run_check(&app, &target);
     assert_success(&single_pass);
+    let single = inspection_json(&app, &target, &["crossings"]);
+    assert_eq!(
+        single["inspection"]["build"]["plan_id"],
+        linked_plan(&single_pass)
+    );
+    assert_eq!(single["sidecar_count"], 0);
     assert!(
         stdout(&single_pass).contains("linked RSJS check cache: single pass; "),
         "{}",
@@ -306,6 +339,8 @@ fn main() {
     );
 
     let target = temp.path().join("outer-target");
+    let before = inspection_json(temp.path(), &target, &["crossings"]);
+    assert_eq!(before["inspection"]["mode"], "unavailable");
     let checked = run_check(temp.path(), &target);
     assert_success(&checked);
     let first_cache = cache_reuse(&checked);
@@ -323,6 +358,10 @@ fn main() {
     assert!(stdout.contains("proa_linked_check_fixture"), "{stdout}");
     assert!(stdout.contains("final Cargo check artifacts:"), "{stdout}");
 
+    // A cached check does not expand fresh units. It can still recover the
+    // exact record from the prior snapshot after the temporary mirrors go away.
+    let records = target.join("rsjs/inspection");
+    fs::remove_dir_all(&records).unwrap();
     let unchanged = run_check(temp.path(), &target);
     assert_success(&unchanged);
     let unchanged_cache = cache_reuse(&unchanged);
@@ -357,10 +396,56 @@ fn main() {
     );
     assert_eq!(plan["components"].as_array().unwrap().len(), 1);
 
+    let explain = |name: &str| inspection_json(temp.path(), &target, &["explain", name]);
+    let index = || inspection_json(temp.path(), &target, &["crossings"]);
+    let badge = explain("StatusBadge");
+    assert_eq!(badge["inspection"]["mode"], "linked");
+    assert_eq!(badge["inspection"]["build"]["plan_id"], first_plan);
+    assert_eq!(badge["inspection"]["selection"]["sites"][0]["role"], "root");
+    let asset_id = badge["source"]["runtime_asset_id"].as_str().unwrap();
+    assert!(asset_id.starts_with("rsjs_owner_"));
+    assert_eq!(explain(asset_id), badge);
+    let definition = badge["inspection"]["definition_key"].as_str().unwrap();
+    assert_eq!(definition.len(), 64);
+    assert_eq!(explain(definition), badge);
+    let selected = inspection_json(temp.path(), &target, &["crossings", definition]);
+    assert_eq!(selected["sidecar_count"], 1);
+    assert!(badge["staleness"].is_null(), "{badge}");
+    assert_eq!(index()["sidecar_count"], 1);
+
+    // Leave a valid, but obsolete, plain-Cargo record beside the linked snapshot.
+    let strategy_dir = target.join("rsjs/strategy");
+    fs::create_dir_all(&strategy_dir).unwrap();
+    let legacy = strategy_dir.join("old.json");
+    fs::write(&legacy, r#"{"format":"rsjs.strategy","strategy_version":1,"strategy_mode":"manifest","analysis_id":"old","struct_name":"StatusBadge","struct_path":"StatusBadge","render_strategy":"server_only"}"#).unwrap();
+    assert_eq!(
+        explain(legacy.to_str().unwrap())["inspection"]["mode"],
+        "provisional"
+    );
     let changed_source = initial_source
+        .replace("StatusBadge", "UpdatedBadge")
         .replace("strong", "em")
         .replace("label: \"ready\"", "label: \"changed\"");
-    fs::write(&source, changed_source).unwrap();
+    // The same name with a different definition must never reuse that record.
+    // A diagnostic write failure cannot turn a valid application into a failed build.
+    fs::write(&records, "not a directory").unwrap();
+    fs::write(&source, initial_source.replace("strong", "small")).unwrap();
+    let incomplete = run_check(temp.path(), &target);
+    assert_success(&incomplete);
+    assert!(String::from_utf8_lossy(&incomplete.stderr).contains("CARGO_TARGET_DIR"));
+    assert_eq!(
+        index()["inspection"]["missing"],
+        serde_json::json!(["StatusBadge"])
+    );
+    let missing = inspect(temp.path(), &target, &["explain", "StatusBadge"]);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("CARGO_TARGET_DIR"));
+    fs::remove_file(&records).unwrap();
+    fs::write(&source, initial_source).unwrap();
+    assert_success(&run_check(temp.path(), &target));
+    fs::write(&source, &changed_source).unwrap();
+    assert!(explain("StatusBadge")["staleness"].is_string());
+    assert_eq!(index()["inspection"]["stale"].as_array().unwrap().len(), 1);
     let source_changed = run_check(temp.path(), &target);
     assert_success(&source_changed);
     let changed_cache = cache_reuse(&source_changed);
@@ -373,6 +458,52 @@ fn main() {
         "{changed_cache:?}"
     );
     assert_ne!(linked_plan(&source_changed), first_plan);
+    assert!(!inspect(temp.path(), &target, &["explain", "StatusBadge"])
+        .status
+        .success());
+    let updated = explain("UpdatedBadge");
+    assert_eq!(
+        updated["inspection"]["build"]["plan_id"],
+        linked_plan(&source_changed)
+    );
+    assert_eq!(index()["sidecar_count"], 1);
+    assert_eq!(index()["inspection"]["stale"], serde_json::json!([]));
+
+    fs::write(&source, "fn main(").unwrap();
+    assert!(!run_check(temp.path(), &target).status.success());
+    let failed = explain("UpdatedBadge");
+    assert_eq!(
+        failed["inspection"]["build"],
+        updated["inspection"]["build"]
+    );
+    assert!(failed["staleness"].is_string());
+
+    let manifest = temp.path().join("Cargo.toml");
+    let original = fs::read(&manifest).unwrap();
+    fs::write(&manifest, "[broken").unwrap();
+    let broken = inspect(temp.path(), &target, &["explain", "UpdatedBadge"]);
+    assert!(!broken.status.success());
+    assert!(String::from_utf8_lossy(&broken.stderr).contains("Cargo manifest"));
+    fs::write(&manifest, original).unwrap();
+
+    let other = initial_source.replace("strong", "span");
+    let both = format!("{initial_source}\n#[allow(dead_code)] mod second {{\n{other}\n}}");
+    fs::write(&source, both).unwrap();
+    assert_success(&run_check(temp.path(), &target));
+    let ambiguous = inspect(temp.path(), &target, &["explain", "StatusBadge"]);
+    assert!(!ambiguous.status.success());
+    let error = String::from_utf8_lossy(&ambiguous.stderr);
+    let keys = error
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|key| key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()))
+        .collect::<Vec<_>>();
+    assert_eq!(keys.len(), 2, "{error}");
+    assert_ne!(
+        explain(keys[0])["source"]["analysis_id"],
+        explain(keys[1])["source"]["analysis_id"]
+    );
+    fs::write(&source, &changed_source).unwrap();
 
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let plain_check_target = temp.path().join("plain-check-target");

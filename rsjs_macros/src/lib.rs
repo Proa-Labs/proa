@@ -677,6 +677,47 @@ fn expand_rsjs(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
     } else {
         String::new()
     };
+    let strategy_json = || {
+        strategy_asset_json_with_origin_permission(
+            &asset_id,
+            &struct_name,
+            &parsed.self_ty.to_token_stream().to_string(),
+            &input_fingerprint,
+            strategy_source,
+            parsed.client_origin_allowed,
+            &island,
+            &strategy_analysis,
+            &island.hydration_strategy,
+            &island.client_module_imports,
+            &reachable_client_module_imports,
+            needs_client_js,
+            !reachable_query_ids.is_empty(),
+            !reachable_mutation_ids.is_empty(),
+        )
+    };
+    // Save only the redacted explanation. The CLI selects records using the
+    // successful link, never directory enumeration. Keep this separate from
+    // OUT_DIR, object descriptors and the files consumed by either compiler pass.
+    if compilation_phase == CompilationPhase::Descriptor {
+        if let Some(dir) = std::env::var_os(rsjs_ir::final_plan::INSPECTION_DIR_ENV) {
+            let name = rsjs_ir::final_plan::inspection_record_name(
+                &cargo_unit_id,
+                &component_record_id(&input_fingerprint),
+            );
+            let mut report: serde_json::Value =
+                serde_json::from_str(&strategy_json()).expect("compiler-generated strategy JSON");
+            report["source"]["file"] = serde_json::json!(authored_item
+                .impl_token
+                .span
+                .local_file()
+                .and_then(|path| path.canonicalize().ok())
+                .and_then(|path| path.into_os_string().into_string().ok()));
+            write_component_descriptor_atomically(
+                &std::path::PathBuf::from(dir).join(name),
+                &report.to_string(),
+            );
+        }
+    }
     // Plain analysis builds retain the legacy filesystem mirrors used by
     // `cargo proa rsjs explain` and low-level compiler tooling. Descriptor and
     // final compilation already carry their authoritative data in object
@@ -695,21 +736,11 @@ fn expand_rsjs(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
         }
         write_client_ir_asset(&asset_id, &island);
         write_hir_asset(&asset_id, &hir_sidecar);
-        write_strategy_asset(
-            &asset_id,
-            &struct_name,
-            &parsed.self_ty.to_token_stream().to_string(),
-            &input_fingerprint,
-            strategy_source,
-            parsed.client_origin_allowed,
-            &island,
-            &strategy_analysis,
-            &island.hydration_strategy,
-            &island.client_module_imports,
-            &reachable_client_module_imports,
-            needs_client_js,
-            !reachable_query_ids.is_empty(),
-            !reachable_mutation_ids.is_empty(),
+        write_component_descriptor_atomically(
+            &rsjs_output_dir()
+                .join("strategy")
+                .join(format!("{asset_id}.json")),
+            &strategy_json(),
         );
     });
     let mut descriptor_island = island.clone();
@@ -8251,47 +8282,6 @@ fn normalized_token_string(tokens: &TokenStream2) -> String {
         .chars()
         .filter(|ch| !ch.is_whitespace())
         .collect()
-}
-
-#[allow(clippy::too_many_arguments)]
-fn write_strategy_asset(
-    analysis_id: &str,
-    struct_name: &str,
-    struct_path: &str,
-    input_fingerprint: &str,
-    source: StrategySourceInfo,
-    client_origin_allowed: bool,
-    island: &rsjs_ir::Island,
-    analysis: &rsjs_ir::StrategyAnalysis,
-    hydration_strategy: &rsjs_ir::HydrationStrategy,
-    declared_client_modules: &[String],
-    client_modules: &[String],
-    needs_client_js: bool,
-    has_queries: bool,
-    has_mutations: bool,
-) {
-    let dir = rsjs_output_dir().join("strategy");
-    let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join(format!("{analysis_id}.json"));
-    let _ = std::fs::write(
-        path,
-        strategy_asset_json_with_origin_permission(
-            analysis_id,
-            struct_name,
-            struct_path,
-            input_fingerprint,
-            source,
-            client_origin_allowed,
-            island,
-            analysis,
-            hydration_strategy,
-            declared_client_modules,
-            client_modules,
-            needs_client_js,
-            has_queries,
-            has_mutations,
-        ),
-    );
 }
 
 #[cfg(test)]
