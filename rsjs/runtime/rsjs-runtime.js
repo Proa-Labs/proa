@@ -121,7 +121,7 @@ export function app_url(path) {
 //                                → one listener per event-name on the island
 //                                  root; dispatches to per-handler functions
 //                                  by reading `data-rsjs-handler` on the
-//                                  click target's closest matching ancestor.
+//                                  matching elements inside the same owner.
 //                                  Replaces N `bind_event` + N `walk_path`
 //                                  calls with a single listener registration
 //                                  during hydrate.
@@ -2710,7 +2710,7 @@ function with_rsjs_current_target(event, target, handler, owner = target) {
  * Delegated event-listener registration. One listener attaches to the
  * island root and dispatches to the right handler based on the
  * `data-rsjs-handler` marker attribute carried by the SSR-rendered
- * element nearest to the click target.
+ * elements in this owner.
  *
  * `handlers` is a `Map<string, (event: Event) => void>` keyed by the
  * stringified `NodeId` (matching the `data-rsjs-handler` attribute
@@ -2724,13 +2724,9 @@ function with_rsjs_current_target(event, target, handler, owner = target) {
  * registrations to 60 (one per island root), and removes 300
  * `walk_path` calls from the hydrate critical path.
  *
- * Bubbling note: we use `closest('[data-rsjs-handler]')` so that a
- * click on a nested element inside a handler-bearing element (e.g. an
- * `<svg>` icon inside a `<button on_click=...>`) still resolves to
- * the parent handler. The containment and owner checks ensure we
- * never fire for a marker outside this owner, including a
- * same-numbered marker in a nested component fragment or explicit
- * island.
+ * Each event type has its own map. Walk past unrelated markers and
+ * invoke matching handlers from the target out to this root. Nested
+ * components and explicit islands own their entire subtrees.
  */
 export function bind_delegated_events(root, eventName, handlers) {
     if (root == null) {
@@ -2740,22 +2736,54 @@ export function bind_delegated_events(root, eventName, handlers) {
         return noop_disposer;
     }
     const options = delegated_event_options(eventName);
+    let active = true;
     const listener = (event) => {
+        if (!active) return;
+        // A capture listener can see a descendant's focus/scroll/etc. Only
+        // the actual target owns a non-bubbling event.
+        const direct = options !== false || event.bubbles === false;
         let target = event.target;
-        // `event.target` may be a Text node or other non-Element; walk
-        // up to the nearest Element before calling `closest`.
-        if (target != null && target.nodeType !== 1) {
-            target = target.parentElement;
+        if (!direct && target?.nodeType !== 1) target = target?.parentElement;
+        if (target?.nodeType !== 1 || !root.contains(target)) return;
+        if (marker_owner(target) !== marker_owner(root)) return;
+
+        // Snapshot the matching path before any handler can move its node.
+        // The common single-handler case needs no array.
+        let first, first_handler, path;
+        for (let node = target; node; node = node.parentElement) {
+            const id = node.getAttribute('data-rsjs-handler');
+            const handler = id == null ? null : handlers.get(id);
+            if (handler != null) {
+                if (!first) {
+                    first = node;
+                    first_handler = handler;
+                } else {
+                    (path ??= [[first, first_handler]]).push([node, handler]);
+                }
+            }
+            if (direct || node === root) break;
         }
-        if (target == null || typeof target.closest !== 'function') return;
-        const match = target.closest('[data-rsjs-handler]');
-        if (match == null || !root.contains(match)) return;
-        if (marker_owner(match) !== marker_owner(root)) return;
-        const handler = handlers.get(match.getAttribute('data-rsjs-handler'));
-        if (handler != null) with_rsjs_current_target(event, match, handler);
+        if (!first) return;
+        if (!path) return with_rsjs_current_target(event, first, first_handler);
+
+        // As with native listeners, a thrown error does not stop propagation.
+        let errors;
+        for (const [node, handler] of path) {
+            try {
+                with_rsjs_current_target(event, node, handler);
+            } catch (error) {
+                (errors ??= []).push(error);
+            }
+            if (!active || event.cancelBubble) break;
+        }
+        if (errors?.length === 1) throw errors[0];
+        if (errors) throw new AggregateError(errors, 'rsjs: multiple event handlers failed');
     };
     root.addEventListener(eventName, listener, options);
-    return once_disposer(() => root.removeEventListener(eventName, listener, options));
+    return once_disposer(() => {
+        active = false;
+        root.removeEventListener(eventName, listener, options);
+    });
 }
 
 function delegated_event_options(eventName) {
@@ -2763,6 +2791,7 @@ function delegated_event_options(eventName) {
     // listeners must observe them in the capture phase.
     return eventName === 'focus' || eventName === 'blur' || eventName === 'scroll'
         || eventName === 'pointerenter' || eventName === 'pointerleave'
+        || eventName === 'toggle' || eventName === 'beforetoggle'
         ? { capture: true }
         : false;
 }

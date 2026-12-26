@@ -259,9 +259,9 @@ at hydrate time. An island with 10 click handlers does 10
 `addEventListener` calls. A page with 60 such islands does 600.
 
 **Fix**: emit one root-level `addEventListener` per distinct event type
-in the island. The handler dispatches based on `event.target.closest('[data-rsjs-handler]')`'s
-attribute value. The IR already has a stable handler index per node; emit
-that as the dispatch key.
+in the island. Dispatch looks up each marker in the map for this event
+type. A bubbling event visits matching elements from the target up to
+the owner root. Non-bubbling events use capture and match only the target.
 
 Works with today's IR — no new variants needed. Pure codegen + runtime
 change. Lands independently of (3) `signal_array`.

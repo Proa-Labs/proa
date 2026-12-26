@@ -3565,8 +3565,8 @@ fn emit_node_ref_bindings(
 /// values matching the `data-rsjs-handler` attribute the SSR layer
 /// emits, and the values are the per-handler functions defined in
 /// `emit_handlers`. No `walk_path` lookup is emitted for delegated
-/// handlers: dispatch happens at click-time via
-/// `event.target.closest('[data-rsjs-handler]')`.
+/// handlers. Dispatch matches the registered event type and marker along
+/// the path from the target to this owner.
 ///
 /// `submit` keeps its per-form `bind_submit(node, handler)` shape.
 /// `bind_submit` calls `event.preventDefault()` before the handler
@@ -4357,7 +4357,7 @@ fn emit_walk_call(
 ///
 /// Ordinary non-submit event bindings are excluded: as of OPTIMIZATIONS
 /// item #2 they route through `bind_delegated_events`, which dispatches
-/// via `event.target.closest('[data-rsjs-handler]')` and does not need a
+/// using the event type and handler markers and does not need a
 /// `walk_path` lookup. Repeated input and submit bindings are also
 /// excluded because they resolve via `querySelectorAll`. Stable form
 /// bindings and document/window-level events still need the lookup
