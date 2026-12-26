@@ -3541,6 +3541,92 @@ export function bind_component_lifecycle(control, branch, mount, scope) {
     });
 }
 
+// Atomic moves preserve focus, selection and other browser-owned state.
+// On older engines restore focus and the caret for the one row that moved.
+function place_list_row(container, node, before) {
+    if (node.parentNode !== container) {
+        container.insertBefore(node, before);
+        return;
+    }
+    if (typeof container.moveBefore === 'function') {
+        container.moveBefore(node, before);
+        return;
+    }
+    const root = container.getRootNode?.() ?? container.ownerDocument;
+    const active = root?.activeElement;
+    if (!active || (active !== node && !node.contains?.(active))) {
+        container.insertBefore(node, before);
+        return;
+    }
+    let field = active;
+    while (field.shadowRoot?.activeElement) field = field.shadowRoot.activeElement;
+    const { selectionStart, selectionEnd, selectionDirection } = field;
+    container.insertBefore(node, before);
+    // A blur listener may have intentionally focused another control.
+    const next = root.activeElement;
+    if (next && next !== active && next !== root.body) return;
+    // A shadow root has no active element after focus moves outside
+    // it. Check the active element in each enclosing tree as well.
+    let tree = root;
+    while (tree.host) {
+        const host = tree.host;
+        tree = host.getRootNode();
+        const focused = tree.activeElement;
+        if (focused && focused !== host && focused !== tree.body) return;
+    }
+    field.focus?.({ preventScroll: true });
+    if (selectionStart != null && typeof field.setSelectionRange === 'function') {
+        field.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+    }
+}
+
+function place_list_rows(container, desired) {
+    // Hydration, unchanged rows and appends need no placement scratch space.
+    let start = 0;
+    let cursor = container.firstChild;
+    while (start < desired.length && desired[start].node === cursor) {
+        start++;
+        cursor = cursor.nextSibling;
+    }
+    if (start === desired.length) return;
+    if (cursor == null) {
+        for (let i = start; i < desired.length; i++) {
+            container.insertBefore(desired[i].node, null);
+        }
+        return;
+    }
+
+    // Read the actual sibling order, including SSR adoption and recovery
+    // after a suspended update. Rows that can stay in place form an
+    // increasing subsequence of their desired indices. Keep the longest.
+    const positions = new Map();
+    for (let i = start; i < desired.length; i++) positions.set(desired[i].node, i);
+    const previous = new Int32Array(desired.length - start);
+    const tails = [];
+    while (cursor != null) {
+        const index = positions.get(cursor);
+        // Unmanaged siblings stay together after the managed prefix.
+        if (index === undefined) break;
+        let low = 0, high = tails.length;
+        if (high && tails[high - 1] < index) low = high;
+        while (low < high) {
+            const mid = (low + high) >>> 1;
+            if (tails[mid] < index) low = mid + 1;
+            else high = mid;
+        }
+        previous[index - start] = low ? tails[low - 1] : -1;
+        tails[low] = index;
+        cursor = cursor.nextSibling;
+    }
+    let keep = tails[tails.length - 1];
+    for (let i = desired.length - 1; i >= start; i--) {
+        const node = desired[i].node;
+        if (i === keep) keep = previous[i - start];
+        else place_list_row(container, node, cursor ?? null);
+        cursor = node;
+    }
+}
+
 /**
  * Keyed list rendering over a reactive array. Reconciliation and teardown
  * are covered by rsjs-runtime.list.test.mjs.
@@ -3571,10 +3657,9 @@ export function bind_component_lifecycle(control, branch, mount, scope) {
  *
  * Reconciliation is keyed and order-preserving: removals dispose,
  * existing keys update in place when `Object.is(prev, next)` fails,
- * and a single forward pass moves nodes with `insertBefore` only when
- * they are out of position. Disposal of the binding stops updates and
- * runs every item disposer but leaves the current DOM in place, the
- * same contract as the other bind_* primitives.
+ * and reorders retain a longest sequence of already ordered nodes.
+ * Connected rows use `moveBefore` where available. Disposal stops
+ * updates and runs every item disposer, leaving the DOM in place.
  *
  * This runtime slice canonicalizes keys with `String(...)`. Consequently the
  * string `"1"` and numeric `1` currently collide. Preserving their distinct
@@ -3726,18 +3811,7 @@ export function bind_list(container, getter, options) {
         }
         adoptable.clear();
 
-        // Placement pass: one forward walk; insertBefore only when a
-        // node is not already in position. insertBefore moves nodes
-        // that are already connected, so this handles insert and
-        // reorder uniformly.
-        let prev = null;
-        for (const record of desired) {
-            const ref = prev === null ? container.firstChild : prev.node.nextSibling;
-            if (ref !== record.node) {
-                container.insertBefore(record.node, ref ?? null);
-            }
-            prev = record;
-        }
+        place_list_rows(container, desired);
     };
 
     const dispose_items = () => {
