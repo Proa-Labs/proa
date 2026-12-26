@@ -146,7 +146,7 @@ cargo proa fmt --check --verify src
 | `proa registry list` | Print configured component registry aliases. |
 | `proa ui add` | Install a source component or block from the Proa UI registries. |
 | `proa ui search`, `view`, `installed`, `diff` | Search the catalog, inspect a component without writing it, list installed components, and show local drift. |
-| `proa rsjs bytes <capture.har>` | Report RSJS requests and body sizes by document path. |
+| `proa rsjs bytes <capture.har>` | Report RSJS requests and response sizes by document path. |
 | `proa rsjs explain` | Explain why an rsjs impl emitted browser JS or stayed server-only. |
 | `proa rsjs crossings` | Print redacted public data crossing records from rsjs strategy sidecars. |
 | `proa site check` | Validate the expected site structure. |
@@ -279,10 +279,12 @@ the browser omits the resource type, the CLI checks `Sec-Fetch-Dest`. When
 both are absent, it treats HTML responses outside known RSJS paths as
 documents. Other HTML responses such as a missing image's error page can
 make that fallback ambiguous. HTTP error documents count, since they can
-also load modules. Redirects and failed module requests are ignored. An unassigned group has
-`route: null`. Use the actual document path with
-`--route`, including any base path. The report includes those paths and module
-filenames. Review them before sharing.
+also load modules. Redirects and failed module requests are ignored.
+
+An unassigned group has `route: null`. This can happen when an iframe and
+its parent share a page reference. Use the path as printed with `--route`,
+including percent escapes and any base path. The report includes those
+paths and module filenames. Review them before sharing.
 
 ## File Selection
 
