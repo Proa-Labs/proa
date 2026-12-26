@@ -3104,6 +3104,7 @@ struct PreparedLinkedCargo {
 #[derive(Debug, Deserialize)]
 struct CargoMetadata {
     packages: Vec<CargoMetadataPackage>,
+    workspace_root: PathBuf,
     workspace_members: Vec<String>,
     #[serde(default)]
     workspace_default_members: Vec<String>,
@@ -3260,6 +3261,7 @@ fn prepare_linked_cargo_with_wrapper_and_environment_and_session(
         "proa:wrapper-executable-fingerprint={wrapper_fingerprint}"
     ));
     let shared_target_scope = shared_cargo_target_scope(
+        &metadata.workspace_root,
         &wrapper_fingerprint,
         &cargo_version,
         &rustc_version,
@@ -3302,7 +3304,7 @@ fn prepare_linked_cargo_with_wrapper_and_environment_and_session(
     // Cargo already isolates profiles, features, target triples, and bin/test
     // roots inside one `--target-dir`, and the descriptor cache keys every unit
     // and snapshot by its exact Cargo coordinate. Share one Cargo target and
-    // content-addressed descriptor cache per wrapper+toolchain scope so `dev`,
+    // content-addressed descriptor cache per workspace and toolchain so `dev`,
     // `test` (across multiple integration tests), `check`, and `build` reuse
     // compiled dependencies instead of multiplying `target/` by every target.
     let namespace = metadata.target_directory.join(TOOL_NAMESPACE_DIR);
@@ -3390,13 +3392,21 @@ fn prepare_linked_cargo_with_wrapper_and_environment_and_session(
 }
 
 fn shared_cargo_target_scope(
+    workspace_root: &Path,
     wrapper_fingerprint: &str,
     cargo_version: &str,
     rustc_version: &str,
     cli_producer: ProducerVersion,
 ) -> String {
     let mut hash = Sha256::new();
-    hash.update(b"proa.rsjs.shared-cargo-target-scope.v1\0");
+    hash.update(b"proa.rsjs.shared-cargo-target-scope.v2\0");
+    // A shared CARGO_TARGET_DIR can serve unrelated workspaces. Cargo may
+    // rewrite a dependency at the same relative path with different bytes.
+    // Keep the descriptor records and both sets of mutable Cargo outputs
+    // together, without adding a host path to the semantic plan.
+    let workspace = workspace_root.as_os_str().as_encoded_bytes();
+    hash.update((workspace.len() as u64).to_le_bytes());
+    hash.update(workspace);
     let producer = format!(
         "{}.{}.{}",
         cli_producer.major, cli_producer.minor, cli_producer.patch
