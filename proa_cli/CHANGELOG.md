@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `proa rsjs bytes <capture.har>` reports recorded RSJS response sizes per
+  document path, with `--route` and `--json` options.
+
+### Changed
+
+- `proa site inspect --json` now returns `"unmeasured"` for `clientJavaScript`.
+  Scripts matching `"none"` should handle the new value. The route registry
+  alone cannot determine which JavaScript a browser loads.
+
 ## [0.2.5](https://github.com/Proa-Labs/proa/compare/proa-cli-v0.2.4...proa-cli-v0.2.5) - 2026-12-25
 
 ### Breaking changes

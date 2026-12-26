@@ -18,6 +18,7 @@ readonly -a MAIN_SHARD_2=(
   lifecycle_check
   rsjs_linked_site_codegen
   rsjs_build_wrapper
+  rsjs_bytes
   cli
   content_coverage
   live_lint
@@ -59,6 +60,7 @@ readonly -a PR_SHARD_1A=(
 )
 readonly -a PR_SHARD_1B=(
   rsjs_build_wrapper
+  rsjs_bytes
   rsjs_pipeline
   rsjs_unit_projection
   rsjs_final
