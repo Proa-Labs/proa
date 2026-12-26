@@ -698,7 +698,9 @@ export function format_text_attr(_template, plan, ...values) {
 }
 
 function render_text_plan(plan, values, attribute) {
-    return JSON.parse(plan).map((part) => {
+    // Older generated modules pass a serialized layout.
+    const parts = Array.isArray(plan) ? plan : JSON.parse(plan);
+    return parts.map((part) => {
         if (Object.hasOwn(part, 'text')) return part.text;
         const value = values[part.arg];
         if (!Object.hasOwn(part, 'width')) {

@@ -103,6 +103,7 @@ struct EmitContext {
     f32_signals: HashSet<SignalId>,
     inferred_signals: HashSet<SignalId>,
     linked_helper_calls: Option<BTreeMap<HelperCallEdgeId, LinkedHelperCallTarget>>,
+    text_plans: crate::client::TextPlans,
 }
 
 impl EmitContext {
@@ -150,6 +151,7 @@ impl EmitContext {
             f32_signals: HashSet::new(),
             inferred_signals: HashSet::new(),
             linked_helper_calls: None,
+            text_plans: None,
         }
     }
 
@@ -161,6 +163,7 @@ impl EmitContext {
     fn client_emit_context(&self) -> ClientEmitContext {
         let mut ctx = ClientEmitContext::default();
         ctx.f32_signals.clone_from(&self.f32_signals);
+        ctx.text_plans.clone_from(&self.text_plans);
         ctx.inferred_signals.clone_from(&self.inferred_signals);
         match &self.linked_helper_calls {
             Some(calls) => ctx.with_linked_helper_calls(calls.clone()),
@@ -419,7 +422,7 @@ fn try_emit_impl(
         &reachable_component_fragment_mounts,
     );
     if let Some(helpers) = linked_helpers {
-        numeric_runtime_helpers.extend(linked_helper_numeric_runtime_helpers(helpers));
+        extend_linked_helper_numeric_runtime_helpers(&mut numeric_runtime_helpers, helpers);
     }
     let mut out = String::new();
     out.push_str(&runtime_import_line(
@@ -429,7 +432,7 @@ fn try_emit_impl(
         &reachable_signal_ids,
         &reachable_node_ref_ids,
         &reachable_query_ids,
-        &numeric_runtime_helpers,
+        &numeric_runtime_helpers.imports,
     ));
     if !reachable_query_ids.is_empty()
         || !reachable_mutation_ids.is_empty()
@@ -463,6 +466,7 @@ fn try_emit_impl(
         &reachable_component_fragment_mounts,
     ));
     out.push('\n');
+    ctx.text_plans = numeric_runtime_helpers.emit_text_plans(&mut out);
     if let Some(helpers) = linked_helpers {
         helpers.emit_private_functions(&mut out)?;
     }
@@ -805,7 +809,7 @@ pub fn try_emit_fragment_resolving_helpers_and_node_refs(
 struct FragmentReachability {
     has_browser_roots: bool,
     uses_query_runtime_helpers: bool,
-    numeric_runtime_helpers: BTreeSet<&'static str>,
+    numeric_runtime_helpers: NumericRuntimeHelpers,
     signal_ids: Vec<SignalId>,
     node_ref_ids: Vec<NodeRefId>,
     query_ids: Vec<QueryId>,
@@ -909,7 +913,7 @@ impl FragmentReachability {
             .iter()
             .any(|id| ctx.f32_signals.contains(id))
         {
-            numeric_runtime_helpers.insert("f32_prop");
+            numeric_runtime_helpers.imports.insert("f32_prop");
         }
         for handler in payload_handlers {
             uses_query_runtime_helpers |= client_block_uses_runtime_helpers(&handler.body);
@@ -1040,7 +1044,7 @@ fn emit_fragment_impl_with_reachability(
     }
     let has_live_query_keys = island_has_live_query_keys(island, &reachable_query_ids);
     if let Some(helpers) = linked_helpers {
-        numeric_runtime_helpers.extend(linked_helper_numeric_runtime_helpers(helpers));
+        extend_linked_helper_numeric_runtime_helpers(&mut numeric_runtime_helpers, helpers);
     }
     let mut out = String::new();
     out.push_str(&runtime_import_line(
@@ -1050,7 +1054,7 @@ fn emit_fragment_impl_with_reachability(
         &reachable_signal_ids,
         &reachable_node_ref_ids,
         &reachable_query_ids,
-        &numeric_runtime_helpers,
+        &numeric_runtime_helpers.imports,
     ));
     if !reachable_query_ids.is_empty()
         || !reachable_mutation_ids.is_empty()
@@ -1070,6 +1074,7 @@ fn emit_fragment_impl_with_reachability(
         &reachable_component_fragment_mounts,
     ));
     out.push('\n');
+    ctx.text_plans = numeric_runtime_helpers.emit_text_plans(&mut out);
     if let Some(helpers) = linked_helpers {
         helpers.emit_private_functions(&mut out)?;
     }
@@ -1632,22 +1637,64 @@ fn linked_helper_uses_runtime_helpers(program: &LinkedHelperProgram) -> bool {
         .any(client_block_uses_runtime_helpers)
 }
 
-fn linked_helper_numeric_runtime_helpers(program: &LinkedHelperProgram) -> BTreeSet<&'static str> {
-    let mut helpers = BTreeSet::new();
-    for block in program.helper_bodies() {
-        extend_numeric_runtime_helpers_from_block(&mut helpers, block);
+#[derive(Default)]
+struct NumericRuntimeHelpers {
+    imports: BTreeSet<&'static str>,
+    text_plans: BTreeSet<String>,
+}
+
+impl NumericRuntimeHelpers {
+    fn emit_text_plans(self, out: &mut String) -> crate::client::TextPlans {
+        let mut ids = BTreeMap::new();
+        for plan in self.text_plans {
+            // Descriptors also come from outside this crate. Only emit flat
+            // JSON records as literals, and never splice descriptor source
+            // directly into JS. Fall back to the string ABI for other shapes.
+            let Ok(parts) = serde_json::from_str::<Vec<BTreeMap<String, serde_json::Value>>>(&plan)
+            else {
+                continue;
+            };
+            if !parts.iter().all(|fields| {
+                fields.iter().all(|(key, value)| {
+                    key != "__proto__" && !value.is_array() && !value.is_object()
+                })
+            }) {
+                continue;
+            }
+            let literal = serde_json::to_string(&parts)
+                .expect("JSON values serialize")
+                .replace('<', "\\u003c")
+                .replace('\u{2028}', "\\u2028")
+                .replace('\u{2029}', "\\u2029");
+            let id = ids.len();
+            let _ = writeln!(out, "const __rsjs_text_plan_{id} = {literal};");
+            ids.insert(plan, id);
+        }
+        if ids.is_empty() {
+            return None;
+        }
+        out.push('\n');
+        Some(std::sync::Arc::new(ids))
     }
-    helpers
+}
+
+fn extend_linked_helper_numeric_runtime_helpers(
+    helpers: &mut NumericRuntimeHelpers,
+    program: &LinkedHelperProgram,
+) {
+    for block in program.helper_bodies() {
+        extend_numeric_runtime_helpers_from_block(helpers, block);
+    }
 }
 
 fn extend_numeric_runtime_helpers_from_block(
-    helpers: &mut BTreeSet<&'static str>,
+    helpers: &mut NumericRuntimeHelpers,
     block: &ClientBlock,
 ) {
     // A Some(payload) binding or query result can introduce a scalar f32
     // even in an island without any scalar f32 signals.
-    if !helpers.contains("display_f32") && crate::client::block_declares_f32(block) {
-        helpers.extend(crate::client::F32_RUNTIME_HELPERS);
+    if !helpers.imports.contains("display_f32") && crate::client::block_declares_f32(block) {
+        helpers.imports.extend(crate::client::F32_RUNTIME_HELPERS);
     }
     crate::walk_client_block(block, &mut |expression| {
         record_numeric_runtime_helper(helpers, expression);
@@ -1655,7 +1702,7 @@ fn extend_numeric_runtime_helpers_from_block(
 }
 
 fn extend_numeric_runtime_helpers_from_expr(
-    helpers: &mut BTreeSet<&'static str>,
+    helpers: &mut NumericRuntimeHelpers,
     expression: &ClientExpr,
 ) {
     crate::walk_client_expr(expression, &mut |expression| {
@@ -1663,34 +1710,31 @@ fn extend_numeric_runtime_helpers_from_expr(
     });
 }
 
-fn record_numeric_runtime_helper(helpers: &mut BTreeSet<&'static str>, expression: &ClientExpr) {
+fn record_numeric_runtime_helper(helpers: &mut NumericRuntimeHelpers, expression: &ClientExpr) {
     match expression {
-        ClientExpr::Call {
-            function: crate::ClientFunctionRef::Runtime(name),
-            ..
-        } if name == "format_text" => {
-            helpers.insert("format_text");
-        }
-        ClientExpr::Call {
-            function: crate::ClientFunctionRef::Runtime(name),
-            ..
-        } if name == "format_text_attr" => {
-            helpers.insert("format_text_attr");
+        ClientExpr::Call { function, args } => {
+            let Some(name) = function.text_formatter() else {
+                return;
+            };
+            helpers.imports.insert(name);
+            if let Some(ClientExpr::Literal(Value::String(plan))) = args.get(1) {
+                helpers.text_plans.insert(plan.clone());
+            }
         }
 
         ClientExpr::Binary { op, .. } => {
             if let Some(helper) = op.dyn_helper_js() {
-                helpers.insert(helper);
+                helpers.imports.insert(helper);
             }
             if let Some(helper) = op.checked_helper_js() {
-                helpers.insert(helper);
+                helpers.imports.insert(helper);
             }
         }
         ClientExpr::Unary {
             op: ClientUnaryOp::CheckedNeg(_),
             ..
         } => {
-            helpers.insert("checked_int_neg");
+            helpers.imports.insert("checked_int_neg");
         }
         _ => {}
     }
@@ -1742,15 +1786,15 @@ fn island_numeric_runtime_helpers(
     reachable_query_ids: &[QueryId],
     reachable_mutation_ids: &[MutationId],
     reachable_component_fragment_mounts: &[(NodeId, String)],
-) -> BTreeSet<&'static str> {
-    let mut helpers = BTreeSet::new();
+) -> NumericRuntimeHelpers {
+    let mut helpers = NumericRuntimeHelpers::default();
     if reachable_signal_ids
         .iter()
         .any(|id| ctx.f32_signals.contains(id))
     {
-        helpers.extend(crate::client::F32_RUNTIME_HELPERS);
+        helpers.imports.extend(crate::client::F32_RUNTIME_HELPERS);
         if !reachable_component_fragment_mounts.is_empty() {
-            helpers.insert("f32_prop");
+            helpers.imports.insert("f32_prop");
         }
     }
     for_each_reachable_client_root(
@@ -5583,6 +5627,14 @@ mod tests {
             producer_id: 7,
             payload_arity: 0,
             body: ClientBlock::from_stmts(vec![
+                ClientStmt::Expr(ClientExpr::call(
+                    ClientFunctionRef::Runtime("format_text".to_owned()),
+                    vec![
+                        ClientExpr::string("{}"),
+                        ClientExpr::string(r#"[{"arg":0}]"#),
+                        ClientExpr::int(1),
+                    ],
+                )),
                 ClientStmt::Expr(ClientExpr::Project {
                     target: Box::new(ClientExpr::Literal(Value::Null)),
                     path: JsonPointer::new("/value"),
@@ -5607,6 +5659,8 @@ mod tests {
         );
         assert!(
             fragment.contains("checked_int_add")
+                && fragment.contains(r#"const __rsjs_text_plan_0 = [{"arg":0}];"#)
+                && fragment.contains(r#"format_text("{}", __rsjs_text_plan_0, 1)"#)
                 && fragment.contains("from \"/rsjs-runtime.js\"")
                 && fragment.contains("from \"/rsjs-runtime-query.js\""),
             "forced payload code must bring every runtime symbol it emits into scope:\n{fragment}"
@@ -6103,6 +6157,56 @@ mod tests {
                 && !js.contains("/rsjs-runtime-query.js"),
             "unreachable query/mutation declarations must not ship JS runtime state; got:\n{js}"
         );
+    }
+
+    #[test]
+    fn text_plans_are_shared_only_by_reachable_formatters_in_the_module() {
+        use crate::builder::IslandBuilder;
+
+        let mut b = IslandBuilder::new();
+        let value = b.signal(Value::Bool(true));
+        let root = b.element("div", None);
+        let plan = "[{\"text\":\"</script>\u{2028}\u{2029}\"},{\"arg\":0,\"attr_bool\":true}]";
+        let format = |name: &str, layout: &str| {
+            ClientExpr::call(
+                ClientFunctionRef::Runtime(name.to_string()),
+                vec![
+                    ClientExpr::string("{}"),
+                    ClientExpr::string(layout),
+                    ClientExpr::SignalRead(value),
+                ],
+            )
+        };
+        for name in ["format_text", "format_text_attr", "format_text"] {
+            let expr = b.expr(format(name, plan));
+            let span = b.element("span", Some(root));
+            b.bind_text(span, expr);
+        }
+        let _unused = b.expr(format("format_text", r#"[{"text":"unreachable"}]"#));
+        b.set_root(root);
+        let island = b.build();
+        for js in [
+            emit(&island, "Labels"),
+            emit_fragment(&island, "labels_123"),
+        ] {
+            assert_eq!(js.matches("const __rsjs_text_plan_").count(), 1, "{js}");
+            assert_eq!(js.matches(", __rsjs_text_plan_0,").count(), 3, "{js}");
+            assert!(js.contains(r#"\u003c/script>\u2028\u2029"#), "{js}");
+            assert!(!js.contains("unreachable") && !js.contains("</script>"));
+        }
+        let standalone = crate::client::emit_client_expr_js(&format("format_text", plan)).unwrap();
+        assert!(!standalone.contains("__rsjs_text_plan_"));
+    }
+
+    #[test]
+    fn arbitrary_descriptor_strings_are_never_embedded_as_javascript_source() {
+        let mut helpers = NumericRuntimeHelpers::default();
+        for input in [r#"[]; run()"#, r#"[{"__proto__":42}]"#, r#"[{"arg":{}}]"#] {
+            helpers.text_plans.insert(input.into());
+        }
+        let mut out = String::new();
+        assert!(helpers.emit_text_plans(&mut out).is_none());
+        assert_eq!(out, "");
     }
 
     #[test]

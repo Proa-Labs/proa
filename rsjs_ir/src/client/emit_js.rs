@@ -102,6 +102,20 @@ impl fmt::Display for ClientEmitError {
 
 impl std::error::Error for ClientEmitError {}
 
+impl ClientFunctionRef {
+    pub(crate) fn text_formatter(&self) -> Option<&'static str> {
+        match self {
+            Self::Runtime(name) if name == "format_text" => Some("format_text"),
+            Self::Runtime(name) if name == "format_text_attr" => Some("format_text_attr"),
+            _ => None,
+        }
+    }
+}
+
+/// Per-module layout IDs shared by all its expression emitters. Standalone
+/// expressions have no enclosing scope in which to declare constants.
+pub(crate) type TextPlans = Option<std::sync::Arc<BTreeMap<String, usize>>>;
+
 /// Naming hooks used by the isolated v3 emitter.
 #[derive(Debug, Clone)]
 pub struct ClientEmitContext {
@@ -119,6 +133,7 @@ pub struct ClientEmitContext {
     pub(crate) inferred_signals: HashSet<SignalId>,
     pub(crate) f32_locals: HashSet<ClientLocalId>,
     pub(crate) optional_f32_locals: HashSet<ClientLocalId>,
+    pub(crate) text_plans: TextPlans,
     pub(crate) linked_helper_calls:
         Option<BTreeMap<crate::abi::HelperCallEdgeId, LinkedHelperCallTarget>>,
 }
@@ -140,6 +155,7 @@ impl Default for ClientEmitContext {
             inferred_signals: HashSet::new(),
             f32_locals: HashSet::new(),
             optional_f32_locals: HashSet::new(),
+            text_plans: None,
             linked_helper_calls: None,
         }
     }
@@ -1214,12 +1230,24 @@ fn emit_call(
             return Err(ClientEmitError::UnresolvedFunctionRef(path.clone()));
         }
     }
+    let plan_id = match (&ctx.text_plans, args.get(1)) {
+        (Some(plans), Some(ClientExpr::Literal(Value::String(plan))))
+            if function.text_formatter().is_some() =>
+        {
+            plans.get(plan)
+        }
+        _ => None,
+    };
     out.push('(');
     for (i, arg) in args.iter().enumerate() {
         if i > 0 {
             out.push_str(", ");
         }
-        if let Some(expected) = linked_target.and_then(|target| target.parameter_types().get(i)) {
+        if let (1, Some(id)) = (i, plan_id) {
+            let _ = write!(out, "__rsjs_text_plan_{id}");
+        } else if let Some(expected) =
+            linked_target.and_then(|target| target.parameter_types().get(i))
+        {
             emit_expr_with_expected_type(out, arg, expected, ctx)?;
         } else {
             emit_expr_with_context(out, arg, ctx)?;
