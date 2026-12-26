@@ -1219,14 +1219,15 @@ function refetch(entry, trailing = false) {
     // A local write has no server revision. Even after its optimistic
     // owner goes away, an earlier request cannot establish freshness.
     const version = entry.write_version;
-    const can_stream = () => !entry.disposed && entry.in_flight === request &&
-        entry.write_version === version && !entry.optimistic_write;
     const catching_up = entry.is_stale;
     let revision = null;
+    const older_response = () => entry.revision !== null && (revision === null || revision < entry.revision);
+    const can_stream = () => !entry.disposed && entry.in_flight === request &&
+        entry.write_version === version && !entry.optimistic_write && !older_response();
     entry.status = had_data ? 'refetching' : 'loading';
     reset_download_progress(entry);
-    let streaming = entry.options.stream_text && !had_data;
-    if (streaming) entry.data = '';
+    const streaming = entry.options.stream_text;
+    if (streaming && !had_data) entry.data = '';
     const request = execute_fetch(
         entry.fetcher,
         entry.options,
@@ -1246,12 +1247,8 @@ function refetch(entry, trailing = false) {
                     ? (loaded, total) => { if (can_stream()) set_download_progress(entry, loaded, total); }
                     : null,
             on_stream_text:
-                entry.options && entry.options.stream_text
-                    ? (text) => {
-                        if (!can_stream()) return;
-                        if (text) streaming = true;
-                        set_stream_text(entry, text);
-                    }
+                streaming
+                    ? (text) => { if (can_stream()) set_stream_text(entry, text); }
                     : null,
             signal: controller?.signal,
         },
@@ -1264,29 +1261,38 @@ function refetch(entry, trailing = false) {
                 // A push after the last local write has already replaced it.
                 // Prefer a strictly newer server revision, but keep the
                 // catch-up policy since neither revision proves write order.
-                if (!entry.optimistic_write && entry.pushed_version === entry.write_version &&
+                if (!entry.optimistic_write && entry.snapshot_version === entry.write_version &&
                     revision !== null && revision > entry.revision) {
                     accept_snapshot(entry, data, revision);
                 }
                 finish_fetch(entry, version, trailing);
                 return entry.data;
             }
-            const superseded = entry.revision !== null && (revision === null || revision < entry.revision);
+            const superseded = older_response();
             // An optimistic writer still owns the value until it commits or rolls back.
             if (superseded || entry.optimistic_write) {
-                if (streaming && !superseded) {
-                    // The oldest pending edit saved an incomplete prefix.
-                    // Keep the edit visible, but restore the complete response
-                    // if every overlapping edit subsequently rolls back.
+                if (!superseded) {
+                    // Save the latest complete response for rollback. This
+                    // includes empty text and replaces any streamed prefix.
                     let first = entry.optimistic_write;
-                    while (first.previous) first = first.previous;
+                    // A confirmed edit is a rollback boundary. The version
+                    // check above ensures this GET started after it committed.
+                    while (first.previous && first.previous.confirmed_at_fetch_count === undefined) {
+                        first = first.previous;
+                    }
                     first.before.data = data;
                     first.before.data_updated_at = Date.now();
+                    // Remember the server revision even while the draft is
+                    // visible, so an older GET cannot replace this fallback.
+                    entry.revision = revision;
+                    entry.snapshot_version = version;
                 }
                 entry.status = entry.data === undefined ? 'idle' : 'success';
                 entry.error = undefined;
-                // An authoritative push already covers an older response.
-                entry.is_stale = entry.data === undefined || !superseded;
+                // A newer snapshot covers an older response unless a local
+                // write has replaced that snapshot and still needs validation.
+                entry.is_stale = entry.data === undefined || !!entry.optimistic_write ||
+                    entry.snapshot_version !== version;
             } else {
                 accept_snapshot(entry, data, revision);
             }
@@ -1318,6 +1324,7 @@ function accept_snapshot(entry, data, revision) {
     entry.optimistic_write = undefined;
     entry.data = data;
     entry.revision = revision;
+    entry.snapshot_version = entry.write_version;
     entry.error = undefined;
     entry.status = 'success';
     entry.is_stale = false;
@@ -1478,7 +1485,6 @@ function live_event(pool, event) {
                 (entry.revision !== null && revision <= entry.revision)) continue;
             const catching_up = entry.in_flight && entry.is_stale;
             accept_snapshot(entry, frame.data, revision);
-            entry.pushed_version = entry.write_version;
             if (catching_up) entry.is_stale = true;
             notify(entry);
         } else if (any_prefix_matches([frame], key)) {

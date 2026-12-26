@@ -405,32 +405,54 @@ test('a write during a queued invalidation can still request one trailing read',
     assert.ok(!cart.is_stale());
 });
 
-test('rollback restores the complete response when a stream finishes under an edit', async () => {
-    const reads = pending_reads();
-    const cart = register_query({
-        key, fetcher: { url: '/cart', response: 'text' },
-        options: { stream_text: true },
+for (const initial of [undefined, 'cached']) {
+    test('rollback retains JSON fetched during the edit, initial=' + initial, async () => {
+        const reads = pending_reads();
+        if (initial !== undefined) set_data(key, initial);
+        const cart = register_query(config);
+        const write = register_mutation({
+            key: ['edit'], runner: '/edit', invalidates: [key],
+            options: { optimistic_update: 'draft' },
+        }).run({});
+        const request = cart.refetch();
+        reads[1](Response.json('latest'));
+        assert.equal(await request, 'draft');
+        reads[0](new Response(null, { status: 422 }));
+        await assert.rejects(write, /422/);
+        assert.equal(cart.data(), 'latest');
+        assert.ok(cart.is_success());
     });
-    const request = cart.refetch();
-    let stream;
-    reads[0](new Response(new ReadableStream({ start(ctrl) { stream = ctrl; } })));
-    stream.enqueue(new TextEncoder().encode('one'));
-    await tick();
-    assert.equal(cart.data(), 'one');
-    const write = register_mutation({
-        key: ['edit'], runner: '/edit', invalidates: [key],
-        options: { optimistic_update: 'draft' },
-    }).run({});
-    stream.enqueue(new TextEncoder().encode('two'));
-    stream.close();
-    assert.equal(await request, 'draft');
-    assert.equal(cart.data(), 'draft');
-    reads[1](new Response(null, { status: 422 }));
-    await assert.rejects(write, /422/);
-    assert.equal(cart.data(), 'onetwo');
-    assert.ok(cart.is_success());
-    assert.ok(cart.is_stale());
-});
+}
+
+for (const [cached, prefix, suffix] of [[undefined, 'one', 'two'], ['old', '', 'new'], ['old', '', '']]) {
+    test('rollback restores the completed stream ' + JSON.stringify([cached, prefix, suffix]), async () => {
+        const reads = pending_reads();
+        if (cached !== undefined) set_data(key, cached);
+        const cart = register_query({
+            key, fetcher: { url: '/cart', response: 'text' },
+            options: { stream_text: true },
+        });
+        const request = cart.refetch();
+        let stream;
+        reads[0](new Response(new ReadableStream({ start(ctrl) { stream = ctrl; } })));
+        if (prefix) stream.enqueue(new TextEncoder().encode(prefix));
+        await tick();
+        assert.equal(cart.data(), prefix || cached);
+        const write = register_mutation({
+            key: ['edit'], runner: '/edit', invalidates: [key],
+            options: { optimistic_update: 'draft' },
+        }).run({});
+        if (suffix) stream.enqueue(new TextEncoder().encode(suffix));
+        stream.close();
+        assert.equal(await request, 'draft');
+        assert.equal(cart.data(), 'draft');
+        reads[1](new Response(null, { status: 422 }));
+        await assert.rejects(write, /422/);
+        assert.equal(cart.data(), prefix + suffix);
+        assert.ok(cart.is_success());
+        assert.ok(cart.is_stale());
+    });
+}
 
 test('an optimistic write revoked by a reset cannot discard an explicit read', async () => {
     const reads = pending_reads();
