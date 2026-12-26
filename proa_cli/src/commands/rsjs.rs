@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::{Args, Subcommand};
 
-use crate::rsjs;
+use crate::lifecycle::inspection;
 use crate::util::resolve_config_root;
 
 #[derive(Debug, Args)]
@@ -21,13 +21,13 @@ pub(crate) struct RsjsArgs {
 enum RsjsCommand {
     /// Explain why an rsjs impl emitted browser JS or stayed server-only.
     Explain(RsjsExplainArgs),
-    /// Print redacted public data crossing records from rsjs strategy sidecars.
+    /// List redacted client crossings for the selected components.
     Crossings(RsjsCrossingsArgs),
 }
 
 #[derive(Debug, Args)]
 struct RsjsExplainArgs {
-    /// Strategy sidecar path, analysis id, runtime asset id, struct name, or struct path.
+    /// Strategy sidecar path, definition key, analysis id, runtime asset id, struct name, or struct path.
     selector: String,
     /// Proa project root. Defaults to the nearest root.
     #[arg(long)]
@@ -39,7 +39,7 @@ struct RsjsExplainArgs {
 
 #[derive(Debug, Args)]
 struct RsjsCrossingsArgs {
-    /// Optional strategy sidecar path, analysis id, runtime asset id, struct name, or struct path.
+    /// Optional strategy sidecar path, definition key, analysis id, runtime asset id, struct name, or struct path.
     selector: Option<String>,
     /// Proa project root. Defaults to the nearest root.
     #[arg(long)]
@@ -53,13 +53,11 @@ pub(crate) fn run(args: RsjsArgs) -> Result<()> {
     match args.command {
         RsjsCommand::Explain(args) => {
             let root = resolve_config_root(args.root)?;
-            let explanation = rsjs::explain_strategy(&root, &args.selector)?;
-            rsjs::print_strategy_explanation(&explanation, args.json)
+            inspection::explain(&root, &args.selector, args.json)
         }
         RsjsCommand::Crossings(args) => {
             let root = resolve_config_root(args.root)?;
-            let report = rsjs::crossing_report(&root, args.selector.as_deref())?;
-            rsjs::print_crossing_report(&report, args.json)
+            inspection::crossings(&root, args.selector.as_deref(), args.json)
         }
     }
 }
