@@ -15,7 +15,9 @@
 /**
  * Structural cache key. Matches the rsjs Rust authoring model:
  * `["stock", "AAPL"]`, `["cart", userId]`. Equality is structural,
- * not by reference.
+ * not by reference. Safe integer numbers and their bigint equivalents
+ * share a cache entry. Use bigint for larger integer IDs. Strings such
+ * as "42" always stay distinct from numeric IDs.
  */
 export type QueryKey = ReadonlyArray<unknown>;
 

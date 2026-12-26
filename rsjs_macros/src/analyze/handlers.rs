@@ -2838,9 +2838,16 @@ pub(super) fn handler_literal_match_pattern(
     if let Some(domain) = integer_domain {
         coerce_integer_literals_to_domain(&mut value, domain, pat.span())?;
     }
+    // Pattern tests bypass binary expression lowering. The scrutinee
+    // can still be an inferred integer whose seed selected BigInt.
+    let op = if integer_domain.is_none() && integer_literal_only(&value) {
+        BinOp::DynEq
+    } else {
+        BinOp::Eq
+    };
     Ok(HandlerLiteralMatchPattern {
         condition: FrontendExpr::BinaryOp {
-            op: BinOp::Eq,
+            op,
             lhs: Box::new(FrontendExpr::Local(local)),
             rhs: Box::new(value),
         },
