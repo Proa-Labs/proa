@@ -106,7 +106,28 @@ fn attributes_canonical_and_hashed_modules_to_their_own_page() {
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains("/shop") && text.contains("runtime.fedcba0123456789.js"));
+    assert!(text.lines().any(|line| line
+        .split_whitespace()
+        .eq(["unknown", "48", "209", "3", "requests"])));
     assert!(!text.contains("secret"));
+}
+
+#[test]
+fn reports_a_single_module_on_a_return_visit() {
+    let output = inspect(
+        json!([
+            document("return", "/shop"),
+            module("return", "rsjs/island/component_row.js", 3, 183)
+        ]),
+        &["--route", "/shop"],
+    );
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    let total = text.lines().last().unwrap();
+    assert_eq!(
+        total.split_whitespace().collect::<Vec<_>>(),
+        ["unknown", "3", "183", "1", "request"]
+    );
 }
 
 #[test]

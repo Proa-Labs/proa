@@ -286,12 +286,13 @@ pub(super) fn print(pages: &[Page], json: bool) -> Result<()> {
                 module.file
             );
         }
+        let count = page.modules.len();
+        let unit = if count == 1 { "request" } else { "requests" };
         println!(
-            "  {:>12} {:>10} {:>10}          {} requests",
+            "  {:>12} {:>10} {:>10}          {count} {unit}",
             bytes(page.transfer_bytes),
             bytes(page.body_bytes),
             bytes(page.decoded_bytes),
-            page.modules.len()
         );
     }
     Ok(())
