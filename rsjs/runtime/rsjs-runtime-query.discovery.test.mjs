@@ -66,13 +66,27 @@ test('page disposal and a replaced document both retire the scan', () => {
 
 test('a host with an unsupported observer target still rescans', () => {
     globalThis.document = page(2, 'b');
+    let attempts = 0;
+    let disconnects = 0;
     globalThis.MutationObserver = class {
-        observe() { throw new TypeError('Not a DOM node'); }
-        disconnect() {}
+        observe() {
+            attempts++;
+            throw new TypeError('Not a DOM node');
+        }
+        takeRecords() { return []; }
+        disconnect() { disconnects++; }
     };
     assert.equal(read(), 2);
     Object.assign(document, page(1, 'a'));
     assert.equal(read(), 1);
+    assert.equal(attempts, 2);
+    assert.equal(disconnects, 2);
+
+    // A partial observer without takeRecords cannot detect same-turn edits.
+    delete globalThis.MutationObserver.prototype.takeRecords;
+    Object.assign(document, page(0, '0'));
+    assert.equal(read(), 0);
+    assert.equal(attempts, 2);
 });
 
 test('a synchronous subscriber can register a query later in the same seed table', () => {
