@@ -432,15 +432,61 @@ function install_page_query_seed(key, state, rank) {
     reconcile_ranked_ssr_seed(skey, state, rank);
 }
 
+// A clean scan is reusable only while this exact document is unchanged.
+// Disconnect on the first mutation: a quiet page pays no polling cost and
+// a busy one stops producing records until the next query actually needs it.
+let page_seed_scan;
+
+function forget_page_seed_scan() {
+    page_seed_scan?.observer.disconnect();
+    page_seed_scan = undefined;
+}
+
+function needs_page_seed_scan() {
+    if (typeof document === 'undefined') return false;
+    const previous = page_seed_scan;
+    // Streaming/morph code may register a query in the very same turn as
+    // inserting or editing a script, before observer callbacks can run.
+    if (previous?.complete && previous.document === document &&
+        !previous.observer.takeRecords().length) {
+        return false;
+    }
+    forget_page_seed_scan();
+    if (typeof MutationObserver === 'function') {
+        let observer;
+        try {
+            observer = new MutationObserver(forget_page_seed_scan);
+            if (typeof observer.takeRecords !== 'function') return true;
+            observer.observe(document, {
+                subtree: true, childList: true, characterData: true,
+                attributes: true, attributeFilter: ['id', 'type'],
+            });
+            page_seed_scan = { document, observer, complete: false };
+        } catch {
+            // A partial/non-browser DOM must keep rescanning on demand.
+            observer?.disconnect?.();
+        }
+    }
+    return true;
+}
+
 /** Parse every new or changed page/fragment query seed table. */
 function seed_page_query_table() {
+    if (!needs_page_seed_scan()) return;
+    // Applying a better seed can synchronously notify a subscriber. Its own
+    // lookup needs the later rows too, so never reuse a partial discovery.
+    const scan = page_seed_scan;
+    let complete = true;
     for (const blob of page_query_seed_tables()) {
         const source = blob.textContent || '{}';
         if (PAGE_DEHYDRATED_TABLE_SOURCES.get(blob) === source) continue;
         try {
             const parsed = JSON.parse(source);
             const entries = Array.isArray(parsed) ? parsed : parsed.queries;
-            if (!Array.isArray(entries)) continue;
+            if (!Array.isArray(entries)) {
+                complete = false;
+                continue;
+            }
             for (const entry of entries) {
                 let key;
                 let state;
@@ -465,14 +511,16 @@ function seed_page_query_table() {
             }
             PAGE_DEHYDRATED_TABLE_SOURCES.set(blob, source);
         } catch (e) {
+            // The response may still be streaming the rest of this table.
+            complete = false;
             console.warn('rsjs: failed to parse page-level query seed table', e);
         }
     }
+    if (scan) scan.complete = complete;
 }
 
 function page_dehydrated_seed_for_key(key) {
     if (key === undefined) return undefined;
-    seed_page_query_table();
     return PAGE_DEHYDRATED.get(stringify_key(key));
 }
 
@@ -1706,6 +1754,8 @@ function resolve_query_registration(
         );
     }
 
+    // The declared and effective keys share one DOM discovery pass.
+    seed_page_query_table();
     const static_seed = page_dehydrated_seed_for_key(key);
     const static_initial = static_seed?.state;
     // Adjacent dehydration describes only the SSR key. A live rebind must
@@ -2035,6 +2085,7 @@ export function dispose_page_query_state() {
     PAGE_DEHYDRATED.clear();
     DEHYDRATED.clear();
     MUTATION_METADATA.clear();
+    forget_page_seed_scan();
     PAGE_DEHYDRATED_TABLE_SOURCES = new WeakMap();
 
     for (const entry of MUTATIONS.values()) {
@@ -2060,6 +2111,7 @@ export const rsjs = {
     /** Look up (or create-if-missing) a handle for the given key. */
     query(key) {
         seed_dehydrated_state();
+        seed_page_query_table();
         const initial_seed = page_dehydrated_seed_for_key(key);
         const skey = stringify_key(key);
         let entry = CACHE.get(skey);
