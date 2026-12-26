@@ -543,6 +543,64 @@ pub mod __private {
         Ok(escape_script_json(json))
     }
 
+    /// Keep the ordinary JSON wire shape unless an integer would round in
+    /// JavaScript. Only keys use this codec, never query data or request bodies.
+    pub fn query_key_json<T: serde::Serialize + ?Sized>(
+        value: &T,
+    ) -> Result<String, serde_json::Error> {
+        // Serialize once with the author's real numeric types. Going through
+        // to_value first would widen f32 before producing its shortest digits.
+        let mut json = serde_json::to_string(value)?;
+        // The first unsafe integer has 16 digits. Avoid a JSON tree for
+        // ordinary keys and retain all existing script escaping.
+        if json
+            .as_bytes()
+            .split(|b| !b.is_ascii_digit())
+            .any(|digits| digits.len() >= 16)
+        {
+            let mut key: serde_json::Value = serde_json::from_str(&json)?;
+            if encode_wide_parts(&mut key) {
+                #[derive(serde::Serialize)]
+                struct KeyV1 {
+                    #[serde(rename = "$rsjsKeyV1")]
+                    key: serde_json::Value,
+                }
+                json = serde_json::to_string(&KeyV1 { key })?;
+            }
+        }
+        make_script_json_safe(&mut json);
+        Ok(json)
+    }
+
+    // Within the versioned envelope a tilde introduces decimal digits.
+    // Escape user strings independently, including strings that look like IDs.
+    fn encode_wide_parts(part: &mut serde_json::Value) -> bool {
+        use serde_json::Value;
+        match part {
+            Value::Number(n)
+                if n.as_u64().is_some_and(|n| n >= 1 << 53)
+                    || n.as_i64().is_some_and(|n| n.unsigned_abs() >= 1 << 53) =>
+            {
+                *part = Value::String(format!("~{n}"));
+                true
+            }
+            Value::String(text) => {
+                if text.starts_with('~') {
+                    text.insert(0, '~');
+                }
+                false
+            }
+            // Visit every part even after the first wide integer.
+            Value::Array(values) => values
+                .iter_mut()
+                .fold(false, |wide, v| encode_wide_parts(v) | wide),
+            Value::Object(fields) => fields
+                .values_mut()
+                .fold(false, |wide, v| encode_wide_parts(v) | wide),
+            _ => false,
+        }
+    }
+
     /// Enforce the HTML script-data boundary after arbitrary `ClientEncode`
     /// implementations have appended otherwise-valid JSON.
     #[doc(hidden)]
@@ -686,6 +744,65 @@ mod private_tests {
         assert!(!json.contains('&'));
         assert!(!json.contains('\u{2028}'));
         assert_eq!(serde_json::from_str::<String>(&json).unwrap(), value);
+    }
+
+    #[test]
+    fn ordinary_query_keys_keep_their_original_json() {
+        let safe = (1_i64 << 53) - 1;
+        let key = (
+            "~rows",
+            42_u64,
+            -7_i64,
+            safe,
+            -safe,
+            0.1_f32,
+            "9007199254740993",
+        );
+        assert_eq!(
+            super::__private::query_key_json(&key).unwrap(),
+            super::__private::to_script_json(&key).unwrap()
+        );
+    }
+
+    #[test]
+    fn wide_integer_parts_preserve_the_precision_of_float_neighbors() {
+        let point = (51.248_178_375_505_404_f64, 0.1_f32);
+        let plain = super::__private::query_key_json(&point).unwrap();
+        let mixed = super::__private::query_key_json(&(point, u64::MAX)).unwrap();
+        assert!(mixed.contains(&plain), "{mixed} must preserve {plain}");
+    }
+
+    #[test]
+    fn wide_query_keys_preserve_integer_digits_string_types_and_script_safety() {
+        use serde_json::json;
+        let boundary = 1_i64 << 53;
+        let text = "</script>&\u{2028}";
+        let key = (
+            "~rows",
+            boundary - 1,
+            boundary,
+            boundary + 1,
+            -boundary,
+            i64::MIN,
+            u64::MAX,
+            "9007199254740993",
+            json!({ "~field": ["~9007199254740993", "~~", u64::MAX], "$rsjsKeyV1": text }),
+        );
+        let encoded = super::__private::query_key_json(&key).unwrap();
+        assert!(!encoded.contains(['<', '>', '&', '\u{2028}']));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&encoded).unwrap(),
+            json!({ "$rsjsKeyV1": [
+                "~~rows", 9007199254740991_i64, "~9007199254740992", "~9007199254740993",
+                "~-9007199254740992", "~-9223372036854775808", "~18446744073709551615",
+                "9007199254740993",
+                { "~field": ["~~9007199254740993", "~~~", "~18446744073709551615"], "$rsjsKeyV1": text },
+            ] })
+        );
+        assert_eq!(
+            super::__private::to_script_json(&u64::MAX).unwrap(),
+            "18446744073709551615"
+        );
     }
 
     #[test]
@@ -2406,6 +2523,10 @@ pub struct FetchRequest {
 /// parts into the browser runtime's structural key array. The value is only an
 /// authoring marker; the macro reads the source expression before this stub is
 /// ever used at runtime.
+///
+/// Integers through `i64` and `u64` compare by value across widths. The browser uses a `bigint`
+/// for values outside the JavaScript safe integer range. String IDs remain
+/// distinct from integers, even when their digits are identical.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct QueryKey;
 

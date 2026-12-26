@@ -38,10 +38,10 @@ function tick() {
     return Promise.resolve();
 }
 
-function seed_wrapper(name, initial, f32) {
+function seed_wrapper(name, initial, f32, wide) {
     const script = {
         tagName: 'SCRIPT',
-        textContent: JSON.stringify({ signals: [initial], f32 }),
+        textContent: JSON.stringify({ signals: [initial], f32, wide }),
         getAttribute(attribute) {
             if (attribute === 'type') return 'application/json';
             if (attribute === 'data-rsjs-island') return name;
@@ -117,6 +117,14 @@ assert(localFloat._text_f32() === '-0.0' && localFloat._display_f32() === '-0',
 assert(inferred_signal(floatRoot, 0, null).get() === Infinity, 'a fresh mount decodes the original float');
 assert(inferred_signal(seed_wrapper('string', 'inf'), 0, null).get() === 'inf',
     'unmarked strings keep their original type');
+
+const wideRoot = seed_wrapper('wide', '18446744073709551615', undefined, [0]);
+assert(inferred_signal(wideRoot, 0, null).get() === 18446744073709551615n,
+    'an inferred u64 field retains its exact integer identity');
+assert(inferred_signal(wideRoot, 0, null, { 0: 42n }).get() === 42n,
+    'a supplied wide value wins over the server seed');
+assert(inferred_signal(seed_wrapper('code', '18446744073709551615'), 0, null).get() === '18446744073709551615',
+    'decimal strings are never promoted by their spelling');
 
 // An inferred float binding receives no width argument from the compiler.
 // A pre-hydration edit wins, then partial inputs keep their exact spelling.

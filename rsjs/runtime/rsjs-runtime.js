@@ -2016,6 +2016,13 @@ export function signal_initial_float(initials, index, fallback, f32 = false) {
 export function inferred_signal(root, index, fallback, seeds) {
     const state = read_island_state(root);
     const supplied = seeds != null && Object.prototype.hasOwnProperty.call(seeds, index);
+    // A wide integer and a user string can have identical JSON seeds.
+    // Only promote cells marked by rustc, including SeedOnce overrides.
+    if (Array.isArray(state?.wide) && state.wide.includes(index)) {
+        return signal(supplied
+            ? signal_initial_wide([seeds[index]], 0, fallback)
+            : signal_initial_wide(state.signals, index, fallback));
+    }
     if (Array.isArray(state?.f32) && state.f32.includes(index)) {
         const value = supplied
             ? narrow_f32(seeds[index])

@@ -149,6 +149,17 @@ let reviews = rsjs::QueryKey::new(("product", product_id, "reviews"));
 let search = rsjs::QueryKey::new(("search", query.get()));
 ```
 
+Integer parts compare by value across Rust widths. A JavaScript caller can
+use `42` or `42n` for `42_u64`. Use `9007199254740993n` for
+`9_007_199_254_740_993_u64` because a JavaScript number loses precision
+there. A string such as `"9007199254740993"` identifies a different entry.
+If a JavaScript caller previously used a decimal string to find a mutation
+declared with an integer literal, pass the numeric ID instead.
+
+Deploy the server and generated browser assets together when using wide integer
+keys. For mixed versions or live event streams that require JSON-safe key
+parts, use decimal strings consistently in signals, queries and invalidations.
+
 The key identifies the cache entry. The `FetchRequest` describes the browser
 request and stays static. Keys do not substitute URL parameters or send their
 parts to the endpoint. Keep the server seed, cache key, and literal request

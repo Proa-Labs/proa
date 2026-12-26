@@ -81,6 +81,13 @@ pub trait ClientEncode {
         false
     }
 
+    /// Only rustc can distinguish a wide integer field from an ordinary
+    /// string containing the same digits in an inferred signal seed.
+    #[doc(hidden)]
+    fn is_wide_integer_signal(&self) -> bool {
+        false
+    }
+
     /// Encode `self` to a fresh string. Convenience wrapper.
     fn encode(&self) -> String {
         let mut out = String::new();
@@ -631,6 +638,10 @@ macro_rules! impl_wide_int {
     ($($t:ty),* $(,)?) => {
         $(
             impl ClientEncode for $t {
+                fn is_wide_integer_signal(&self) -> bool {
+                    true
+                }
+
                 fn encode_into(&self, out: &mut String) {
                     out.push('"');
                     let _ = write!(out, "{}", self);
@@ -751,9 +762,18 @@ impl<T: ClientEncode + ?Sized> ClientEncode for &T {
     fn is_f32_signal(&self) -> bool {
         (**self).is_f32_signal()
     }
+
+    fn is_wide_integer_signal(&self) -> bool {
+        (**self).is_wide_integer_signal()
+    }
 }
 
 impl<T: ClientEncode> ClientEncode for Option<T> {
+    fn is_wide_integer_signal(&self) -> bool {
+        self.as_ref()
+            .is_some_and(ClientEncode::is_wide_integer_signal)
+    }
+
     fn encode_into(&self, out: &mut String) {
         match self {
             None => out.push_str("null"),
@@ -872,6 +892,17 @@ mod tests {
         // Finite floats stay byte-stable.
         assert_eq!(1.5f64.encode(), "1.5");
         assert_eq!((-0.0f64).encode(), "-0");
+    }
+
+    #[test]
+    fn inferred_wide_signal_markers_follow_scalar_values() {
+        assert!(ClientEncode::is_wide_integer_signal(&&u64::MAX));
+        assert!((-7_i64).is_wide_integer_signal());
+        assert!(Some(42_u64).is_wide_integer_signal());
+        assert!(!None::<u64>.is_wide_integer_signal());
+        assert!(!Some("42").is_wide_integer_signal());
+        assert!(!42_u32.is_wide_integer_signal());
+        assert!(!"42".is_wide_integer_signal());
     }
 
     #[test]
