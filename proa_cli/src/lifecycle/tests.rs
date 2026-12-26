@@ -374,6 +374,7 @@ fn metadata_root_selection_never_guesses_between_binaries() {
         }],
         workspace_members: vec!["path+file:///fixture#app@0.1.0".to_string()],
         workspace_default_members: vec!["path+file:///fixture#app@0.1.0".to_string()],
+        workspace_root: PathBuf::from("/fixture"),
         target_directory: PathBuf::from("/fixture/target"),
     };
     let ambiguous =
@@ -418,6 +419,7 @@ fn metadata_test_root_selection_uses_the_explicit_target_kind_and_name() {
         }],
         workspace_members: vec!["path+file:///fixture#app@0.1.0".to_string()],
         workspace_default_members: vec!["path+file:///fixture#app@0.1.0".to_string()],
+        workspace_root: PathBuf::from("/fixture"),
         target_directory: PathBuf::from("/fixture/target"),
     };
     let parsed = parse_cargo_command(
@@ -462,6 +464,7 @@ fn metadata_build_root_selection_uses_the_exact_example_kind_and_name() {
         }],
         workspace_members: vec!["path+file:///fixture#fixture_app@0.1.0".to_string()],
         workspace_default_members: vec!["path+file:///fixture#fixture_app@0.1.0".to_string()],
+        workspace_root: PathBuf::from("/fixture"),
         target_directory: PathBuf::from("/fixture/target"),
     };
     let parsed = parse_cargo_build_command(
@@ -506,6 +509,7 @@ fn metadata_root_selection_rejects_multiple_default_packages() {
             "path+file:///fixture#admin@0.1.0".to_string(),
             "path+file:///fixture#public@0.1.0".to_string(),
         ],
+        workspace_root: PathBuf::from("/fixture"),
         target_directory: PathBuf::from("/fixture/target"),
     };
     let parsed = parse_cargo_build_command(&["cargo", "build"].map(str::to_string)).unwrap();
@@ -928,6 +932,54 @@ fn only_stylesheet_edits_skip_the_rebuild() {
     // An empty change set means the poller saw nothing; it must not be
     // mistaken for a stylesheet-only edit.
     assert!(!is_stylesheet_only_change(&[]));
+}
+
+#[test]
+fn distinct_workspaces_use_distinct_persistent_cargo_targets() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(temp.path()).unwrap();
+    let wrapper = compile_test_wrapper(&root);
+    let command = ["cargo", "check", "--offline"].map(str::to_string);
+    let prepare = |name: &str| {
+        let app = root.join(name);
+        fs::create_dir_all(app.join("src")).unwrap();
+        fs::write(
+            app.join("Cargo.toml"),
+            r#"
+            [package]
+            name = "same_package"
+            version = "0.0.0"
+            edition = "2021"
+
+            [workspace]
+        "#,
+        )
+        .unwrap();
+        fs::write(app.join("src/main.rs"), "fn main() {}\n").unwrap();
+        let prepared = prepare_linked_cargo_with_wrapper(
+            &app,
+            &command,
+            LinkedCargoAction::Check,
+            wrapper.clone(),
+        )
+        .unwrap();
+        let relative = |path: &Path| {
+            path.strip_prefix(&prepared.request.descriptor.source_exclusion_directory)
+                .unwrap()
+                .to_path_buf()
+        };
+        (
+            relative(descriptor_target_dir(&prepared.request)),
+            relative(&prepared.descriptor_cache_directory),
+            relative(&prepared.request.final_target_root),
+        )
+    };
+    let first = prepare("first");
+    let second = prepare("second");
+    assert_ne!(first.0, second.0);
+    assert_ne!(first.1, second.1);
+    assert_ne!(first.2, second.2);
+    assert_eq!(first, prepare("first"));
 }
 
 #[test]

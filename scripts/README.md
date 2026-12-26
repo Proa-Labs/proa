@@ -124,11 +124,12 @@ The Chromium check exercises streamed boundary framing.
 Use the Node, pnpm and Chromium setup above. From the repository root run
 
 ```bash
-node --test scripts/rsjs-browser/*.test.mjs
+node --test scripts/rsjs-browser/suite.mjs
 ```
 
-Each test builds a temporary Rust application through the linked Proa CLI,
-renders it, and loads the generated owner and component modules in Playwright.
+One Node process lets the examples reuse a temporary Cargo workspace. Each
+test builds its own binary through the linked Proa CLI, renders it and loads
+the generated owner and component modules in a fresh Playwright browser.
 The browser reads the real server HTML and query seeds. Routes are local to the
 test. No development server is required.
 

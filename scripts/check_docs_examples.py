@@ -152,6 +152,9 @@ def main():
         hooks, config_imports = check_corpus(project / "syntax", env)
         groups["doc-framework"].update(hooks)
         check(project / "framework", "doc-framework", groups["doc-framework"], framework_deps, args.cli.resolve(), env)
+        # This linked workspace has a fresh path each run. Remove its
+        # path-specific caches when the generated project goes away.
+        env["CARGO_TARGET_DIR"] = str(project / "target")
         check(project / "islands", "doc-islands", groups["doc-islands"], libraries, args.cli.resolve(), env, config_imports)
 
 

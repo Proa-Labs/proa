@@ -128,7 +128,7 @@ jobs:
           pnpm exec playwright install --with-deps --only-shell chromium
           export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
           PROA_CLI="$CARGO_TARGET_DIR/debug/proa" \
-            node --test --test-concurrency=1 scripts/rsjs-browser/*.test.mjs
+            node --test scripts/rsjs-browser/suite.mjs
       - name: Compile framework documentation and link RSJS examples
         run: python3 scripts/check_docs_examples.py --cli "${CARGO_TARGET_DIR:-target}/debug/proa"
       - name: Test browser documentation tools
