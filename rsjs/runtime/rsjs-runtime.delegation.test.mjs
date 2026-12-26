@@ -12,9 +12,6 @@
 //
 //   - addEventListener(name, handler, options)   on the island root
 //   - dispatchEvent({ target, type })            to drive a click
-//   - target.closest(selector)                   walks up the parent
-//                                                chain looking for a
-//                                                matching ancestor
 //   - root.contains(node)                        ancestor check
 //   - element.getAttribute(name)                 marker attr read
 //   - element.parentElement / .nodeType          walk fallback
@@ -103,20 +100,6 @@ function make_element(tag, attrs = {}) {
                     if (!capture) handler(event);
                 }
             }
-        },
-        // closest() returns the nearest ancestor (inclusive) that
-        // matches the selector. We only need `[attr-name]` selectors
-        // for this test.
-        closest(selector) {
-            const m = /^\[([a-zA-Z0-9-]+)\]$/.exec(selector);
-            if (!m) throw new Error(`unsupported selector: ${selector}`);
-            const attr = m[1];
-            let walker = this;
-            while (walker != null) {
-                if (walker.hasAttribute && walker.hasAttribute(attr)) return walker;
-                walker = walker.parentElement;
-            }
-            return null;
         },
         contains(other) {
             let walker = other;
@@ -234,9 +217,8 @@ function make_element(tag, attrs = {}) {
 
 // -------------------------------------------------------------------
 // Test 4: bubbling — a click on a nested element inside a
-// handler-bearing element must resolve to the parent's handler via
-// `closest()`. This is the typical case for an SVG icon inside a
-// `<button on_click=...>`.
+// handler-bearing element must resolve to the parent's handler,
+// as with an SVG icon inside a `<button on_click=...>`.
 // -------------------------------------------------------------------
 {
     const root = make_element('rsjs-island');
@@ -252,8 +234,7 @@ function make_element(tag, attrs = {}) {
         new Map([['0', () => { calls += 1; }]]),
     );
 
-    // event.target is the inner svg, which has no marker; closest()
-    // walks up to find the button.
+    // event.target is the inner svg, which has no marker.
     icon.dispatchEvent({ type: 'click', target: icon });
     assert(calls === 1, `test 4: nested-element click should bubble to parent handler, got ${calls}`);
 }
@@ -444,6 +425,105 @@ function make_element(tag, attrs = {}) {
     assert(payload === 'viewport', `test 10: window listener should decode owner payload, got ${payload}`);
     assert(event.__rsjsCurrentTarget === undefined, 'test 10: current target should be restored after dispatch');
     assert(event.__rsjsOwnerTarget === undefined, 'test 10: owner target should be restored after dispatch');
+}
+
+// A marker belongs to a node, not to one event. Keep the initial path
+// stable if a child handler mutates the DOM while the event is in flight.
+{
+    const root = make_element('rsjs-island');
+    const parent = root.appendChild(make_element('div', { 'data-rsjs-handler': '1' }));
+    const marked = parent.appendChild(make_element('div', { 'data-rsjs-handler': '2' }));
+    const inner = marked.appendChild(make_element('span', { 'data-rsjs-handler': '3' }));
+    const replacement = root.appendChild(make_element('div', { 'data-rsjs-handler': '4' }));
+    const calls = [];
+    const record = e => {
+        calls.push(e.__rsjsCurrentTarget);
+        assert(e.__rsjsCurrentTarget === e.__rsjsOwnerTarget, 'payload follows each current target');
+    };
+    const dispose = bind_delegated_events(root, 'click', new Map([
+        ['1', record], ['4', record],
+        ['3', e => {
+            record(e);
+            if (e.stop) e.cancelBubble = true;
+            if (e.move) inner.parentElement = replacement;
+            if (e.dispose) dispose();
+        }],
+    ]));
+    const text = { nodeType: 3, parentElement: marked };
+    marked.dispatchEvent({ type: 'click', target: text });
+    assert(calls.length === 1 && calls.pop() === parent, 'unrelated markers must not swallow clicks');
+    inner.dispatchEvent({ type: 'click', target: inner, stop: true });
+    assert(calls.length === 1 && calls.pop() === inner, 'a child can stop propagation');
+    const event = { type: 'click', target: inner, move: true, __rsjsCurrentTarget: root };
+    inner.dispatchEvent(event);
+    assert(calls.length === 2 && calls[0] === inner && calls[1] === parent, 'follow the original path');
+    assert(event.__rsjsCurrentTarget === root && !('__rsjsOwnerTarget' in event), 'restore event metadata');
+    calls.length = 0;
+    inner.dispatchEvent({ type: 'click', target: inner, dispose: true });
+    inner.dispatchEvent({ type: 'click', target: inner });
+    assert(calls.length === 1 && calls[0] === inner, 'stop dispatch after disposal');
+}
+
+// Never cross a nested owner even if there is no marker inside it.
+for (const owner of [make_element('rsjs-island'), make_element('div', { 'data-rsjs-component': 'child' })]) {
+    const root = make_element('rsjs-island');
+    const parent = root.appendChild(make_element('div', { 'data-rsjs-handler': '1' }));
+    const child = parent.appendChild(owner).appendChild(make_element('span'));
+    let calls = 0;
+    bind_delegated_events(root, 'click', new Map([['1', () => { calls++; }]]));
+    child.dispatchEvent({ type: 'click', target: child });
+    assert(calls === 0, 'unmarked nested owner content leaked to its parent');
+}
+
+for (const type of ['focus', 'blur', 'scroll', 'pointerenter', 'pointerleave', 'toggle', 'beforetoggle']) {
+    const root = make_element('rsjs-island');
+    const parent = root.appendChild(make_element('div', { 'data-rsjs-handler': '0' }));
+    const child = parent.appendChild(make_element('span'));
+    let calls = 0;
+    const dispose = bind_delegated_events(root, type, new Map([['0', () => { calls++; }]]));
+    assert(root._listeners.get(type)?.[0]?.capture, type + ' must use capture');
+    child.dispatchEvent({ type, target: child, bubbles: false });
+    assert(calls === 0, type + ' must ignore descendant targets');
+    parent.dispatchEvent({ type, target: parent, bubbles: false });
+    dispose();
+    parent.dispatchEvent({ type, target: parent, bubbles: false });
+    assert(calls === 1, type + ' should fire once and clean up');
+}
+
+// Throwing and stopping propagation are separate decisions. Preserve the
+// original exception and clear the current-target tags on the way out.
+{
+    const root = make_element('rsjs-island');
+    const parent = root.appendChild(make_element('div', { 'data-rsjs-handler': 'a' }));
+    const child = parent.appendChild(make_element('button', { 'data-rsjs-handler': 'b' }));
+    const failure = new Error('child');
+    const second = new Error('parent');
+    let calls = 0;
+    bind_delegated_events(root, 'click', new Map([
+        ['b', () => { throw failure; }],
+        ['a', e => {
+            calls++;
+            assert(e.__rsjsCurrentTarget === parent, 'parent lost current target after child failure');
+            if (e.both) throw second;
+        }],
+    ]));
+    for (const both of [false, true]) {
+        const event = { type: 'click', target: child, both };
+        let thrown;
+        try {
+            child.dispatchEvent(event);
+        } catch (error) {
+            thrown = error;
+        }
+        if (both) {
+            assert(thrown instanceof AggregateError && thrown.errors[0] === failure
+                && thrown.errors[1] === second, 'report both failures in order');
+        } else {
+            assert(thrown === failure, 'preserve a single error');
+        }
+        assert(!('__rsjsCurrentTarget' in event) && !('__rsjsOwnerTarget' in event), 'restore event after throw');
+    }
+    assert(calls === 2, 'a throw does not stop propagation');
 }
 
 if (failed > 0) {
