@@ -60,7 +60,6 @@ edge and pending calls are canceled on island teardown.
 
 ```rust,ignore
 use proa_core::{DataLoader, WebContext, WebRenderSync, WriteError};
-use proa_macros::html_sync;
 use rsjs::{event_handler, rsjs, signal};
 use rsjs::web::dom;
 
@@ -71,7 +70,7 @@ pub struct Counter {
 #[rsjs(component, client)]
 impl<L: DataLoader> WebRenderSync<L> for Counter {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let count = signal(self.initial);
+        let count: rsjs::Signal<i32> = signal(self.initial);
         let decrement = event_handler(|_: rsjs::MouseEvent<dom::HtmlButtonElement>| {
             count.update(|value| value - 1);
         });
@@ -79,7 +78,7 @@ impl<L: DataLoader> WebRenderSync<L> for Counter {
             count.update(|value| value + 1);
         });
 
-        html_sync! {
+        proa_macros::html_sync! {
             <div data-counter>
                 <button type="button" on_click={decrement()}>"-"</button>
                 <span>{count.get()}</span>
@@ -90,6 +89,9 @@ impl<L: DataLoader> WebRenderSync<L> for Counter {
     }
 }
 ```
+
+The browser compiler needs the numeric type for `+` and `-` when the initial
+value comes from a server field. The `rsjs::Signal<i32>` annotation supplies it.
 
 Named handlers are the preferred production shape: define them immediately
 before the template, then invoke them in `on_*` attributes. Inline closures

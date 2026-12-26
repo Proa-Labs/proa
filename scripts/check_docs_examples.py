@@ -124,6 +124,14 @@ def main():
                 groups["doc-framework"][name].append(body)
             else:
                 groups["doc-islands"][name].append(body)
+    # The README uses the low-level crates directly. Build the published
+    # example verbatim alongside the guide's linked components.
+    readme = (ROOT / "rsjs/README.md").read_text()
+    quick_start = re.search(r"^## Quick start\s+```rust(?:,ignore)?\n(.*?)^```", readme, re.M | re.S)
+    if not quick_start:
+        raise ValueError("Missing Rust quick start in rsjs/README.md")
+    groups["doc-islands"]["readme_counter"].append(quick_start[1])
+
     # Renaming a fence must not silently remove the regression from CI.
     for group, expected in [("doc-islands", {"workbench", "shipping", "components/stock_tile", "cart", "queue", "search_preview", "live_count", "live_receipt"}),
                             ("doc-framework", {"product", "live_server"})]:
@@ -131,7 +139,7 @@ def main():
             raise ValueError(f"{group} missing checked examples: {sorted(missing)}")
 
     libraries = "".join(f'{name} = {{ path = {json.dumps(str(ROOT / name))} }}\n'
-                        for name in ("proa", "rsjs"))
+                        for name in ("proa", "rsjs", "proa_core", "proa_macros"))
     libraries += 'serde = { version = "1", features = ["derive"] }\n'
     framework_deps = 'axum = { version = "0.8" }\nfutures = { version = "0.3" }\nserde = { version = "1", features = ["derive"] }\n' + "\n".join(
         f'{name} = {{path = {json.dumps(str(ROOT / directory))}, features = {json.dumps(features)}}}'
