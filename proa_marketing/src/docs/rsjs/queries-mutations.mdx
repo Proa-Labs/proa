@@ -156,6 +156,16 @@ there. A string such as `"9007199254740993"` identifies a different entry.
 If a JavaScript caller previously used a decimal string to find a mutation
 declared with an integer literal, pass the numeric ID instead.
 
+A field such as `let id = signal(self.id)` with `id: u64` keeps its integer
+representation after `id.set(42)`. The browser uses `42n` for that value,
+so a JSON mutation body containing the signal still sends the decimal
+string `"42"`. Rust comparisons such as `id.get() == 42` work as written.
+
+In inferred lists of `ClientProps`, RSJS decodes wide integer fields by their
+Rust type and leaves string fields alone. Use owned element types if a list
+or optional ID can start empty. A `Vec<&Row>` or `Option<&u64>` needs a
+present value to supply its integer metadata during server rendering.
+
 Deploy the server and generated browser assets together when using wide integer
 keys. For mixed versions or live event streams that require JSON-safe key
 parts, use decimal strings consistently in signals, queries and invalidations.

@@ -1819,7 +1819,18 @@ impl Analyzer {
         // above because BigInt-versus-Number does not prove Rust width,
         // signedness, or overflow behavior. Equality still needs `DynEq` /
         // `DynNe` to compare a seed-pinned BigInt and Number consistently.
-        if lhs_anchors.dynamic || rhs_anchors.dynamic {
+        // An inferred field can be a BigInt even when the macro sees only
+        // Unknown. Its peer might itself be opaque (e.g. a query projection).
+        // num_eq/num_ne retain strict equality for all non-numeric pairs.
+        let inferred_integer_equality = matches!(op, BinOp::Eq | BinOp::Neq) && {
+            let left = self.frontend_expr_type(lhs, locals);
+            let right = self.frontend_expr_type(rhs, locals);
+            let possibly_integer =
+                |ty: &ClientType| ty.is_unknown() || ty.is_number_int() || ty.is_wide_int();
+            (left.is_unknown() && possibly_integer(&right))
+                || (right.is_unknown() && possibly_integer(&left))
+        };
+        if lhs_anchors.dynamic || rhs_anchors.dynamic || inferred_integer_equality {
             return self.dyn_numeric_binary(op, lhs, rhs, lhs_anchors, rhs_anchors, locals, span);
         }
 
@@ -2306,7 +2317,7 @@ impl Analyzer {
     }
 
     /// Select the representation-aware comparison for an expression with at
-    /// least one shared-state (runtime-pinned) operand.
+    /// least one runtime-pinned shared or inferred operand.
     ///
     /// Ordering comparisons keep the bare JS operator: JavaScript already
     /// defines mixed BigInt/Number ordering exactly (`5n > 4` is `true`), so
@@ -2881,13 +2892,12 @@ pub(super) fn is_wide_int_suffix(suffix: &str) -> bool {
 /// Choose the browser literal representation for a Rust integer token.
 ///
 /// Explicit `i64`/`u64` literals are BigInts from the first lowering step,
-/// including zero and values inside the JS safe-integer range. Unsuffixed and
-/// narrow supported literals stay Numbers. Unsupported widths may use the
-/// `BigInt` variant merely as an internal magnitude carrier when they do not
-/// fit `i64`; source-domain validation still rejects them from client
-/// arithmetic instead of granting them a supported wide domain.
+/// including zero and values inside the JS safe-integer range. Preserve
+/// larger magnitudes even if only rustc knows the eventual destination
+/// (e.g. an unsuffixed write to an inferred signal). The representation
+/// alone does not grant a supported arithmetic domain.
 pub(super) fn int_literal_value(n: i128, suffix: &str) -> Value {
-    if is_wide_int_suffix(suffix) || i64::try_from(n).is_err() {
+    if is_wide_int_suffix(suffix) || n.unsigned_abs() >= 1 << 53 {
         Value::BigInt(n)
     } else {
         Value::Int(i64::try_from(n).expect("range checked above"))
@@ -3259,9 +3269,9 @@ pub(super) fn demote_bigint_literals(expr: &mut FrontendExpr) {
     match expr {
         FrontendExpr::Literal(value) => {
             if let Value::BigInt(n) = value {
-                if let Ok(n) = i64::try_from(*n) {
-                    *value = Value::Int(n);
-                }
+                // A schema-less write can only use a Number when all
+                // digits survive. Keep exact literals through this pass.
+                *value = int_literal_value(*n, "");
             }
         }
         FrontendExpr::BinaryOp {

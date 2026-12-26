@@ -81,11 +81,21 @@ pub trait ClientEncode {
         false
     }
 
-    /// Only rustc can distinguish a wide integer field from an ordinary
-    /// string containing the same digits in an inferred signal seed.
+    /// Only rustc can distinguish wide integers from user strings in an
+    /// inferred signal seed. The value hook also handles unsized references.
     #[doc(hidden)]
-    fn is_wide_integer_signal(&self) -> bool {
-        false
+    fn signal_wide_paths(&self) -> SignalWidePaths {
+        SignalWidePaths::default()
+    }
+
+    /// Optional or empty containers need a schema even without an element.
+    /// The Sized bound keeps ClientEncode usable as a trait object.
+    #[doc(hidden)]
+    fn signal_wide_type() -> SignalWidePaths
+    where
+        Self: Sized,
+    {
+        SignalWidePaths::default()
     }
 
     /// Encode `self` to a fresh string. Convenience wrapper.
@@ -93,6 +103,78 @@ pub trait ClientEncode {
         let mut out = String::new();
         self.encode_into(&mut out);
         out
+    }
+}
+
+/// Rust type information for opaque local signals. Paths are computed once
+/// per ClientProps schema. Leading Vec layers are independent of the schema.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SignalWidePaths {
+    arrays: usize,
+    fields: &'static [Vec<&'static str>],
+}
+
+impl SignalWidePaths {
+    fn scalar() -> Self {
+        static ROOT: [Vec<&str>; 1] = [Vec::new()];
+        Self {
+            arrays: 0,
+            fields: &ROOT,
+        }
+    }
+
+    fn array(mut self) -> Self {
+        self.arrays += 1;
+        self
+    }
+
+    pub fn for_props(
+        meta: &'static ClientPropsMeta,
+        cache: &'static std::sync::OnceLock<Vec<Vec<&'static str>>>,
+    ) -> Self {
+        Self {
+            arrays: 0,
+            fields: cache.get_or_init(|| crate::wide_integer_paths(meta)),
+        }
+    }
+
+    /// Emit only the affected positions. A scalar cell gets a single flag.
+    /// Collections use the same "*" path segments as page-shared state.
+    pub fn write_entry(self, out: &mut String, index: &str, started: &mut bool) {
+        if self.fields.is_empty() {
+            return;
+        }
+        if *started {
+            out.push(',');
+        } else {
+            out.push_str(",\"wide\":{");
+            *started = true;
+        }
+        write_json_string(out, index);
+        out.push(':');
+        if self.arrays == 0 && self.fields[0].is_empty() {
+            out.push_str("true");
+            return;
+        }
+        out.push('[');
+        for (i, path) in self.fields.iter().enumerate() {
+            if i != 0 {
+                out.push(',');
+            }
+            out.push('[');
+            for (j, name) in std::iter::repeat_n("*", self.arrays)
+                .chain(path.iter().copied())
+                .enumerate()
+            {
+                if j != 0 {
+                    out.push(',');
+                }
+                write_json_string(out, name);
+            }
+            out.push(']');
+        }
+        out.push(']');
     }
 }
 
@@ -638,8 +720,12 @@ macro_rules! impl_wide_int {
     ($($t:ty),* $(,)?) => {
         $(
             impl ClientEncode for $t {
-                fn is_wide_integer_signal(&self) -> bool {
-                    true
+                fn signal_wide_paths(&self) -> SignalWidePaths {
+                    Self::signal_wide_type()
+                }
+
+                fn signal_wide_type() -> SignalWidePaths {
+                    SignalWidePaths::scalar()
                 }
 
                 fn encode_into(&self, out: &mut String) {
@@ -763,15 +849,19 @@ impl<T: ClientEncode + ?Sized> ClientEncode for &T {
         (**self).is_f32_signal()
     }
 
-    fn is_wide_integer_signal(&self) -> bool {
-        (**self).is_wide_integer_signal()
+    fn signal_wide_paths(&self) -> SignalWidePaths {
+        (**self).signal_wide_paths()
     }
 }
 
 impl<T: ClientEncode> ClientEncode for Option<T> {
-    fn is_wide_integer_signal(&self) -> bool {
+    fn signal_wide_paths(&self) -> SignalWidePaths {
         self.as_ref()
-            .is_some_and(ClientEncode::is_wide_integer_signal)
+            .map_or_else(T::signal_wide_type, ClientEncode::signal_wide_paths)
+    }
+
+    fn signal_wide_type() -> SignalWidePaths {
+        T::signal_wide_type()
     }
 
     fn encode_into(&self, out: &mut String) {
@@ -801,6 +891,14 @@ impl<T: ClientDecode> ClientDecode for Option<T> {
 }
 
 impl<T: ClientEncode> ClientEncode for Vec<T> {
+    fn signal_wide_paths(&self) -> SignalWidePaths {
+        self.as_slice().signal_wide_paths()
+    }
+
+    fn signal_wide_type() -> SignalWidePaths {
+        T::signal_wide_type().array()
+    }
+
     fn encode_into(&self, out: &mut String) {
         out.push('[');
         for (idx, item) in self.iter().enumerate() {
@@ -814,6 +912,25 @@ impl<T: ClientEncode> ClientEncode for Vec<T> {
 }
 
 impl<T: ClientEncode> ClientEncode for [T] {
+    fn signal_wide_paths(&self) -> SignalWidePaths {
+        // Owned types have a schema even when the list is empty. References
+        // can also point to unsized values, so they forward metadata through
+        // the value hook. Never apply one trait object's schema to another
+        // that disagrees (e.g. a numeric ID next to a user string).
+        let schema = T::signal_wide_type();
+        if schema.fields.is_empty() {
+            if let Some((first, rest)) = self.split_first() {
+                let borrowed = first.signal_wide_paths();
+                if !borrowed.fields.is_empty()
+                    && rest.iter().all(|item| item.signal_wide_paths() == borrowed)
+                {
+                    return borrowed.array();
+                }
+            }
+        }
+        schema.array()
+    }
+
     fn encode_into(&self, out: &mut String) {
         out.push('[');
         for (idx, item) in self.iter().enumerate() {
@@ -895,14 +1012,39 @@ mod tests {
     }
 
     #[test]
-    fn inferred_wide_signal_markers_follow_scalar_values() {
-        assert!(ClientEncode::is_wide_integer_signal(&&u64::MAX));
-        assert!((-7_i64).is_wide_integer_signal());
-        assert!(Some(42_u64).is_wide_integer_signal());
-        assert!(!None::<u64>.is_wide_integer_signal());
-        assert!(!Some("42").is_wide_integer_signal());
-        assert!(!42_u32.is_wide_integer_signal());
-        assert!(!"42".is_wide_integer_signal());
+    fn inferred_wide_paths_follow_rust_types_even_in_empty_containers() {
+        fn entry(value: &impl ClientEncode) -> serde_json::Value {
+            let mut out = String::from(r#"{"signals":[]"#);
+            let mut started = false;
+            value
+                .signal_wide_paths()
+                .write_entry(&mut out, "1", &mut started);
+            if started {
+                out.push('}');
+            }
+            out.push('}');
+            let state: serde_json::Value = serde_json::from_str(&out).unwrap();
+            state["wide"]["1"].clone()
+        }
+        assert_eq!(entry(&&u64::MAX), true);
+        assert_eq!(entry(&-7_i64), true);
+        assert_eq!(entry(&Some(42_u64)), true);
+        assert_eq!(entry(&None::<u64>), true);
+        assert_eq!(entry(&None::<Option<i64>>), true);
+        assert_eq!(entry(&Vec::<u64>::new()), serde_json::json!([["*"]]));
+        assert_eq!(entry(&vec![&42_u64, &u64::MAX]), serde_json::json!([["*"]]));
+        let mixed: Vec<&dyn ClientEncode> = vec![&42_u64, &"42"];
+        assert!(entry(&mixed).is_null());
+        assert_eq!(
+            entry(&None::<Vec<Vec<Option<i64>>>>),
+            serde_json::json!([["*", "*"]])
+        );
+        assert!(entry(&None::<String>).is_null());
+        assert!(entry(&None::<u32>).is_null());
+        assert!(entry(&Some("42")).is_null());
+        assert!(entry(&vec!["42"]).is_null());
+        assert!(entry(&42_u32).is_null());
+        assert!(entry(&"42").is_null());
     }
 
     #[test]

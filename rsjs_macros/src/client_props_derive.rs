@@ -416,6 +416,16 @@ fn expand_struct(input: &DeriveInput, data: &DataStruct) -> Result<TokenStream, 
         #[automatically_derived]
         #[allow(unused_mut, unused_variables, unreachable_code)]
         impl #impl_generics ::rsjs::ClientEncode for #struct_ident #ty_generics #where_clause {
+            fn signal_wide_paths(&self) -> ::rsjs::__private::SignalWidePaths {
+                <Self as ::rsjs::ClientEncode>::signal_wide_type()
+            }
+
+            fn signal_wide_type() -> ::rsjs::__private::SignalWidePaths {
+                static PATHS: ::std::sync::OnceLock<::std::vec::Vec<::std::vec::Vec<&'static str>>>
+                    = ::std::sync::OnceLock::new();
+                ::rsjs::__private::SignalWidePaths::for_props(#meta_ident, &PATHS)
+            }
+
             fn encode_into(&self, __out: &mut ::std::string::String) {
                 __out.push('{');
                 #(#encode_field_writes)*

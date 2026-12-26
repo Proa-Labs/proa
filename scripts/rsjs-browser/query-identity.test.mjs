@@ -6,6 +6,7 @@ import { linkedTest } from './linked.mjs';
 
 linkedTest('query-identity', async ({ page, hydrate }) => {
     const read = () => page.locator('p').allTextContents();
+    const comparison = () => page.locator('strong').allTextContents();
     const expected = ['even', 'odd', 'café', 'odd', 'small', 'signed', 'penultimate', 'last', 'optional'];
     assert.deepEqual(await read(), expected);
     await page.evaluate(() => {
@@ -16,11 +17,34 @@ linkedTest('query-identity', async ({ page, hydrate }) => {
             return new Promise(() => {});
         };
     });
+    assert.deepEqual(await comparison(), ['true', 'false']);
     await hydrate();
     assert.deepEqual(await read(), expected);
+    assert.deepEqual(await comparison(), ['true', 'false']);
+    await page.getByRole('button', { name: 'Switch row' }).click();
+    assert.deepEqual(await read(), expected.with(4, 'odd'));
+    assert.deepEqual(await comparison(), ['false', 'true']);
+    await page.getByRole('button', { name: 'Restore small' }).click();
+    assert.deepEqual(await read(), expected);
+    assert.deepEqual(await comparison(), ['true', 'false']);
+    await page.getByRole('button', { name: 'Switch row' }).click();
+    await page.getByRole('button', { name: 'Select from list' }).click();
+    assert.deepEqual(await read(), expected);
+    assert.equal(await page.locator('em').textContent(), 'true');
+    // The match literal and a JSON query result must both equal the inferred ID.
     await page.getByRole('button', { name: 'Select first' }).click();
     assert.deepEqual(await read(), expected.with(3, 'even'));
     await page.getByRole('button', { name: 'Select second' }).click();
+    assert.deepEqual(await read(), expected);
+    const input = page.getByRole('textbox');
+    await input.fill('9007199254740992');
+    assert.deepEqual(await read(), expected.with(3, 'even'));
+    await page.getByRole('button', { name: 'Restore second' }).click();
+    assert.deepEqual(await read(), expected);
+    assert.equal(await input.inputValue(), '9007199254740993');
+    await input.fill('9007199254740992');
+    assert.deepEqual(await read(), expected.with(3, 'even'));
+    await input.fill('9007199254740993');
     assert.deepEqual(await read(), expected);
     assert.deepEqual(await page.evaluate(() => requests), []);
 

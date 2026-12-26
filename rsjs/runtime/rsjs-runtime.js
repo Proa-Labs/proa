@@ -1567,16 +1567,16 @@ function validate_wide_path(value, path, index, seed) {
     validate_wide_path(value[segment], path, index + 1, seed);
 }
 
-function decode_wide_path(value, path, index) {
+function decode_wide_path(value, path, index, decode = decode_wide_seed_value) {
     if (value === null) return null;
-    if (index === path.length) return decode_wide_seed_value(value);
+    if (index === path.length) return decode(value);
     const segment = path[index];
     if (segment === '*') {
-        return value.map((item) => decode_wide_path(item, path, index + 1));
+        return value.map((item) => decode_wide_path(item, path, index + 1, decode));
     }
     return {
         ...value,
-        [segment]: decode_wide_path(value[segment], path, index + 1),
+        [segment]: decode_wide_path(value[segment], path, index + 1, decode),
     };
 }
 
@@ -2011,17 +2011,52 @@ export function signal_initial_float(initials, index, fallback, f32 = false) {
     }
 }
 
+function check_wide_input(value) {
+    if (typeof value === 'number' && !Number.isSafeInteger(value)) {
+        throw new RangeError('rsjs: wide integer signal requires an exact integer');
+    }
+}
+
+function decode_inferred_wide(value) {
+    check_wide_input(value);
+    return decode_wide_seed_value(value);
+}
+
 // The same JSON number (e.g. 325377.12) can be an f64 or the shortest
 // spelling of a different f32. Only rustc knows the type of signal(self.x).
 export function inferred_signal(root, index, fallback, seeds) {
     const state = read_island_state(root);
     const supplied = seeds != null && Object.prototype.hasOwnProperty.call(seeds, index);
     // A wide integer and a user string can have identical JSON seeds.
-    // Only promote cells marked by rustc, including SeedOnce overrides.
-    if (Array.isArray(state?.wide) && state.wide.includes(index)) {
-        return signal(supplied
+    // Only promote paths marked by rustc, including SeedOnce overrides.
+    const wide = state?.wide?.[index];
+    if (wide === true) {
+        const initial = supplied
             ? signal_initial_wide([seeds[index]], 0, fallback)
-            : signal_initial_wide(state.signals, index, fallback));
+            : signal_initial_wide(state.signals, index, fallback);
+        const cell = signal(initial);
+        const set = cell.set;
+        cell.__rsjs_repr = 'bigint';
+        // signal.update and form bindings both write through cell.set.
+        cell.set = next => {
+            check_wide_input(next);
+            const value = coerce_to_repr(next, 'bigint');
+            if (value !== REPR_REJECT) set(value);
+        };
+        return cell;
+    }
+    if (Array.isArray(wide)) {
+        // Share the typed path walk with shared state. Whole-value writes
+        // must decode the same fields as the first server seed.
+        const initial = supplied ? seeds[index] : signal_initial(state.signals, index, fallback);
+        let previous;
+        return signal(initial, value => {
+            // Writing back the current object is still a no-op.
+            if (Object.is(value, previous)) return value;
+            for (const path of wide) value = decode_wide_path(value, path, 0, decode_inferred_wide);
+            previous = value;
+            return value;
+        });
     }
     if (Array.isArray(state?.f32) && state.f32.includes(index)) {
         const value = supplied

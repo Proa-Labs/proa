@@ -1943,34 +1943,38 @@ fn emit_runtime_init_state_json(
 
     tokens.extend(quote! { __rsjs_init_state_json.push(']'); });
     if !inferred.is_empty() {
-        for field in ["f32", "wide"] {
-            let prefix = format!(",\"{field}\":[");
-            let indices = inferred.iter().map(|(index, local, is_f32)| {
-                let matches = if field == "f32" {
-                    quote!(#is_f32)
-                } else {
-                    quote!(::rsjs::ClientEncode::is_wide_integer_signal(&#local))
-                };
-                quote! {
-                    if #matches {
-                        if __rsjs_has_indices {
-                            __rsjs_init_state_json.push(',');
-                        } else {
-                            __rsjs_init_state_json.push_str(#prefix);
-                            __rsjs_has_indices = true;
-                        }
-                        __rsjs_init_state_json.push_str(#index);
+        let floats = inferred.iter().map(|(index, _, is_f32)| {
+            quote! {
+                if #is_f32 {
+                    if __rsjs_has_f32 {
+                        __rsjs_init_state_json.push(',');
+                    } else {
+                        __rsjs_init_state_json.push_str(",\"f32\":[");
+                        __rsjs_has_f32 = true;
                     }
+                    __rsjs_init_state_json.push_str(#index);
                 }
-            });
-            tokens.extend(quote! {{
-                let mut __rsjs_has_indices = false;
-                #(#indices)*
-                if __rsjs_has_indices {
-                    __rsjs_init_state_json.push(']');
-                }
-            }});
-        }
+            }
+        });
+        let wide = inferred.iter().map(|(index, local, _)| {
+            quote! {
+                ::rsjs::ClientEncode::signal_wide_paths(&#local).write_entry(
+                    &mut __rsjs_init_state_json, #index, &mut __rsjs_has_wide,
+                );
+            }
+        });
+        tokens.extend(quote! {
+            let mut __rsjs_has_f32 = false;
+            #(#floats)*
+            if __rsjs_has_f32 {
+                __rsjs_init_state_json.push(']');
+            }
+            let mut __rsjs_has_wide = false;
+            #(#wide)*
+            if __rsjs_has_wide {
+                __rsjs_init_state_json.push('}');
+            }
+        });
     }
 
     let required_stores: HashSet<SharedStoreId> = island

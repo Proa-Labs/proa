@@ -395,6 +395,7 @@ pub mod __private {
     pub use crate::__rsjs_emit_client_helper_edge;
     pub use crate::__rsjs_emit_component_edge;
     pub use crate::__rsjs_emit_component_field;
+    pub use crate::client_codec::SignalWidePaths;
     pub use crate::component_abi::{
         ComponentAbi, ComponentAbiWitness, ComponentOriginPermission, ComponentRenderKind,
         ComponentSiteRender, ComponentSiteRenderSync, LinkedCallbackDispatch, LinkedChildSite,
@@ -1907,6 +1908,11 @@ pub fn __shared_state_schema_hash(type_key: &str, meta: &ClientPropsMeta) -> Str
 /// `Vec<Order { total: i64 }>` produces `[["orders","*","total"]]`.
 #[doc(hidden)]
 pub fn __shared_state_wide_paths_json(meta: &ClientPropsMeta) -> String {
+    serde_json::to_string(&wide_integer_paths(meta))
+        .expect("static shared-state wide paths must serialize")
+}
+
+fn wide_integer_paths(meta: &ClientPropsMeta) -> Vec<Vec<&str>> {
     fn walk<'a>(
         ty: &'a ClientPropsFieldType,
         path: &mut Vec<&'a str>,
@@ -1943,7 +1949,7 @@ pub fn __shared_state_wide_paths_json(meta: &ClientPropsMeta) -> String {
         let mut path = vec![field.name];
         walk(field.ty, &mut path, &mut paths);
     }
-    serde_json::to_string(&paths).expect("static shared-state wide paths must serialize")
+    paths
 }
 
 /// Typed handle for one top-level field of a shared-state schema.
