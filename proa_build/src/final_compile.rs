@@ -3461,11 +3461,17 @@ mod tests {
             1
         );
 
-        drop(first_lease);
+        // A child spawned by a parallel test can inherit the handles until
+        // exec. Unlock explicitly so we control when each lease is released.
+        let release = |lease: Option<FinalSnapshotLease>| {
+            let lease = lease.expect("requested a leased snapshot");
+            lease._handle.as_file().unlock().unwrap();
+        };
+        release(first_lease);
         assert!(!prune_final_artifact_snapshot(&first_path));
         assert!(second_path.is_file(), "a held snapshot was pruned");
 
-        drop(second_lease);
+        release(second_lease);
         assert!(prune_final_artifact_snapshot(&first_path));
         assert!(!first_path.exists());
         assert_eq!(fs::read_dir(&snapshot_root).unwrap().count(), 0);

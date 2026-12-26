@@ -197,6 +197,13 @@ export function memo<T>(
     deps?: ReadonlyArray<Signal<unknown>>,
 ): ReadonlySignal<T>;
 
+/** Generated live queries rebind once their memo inputs have settled. */
+export function watch_query_key(
+    run: () => void,
+    deps: ReadonlyArray<Signal<unknown> | ReadonlySignal<unknown>>,
+    handle?: object,
+): Disposer;
+
 /**
  * Run `fn` every `ms` milliseconds until the returned disposer runs.
  * Island init code pushes the disposer into the island's disposer
