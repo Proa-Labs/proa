@@ -669,13 +669,14 @@ function mutation_state_script_for(root, island) {
 }
 
 /**
- * Notify every subscriber of an entry that its value changed. Each
- * subscriber receives the entry's current data (the .data() projection
- * is what most consumers want; the handle exposes raw status etc.).
+ * Deliver the current data to all subscribers on a write, or only the
+ * subscriptions that moved to this entry on a live key change.
  */
-function notify(entry) {
-    const snapshot = Array.from(entry.subscribers);
+function notify(entry, subscribers = entry.subscribers) {
+    const snapshot = Array.from(subscribers);
     for (const fn of snapshot) {
+        // An earlier callback may have disposed or moved this subscription.
+        if (!entry.subscribers.has(fn)) continue;
         try {
             fn(entry.data);
         } catch (e) {
@@ -2006,17 +2007,7 @@ export function rebind_query(handle, options) {
     if (observer.subscribers.size) next_entry.active_observers.add(observer);
     recompute_query_entry_policy(next_entry);
 
-    if (active) {
-        for (const subscription of Array.from(observer.subscribers)) {
-            // The observer has already moved. As in notify(), isolate
-            // subscriber errors so the new key still reaches its peers.
-            try {
-                subscription(next_entry.data);
-            } catch (error) {
-                console.warn('rsjs: query subscriber threw', error);
-            }
-        }
-    }
+    if (active) notify(next_entry, observer.subscribers);
     return true;
 }
 

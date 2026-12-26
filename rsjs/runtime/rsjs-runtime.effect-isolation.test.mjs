@@ -680,6 +680,33 @@ test('a query can still publish while an unread branch of its key has failed', (
     });
 });
 
+for (const from of ['write', 'rebind']) {
+    test('a nested key change stops notifications from the previous ' + from, () => {
+        try {
+            const cfg = key => ({ key: [key], fetcher: '/quote', options: { stale_time_ms: 60000 } });
+            for (const key of [1, 2, 3]) set_data([key], key);
+            const query = register_query(cfg(1));
+            const resident = register_query(cfg(3));
+            const other = [];
+            resident.subscribe(value => other.push(value));
+            const seen = [];
+            query.subscribe(value => {
+                if (value === 2) rebind_query(query, cfg(3));
+            });
+            query.subscribe(value => seen.push([value, query.data()]));
+            if (from === 'write') set_data([1], 2);
+            else rebind_query(query, cfg(2));
+            assert.deepEqual(seen, [[3, 3]]);
+            assert.deepEqual(other, []);
+            set_data([3], 4);
+            assert.deepEqual(seen, [[3, 3], [4, 4]]);
+            assert.deepEqual(other, [4]);
+        } finally {
+            dispose_page_query_state();
+        }
+    });
+}
+
 test('a query rebind isolates a throwing subscriber and still publishes the response', async () => {
     const fetch = globalThis.fetch;
     const warn = console.warn;
