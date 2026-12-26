@@ -38,10 +38,10 @@ function tick() {
     return Promise.resolve();
 }
 
-function seed_wrapper(name, initial, f32) {
+function seed_wrapper(name, initial, f32, wide) {
     const script = {
         tagName: 'SCRIPT',
-        textContent: JSON.stringify({ signals: [initial], f32 }),
+        textContent: JSON.stringify({ signals: [initial], f32, wide }),
         getAttribute(attribute) {
             if (attribute === 'type') return 'application/json';
             if (attribute === 'data-rsjs-island') return name;
@@ -117,6 +117,56 @@ assert(localFloat._text_f32() === '-0.0' && localFloat._display_f32() === '-0',
 assert(inferred_signal(floatRoot, 0, null).get() === Infinity, 'a fresh mount decodes the original float');
 assert(inferred_signal(seed_wrapper('string', 'inf'), 0, null).get() === 'inf',
     'unmarked strings keep their original type');
+
+const optionalWide = inferred_signal(seed_wrapper('optional-wide', null, undefined, { 0: true }), 0, null);
+assert(optionalWide.get() === null, 'a wide optional can start absent');
+optionalWide.set(42);
+assert(optionalWide.get() === 42n, 'the first present value keeps the optional integer representation');
+
+const wideRoot = seed_wrapper('wide', '18446744073709551615', undefined, { 0: true });
+const wide = inferred_signal(wideRoot, 0, null);
+assert(wide.get() === 18446744073709551615n, 'an inferred u64 field retains its exact integer identity');
+wide.set(42);
+assert(wide.get() === 42n, 'small writes preserve the integer representation');
+wide.update(n => n + 1n);
+assert(wide.get() === 43n, 'updates receive the same integer representation');
+wide.update(() => 7);
+assert(wide.get() === 7n, 'updates normalize safe integer results');
+let rejected = false;
+try {
+    wide.set(2 ** 53);
+} catch (error) {
+    rejected = error instanceof RangeError;
+}
+assert(rejected && wide.get() === 7n, 'an unsafe Number cannot replace an exact ID');
+wide.set(null);
+assert(wide.get() === null, 'an absent optional value stays null');
+wide.set('9007199254740993');
+assert(wide.get() === 9007199254740993n, 'a form control writes decimal digits without rounding');
+assert(inferred_signal(wideRoot, 0, 1n, { 0: null }).get() === null,
+    'an absent SeedOnce override wins over a present wide seed');
+assert(inferred_signal(wideRoot, 0, null, { 0: 42n }).get() === 42n,
+    'a supplied wide value wins over the server seed');
+assert(inferred_signal(seed_wrapper('code', '18446744073709551615'), 0, null).get() === '18446744073709551615',
+    'decimal strings are never promoted by their spelling');
+
+// Numeric IDs and text IDs can have identical wire digits in the same row.
+const entries = [{ id: '9007199254740993', code: '9007199254740993' }];
+const rows = inferred_signal(seed_wrapper('rows', entries, undefined, { 0: [['*', 'id']] }), 0, null);
+assert(rows.get()[0].id === 9007199254740993n && rows.get()[0].code === '9007199254740993',
+    'nested wide paths do not promote string fields');
+const current = rows.get();
+rows.update(items => items);
+assert(rows.get() === current, 'a no-op update keeps the original array');
+rows.set([{ id: 42, code: '42' }]);
+assert(rows.get()[0].id === 42n && rows.get()[0].code === '42', 'a row replacement preserves field types');
+rejected = false;
+try {
+    rows.set([{ id: 2 ** 53, code: '42' }]);
+} catch (error) {
+    rejected = error instanceof RangeError;
+}
+assert(rejected && rows.get()[0].id === 42n, 'a rounded Number cannot replace a nested integer');
 
 // An inferred float binding receives no width argument from the compiler.
 // A pre-hydration edit wins, then partial inputs keep their exact spelling.

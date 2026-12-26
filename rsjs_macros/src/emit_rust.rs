@@ -1156,7 +1156,7 @@ pub(crate) fn emit_lossless_query_declaration(
         let key_json = query_key_json_local_ident(id);
         quote! {
             let #key_json =
-                ::rsjs::__private::to_script_json(&(#key_expr))
+                ::rsjs::__private::query_key_json(&(#key_expr))
                     .map_err(|err| {
                         #proa_core::WriteError::from(#proa_core::LoadError::from(err))
                     })?;
@@ -1265,7 +1265,7 @@ pub(crate) fn emit_lossless_mutation_declaration(
         let invalidates_json = mutation_json_local_ident(id, "invalidates");
         quote! {
             let #invalidates_json =
-                ::rsjs::__private::to_script_json(&(#expr))
+                ::rsjs::__private::query_key_json(&(#expr))
                     .map_err(|err| {
                         #proa_core::WriteError::from(#proa_core::LoadError::from(err))
                     })?;
@@ -1273,7 +1273,7 @@ pub(crate) fn emit_lossless_mutation_declaration(
     });
     quote! {
         let #key_json =
-            ::rsjs::__private::to_script_json(&(#key_expr))
+            ::rsjs::__private::query_key_json(&(#key_expr))
                 .map_err(|err| {
                     #proa_core::WriteError::from(#proa_core::LoadError::from(err))
                 })?;
@@ -1882,7 +1882,7 @@ fn emit_runtime_init_state_json(
     let mut tokens = quote! {
         let mut __rsjs_init_state_json = ::std::string::String::from("{\"signals\":[");
     };
-    let mut inferred_f32_ids = TokenStream::new();
+    let mut inferred = Vec::new();
 
     if let Some(max_id) = max_reachable_leaf_signal_id(island, reachable_signal_ids) {
         for id in 0..=max_id {
@@ -1911,27 +1911,16 @@ fn emit_runtime_init_state_json(
             if signal_initializer_for(signal_initializers, sig.id).is_some() {
                 let local = signal_local_ident(sig.id);
                 // Opaque fields do not carry a width in the reusable JS
-                // fragment. Keep their numeric seeds usable as query keys,
-                // and record which cells need a separate f32 Display view.
+                // fragment. Let rustc identify f32 and wide integer cells
+                // without guessing from a JSON number or decimal string.
                 let scalar_float = match sig.ty {
                     ClientType::F32 | ClientType::F64 => quote!(true),
                     ClientType::Unknown => {
                         let is_f32 = format_ident!("__rsjs_is_f32_{}", id);
-                        let index = id.to_string();
                         tokens.extend(quote! {
                             let #is_f32 = ::rsjs::ClientEncode::is_f32_signal(&#local);
                         });
-                        inferred_f32_ids.extend(quote! {
-                            if #is_f32 {
-                                if __rsjs_has_f32 {
-                                    __rsjs_init_state_json.push(',');
-                                } else {
-                                    __rsjs_init_state_json.push_str(",\"f32\":[");
-                                    __rsjs_has_f32 = true;
-                                }
-                                __rsjs_init_state_json.push_str(#index);
-                            }
-                        });
+                        inferred.push((id.to_string(), local.clone(), is_f32.clone()));
                         quote!(#is_f32)
                     }
                     _ => quote!(false),
@@ -1953,12 +1942,37 @@ fn emit_runtime_init_state_json(
     }
 
     tokens.extend(quote! { __rsjs_init_state_json.push(']'); });
-    if !inferred_f32_ids.is_empty() {
+    if !inferred.is_empty() {
+        let floats = inferred.iter().map(|(index, _, is_f32)| {
+            quote! {
+                if #is_f32 {
+                    if __rsjs_has_f32 {
+                        __rsjs_init_state_json.push(',');
+                    } else {
+                        __rsjs_init_state_json.push_str(",\"f32\":[");
+                        __rsjs_has_f32 = true;
+                    }
+                    __rsjs_init_state_json.push_str(#index);
+                }
+            }
+        });
+        let wide = inferred.iter().map(|(index, local, _)| {
+            quote! {
+                ::rsjs::ClientEncode::signal_wide_paths(&#local).write_entry(
+                    &mut __rsjs_init_state_json, #index, &mut __rsjs_has_wide,
+                );
+            }
+        });
         tokens.extend(quote! {
             let mut __rsjs_has_f32 = false;
-            #inferred_f32_ids
+            #(#floats)*
             if __rsjs_has_f32 {
                 __rsjs_init_state_json.push(']');
+            }
+            let mut __rsjs_has_wide = false;
+            #(#wide)*
+            if __rsjs_has_wide {
+                __rsjs_init_state_json.push('}');
             }
         });
     }
@@ -2109,7 +2123,7 @@ fn mutation_json_local_ident(id: MutationId, field: &str) -> proc_macro2::Ident 
 /// Shape: `{"<query_id>":{"key":<parts>?,"data":<value>,"data_updated_at":<ms>}, ...}`.
 /// Literal-initial queries are still folded at macro-expansion time.
 /// `query_with_initial(...)` queries serialize a server-side Rust expression at
-/// render time through `rsjs::__private::to_script_json(...)`.
+/// render time through `query_key_json` for keys and `to_script_json` for data.
 ///
 /// Anything the literal path does not know how to handle becomes `null`, which
 /// the runtime treats as "no dehydrated state, fall through to the loading
@@ -2233,7 +2247,7 @@ fn emit_runtime_init_query_state_json(
                 } else {
                     quote! {
                         let __rsjs_query_key_json_owned =
-                            ::rsjs::__private::to_script_json(&(#key_expr))
+                            ::rsjs::__private::query_key_json(&(#key_expr))
                                 .map_err(|err| {
                                     #proa_core::WriteError::from(
                                         #proa_core::LoadError::from(err),
@@ -2596,7 +2610,7 @@ fn push_runtime_mutation_json_field(
         tokens.extend(quote! {
             __rsjs_init_mutations_json.push_str(#prefix);
             let #json_local =
-                ::rsjs::__private::to_script_json(&(#expr))
+                ::rsjs::__private::query_key_json(&(#expr))
                     .map_err(|err| {
                         #proa_core::WriteError::from(#proa_core::LoadError::from(err))
                     })?;
@@ -2696,6 +2710,10 @@ fn push_static_expr_as_json_value(
     allow_verbatim_json_strings: bool,
 ) -> Result<bool, &'static str> {
     match expr {
+        // A wide mutation key already has an exact BigInt literal in the
+        // generated module. Omit its optional static metadata rather than
+        // shadowing it with a decimal string from the signal seed codec.
+        ClientExpr::Literal(Value::BigInt(_)) if !allow_verbatim_json_strings => Ok(false),
         ClientExpr::Literal(Value::String(s)) if allow_verbatim_json_strings => {
             let trimmed = s.trim_start();
             if trimmed.starts_with('{') || trimmed.starts_with('[') {
@@ -6242,7 +6260,7 @@ mod tests {
         assert!(
             actual.contains("__rsjs_init_query_state_json.push_str(\"\\\"0\\\":{\")")
                 && actual.contains("__rsjs_init_query_state_json.push_str(\"\\\"key\\\":\")")
-                && actual.contains("::rsjs::__private::to_script_json")
+                && actual.contains("::rsjs::__private::query_key_json")
                 && actual.contains("((\"stock\", symbol.as_str()))")
                 && actual.contains("cx.rsjs_query_seed_json"),
             "query-state JSON should include a key locator and page-level seed recording, got:\n{actual}"
@@ -6395,6 +6413,15 @@ mod tests {
             actual.contains(r#"\"on_success_invalidate_strategy\":\"refetch\""#),
             "expected refetch strategy; got:\n{actual}"
         );
+    }
+
+    #[test]
+    fn static_mutation_metadata_leaves_bigint_keys_to_the_generated_module() {
+        let key = ClientExpr::QueryKey(vec![
+            ClientExpr::Literal(Value::String("row".into())),
+            ClientExpr::Literal(Value::BigInt(9_007_199_254_740_993)),
+        ]);
+        assert_eq!(super::static_query_key_json(&key).unwrap(), None);
     }
 
     #[test]

@@ -119,6 +119,24 @@ pnpm run stream:boundary-smoke
 
 The Chromium check exercises streamed boundary framing.
 
+## Linked RSJS browser tests
+
+Use the Node, pnpm and Chromium setup above. From the repository root run
+
+```bash
+node --test scripts/rsjs-browser/*.test.mjs
+```
+
+Each test builds a temporary Rust application through the linked Proa CLI,
+renders it, and loads the generated owner and component modules in Playwright.
+The browser reads the real server HTML and query seeds. Routes are local to the
+test. No development server is required.
+
+Set `PROA_CLI` to a freshly built CLI executable to skip `cargo run`. To test
+more engines, install them with `pnpm exec playwright install chromium firefox webkit`
+and set `RSJS_BROWSERS=chromium,firefox,webkit`. The name `chrome` selects a
+locally installed Google Chrome.
+
 ## Release flow
 
 The standalone CLI binary workflow uses

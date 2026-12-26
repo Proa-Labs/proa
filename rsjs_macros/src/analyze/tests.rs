@@ -2699,8 +2699,18 @@ fn supported_wide_integer_literals_are_always_bigint() {
     // BigInt domain merely because they carry an explicit suffix.
     assert_eq!(int_literal_value(7, "usize"), Value::Int(7));
 
-    // Unsuffixed and narrow-suffixed literals never widen while they fit the
-    // internal Number carrier.
+    // An unsuffixed literal can reach a signal whose type only rustc knows.
+    // Never let a representation-only rewrite round it before the write.
+    for n in [
+        1_i128 << 53,
+        (1_i128 << 53) + 1,
+        -(1_i128 << 53),
+        i64::MIN as i128,
+    ] {
+        let mut expr = FrontendExpr::Literal(int_literal_value(n, ""));
+        demote_bigint_literals(&mut expr);
+        assert_eq!(expr, FrontendExpr::Literal(Value::BigInt(n)));
+    }
     assert_eq!(
         int_literal_value(9_007_199_254_740_991, ""),
         Value::Int(9_007_199_254_740_991)

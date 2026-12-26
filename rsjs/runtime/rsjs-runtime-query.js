@@ -227,12 +227,36 @@ function stringify_key(key) {
         }
         return '{' + parts.join(',') + '}';
     }
-    // `JSON.stringify` throws on a BigInt. A wide shared field reaching a
-    // query key is now ordinary (shared fields hydrate as BigInt whenever the
-    // Rust type is in the i64 family), so serialize it explicitly. The `n`
-    // suffix keeps `1n` and `"1"` distinct cache keys.
-    if (typeof key === 'bigint') return key.toString() + 'n';
+    // A safe integer has one identity across Rust widths and JS Number /
+    // BigInt. A wide BigInt never aliases a rounded Number or a quoted ID.
+    if (typeof key === 'bigint') {
+        return Number.isSafeInteger(Number(key)) ? String(key) : key.toString() + 'n';
+    }
     return JSON.stringify(key);
+}
+
+// Prefix matching, live updates and registration must use the same equality
+// as cache lookup, including for nested fields containing integers.
+function key_eq(a, b) {
+    return Object.is(a, b) || stringify_key(a) === stringify_key(b);
+}
+
+// Only the server's key slots opt into this codec. Never reinterpret user
+// data, request bodies, untagged keys, or keys passed directly by JS callers.
+function decode_wire_key(key) {
+    if (!has_own(key, '$rsjsKeyV1')) return key;
+    return decode_key_part(key.$rsjsKeyV1);
+}
+
+function decode_key_part(value) {
+    if (typeof value === 'string' && value.startsWith('~')) {
+        return value.startsWith('~~') ? value.slice(1) : BigInt(value.slice(1));
+    }
+    if (Array.isArray(value)) return value.map(decode_key_part);
+    if (value && typeof value === 'object') {
+        return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, decode_key_part(v)]));
+    }
+    return value;
 }
 
 /**
@@ -401,7 +425,7 @@ function reconcile_ranked_ssr_seed(skey, state, rank) {
 }
 
 function install_page_query_seed(key, state, rank) {
-    const skey = stringify_key(key);
+    const skey = stringify_key(decode_wire_key(key));
     const current = PAGE_DEHYDRATED.get(skey);
     if (current && compare_utf8(current.rank, rank) <= 0) return;
     PAGE_DEHYDRATED.set(skey, { state, rank });
@@ -1409,7 +1433,7 @@ function live_event(pool, event) {
         if (type === 'set') {
             // Use the same structural integer equality as prefix invalidation.
             // A shared field may hydrate as 42n while the event carries 42.
-            if (entry.response_kind !== 'json' || !deep_eq(frame.key, key) ||
+            if (entry.response_kind !== 'json' || !key_eq(frame.key, key) ||
                 (entry.revision !== null && revision <= entry.revision)) continue;
             const catching_up = entry.in_flight && entry.is_stale;
             accept_snapshot(entry, frame.data, revision);
@@ -1711,7 +1735,7 @@ function resolve_query_registration(
     const effective_key = rebinding || live_key
         ? key
         : locator && locator.key !== undefined
-          ? locator.key
+          ? decode_wire_key(locator.key)
           : key;
     const initial_seed = page_dehydrated_seed_for_key(effective_key) || static_seed;
     const initial = initial_seed?.state || (live_key ? undefined : adjacent_initial);
@@ -2207,17 +2231,6 @@ export function get_entry(key) {
 }
 
 /**
- * Iterate every cache entry. **Internal**: used by the M9 mutation
- * runtime's `invalidates: [keys]` walker. Not part of the stable
- * public surface; entries are yielded by reference so cross-
- * framework consumers could mutate them. The double-underscore
- * prefix marks the bridge as runtime-internal.
- */
-function __iter_entries() {
-    return CACHE.entries();
-}
-
-/**
  * Imperatively replace an entry's data. Used by M9 optimistic
  * updates: a mutation's `optimistic` block calls `set_data(key,
  * next)` synchronously to snap the UI into the optimistic shape,
@@ -2243,6 +2256,7 @@ function write_query_data(key, data, changes) {
     const created = !entry;
     if (created) {
         entry = make_entry();
+        entry._raw_key = key;
         CACHE.set(skey, entry);
     }
     // Record the exact fields this write changes before notifying subscribers.
@@ -2572,15 +2586,12 @@ function invalidate_keys(targets, strategy) {
         return [t];
     });
     const generation = QUERY_GENERATION;
-    for (const [skey, entry] of __iter_entries()) {
+    for (const entry of CACHE.values()) {
         // A notification can navigate synchronously and repopulate the map.
         if (generation !== QUERY_GENERATION) break;
-        // Reverse-engineer the entry's structural key from its
-        // stringified form. We cached the raw key on the entry the
-        // first time it was registered; fall back to JSON.parse for
-        // entries we have only the stringified form for.
-        const entry_key = entry._raw_key ?? safe_parse_key(skey);
-        if (!entry_key) continue;
+        // BigInt cache identities are not JSON. Every entry retains its
+        // original structural key, including entries created by set_data.
+        const entry_key = entry._raw_key;
         if (any_prefix_matches(target_keys, entry_key)) {
             if (strategy === 'reconcile' && entry.optimistic_write) {
                 // The remaining writer owns this value. Its success or
@@ -2617,7 +2628,7 @@ function any_prefix_matches(targets, entry_key) {
         if (t_arr.length > entry_arr.length) continue;
         let ok = true;
         for (let i = 0; i < t_arr.length; i += 1) {
-            if (!deep_eq(t_arr[i], entry_arr[i])) {
+            if (!key_eq(t_arr[i], entry_arr[i])) {
                 ok = false;
                 break;
             }
@@ -2625,19 +2636,6 @@ function any_prefix_matches(targets, entry_key) {
         if (ok) return true;
     }
     return false;
-}
-
-/**
- * Best-effort recovery of a structural key from its stringified
- * form. The stringify_key helper produces JSON-ish output for the
- * common (array-of-primitives) case; we lean on JSON.parse here.
- */
-function safe_parse_key(skey) {
-    try {
-        return JSON.parse(skey);
-    } catch (_) {
-        return null;
-    }
 }
 
 /**
@@ -2654,10 +2652,10 @@ function safe_parse_key(skey) {
  */
 export function register_mutation({ island, mutation_id, key, runner, invalidates, options, root }) {
     const metadata = mutation_metadata_for(island, mutation_id, root);
-    const effective_key = has_own(metadata, 'key') ? metadata.key : key;
+    const effective_key = has_own(metadata, 'key') ? decode_wire_key(metadata.key) : key;
     const effective_runner = has_own(metadata, 'runner') ? metadata.runner : runner;
     const effective_invalidates = has_own(metadata, 'invalidates')
-        ? metadata.invalidates
+        ? decode_wire_key(metadata.invalidates)
         : invalidates;
     const effective_options = has_own(metadata, 'options') ? metadata.options : options;
 
@@ -2668,7 +2666,7 @@ export function register_mutation({ island, mutation_id, key, runner, invalidate
         // sharing a mutation key must agree on the runner +
         // invalidates + options. Mismatches almost always indicate a
         // bug (e.g. two islands targeting different endpoints).
-        const invalidates_eq = deep_eq(entry.invalidates || [], effective_invalidates || []);
+        const invalidates_eq = key_eq(entry.invalidates || [], effective_invalidates || []);
         if (
             !shallow_eq_fetcher(entry.runner, effective_runner) ||
             !invalidates_eq ||
