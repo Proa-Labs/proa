@@ -429,6 +429,82 @@ function labels(container) {
     assert(labels(container) === 'alpha,beta', 'disposed extra handle list stops reconciling');
 }
 
+// Count actual placements, including state-preserving moves when available.
+{
+    const keys = Array.from({ length: 1000 }, (_, i) => i);
+    const items = signal(keys);
+    const container = make_container();
+    const insert = container.insertBefore;
+    let moves = 0;
+    let inserts = 0;
+    container.insertBefore = (node, ref) => {
+        if (node.parentNode === container) moves++;
+        else inserts++;
+        return insert(node, ref);
+    };
+    const dispose = bind_list(container, () => items.get(), {
+        key: item => item, create: item => make_node(item), deps: [items],
+    });
+    const check = async (next, expectedMoves, expectedInserts = 0) => {
+        moves = inserts = 0;
+        items.set(next);
+        await tick();
+        assert(labels(container) === next.join(','), 'reordering preserves every requested position');
+        assert(moves === expectedMoves, 'expected ' + expectedMoves + ' moves, got ' + moves);
+        assert(inserts === expectedInserts, 'new rows inserted exactly once');
+    };
+    await check([...keys], 0);
+    await check([...keys.slice(1), 0], 1);
+    await check(keys, 1);
+    await check([999, ...keys.slice(1, -1), 0], 2);
+    await check([1000, ...keys.slice(1, -1), 1001, 0], 0, 2);
+    dispose();
+}
+
+// An independent brute-force oracle for every possible order of six SSR rows.
+// Every row that stays put must belong to a common subsequence.
+{
+    function* permutations(rest, prefix = []) {
+        if (!rest.length) yield prefix;
+        for (const key of rest) yield* permutations(rest.filter(k => k !== key), [...prefix, key]);
+    }
+    const original = [0, 1, 2, 3, 4, 5];
+    for (const next of permutations(original)) {
+        let keep = 0;
+        for (let mask = 1; mask < (1 << next.length); mask++) {
+            const subset = next.filter((_, i) => mask & (1 << i));
+            if (subset.every((id, i) => !i || id > subset[i - 1])) keep = Math.max(keep, subset.length);
+        }
+        const rows = original.map(i => make_node(i, String(i)));
+        const container = make_container(...rows);
+        let moves = 0;
+        container.moveBefore = (node, ref) => {
+            moves++;
+            container.insertBefore(node, ref);
+        };
+        const dispose = bind_list(container, () => next, {
+            key: i => i, deps: [],
+            create() { throw new Error('expected SSR adoption'); },
+            adopt(node, i) { assert(node === rows[i], 'row adopted by key'); return node; },
+        });
+        assert(labels(container) === next.join(','), 'adopted order ' + next);
+        assert(moves === next.length - keep, 'minimum atomic moves for ' + next);
+        dispose();
+    }
+}
+
+{
+    const before = make_node('before');
+    const between = make_node('between');
+    const after = make_node('after');
+    const container = make_container(before, make_node('b', 'b'), between, make_node('a', 'a'), after);
+    const dispose = bind_list(container, () => ['a', 'b'], {
+        key: i => i, deps: [], create: make_node, adopt: node => node,
+    });
+    assert(labels(container) === 'a,b,before,between,after', 'preserve unkeyed siblings after managed rows');
+    dispose();
+}
+
 if (failed > 0) {
     console.error(`${failed} assertion(s) failed`);
     process.exit(1);
