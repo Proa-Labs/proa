@@ -96,11 +96,11 @@ def check(project, group, modules, dependencies, cli, env, config_imports=""):
         f'[workspace]\n[package]\nname = "{group}"\nversion = "0.0.0"\nedition = "2024"\n'
         + "[dependencies]\n" + dependencies
     )
-    if group == "doc-islands":
+    if group in {"doc-islands", "doc-readme"}:
         (project / "proa.config.rs").write_text(
             '#![allow(unused_imports)]\n' + config_imports + '\nuse proa::config::{ApplicationConfig, Config, Result};\n'
             'pub async fn config() -> Result<Config> { Ok(Config { application: Some('
-            'ApplicationConfig { binary: "doc-islands", ..Default::default() }), ..Config::default() }) }\n'
+            'ApplicationConfig { binary: ' + json.dumps(group) + ', ..Default::default() }), ..Config::default() }) }\n'
         )
         command = [str(cli), "build", "--no-check", "--profile", "dev"]
     else:
@@ -124,13 +124,13 @@ def main():
                 groups["doc-framework"][name].append(body)
             else:
                 groups["doc-islands"][name].append(body)
-    # The README uses the low-level crates directly. Build the published
-    # example verbatim alongside the guide's linked components.
+
+    # Keep the low-level README dependencies out of the facade-only guide build.
     readme = (ROOT / "rsjs/README.md").read_text()
     quick_start = re.search(r"^## Quick start\s+```rust(?:,ignore)?\n(.*?)^```", readme, re.M | re.S)
     if not quick_start:
         raise ValueError("Missing Rust quick start in rsjs/README.md")
-    groups["doc-islands"]["readme_counter"].append(quick_start[1])
+    readme_modules = {"readme_counter": [quick_start[1]]}
 
     # Renaming a fence must not silently remove the regression from CI.
     for group, expected in [("doc-islands", {"workbench", "shipping", "components/stock_tile", "cart", "queue", "search_preview", "live_count", "live_receipt"}),
@@ -139,7 +139,9 @@ def main():
             raise ValueError(f"{group} missing checked examples: {sorted(missing)}")
 
     libraries = "".join(f'{name} = {{ path = {json.dumps(str(ROOT / name))} }}\n'
-                        for name in ("proa", "rsjs", "proa_core", "proa_macros"))
+                        for name in ("proa", "rsjs"))
+    readme_deps = libraries + "".join(f'{name} = {{ path = {json.dumps(str(ROOT / name))} }}\n'
+                                    for name in ("proa_core", "proa_macros"))
     libraries += 'serde = { version = "1", features = ["derive"] }\n'
     framework_deps = 'axum = { version = "0.8" }\nfutures = { version = "0.3" }\nserde = { version = "1", features = ["derive"] }\n' + "\n".join(
         f'{name} = {{path = {json.dumps(str(ROOT / directory))}, features = {json.dumps(features)}}}'
@@ -161,6 +163,7 @@ def main():
         groups["doc-framework"].update(hooks)
         check(project / "framework", "doc-framework", groups["doc-framework"], framework_deps, args.cli.resolve(), env)
         check(project / "islands", "doc-islands", groups["doc-islands"], libraries, args.cli.resolve(), env, config_imports)
+        check(project / "readme", "doc-readme", readme_modules, readme_deps, args.cli.resolve(), env)
 
 
 if __name__ == "__main__":
