@@ -176,6 +176,15 @@ parts to the endpoint. Keep the server seed, cache key, and literal request
 descriptor aligned with the same resource; changing only the key does not change
 the URL or request body.
 
+After registration, changes to a key that reads a signal and a memo derived
+from it wait for the memo chain to finish. If a quantity changes from 1 to 3 and the total
+is four times the quantity, the key moves from `(1, 4)` to `(3, 12)`. RSJS
+skips the intermediate key `(3, 4)` and its request. An unchanged key does
+not trigger a refetch on its own, even if its entry is stale. If a memo used by
+the key fails, bindings that read the query wait for recovery before
+displaying another result. Other queries continue to update. Reading a memo
+inside the same handler as a signal write still returns the last computed value.
+
 When a linked parent supplies a live value used in a child query key, RSJS keeps
 the query handle stable. It rebinds the observer to the entry for the new
 structural key, and it does not rename or mutate the old cache entry. Existing
