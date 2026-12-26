@@ -178,6 +178,82 @@ test('exact snapshots win over older GETs, reordered frames, unsafe revisions an
     assert.equal(h.data(), 'confirmed');
 });
 
+test('a rolled back text edit retains the completed GET revision and ignores older chunks', async () => {
+    const requests = [];
+    globalThis.fetch = () => new Promise(resolve => requests.push(resolve));
+    const cfg = config();
+    set_data(cart, 'seed');
+    const h = register_query({
+        ...cfg, fetcher: { url: '/cart', response: 'text' },
+        options: { ...cfg.options, stream_text: true },
+    });
+    const off = h.subscribe(() => {});
+    const first = h.refetch();
+    requests[0](new Response('original', { headers: { 'x-proa-revision': '1' } }));
+    assert.equal(await first, 'original');
+    const current = h.refetch();
+    const write = register_mutation({
+        key: ['edit'], runner: '/edit', invalidates: [cart],
+        options: { optimistic_update: 'draft' },
+    }).run({});
+    requests[1](new Response('latest', { headers: { 'x-proa-revision': '5' } }));
+    assert.equal(await current, 'draft');
+    const hidden = h.refetch();
+    requests[3](new Response('hidden', { headers: { 'x-proa-revision': '4' } }));
+    assert.equal(await hidden, 'draft');
+    off();
+    requests[2](new Response(null, { status: 422 }));
+    await assert.rejects(write, /422/);
+    assert.equal(h.data(), 'latest');
+    const old = h.refetch();
+    let stream;
+    requests[4](new Response(new ReadableStream({ start(ctrl) { stream = ctrl; } }),
+        { headers: { 'x-proa-revision': '3' } }));
+    stream.enqueue(new TextEncoder().encode('older'));
+    await tick();
+    const during = h.data();
+    stream.close();
+    assert.equal(await old, 'latest');
+    assert.equal(during, 'latest');
+});
+
+for (const kind of ['text', 'json']) {
+    test(kind + ' started after confirmation survives rejection of the edit above it', async () => {
+        const requests = [];
+        globalThis.fetch = () => new Promise(resolve => requests.push(resolve));
+        const cfg = config();
+        set_data(cart, 'seed');
+        const h = register_query({
+            ...cfg, fetcher: { url: '/cart', response: kind },
+            options: { ...cfg.options, stream_text: kind === 'text' },
+        });
+        const off = h.subscribe(() => {});
+        const response = (body, revision) => kind === 'json' ? snapshot(body, revision)
+            : new Response(body, { headers: { 'x-proa-revision': revision } });
+        const initial = h.refetch();
+        requests[0](response('original', '1'));
+        await initial;
+        off();
+        const edit = name => register_mutation({
+            key: [name], runner: '/' + name, invalidates: [cart],
+            options: { optimistic_update: name },
+        }).run({});
+        const first = edit('first');
+        const second = edit('second');
+        requests[1](Response.json('first'));
+        await first;
+        const current = h.refetch();
+        requests[3](response('latest', '5'));
+        assert.equal(await current, 'second');
+        requests[2](new Response(null, { status: 422 }));
+        await assert.rejects(second, /422/);
+        assert.equal(h.data(), 'latest');
+        const older = h.refetch();
+        requests[4](response('older', '4'));
+        assert.equal(await older, 'latest');
+    });
+}
+
 test('a live key move on the same endpoint keeps its connection and reads only once', async () => {
     const reads = [];
     globalThis.fetch = async url => { reads.push(url); return snapshot(url); };
@@ -451,3 +527,62 @@ test('a failed first fetch keeps its error when a later island brings an SSR see
         delete globalThis.document;
     }
 });
+
+test('an older server response cannot validate an unversioned local write', async () => {
+    const reads = [];
+    globalThis.fetch = () => new Promise(resolve => reads.push(resolve));
+    const h = observe();
+    push(connections[0], '3', 'before');
+    const first = h.refetch();
+    set_data(cart, 'local');
+    reads[0](snapshot('before', '3'));
+    await first;
+    const trailing = h.refetch();
+    reads[1](snapshot('behind', '2'));
+    assert.equal(await trailing, 'local');
+    assert.ok(h.is_stale());
+    const fresh = h.refetch();
+    reads[2](snapshot('validated', '4'));
+    assert.equal(await fresh, 'validated');
+    assert.ok(!h.is_stale());
+});
+
+test('a versioned push after a local write survives both pending reads', async () => {
+    const reads = [];
+    globalThis.fetch = () => new Promise(resolve => reads.push(resolve));
+    const h = observe();
+    const [source] = connections;
+    push(source, '1', 'first');
+    const pending = h.refetch();
+    set_data(cart, 'local');
+    push(source, '3', 'confirmed');
+    reads[0](snapshot('earlier', '2'));
+    assert.equal(await pending, 'confirmed');
+    assert.equal(reads.length, 2);
+    reads[1](snapshot('earlier', '2'));
+    assert.equal(await h.refetch(), 'confirmed');
+    assert.ok(!h.is_stale());
+    assert.equal(reads.length, 2);
+});
+
+for (const pushLast of [true, false]) {
+    test('only a later push restores server ordering, pushLast=' + pushLast, async () => {
+        const reads = [];
+        globalThis.fetch = () => new Promise(resolve => reads.push(resolve));
+        const h = observe();
+        const [source] = connections;
+        push(source, '1', 'first');
+        const pending = h.refetch();
+        set_data(cart, 'second');
+        reads[0](snapshot('old', '2'));
+        await pending;
+        const trailing = h.refetch();
+        if (!pushLast) push(source, '5', 'pushed');
+        set_data(cart, 'local');
+        if (pushLast) push(source, '5', 'pushed');
+        reads[1](snapshot('newer', '6'));
+        assert.equal(await trailing, pushLast ? 'newer' : 'local');
+        assert.ok(h.is_stale(), 'a later revision need not cover an unversioned write');
+        assert.equal(reads.length, 2);
+    });
+}

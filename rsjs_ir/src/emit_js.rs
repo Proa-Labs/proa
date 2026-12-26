@@ -2074,9 +2074,11 @@ fn runtime_import_line(
         sig.derived.is_some()
             && ctx.includes_signal(sig.id)
             && reachable_signal_ids.contains(&sig.id)
-    }) || island_has_live_query_keys(island, reachable_query_ids)
-    {
+    }) {
         imports.push("memo");
+    }
+    if island_has_live_query_keys(island, reachable_query_ids) {
+        imports.push("watch_query_key");
     }
     if !island.intervals.is_empty() {
         imports.push("interval");
@@ -2482,7 +2484,7 @@ fn island_has_live_query_keys(island: &Island, reachable_query_ids: &[QueryId]) 
 ///
 /// Static keys retain the compact one-shot registration shape. A key that
 /// reads one or more signals gets a stable registration factory plus one
-/// scheduler-backed watcher. `memo` deduplicates synchronous writes in the
+/// scheduler-backed watcher. `watch_query_key` coalesces synchronous writes in the
 /// runtime scheduler, while [`collect_deps`] deduplicates repeated reads of the
 /// same signal before the dependency array is emitted.
 fn emit_query_registration(
@@ -2543,7 +2545,7 @@ fn emit_live_query_registration(
 
     let _ = writeln!(
         out,
-        "    const {v} = memo(() => {{",
+        "    const {v} = watch_query_key(() => {{",
         v = query_key_watcher_var(q.id)
     );
     let _ = writeln!(
@@ -2552,12 +2554,12 @@ fn emit_live_query_registration(
         query = query_var(q.id),
         reg = query_registration_var(q.id)
     );
-    out.push_str("        return null;\n    }, ");
+    out.push_str("    }, ");
     emit_dep_array(out, deps);
-    out.push_str(");\n");
+    let _ = writeln!(out, ", {});", query_var(q.id));
     let _ = writeln!(
         out,
-        "    __rsjs_disposers.push({v}._dispose);",
+        "    __rsjs_disposers.push({v});",
         v = query_key_watcher_var(q.id)
     );
 }
@@ -3565,8 +3567,8 @@ fn emit_node_ref_bindings(
 /// values matching the `data-rsjs-handler` attribute the SSR layer
 /// emits, and the values are the per-handler functions defined in
 /// `emit_handlers`. No `walk_path` lookup is emitted for delegated
-/// handlers: dispatch happens at click-time via
-/// `event.target.closest('[data-rsjs-handler]')`.
+/// handlers. Dispatch matches the registered event type and marker along
+/// the path from the target to this owner.
 ///
 /// `submit` keeps its per-form `bind_submit(node, handler)` shape.
 /// `bind_submit` calls `event.preventDefault()` before the handler
@@ -4357,7 +4359,7 @@ fn emit_walk_call(
 ///
 /// Ordinary non-submit event bindings are excluded: as of OPTIMIZATIONS
 /// item #2 they route through `bind_delegated_events`, which dispatches
-/// via `event.target.closest('[data-rsjs-handler]')` and does not need a
+/// using the event type and handler markers and does not need a
 /// `walk_path` lookup. Repeated input and submit bindings are also
 /// excluded because they resolve via `querySelectorAll`. Stable form
 /// bindings and document/window-level events still need the lookup
@@ -6421,11 +6423,11 @@ mod tests {
             );
             assert!(
                 js.contains(
-                    "const __rsjs_query_key_watcher_0 = memo(() => {\n\
+                    "const __rsjs_query_key_watcher_0 = watch_query_key(() => {\n\
                      \u{20}\u{20}\u{20}\u{20}\u{20}\u{20}\u{20}\u{20}rebind_query(\
                      __rsjs_query_0, __rsjs_query_registration_0());"
-                ) && js.contains("}, [__sig_0]);")
-                    && js.contains("__rsjs_disposers.push(__rsjs_query_key_watcher_0._dispose);"),
+                ) && js.contains("}, [__sig_0], __rsjs_query_0);")
+                    && js.contains("__rsjs_disposers.push(__rsjs_query_key_watcher_0);"),
                 "live query keys need one coalesced, disposer-owned watcher; got:\n{js}"
             );
         }
