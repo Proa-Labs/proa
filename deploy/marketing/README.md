@@ -18,6 +18,9 @@ continue to use the source Dockerfile.
    build directory and an output directory. [compile.sh](compile.sh) builds
    CSS, the locked CLI and the site with optimization level 3, 16 codegen units
    and ThinLTO. Both the compiler and runtime use Debian Bookworm.
+   Download the `marketing-release-report-…` artifact from the run for
+   the build log, Cargo timings and executable checksum. GitHub keeps
+   reports for 14 days, including partial results from failed builds.
 3. [verify-image.sh](verify-image.sh) packages those artifacts with the
    [site Dockerfile](../../proa_marketing/Dockerfile). The HTTP and Chromium
    checks run against the local image ID. They exercise the site, public

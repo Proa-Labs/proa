@@ -39,6 +39,16 @@ runs:
           echo 'cache-ready=true' >> "$GITHUB_OUTPUT"
         fi
 
+    - name: Preserve release build reports
+      if: always()
+      continue-on-error: true
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: marketing-release-report-${{ github.sha }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/marketing-output/report
+        if-no-files-found: warn
+        retention-days: 14
+
     - name: Package and test the runtime over HTTP and in Chromium
       id: smoke
       shell: bash
