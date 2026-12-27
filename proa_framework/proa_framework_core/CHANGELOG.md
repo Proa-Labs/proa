@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.5](https://github.com/Proa-Labs/proa/compare/proa_framework_core-v0.4.4...proa_framework_core-v0.4.5) - 2026-12-25
+
+### Other
+
+- Defer client navigation and separate HTML and JSON cache variants ([#191](https://github.com/Proa-Labs/proa/pull/191))
+
 ## [0.4.4](https://github.com/Proa-Labs/proa/compare/proa_framework_core-v0.4.3...proa_framework_core-v0.4.4) - 2026-12-15
 
 ### Other

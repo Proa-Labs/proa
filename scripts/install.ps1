@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # PROA_BUNDLE_INSTALLER_V1
+# PROA_PINNED_REDIRECTS_V1
 
 <#
 .SYNOPSIS
@@ -45,7 +46,7 @@ latest published release.
 Install the binaries into this directory instead of $PROA_HOME\bin.
 
 .PARAMETER DownloadBase
-Fetch latest.json and the release archives from this base URL instead of
+Fetch latest.json and the release archives from this HTTPS base URL instead of
 https://proa.so/downloads/cli. A trailing slash is ignored.
 
 .PARAMETER NoModifyPath
@@ -138,9 +139,7 @@ $script:Msrv = '1.98.0'
 # answer 403 to requests without a User-Agent, and it is what identifies an
 # installer run in the download logs.
 $script:UserAgent = 'proa-installer'
-# Invoke-WebRequest defaults to an infinite timeout on Windows PowerShell 5.1, so
-# a stalled connection hangs the installer forever with no output. Generous
-# enough that a slow link still finishes a release archive.
+# Bound stalled downloads while allowing time for a slow archive transfer.
 $script:DownloadTimeoutSec = 300
 # Thrown by Stop-Install when there is no script file to exit from. See the
 # comment there for why "irm ... | iex" cannot use exit.
@@ -208,8 +207,6 @@ $script:LogStart = [DateTime]::UtcNow
 $script:FooterWritten = $false
 $script:Verbose = $false
 $script:VerboseSource = ''
-# '' until probed, then 'yes' or 'no'. See Test-DownloadPassThru.
-$script:PassThruProbe = ''
 
 # Captured at file scope on purpose: inside a function $MyInvocation describes
 # that function's call, not this script's.
@@ -1751,25 +1748,79 @@ function Remove-TempDirectory {
     Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-# Windows PowerShell 5.1 and PowerShell 7 both document -PassThru on
-# Invoke-WebRequest, and it is the only way to see the status code of a
-# transfer that went to -OutFile. Probed rather than assumed, so a host that
-# somehow lacks it logs "no status reported" instead of failing a download that
-# actually worked.
-function Test-DownloadPassThru {
-    if ($script:PassThruProbe -eq 'yes') { return $true }
-    if ($script:PassThruProbe -eq 'no') { return $false }
+# Keep redirects tied to the first request. A custom mirror may redirect
+# within its own HTTPS origin, including a deliberately configured port.
+function Test-ReleaseRedirect {
+    param([uri]$First, [uri]$Next)
 
-    $supported = $false
-    try {
-        $command = Get-Command -Name 'Invoke-WebRequest' -ErrorAction SilentlyContinue
-        if ($null -ne $command) { $supported = $command.Parameters.ContainsKey('PassThru') }
-    } catch {
-        $supported = $false
+    if ($Next.Scheme -ne 'https' -or $Next.UserInfo -or $Next.Authority -eq '') { return $false }
+    if ($First.Authority -eq $Next.Authority) { return $true }
+    if ($First.Authority -ne 'proa.so' -or
+        -not $First.AbsolutePath.StartsWith('/downloads/cli/', [StringComparison]::Ordinal)) {
+        return $false
     }
+    return @('github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com') -contains $Next.Authority
+}
 
-    if ($supported) { $script:PassThruProbe = 'yes' } else { $script:PassThruProbe = 'no' }
-    return $supported
+function Open-ReleaseResponse {
+    param([uri]$Uri, [int]$TimeoutSec, [bool]$Metadata)
+
+    # Request a single response on both Windows PowerShell 5.1 and PowerShell 7.
+    $request = [System.Net.WebRequest]::CreateHttp($Uri)
+    $request.AllowAutoRedirect = $false
+    $request.UserAgent = $script:UserAgent
+    $request.Timeout = $TimeoutSec * 1000
+    $request.ReadWriteTimeout = $request.Timeout
+    if ($Metadata) { $request.Accept = 'application/json' }
+    return $request.GetResponse()
+}
+
+function Invoke-ReleaseRequest {
+    param([uri]$Uri, [int]$TimeoutSec, [string]$OutFile = '')
+
+    if (-not $Uri.IsAbsoluteUri -or $Uri.Scheme -ne 'https') { throw 'Expected an HTTPS release URL' }
+    $current = $Uri
+    $metadata = [string]::IsNullOrEmpty($OutFile)
+    for ($hops = 0; $hops -le 4; $hops++) {
+        $response = Open-ReleaseResponse $current $TimeoutSec $metadata
+        try {
+            $code = [int]$response.StatusCode
+            if (@(301, 302, 303, 307, 308) -contains $code) {
+                $location = $response.Headers['Location']
+                if ($hops -eq 4 -or [string]::IsNullOrWhiteSpace($location)) { throw 'Invalid release redirect' }
+                $current = [uri]::new($current, $location)
+                if (-not (Test-ReleaseRedirect $Uri $current)) { throw 'Refused release redirect' }
+                continue
+            }
+            if ($code -lt 200 -or $code -ge 300) { throw "Unexpected release HTTP status $code" }
+            $body = $response.GetResponseStream()
+            $content = ''
+            if ($metadata) {
+                $reader = [System.IO.StreamReader]::new($body)
+                try { $content = $reader.ReadToEnd() } finally { $reader.Dispose() }
+            } else {
+                $file = [System.IO.File]::Create($OutFile)
+                try {
+                    if ($ProgressPreference -eq 'Continue' -and $response.ContentLength -gt 0) {
+                        $buffer = New-Object byte[] 65536
+                        while (($count = $body.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                            $file.Write($buffer, 0, $count)
+                            $percent = [int](100.0 * $file.Position / $response.ContentLength)
+                            Write-Progress -Activity 'Downloading Proa' -PercentComplete $percent
+                        }
+                    } else {
+                        $body.CopyTo($file)
+                    }
+                } finally {
+                    $file.Dispose()
+                    if ($ProgressPreference -eq 'Continue') { Write-Progress -Activity 'Downloading Proa' -Completed }
+                }
+            }
+            return [pscustomobject]@{ StatusCode = $code; Content = $content }
+        } finally {
+            $response.Dispose()
+        }
+    }
 }
 
 function Get-ResponseStatusText {
@@ -1792,13 +1843,11 @@ function Get-ResponseStatusText {
 function Get-ErrorStatusText {
     param($ErrorRecord)
 
-    # A WebException on Windows PowerShell 5.1 and an HttpResponseException on
-    # PowerShell 7 both hang the answer off the exception and both spell it
-    # StatusCode, so one lookup covers both. Everything here is best effort: a
-    # DNS failure or a refused connection has no response at all.
+    # PowerShell wraps errors raised by .NET method calls.
     try {
         if ($null -eq $ErrorRecord) { return '' }
         $exception = $ErrorRecord.Exception
+        while ($null -ne $exception -and $exception.InnerException) { $exception = $exception.InnerException }
         if ($null -eq $exception) { return '' }
         if (-not ($exception.PSObject.Properties.Name -contains 'Response')) { return '' }
         $response = $exception.Response
@@ -1819,17 +1868,6 @@ function Get-ErrorStatusText {
 function Invoke-Download {
     param([string]$Uri, [string]$OutFile, [bool]$ShowProgress)
 
-    # Invoke-WebRequest repaints a progress bar for every chunk on Windows
-    # PowerShell 5.1, and rendering it can cost more time than the transfer
-    # itself, so silence is the default. The assignment is function scoped and
-    # undone on return.
-    #
-    # The release archive is the one transfer worth watching, and only when a
-    # person is actually watching: it is megabytes rather than the few hundred
-    # bytes latest.json and the checksum file weigh, and on a slow link the run
-    # would otherwise look hung. Redirected output gets nothing, because progress
-    # rendering in a CI log or a pipe is noise, and on 5.1 it is expensive noise.
-    # This is the counterpart of the --progress-bar install.sh passes to curl.
     $ProgressPreference = 'SilentlyContinue'
     if ($ShowProgress -and (Test-Interactive) -and (Test-ConsoleOutput)) {
         $ProgressPreference = 'Continue'
@@ -1838,19 +1876,8 @@ function Invoke-Download {
     $timer = [System.Diagnostics.Stopwatch]::StartNew()
 
     try {
-        # -UseBasicParsing is required on 5.1, where the default path wants the
-        # Internet Explorer engine and fails on hosts that never ran it. Redirects
-        # are followed by default and a non-2xx status throws, which the caller
-        # sees as $false.
-        $status = ''
-        if (Test-DownloadPassThru) {
-            $response = Invoke-WebRequest -Uri $Uri -OutFile $OutFile -UseBasicParsing -UserAgent $script:UserAgent `
-                -TimeoutSec $script:DownloadTimeoutSec -PassThru
-            $status = Get-ResponseStatusText $response
-        } else {
-            Invoke-WebRequest -Uri $Uri -OutFile $OutFile -UseBasicParsing -UserAgent $script:UserAgent `
-                -TimeoutSec $script:DownloadTimeoutSec
-        }
+        $response = Invoke-ReleaseRequest $Uri $script:DownloadTimeoutSec $OutFile
+        $status = Get-ResponseStatusText $response
         $timer.Stop()
         if ([string]::IsNullOrEmpty($status)) { $status = 'no status reported' }
         Write-LogLine 'INFO' ('http ' + $status + ' ' + $Uri + ', ' + (Get-FileSizeText $OutFile) +
@@ -1893,13 +1920,9 @@ function Resolve-LatestVersion {
 
     $response = $null
     try {
-        $response = Invoke-WebRequest -Uri $url -UseBasicParsing -UserAgent $script:UserAgent `
-            -Headers @{ 'Accept' = 'application/json' } -TimeoutSec 30
+        $response = Invoke-ReleaseRequest $url 30
         $timer.Stop()
     } catch {
-        # Invoke-WebRequest throws on any non-2xx status, so the 404 and the 503
-        # both arrive here alongside DNS and connection failures. They all mean
-        # the same thing to the caller.
         $timer.Stop()
         $status = Get-ErrorStatusText $_
         if ([string]::IsNullOrEmpty($status)) { $status = 'no status' }
@@ -2736,8 +2759,8 @@ function Invoke-Main {
     Write-Setting 'PROA_DOWNLOAD_BASE' $downloadBase $downloadBaseSource
     Write-LogLine 'INFO' '    latest.json and the release archives are fetched from here'
     # -notmatch is case insensitive, so HTTPS:// passes too.
-    if ($downloadBase -notmatch '^https?://\S+$') {
-        Stop-Install ('-DownloadBase (or PROA_DOWNLOAD_BASE) expects an http or https URL, got ' + $downloadBase) @(
+    if ($downloadBase -notmatch '^https://\S+$') {
+        Stop-Install ('-DownloadBase (or PROA_DOWNLOAD_BASE) expects an https URL, got ' + $downloadBase) @(
             '',
             ('For example: ' + $script:DefaultDownloadBase))
     }

@@ -66,7 +66,10 @@ pub fn stylesheet(
             url = face.url,
             format = face.format.css_format(),
         );
-        if let Some(range) = face.unicode_range {
+        if let Some(range) = face
+            .unicode_range
+            .filter(|range| crate::google::is_valid_unicode_range(range))
+        {
             let _ = write!(css, ";unicode-range:{range}");
         }
         css.push_str("}\n");

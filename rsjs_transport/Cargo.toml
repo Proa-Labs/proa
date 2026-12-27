@@ -3,7 +3,7 @@
 
 [package]
 name = "rsjs_transport"
-version = "0.3.3"
+version = "0.4.0"
 edition.workspace = true
 publish.workspace = true
 rust-version.workspace = true
@@ -19,7 +19,9 @@ extract = ["dep:object", "dep:thiserror"]
 
 [dependencies]
 object = { workspace = true, optional = true }
-serde_json = { workspace = true }
+# Both the descriptor producer and the linker must recover the same float
+# bits when they parse and re-encode component payloads.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 sha2 = { workspace = true }
 thiserror = { workspace = true, optional = true }
 

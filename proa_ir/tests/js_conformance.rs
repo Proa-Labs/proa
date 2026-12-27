@@ -186,6 +186,28 @@ fn corpus() -> Vec<Expr> {
             }),
             depth: None,
         },
+        // Binding identifiers and object property names have different rules.
+        Expr::Map {
+            array: Box::new(Expr::scope("items")),
+            var: proa_ir::VarId::new("class"),
+            body: Box::new(Expr::Object {
+                entries: vec![("class".into(), Expr::var("class"))],
+            }),
+        }
+        .index(lit(0))
+        .prop("class"),
+        Expr::Map {
+            array: Box::new(Expr::scope("items")),
+            var: proa_ir::VarId::new("await"),
+            body: Box::new(Expr::lit(Value::object([("name", Value::Int(42))]))),
+        }
+        .index(lit(0))
+        .prop("name"),
+        Expr::Map {
+            array: Box::new(Expr::scope("items")),
+            var: proa_ir::VarId::new("two words"),
+            body: Box::new(Expr::var("two words")),
+        },
         // Combinators
         Expr::Map {
             array: Box::new(Expr::scope("items")),
@@ -285,6 +307,15 @@ fn corpus() -> Vec<Expr> {
             min: Box::new(lit(2)),
             max: Box::new(lit(5)),
         },
+        // A loop binding cannot shadow the matching helper.
+        Expr::Map {
+            array: Box::new(Expr::scope("items")),
+            var: proa_ir::VarId::new("RegExp"),
+            body: Box::new(Expr::Matches {
+                string: Box::new(Expr::var("RegExp")),
+                pattern: "^1$".into(),
+            }),
+        },
         // Matches
         Expr::Matches {
             string: Box::new(lit("abc1")),
@@ -317,6 +348,7 @@ fn evaluator_matches_node_output() {
     script.push_str("console.log(JSON.stringify(results));\n");
 
     let output = Command::new(node)
+        .arg("--input-type=module")
         .arg("-e")
         .arg(&script)
         .output()

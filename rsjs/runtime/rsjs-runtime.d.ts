@@ -5,8 +5,9 @@
 //
 // This file documents the M2 base-runtime public JS contract
 // exposed by `/rsjs-runtime.js`. The shape mirrors the named
-// exports from the JS module: signal, read_signal_initials,
-// signal_initial, bind_text, bind_event, bind_input, bind_submit,
+// exports from the JS module: signal, inferred_signal, read_signal_initials,
+// signal_initial, signal_initial_float, narrow_f32, display_f32, json_f32, f32_prop,
+// bind_text, bind_event, bind_input, bind_submit,
 // bind_attr, bind_conditional, hydrate, dispose_hydrated.
 //
 // Cross-framework consumers (React, Vue, Svelte, vanilla) embed
@@ -126,18 +127,33 @@ export interface SubscribableHandle {
     subscribe(listener: () => void): unknown;
 }
 
+/** Generated text! layout or its legacy JSON encoding. */
+type TextPlan = ReadonlyArray<Readonly<Record<string, unknown>>> | string;
+/** Compiler-owned text! layout. Arguments are rendered as raw DOM text. */
+export function format_text(template: string, plan: TextPlan, ...values: unknown[]): string;
+export function format_text_attr(template: string, plan: TextPlan, ...values: unknown[]): string;
+
+/** Recover the f32 payload without converting a missing option to zero. */
+export function narrow_f32(value: number): number;
+export function narrow_f32(value: number | null | undefined): number | null | undefined;
+/** Rust Display spelling for ordinary attributes and browser text APIs. */
+export function display_f32(value: number): string;
+export function display_f32(value: number | null | undefined): string | null | undefined;
+/** Shortest round-trip f32 value for a numeric JSON argument. */
+export function json_f32(value: number): number;
+export function json_f32(value: number | null | undefined): number | null | undefined;
+/** Project typed f32 reads to the seed representation of an untyped field. */
+export function f32_prop(source: Signal<number>): Signal<number>;
+
 /**
- * Create a new reactive signal cell seeded with `initial`.
+ * Create a new reactive signal cell seeded with `initial`. An optional
+ * normalizer such as `Math.fround` applies to non-null seeds and all writes.
  *
  * The cell exposes `.get()`, `.set(v)`, `.update(fn)`, and
  * `.peek()`. Equality on `.set` uses `Object.is`, so primitives
  * compare by value and reference types compare by identity.
  */
-/** Compiler-owned text! layout; arguments are rendered as raw DOM text. */
-export function format_text(template: string, plan: string, ...values: unknown[]): string;
-export function format_text_attr(template: string, plan: string, ...values: unknown[]): string;
-
-export function signal<T>(initial: T): Signal<T>;
+export function signal<T>(initial: T, normalize?: ((value: T) => T) | null): Signal<T>;
 
 export type NarrowIntegerDomain = "i32" | "u32";
 export type WideIntegerDomain = "i64" | "u64";
@@ -183,6 +199,13 @@ export function memo<T>(
     deps?: ReadonlyArray<Signal<unknown>>,
 ): ReadonlySignal<T>;
 
+/** Generated live queries rebind once their memo inputs have settled. */
+export function watch_query_key(
+    run: () => void,
+    deps: ReadonlyArray<Signal<unknown> | ReadonlySignal<unknown>>,
+    handle?: object,
+): Disposer;
+
 /**
  * Run `fn` every `ms` milliseconds until the returned disposer runs.
  * Island init code pushes the disposer into the island's disposer
@@ -192,8 +215,8 @@ export function interval(ms: number, fn: () => void): Disposer;
 
 /**
  * Debounced function wrapper (trailing edge). Carries a `_dispose`
- * property that cancels any pending invocation; island init code
- * pushes it into the island's disposer list.
+ * property that cancels any pending invocation and ignores later calls.
+ * Island initialization registers it with the owner's disposers.
  */
 export interface DebouncedFunction<A extends unknown[]> {
     (...args: A): void;
@@ -209,6 +232,15 @@ export function debounce<A extends unknown[]>(
     fn: (...args: A) => void,
     delay_ms: number,
 ): DebouncedFunction<A>;
+
+/**
+ * Each repeated element has its own timer. A call is dropped if its
+ * element is disconnected when the timer fires.
+ */
+export function debounce_event<A extends unknown[]>(
+    fn: (...args: A) => void,
+    delay_ms: number,
+): DebouncedFunction<[EventTarget | null, ...A]>;
 
 /**
  * Item record returned by bind_list's `create` / `adopt` callbacks.
@@ -275,6 +307,14 @@ export function dispose_all(
  * state blob. Missing or malformed state returns an empty array.
  */
 export function read_signal_initials(root: HTMLElement): ReadonlyArray<unknown>;
+
+/** Construct a signal using the server's width for a field unknown to the macro. */
+export function inferred_signal(
+    root: HTMLElement,
+    index: number,
+    fallback: unknown,
+    seeds?: Readonly<Record<number, unknown>>,
+): Signal<unknown>;
 
 export interface SharedStateBinding {
     scope_id: number;
@@ -357,6 +397,14 @@ export function signal_initial<T>(
     index: number,
     fallback: T,
 ): T;
+
+/** Restore scalar float seeds, including NaN and infinities, at the selected width. */
+export function signal_initial_float(
+    initials: ReadonlyArray<unknown>,
+    index: number,
+    fallback: number | null,
+    f32?: boolean,
+): number | null;
 
 export type SignalSeedType =
     | { readonly kind: "i32" | "u32" | "i64" | "u64" }
@@ -504,16 +552,16 @@ export function num_ne(a: unknown, b: unknown): boolean;
  * A null `node` logs a warning and skips the binding (the rest
  * of the island still wires up).
  *
- * The compiler passes `text_kind: "rust-float"` only for expressions
- * proven to be f32/f64. In that mode infinities use Rust `Display`
- * spelling (`inf` / `-inf`) rather than JavaScript spelling.
+ * For a proven float expression the compiler selects `"rust-f32"` or
+ * `"rust-float"` to match the server's f32 or f64 spelling.
+ * Raw query numbers use `"json-float"` to match serde_json.
  */
 export function bind_text(
     node: Node | null,
     getter: () => unknown,
     deps?: ReadonlyArray<Signal<unknown>>,
     extra_handles?: ReadonlyArray<SubscribableHandle>,
-    text_kind?: "rust-float",
+    text_kind?: "rust-float" | "rust-f32" | "json-float",
 ): Disposer;
 
 /**
@@ -584,6 +632,13 @@ export function bind_delegated_events(
  * `preserve_dirty` defaults to true for first hydration. Linked lifecycle
  * remounts pass false so a retained control that still differs from its
  * immutable SSR default cannot overwrite the freshly seeded child signal.
+ * For local float value bindings, `float_width` keeps the signal numeric
+ * while the control retains the user's editable representation.
+ * Local i32/u32/i64/u64 cells accept only in-range decimal edits.
+ * Radio changes reconcile bound peers. A successful form reset updates
+ * bound cells in a batch after the browser has restored its defaults.
+ * Mount detached controls synchronously. Dispose and rebind if moving
+ * a control into a different document or shadow root after mounting.
  *
  * A null `node` logs a warning and skips.
  */
@@ -593,6 +648,7 @@ export function bind_input<T>(
     signal: Signal<T>,
     ssr_baseline?: unknown,
     preserve_dirty?: boolean,
+    float_width?: "f32" | "f64" | null,
 ): Disposer;
 
 /** Normalize a string-valued URL attribute for a DOM write. */

@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # PROA_BUNDLE_INSTALLER_V1
+# PROA_PINNED_REDIRECTS_V1
 
 # Proa CLI installer for Linux and macOS.
 #
@@ -54,7 +55,7 @@ set_defaults() {
     # Bump this when the installer itself changes. It is the only thing in a
     # pasted log that identifies which installer produced it, since the script
     # is served from a URL and carries no other version.
-    INSTALLER_REVISION="2026-11-27"
+    INSTALLER_REVISION="2026-12-23"
 
     # Tailwind is an optional companion install. Keep the version and hashes
     # pinned together: changing the version without updating every hash below
@@ -133,7 +134,6 @@ set_defaults() {
     # so a log that cannot be created degrades to console-only rather than
     # taking the install down with it.
     LOG_FILE=""
-    DEFAULT_LOG_FILE=""
     LOG_ENABLED=""
     LOG_SOURCE="default"
     LOG_SECTION=""
@@ -346,6 +346,32 @@ redact_url_userinfo() {
         *@*) printf '%s://<redacted>@%s%s' "$scheme" "${authority##*@}" "$rest" ;;
         *) printf '%s' "$url" ;;
     esac
+}
+
+# Escape characters that expand within double quotes. In fish a backtick
+# is already literal, and adding a backslash would change the directory.
+escape_double_quoted() {
+    local rest="$1"
+    local out=""
+    local ch
+
+    while [ -n "$rest" ]; do
+        ch="${rest%"${rest#?}"}"
+        rest="${rest#?}"
+        case "$ch" in
+            "\\" | '"' | '$') out="$out\\$ch" ;;
+            '`')
+                if [ "${2:-}" = fish ]; then
+                    out="$out$ch"
+                else
+                    out="$out\\$ch"
+                fi
+                ;;
+            *) out="$out$ch" ;;
+        esac
+    done
+
+    printf '%s' "$out"
 }
 
 # $1 level, rest message. Every line in the file is "<timestamp> <LEVEL> <text>",
@@ -692,9 +718,10 @@ tilde_path() {
     esac
 }
 
-# Drops the scheme from a URL for the facts block. The full URL is logged.
+# Drops the scheme from a URL for the facts block, redacting any userinfo.
 display_url() {
-    local url="$1"
+    local url
+    url=$(redact_url_userinfo "$1")
     printf '%s' "${url#https://}"
 }
 
@@ -768,21 +795,6 @@ elapsed_seconds() {
 # Log file lifecycle
 # ---------------------------------------------------------------------------
 
-# $1 directory. Prints the default log path inside it.
-default_log_path() {
-    local stamp=""
-
-    if [ -n "$LOG_HAVE_DATE" ]; then
-        stamp=$(date -u +%Y%m%dT%H%M%SZ 2> /dev/null) || stamp=""
-    fi
-
-    if [ -n "$stamp" ]; then
-        printf '%s/proa-install-%s-%s.log' "$1" "$stamp" "$$"
-    else
-        printf '%s/proa-install-%s.log' "$1" "$$"
-    fi
-}
-
 # Creates (or opens for append) the log file. Returns non-zero if it cannot.
 open_log() {
     local path="$1"
@@ -817,14 +829,24 @@ prescan_verbose() {
     done
 }
 
+# mktemp creates the file atomically. If neither directory can provide
+# a private log, keep the installer usable with console output only.
+create_default_log() {
+    check_cmd mktemp || return 1
+    (
+        umask 077
+        mktemp /tmp/proa-install.XXXXXXXXXX 2> /dev/null && exit 0
+        [ -n "${TMPDIR:-}" ] && [ "${TMPDIR%/}" != "/tmp" ] || exit 1
+        mktemp "${TMPDIR%/}/proa-install.XXXXXXXXXX" 2> /dev/null
+    )
+}
+
 init_log() {
     local requested="${PROA_LOG:-}"
 
     if check_cmd date && date -u +%Y-%m-%dT%H:%M:%SZ > /dev/null 2>&1; then
         LOG_HAVE_DATE="yes"
     fi
-
-    DEFAULT_LOG_FILE=$(default_log_path /tmp)
 
     case "$requested" in
         [Oo][Ff][Ff])
@@ -836,29 +858,22 @@ init_log() {
             return 0
             ;;
         "")
-            LOG_FILE="$DEFAULT_LOG_FILE"
             LOG_SOURCE="default"
+            if LOG_FILE=$(create_default_log); then
+                LOG_ENABLED="yes"
+            fi
             ;;
         *)
             LOG_FILE="$requested"
             LOG_SOURCE="environment"
+            if open_log "$LOG_FILE"; then
+                LOG_ENABLED="yes"
+            fi
             ;;
     esac
 
-    if open_log "$LOG_FILE"; then
-        LOG_ENABLED="yes"
-    elif [ "$LOG_SOURCE" = "default" ] && [ -n "${TMPDIR:-}" ] && [ "${TMPDIR%/}" != "/tmp" ]; then
-        # A read-only or full /tmp is worth one retry in TMPDIR before giving
-        # up, but only when the caller did not name a path themselves.
-        LOG_FILE=$(default_log_path "${TMPDIR%/}")
-        DEFAULT_LOG_FILE="$LOG_FILE"
-        if open_log "$LOG_FILE"; then
-            LOG_ENABLED="yes"
-        fi
-    fi
-
     if [ -z "$LOG_ENABLED" ]; then
-        warn "could not create a log file at $LOG_FILE, continuing with console output only"
+        warn "could not create a log file${LOG_FILE:+ at $LOG_FILE}, continuing with console output only"
         LOG_FILE=""
         return 0
     fi
@@ -868,11 +883,17 @@ init_log() {
 
 log_header() {
     local stamp
+    local sanitized_args=""
+    local arg
 
     log_info "=== proa installer ==="
     log_info "script: install.sh (revision $INSTALLER_REVISION)"
     if [ $# -gt 0 ]; then
-        log_info "invocation: $0 $*"
+        # The part before :// is preserved, including a --flag= prefix.
+        for arg in "$@"; do
+            sanitized_args="${sanitized_args:+$sanitized_args }$(redact_url_userinfo "$arg")"
+        done
+        log_info "invocation: $0 $sanitized_args"
     else
         log_info "invocation: $0 (no arguments)"
     fi
@@ -919,7 +940,7 @@ log_inputs() {
     log_input "PROA_VERSION" "$VERSION" "$SRC_VERSION"
     log_input "PROA_HOME" "$PROA_ROOT" "$SRC_HOME"
     log_input "PROA_INSTALL_DIR" "$INSTALL_DIR" "$SRC_INSTALL_DIR"
-    log_input "PROA_DOWNLOAD_BASE" "$DOWNLOAD_BASE" "$SRC_DOWNLOAD_BASE"
+    log_input "PROA_DOWNLOAD_BASE" "$(redact_url_userinfo "$DOWNLOAD_BASE")" "$SRC_DOWNLOAD_BASE"
     log_input "PROA_NO_MODIFY_PATH" "$NO_MODIFY_PATH" "$SRC_NO_MODIFY_PATH"
     log_input "PROA_BUILD_FROM_SOURCE" "$BUILD_FROM_SOURCE" "$SRC_BUILD_FROM_SOURCE"
     log_input "PROA_PREBUILT_ONLY" "$PREBUILT_ONLY" "$SRC_PREBUILT_ONLY"
@@ -1091,14 +1112,17 @@ usage() {
 "    <base>/<version>/proa-cli-<version>-SHA256SUMS. The default," \
 "    https://proa.so/downloads/cli, is a bridge in front of GitHub Releases," \
 "    which is where those archives actually live and stay." \
+"    Downloads follow up to four approved HTTPS redirects. Mirrors must" \
+"    stay on their original host and port. Curl ignores .curlrc so that" \
+"    local defaults cannot turn automatic redirects back on." \
 "" \
 "    Source builds always download proa-cli from crates.io. Main snapshots" \
 "    require a prebuilt archive; select a published version to build from source." \
 "" \
 "LOGGING" \
-"    Every run writes a log to:" \
+"    The installer uses mktemp to create a private log when available." \
 "" \
-"        /tmp/proa-install-<UTC timestamp>-<pid>.log" \
+"        /tmp/proa-install.<random suffix>" \
 "" \
 "    It holds every URL fetched and its result, the expected and computed" \
 "    checksums, the detected platform and toolchain, which shell profiles were" \
@@ -1107,8 +1131,8 @@ usage() {
 "" \
 "    The log never dumps your environment. It records the PROA_* and NO_COLOR" \
 "    settings listed above by name, and on a source build the cargo registry" \
-"    index with any credentials in it redacted, so it cannot carry a token or" \
-"    a password." \
+"    index with URL user information redacted. Check the file for sensitive" \
+"    query strings before sharing." \
 "    If the log cannot be created the install continues without it." \
 "" \
 "WHAT IT DOES" \
@@ -1277,10 +1301,10 @@ ${NL}  PROA_INSTALL_DIR=<DIR> ./install.sh"
     case "$DOWNLOAD_BASE" in
         https://?*) ;;
         http://*)
-            err "--download-base must be an https:// URL. This installer refuses plain HTTP for downloads, so '$DOWNLOAD_BASE' could never be fetched."
+            err "--download-base must be an https:// URL. This installer refuses plain HTTP for downloads, so '$(redact_url_userinfo "$DOWNLOAD_BASE")' could never be fetched."
             ;;
         *)
-            err "--download-base expects an https:// URL such as https://proa.so/downloads/cli, got '$DOWNLOAD_BASE'"
+            err "--download-base expects an https:// URL such as https://proa.so/downloads/cli, got '$(redact_url_userinfo "$DOWNLOAD_BASE")'"
             ;;
     esac
 
@@ -1297,7 +1321,7 @@ ${NL}  PROA_INSTALL_DIR=<DIR> ./install.sh"
     done
     case "$DOWNLOAD_BASE" in
         https://?*) ;;
-        *) err "--download-base needs a host after https://, got only '$DOWNLOAD_BASE'" ;;
+        *) err "--download-base needs a host after https://, got only '$(redact_url_userinfo "$DOWNLOAD_BASE")'" ;;
     esac
 
     # Accept the tag, the tag without the prefix, or a bare version.
@@ -1533,6 +1557,37 @@ file_size_of() {
     printf '%s' "$out"
 }
 
+# Check each hop before contacting it. Compare with the original request so a
+# mirror cannot acquire the download bridge's permissions halfway through.
+release_authority() {
+    local authority
+    case "$1" in
+        *\\*|*[[:space:]]*|*[[:cntrl:]]*) return 1 ;;
+        https://?*) ;;
+        *) return 1 ;;
+    esac
+    authority=${1#https://}
+    authority=${authority%%[/?#]*}
+    case "$authority" in ""|*@*) return 1 ;; esac
+    printf '%s' "${authority%:443}" | LC_ALL=C tr '[:upper:]' '[:lower:]'
+}
+
+allow_release_redirect() {
+    local initial next
+    initial=$(release_authority "$1") || return 1
+    next=$(release_authority "$2") || return 1
+    [ -n "$next" ] || return 1
+    if [ "$initial" = "$next" ]; then return 0; fi
+    case "$initial/${1#https://*/}" in
+        proa.so/downloads/cli/*|github.com/tailwindlabs/tailwindcss/releases/download/*)
+            case "$next" in
+                github.com|objects.githubusercontent.com|release-assets.githubusercontent.com) return 0 ;;
+            esac
+            ;;
+    esac
+    return 1
+}
+
 # $1 url, $2 destination path, $3 any non-empty value to keep transport errors
 # off the screen, $4 any non-empty value to ask for a progress bar. Returns
 # non-zero on any HTTP or transport error so callers can decide between falling
@@ -1569,85 +1624,97 @@ download_to() {
         progress=""
     fi
 
-    log_info "GET $url"
+    local safe_url
+    safe_url=$(redact_url_userinfo "$url")
+    if [ "$safe_url" != "$url" ]; then
+        # A downloader diagnostic may print the original URL.
+        quiet="yes"
+        progress=""
+    fi
+    log_info "GET $safe_url"
     log_debug "  destination: $dest"
 
-    case "$DOWNLOADER" in
-        curl)
-            # --proto '=https' and --tlsv1.2 refuse a downgrade, --fail turns an
-            # HTML error page into a non-zero exit, --location follows the
-            # redirect chain. That chain can be two hops now: the download
-            # bridge either streams the bytes itself or answers 302 to
-            # github.com, which then redirects again to the asset CDN.
-            # --proto '=https' applies to every hop, so a redirect cannot
-            # downgrade the transfer. --show-error is what makes a silent curl
-            # explain itself, so it is exactly what quiet drops.
-            #
-            # --write-out prints the status code and the transferred size on
-            # stdout, which is otherwise unused here because the body goes to
-            # --output. Capturing it keeps stdout clean for the caller and
-            # gives the log the one field it cannot get any other way. curl
-            # still prints the string when --fail rejects a 4xx, so a 404 is
-            # logged as a 404 rather than as an anonymous failure.
-            #
-            # --progress-bar and --silent cancel each other out: --silent turns
-            # the progress meter off, so the bar branch drops it and keeps
-            # --show-error for the diagnostics --silent would have taken with
-            # it. The bar is drawn on stderr, which leaves the --write-out
-            # string on stdout for the substitution below.
-            if [ -n "$progress" ]; then
-                info=$(curl --proto '=https' --tlsv1.2 --location --fail --show-error \
-                    --progress-bar \
+    local first="$url" hops=0 next="" headers="" origin=""
+    while :; do
+        rc=0
+        bytes=""
+        next=""
+        case "$DOWNLOADER" in
+            curl)
+                # Disable curlrc and automatic redirects. redirect_url resolves
+                # relative Location headers without issuing a second request.
+                set -- --silent
+                if [ -n "$progress" ]; then
+                    set -- --progress-bar
+                elif [ -z "$quiet" ] && [ "$hops" -eq 0 ]; then
+                    set -- --silent --show-error
+                fi
+                info=$(curl -q --globoff --proto '=https' --tlsv1.2 --fail "$@" \
                     --retry 3 --connect-timeout 20 \
-                    --write-out '%{http_code} %{size_download}' \
+                    --write-out '%{http_code} %{size_download} %{redirect_url}' \
                     --output "$dest" "$url") || rc=$?
-            elif [ -n "$quiet" ]; then
-                info=$(curl --proto '=https' --tlsv1.2 --location --fail --silent \
-                    --retry 3 --connect-timeout 20 \
-                    --write-out '%{http_code} %{size_download}' \
-                    --output "$dest" "$url") || rc=$?
-            else
-                info=$(curl --proto '=https' --tlsv1.2 --location --fail --silent --show-error \
-                    --retry 3 --connect-timeout 20 \
-                    --write-out '%{http_code} %{size_download}' \
-                    --output "$dest" "$url") || rc=$?
-            fi
+                code=${info%% *}
+                info=${info#* }
+                bytes=${info%% *}
+                case "$info" in *' '*) next=${info#* } ;; esac
+                case "$bytes" in *[!0-9]*) bytes="" ;; esac
+                [ "$rc" -eq 0 ] || break
+                ;;
+            wget)
+                if [ -z "$WGET_STRICT_TLS" ]; then
+                    err "this wget cannot enforce HTTPS-only transfers. Install curl and run this installer again."
+                fi
+                # Keep signed URLs out of the console and installer log. The
+                # header file is beside the download in our private temp dir.
+                headers="$dest.headers"
+                set --
+                if [ -n "$progress" ] && [ -n "$WGET_PROGRESS" ]; then
+                    set -- --show-progress
+                fi
+                LC_ALL=C wget --https-only --secure-protocol=TLSv1_2 --tries=3 --timeout=20 \
+                    --max-redirect=0 --server-response --no-verbose --output-file="$headers" \
+                    "$@" --output-document="$dest" "$url" || rc=$?
+                info=$(LC_ALL=C awk '
+                    /^  HTTP\// { code=$2; location="" }
+                    tolower($1) == "location:" && /^  / { location=$2 }
+                    END { print code, location }
+                ' "$headers") || info=""
+                rm -f "$headers"
+                code=${info%% *}
+                next=${info#* }
+                # GNU wget stops with a nonzero exit at --max-redirect=0.
+                # Resolve ordinary relative paths against the current URL.
+                case "$next" in
+                    //*) next="https:$next" ;;
+                    /*) origin=${url#https://}; next="https://${origin%%[/?#]*}$next" ;;
+                    [?]*) next="${url%%[?#]*}$next" ;;
+                    [#]*) next="${url%%#*}$next" ;;
+                    ""|*:*) ;;
+                    *)
+                        origin=${url%%[?#]*}
+                        case "${origin#https://}" in
+                            */*) next="${origin%/*}/$next" ;;
+                            *) next="$origin/$next" ;;
+                        esac
+                        ;;
+                esac
+                ;;
+            *) err "no downloader selected, this is an installer bug" ;;
+        esac
 
-            code="${info%% *}"
-            bytes="${info##* }"
-            case "$code" in
-                # curl writes 000 when it never got as far as a response,
-                # which reads as a status code and is not one.
-                000) code="none, the request never reached a server" ;;
-                "" | *[!0-9]*) code="" ;;
-            esac
-            case "$bytes" in
-                "" | *[!0-9]*) bytes="" ;;
-            esac
-            ;;
-        wget)
-            if [ -z "$WGET_STRICT_TLS" ]; then
-                err "the only wget on this system cannot enforce HTTPS-only transfers (it is probably the BusyBox build). Install curl, for example 'apk add curl', and run this installer again."
-            fi
-            # --https-only is wget's equivalent of curl --proto '=https'. wget
-            # already follows redirects and already exits non-zero on 4xx/5xx.
-            #
-            # There is no wget equivalent of --write-out, and --server-response
-            # would put the whole header exchange on the console, so the status
-            # code is simply unavailable on this path. The exit status and the
-            # byte count still make the outcome clear.
-            if [ -n "$progress" ] && [ -n "$WGET_PROGRESS" ]; then
-                wget --https-only --secure-protocol=TLSv1_2 --tries=3 --timeout=20 \
-                    --quiet --show-progress --output-document="$dest" "$url" || rc=$?
-            else
-                wget --https-only --secure-protocol=TLSv1_2 --tries=3 --timeout=20 \
-                    --quiet --output-document="$dest" "$url" || rc=$?
-            fi
-            ;;
-        *)
-            err "no downloader selected, this is an installer bug"
-            ;;
-    esac
+        case "$code" in
+            2[0-9][0-9]) break ;;
+            301|302|303|307|308)
+                if [ "$hops" -ge 4 ] || ! allow_release_redirect "$first" "$next"; then
+                    log_warn "  -> refused release redirect"
+                    return 1
+                fi
+                url="$next"
+                hops=$((hops + 1))
+                ;;
+            *) rc=1; break ;;
+        esac
+    done
 
     if [ -z "$bytes" ] && [ -f "$dest" ]; then
         bytes=$(file_size_of "$dest") || bytes=""
@@ -1699,9 +1766,8 @@ check_log_outside_tmp() {
     case "$LOG_FILE" in
         "$TMP_DIR" | "$TMP_DIR"/*)
             warn "the log path $LOG_FILE is inside the temporary directory this script deletes on exit"
-            if [ -n "$DEFAULT_LOG_FILE" ] && open_log "$DEFAULT_LOG_FILE"; then
-                say "Writing the log to $DEFAULT_LOG_FILE instead."
-                LOG_FILE="$DEFAULT_LOG_FILE"
+            if LOG_FILE=$(create_default_log); then
+                say "Writing the log to $LOG_FILE instead."
                 LOG_SOURCE="relocated out of the temporary directory"
                 # This file starts mid-run, so it repeats enough of the header
                 # to stand on its own in a bug report.
@@ -1925,12 +1991,21 @@ ${NL}  . \"\$HOME/.cargo/env\""
 # Install directory and existing installs
 # ---------------------------------------------------------------------------
 
+validate_profile_path() {
+    case "$1" in
+        *"$NL"* | *"$(printf '\r')"*)
+            err "installation directory must not contain newline or carriage-return characters"
+            ;;
+    esac
+}
+
 resolve_bin_dir() {
     if [ -n "$INSTALL_DIR" ]; then
         BIN_DIR="$INSTALL_DIR"
     else
         BIN_DIR="$PROA_ROOT/bin"
     fi
+    validate_profile_path "$BIN_DIR"
 
     # The bundle root is a sibling of this directory. Resolve equivalent path
     # spellings before adding .proa, including a relative path or final '/.'.
@@ -1949,6 +2024,7 @@ resolve_bin_dir() {
         BIN_DIR=$(CDPATH='' cd "$BIN_DIR" && pwd -P) || err "could not resolve the installation directory"
     fi
     [ -n "${BIN_DIR##*/}" ] || err "choose a dedicated installation directory below the filesystem root"
+    validate_profile_path "$BIN_DIR"
 
     if [ -n "$DIR_WAS_EXPLICIT" ]; then
         log_info "install directory: $BIN_DIR (named explicitly)"
@@ -1992,7 +2068,7 @@ resolve_latest_version() {
     local version
 
     need_cmd sed "used to read the version out of the latest.json response"
-    log_info "resolving the latest release from $url"
+    log_info "resolving the latest release from $(redact_url_userinfo "$url")"
 
     # The downloader is asked to be quiet because a 404 from this endpoint is an
     # expected answer ("no proa-cli release published yet") rather than a
@@ -2462,14 +2538,22 @@ update_path() {
     log_info "PATH does not contain $BIN_DIR, examining shell profiles"
 
     # Write $HOME rather than the expanded path when possible, so the profile
-    # stays portable across machines and users.
+    # stays portable across machines and users. Escape characters active inside
+    # double quotes so a directory name cannot inject shell syntax into profiles.
     if [ -n "$USER_HOME" ]; then
         case "$BIN_DIR" in
-            "$USER_HOME"/*) display="\$HOME${BIN_DIR#"$USER_HOME"}" ;;
+            "$USER_HOME"/*)
+                display="\$HOME$(escape_double_quoted "${BIN_DIR#"$USER_HOME"}")"
+                ;;
+            *)
+                display=$(escape_double_quoted "$BIN_DIR")
+                ;;
         esac
+    else
+        display=$(escape_double_quoted "$BIN_DIR")
     fi
     posix_line="export PATH=\"$display:\$PATH\""
-    fish_line="set -gx PATH \"$BIN_DIR\" \$PATH"
+    fish_line="set -gx PATH \"$(escape_double_quoted "$BIN_DIR" fish)\" \$PATH"
     # The $HOME form is what the closing block offers to paste, so a reader who
     # copies it into a second machine copies something portable.
     PATH_EXPORT_LINE="$posix_line"
@@ -2510,7 +2594,8 @@ update_path() {
 
     if [ -f "$fish_config" ]; then
         found_profile="yes"
-        if grep -Fq -- "$BIN_DIR" "$fish_config" 2> /dev/null; then
+        if grep -Fq -- "$fish_line" "$fish_config" 2> /dev/null ||
+            grep -Fq -- "$BIN_DIR" "$fish_config" 2> /dev/null; then
             log_info "profile $fish_config: already correct, left alone"
         else
             printf '\n# Added by the Proa installer\n%s\n' "$fish_line" >> "$fish_config" ||
@@ -2730,6 +2815,7 @@ install_from_source() {
         # Any existing install that matters here is cargo's, so re-read the
         # previous version from there before the build overwrites it.
         log_info "install directory switched to $cargo_bin because cargo install decides its own destination"
+        validate_profile_path "$cargo_bin"
         BIN_DIR="$cargo_bin"
         PREVIOUS_VERSION=""
         record_previous_version
@@ -2817,7 +2903,7 @@ install_prebuilt() {
     need_cmd tar "used to unpack the release archive"
 
     log_section "download"
-    log_info "download base URL: $base"
+    log_info "download base URL: $(redact_url_userinfo "$base")"
     log_info "archive: $archive"
     log_info "checksum file: $sums"
 
@@ -2827,7 +2913,7 @@ install_prebuilt() {
     # not known until the bytes land, so it rides on the checksum row instead.
     step_run "downloading" "$archive"
     if ! download_to "$base/$archive" "$archive_path" quiet progress; then
-        step_fail "download" "no archive at $base/$archive"
+        step_fail "download" "no archive at $(redact_url_userinfo "$base")/$archive"
         if [ -n "$PREBUILT_ONLY" ]; then
             log_write ERROR "decision: no prebuilt archive for $TARGET and source fallback is disabled"
             err "no prebuilt proa-cli $VERSION archive exists for $TARGET at $(display_url "$base"); remove --prebuilt-only to allow a source build"
@@ -2930,7 +3016,7 @@ choose_install_mode() {
     fi
 
     INSTALL_MODE="source"
-    log_info "decision: building from source because $DOWNLOAD_BASE/latest.json returned no usable version"
+    log_info "decision: building from source because $(redact_url_userinfo "$DOWNLOAD_BASE")/latest.json returned no usable version"
     MODE_NOTE="Could not find a published proa-cli release at $(display_url "$DOWNLOAD_BASE")."
     MODE_NOTE="$MODE_NOTE${NL}Either none has been published yet, or the download host is unreachable."
 }

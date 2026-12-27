@@ -440,6 +440,81 @@ impl Analyzer {
         None
     }
 
+    /// Only value arms and arithmetic share the operand's width. A literal
+    /// in a condition or a nested call has its own type context.
+    pub(super) fn has_f32_operand(&self, expr: &Expr, scope: &ExprScope<'_>) -> bool {
+        let check = |value: &Expr| self.has_f32_operand(value, scope);
+        let block_has_f32 = |block: &Block| matches!(block.stmts.last(), Some(Stmt::Expr(value, None)) if check(value));
+        match expr {
+            Expr::Paren(paren) => check(&paren.expr),
+            Expr::Group(group) => check(&group.expr),
+            Expr::Unary(unary) => check(&unary.expr),
+            Expr::Binary(binary) => check(&binary.left) || check(&binary.right),
+            Expr::If(branch) => {
+                block_has_f32(&branch.then_branch)
+                    || branch
+                        .else_branch
+                        .as_ref()
+                        .is_some_and(|(_, arm)| check(arm))
+            }
+            Expr::Block(block) => block_has_f32(&block.block),
+            Expr::Path(path) => path.path.get_ident().is_some_and(|ident| {
+                let name = ident.to_string();
+                self.f32_prelude_aliases.contains(&name)
+                    && !scope.closure_param.is_some_and(|(n, _)| n == name)
+                    && !scope.inline_param.is_some_and(|(n, _)| n == name)
+                    && !scope.handler_param.is_some_and(|(n, _)| n == name)
+                    && !scope.handler_locals.iter().any(|local| local.name == name)
+            }),
+            _ => prelude::numeric_literal_suffix(expr) == Some("f32"),
+        }
+    }
+
+    /// div_f64 converts each argument independently. Once literal suffixes
+    /// are erased, Rust could default a large u32 to i32 or parse an f32
+    /// directly as f64. A literal-only f32 expression must also round each
+    /// intermediate result before we widen it into the IR's f64 literal.
+    fn lower_div_f64_operand(
+        &mut self,
+        expr: &Expr,
+        scope: &ExprScope<'_>,
+    ) -> syn::Result<FrontendExpr> {
+        let expr = match expr {
+            Expr::Paren(paren) => return self.lower_div_f64_operand(&paren.expr, scope),
+            Expr::Group(group) => return self.lower_div_f64_operand(&group.expr, scope),
+            _ => expr,
+        };
+        if self.has_f32_operand(expr, scope) {
+            if let Some(value) = constant_f32_operand(expr)? {
+                if !value.is_finite() {
+                    return Err(syn::Error::new(
+                        expr.span(),
+                        "a non-finite constant in `rsjs::div_f64` needs a typed float signal",
+                    ));
+                }
+                return Ok(FrontendExpr::Literal(Value::Float(f64::from(value))));
+            }
+            let operand = self.lower_reactive_expr_in(expr, scope)?;
+            if self.frontend_expr_type(&operand, scope.handler_locals) != ClientType::F32 {
+                return Err(syn::Error::new(
+                    expr.span(),
+                    "`rsjs::div_f64` cannot preserve the f32 width of this dynamic operand from literals alone. Use a typed `Signal<f32>` in the operand.",
+                ));
+            }
+            return Ok(operand);
+        }
+        let operand = self.lower_reactive_expr_in(expr, scope)?;
+        if let FrontendExpr::Literal(Value::Int(value)) = operand {
+            if let Ok(number) = i32::try_from(value)
+                .map(f64::from)
+                .or_else(|_| u32::try_from(value).map(f64::from))
+            {
+                return Ok(FrontendExpr::Literal(Value::Float(number)));
+            }
+        }
+        Ok(operand)
+    }
+
     /// Lower a function call inside a reactive expression.
     ///
     /// A statically resolved function path must identify one standalone
@@ -494,8 +569,8 @@ impl Analyzer {
             match helper {
                 RsjsDivisionHelper::Float => {
                     reject_div_f64_turbofish(path)?;
-                    let lhs = self.lower_reactive_expr_in(&c.args[0], scope)?;
-                    let rhs = self.lower_reactive_expr_in(&c.args[1], scope)?;
+                    let lhs = self.lower_div_f64_operand(&c.args[0], scope)?;
+                    let rhs = self.lower_div_f64_operand(&c.args[1], scope)?;
                     return Ok(FrontendExpr::BinaryOp {
                         op: BinOp::DynDiv,
                         lhs: Box::new(lhs),
@@ -1502,6 +1577,63 @@ impl Analyzer {
         }
     }
 
+    /// Whether a float-typed frontend expression's width comes from a typed
+    /// producer; see `TypeEnv::float_width_proven`.
+    pub(super) fn frontend_float_width_proven(
+        &self,
+        expr: &FrontendExpr,
+        locals: &[HandlerLocalBinding],
+    ) -> bool {
+        match lower_handler_ir_expr_to_client_expr(expr, proc_macro2::Span::call_site()) {
+            Ok(client) => self.type_env(locals).float_width_proven(&client),
+            Err(_) => false,
+        }
+    }
+
+    /// The first signal, possibly behind a memo, that supplies a float value
+    /// to `expr` without a suffix or annotation naming its width.
+    pub(super) fn frontend_unproven_float_signal(&self, expr: &FrontendExpr) -> Option<SignalId> {
+        let client =
+            lower_handler_ir_expr_to_client_expr(expr, proc_macro2::Span::call_site()).ok()?;
+        self.unproven_float_signal(&client, &mut Vec::new())
+    }
+
+    fn unproven_float_signal(
+        &self,
+        expr: &ClientExpr,
+        visiting: &mut Vec<SignalId>,
+    ) -> Option<SignalId> {
+        match expr {
+            ClientExpr::Binary { op, left, right } if op.is_float_arithmetic() => self
+                .unproven_float_signal(left, visiting)
+                .or_else(|| self.unproven_float_signal(right, visiting)),
+            ClientExpr::Conditional {
+                then_expr,
+                else_expr,
+                ..
+            } => self
+                .unproven_float_signal(then_expr, visiting)
+                .or_else(|| self.unproven_float_signal(else_expr, visiting)),
+            ClientExpr::Unary {
+                op: ClientUnaryOp::Neg,
+                expr,
+            } => self.unproven_float_signal(expr, visiting),
+            ClientExpr::SignalRead(id) if self.unproven_float_signals.contains(id) => Some(*id),
+            ClientExpr::SignalRead(id) => {
+                let body = self.builder.signal_decls().get(id.0 as usize)?.derived?;
+                let exprs = self.builder.expr_arena();
+                if visiting.contains(id) || body.0 as usize >= exprs.len() {
+                    return None;
+                }
+                visiting.push(*id);
+                let found = self.unproven_float_signal(exprs.client_expr(body), visiting);
+                visiting.pop();
+                found
+            }
+            _ => None,
+        }
+    }
+
     /// Reject a condition when whole-island typing proves that it is not a
     /// Rust `bool`. Unknown and dynamically represented values remain
     /// accepted because the macro cannot soundly prove their Rust type.
@@ -1687,7 +1819,18 @@ impl Analyzer {
         // above because BigInt-versus-Number does not prove Rust width,
         // signedness, or overflow behavior. Equality still needs `DynEq` /
         // `DynNe` to compare a seed-pinned BigInt and Number consistently.
-        if lhs_anchors.dynamic || rhs_anchors.dynamic {
+        // An inferred field can be a BigInt even when the macro sees only
+        // Unknown. Its peer might itself be opaque (e.g. a query projection).
+        // num_eq/num_ne retain strict equality for all non-numeric pairs.
+        let inferred_integer_equality = matches!(op, BinOp::Eq | BinOp::Neq) && {
+            let left = self.frontend_expr_type(lhs, locals);
+            let right = self.frontend_expr_type(rhs, locals);
+            let possibly_integer =
+                |ty: &ClientType| ty.is_unknown() || ty.is_number_int() || ty.is_wide_int();
+            (left.is_unknown() && possibly_integer(&right))
+                || (right.is_unknown() && possibly_integer(&left))
+        };
+        if lhs_anchors.dynamic || rhs_anchors.dynamic || inferred_integer_equality {
             return self.dyn_numeric_binary(op, lhs, rhs, lhs_anchors, rhs_anchors, locals, span);
         }
 
@@ -2174,7 +2317,7 @@ impl Analyzer {
     }
 
     /// Select the representation-aware comparison for an expression with at
-    /// least one shared-state (runtime-pinned) operand.
+    /// least one runtime-pinned shared or inferred operand.
     ///
     /// Ordering comparisons keep the bare JS operator: JavaScript already
     /// defines mixed BigInt/Number ordering exactly (`5n > 4` is `true`), so
@@ -2749,13 +2892,12 @@ pub(super) fn is_wide_int_suffix(suffix: &str) -> bool {
 /// Choose the browser literal representation for a Rust integer token.
 ///
 /// Explicit `i64`/`u64` literals are BigInts from the first lowering step,
-/// including zero and values inside the JS safe-integer range. Unsuffixed and
-/// narrow supported literals stay Numbers. Unsupported widths may use the
-/// `BigInt` variant merely as an internal magnitude carrier when they do not
-/// fit `i64`; source-domain validation still rejects them from client
-/// arithmetic instead of granting them a supported wide domain.
+/// including zero and values inside the JS safe-integer range. Preserve
+/// larger magnitudes even if only rustc knows the eventual destination
+/// (e.g. an unsuffixed write to an inferred signal). The representation
+/// alone does not grant a supported arithmetic domain.
 pub(super) fn int_literal_value(n: i128, suffix: &str) -> Value {
-    if is_wide_int_suffix(suffix) || i64::try_from(n).is_err() {
+    if is_wide_int_suffix(suffix) || n.unsigned_abs() >= 1 << 53 {
         Value::BigInt(n)
     } else {
         Value::Int(i64::try_from(n).expect("range checked above"))
@@ -2793,6 +2935,39 @@ fn checked_int_literal_value(n: i128, suffix: &str, span: proc_macro2::Span) -> 
 enum RsjsDivisionHelper {
     Integer,
     Float,
+}
+
+/// Once an explicit suffix fixes the width, unsuffixed literals in the
+/// same arithmetic expression also parse and round at f32.
+fn constant_f32_operand(expr: &Expr) -> syn::Result<Option<f32>> {
+    Ok(match expr {
+        Expr::Paren(paren) => return constant_f32_operand(&paren.expr),
+        Expr::Group(group) => return constant_f32_operand(&group.expr),
+        Expr::Lit(ExprLit {
+            lit: Lit::Float(lit),
+            ..
+        }) if matches!(lit.suffix(), "" | "f32") => Some(lit.base10_parse::<f32>()?),
+        Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Neg(_)) => {
+            constant_f32_operand(&unary.expr)?.map(|value| -value)
+        }
+        Expr::Binary(binary) => {
+            let Some(left) = constant_f32_operand(&binary.left)? else {
+                return Ok(None);
+            };
+            let Some(right) = constant_f32_operand(&binary.right)? else {
+                return Ok(None);
+            };
+            Some(match binary.op {
+                syn::BinOp::Add(_) => left + right,
+                syn::BinOp::Sub(_) => left - right,
+                syn::BinOp::Mul(_) => left * right,
+                syn::BinOp::Div(_) => left / right,
+                syn::BinOp::Rem(_) => left % right,
+                _ => return Ok(None),
+            })
+        }
+        _ => None,
+    })
 }
 
 /// Recognize `rsjs::div_int(a, b)` / `rsjs::div_f64(a, b)`.
@@ -3094,9 +3269,9 @@ pub(super) fn demote_bigint_literals(expr: &mut FrontendExpr) {
     match expr {
         FrontendExpr::Literal(value) => {
             if let Value::BigInt(n) = value {
-                if let Ok(n) = i64::try_from(*n) {
-                    *value = Value::Int(n);
-                }
+                // A schema-less write can only use a Number when all
+                // digits survive. Keep exact literals through this pass.
+                *value = int_literal_value(*n, "");
             }
         }
         FrontendExpr::BinaryOp {

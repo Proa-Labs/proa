@@ -146,8 +146,9 @@ cargo proa fmt --check --verify src
 | `proa registry list` | Print configured component registry aliases. |
 | `proa ui add` | Install a source component or block from the Proa UI registries. |
 | `proa ui search`, `view`, `installed`, `diff` | Search the catalog, inspect a component without writing it, list installed components, and show local drift. |
+| `proa rsjs bytes <capture.har>` | Report RSJS requests and response sizes by document path. |
 | `proa rsjs explain` | Explain why an rsjs impl emitted browser JS or stayed server-only. |
-| `proa rsjs crossings` | Print redacted public data crossing records from rsjs strategy sidecars. |
+| `proa rsjs crossings` | List redacted client crossings for the selected components. |
 | `proa site check` | Validate the expected site structure. |
 | `proa site routes` | Print the routes the site registers. |
 | `proa site status` | Print a capability summary: starter, database, Markdown, components, and styling. |
@@ -160,6 +161,52 @@ cargo proa fmt --check --verify src
 | `proa font sync` | Vendor and lock every font declared in code, or verify with `--offline`. |
 | `proa font list` | List fonts recorded in `proa-fonts.lock`. |
 | `proa completions` | Generate shell completions for the `proa` binary. |
+
+## Inspect a linked component
+
+Run the check and the inspection commands from the same project root. For a
+component named `Counter`, use the following commands.
+
+```bash
+proa check
+proa rsjs explain Counter
+proa rsjs crossings Counter --json
+```
+
+The latest successful whole-project `proa check` or `proa build` selects the
+package, binary, profile, target and plan. To inspect a different binary, run
+the check with `--bin` first. Use the same Cargo target directory for both
+commands. Each site can own browser code, share another component’s owner, or
+stay on the server. Roots and crossings describe the local analysis of those
+component definitions. They describe potential data transfers. No response values
+are recorded.
+
+The JSON `inspection.mode` distinguishes a linked snapshot (`linked`), plain
+Cargo sidecars (`provisional`) and a missing report (`unavailable`). Check
+`inspection.missing` for incomplete coverage and `staleness` on an explanation
+or `inspection.stale` on a crossing report after editing source files. These
+checks flag an anchored impl that changed or could not be verified. Rebuild
+to see changes to its callers. Failed
+builds leave the previous snapshot intact. Cargo must be able to read the
+manifest to locate the snapshot. When two definitions share a name, use a
+definition key from the diagnostic as the selector. For a linked explanation,
+`sidecar_path` identifies the whole snapshot. Use `inspection.definition_key`
+to select the same definition again. A strategy sidecar path selects a
+provisional record.
+
+For each use of a component, `explain` shows when the browser makes it
+interactive. A parent and child that share browser code also share a start
+time. For example, a child that waits until it is visible can make the
+parent wait too. In JSON, `inspection.selection.sites[].owner_strategy` gives
+the timing for that use, or `null` for a server-only use. If different
+browser uses start at different times, `hydration_strategy` is `null`.
+A server-only component has no start time. If it requested a delay, the
+report marks that setting as ignored.
+
+If diagnostic files were unavailable during compilation, run `proa check`
+with a fresh writable `CARGO_TARGET_DIR`. Keep that setting when inspecting
+the result so Cargo can regenerate missing records. Older project macros
+may need an update to emit linked diagnostics.
 
 ## Start a build
 
@@ -233,13 +280,57 @@ Several commands support machine-readable output:
 | `init`, `registry list`, `add` | `--json` |
 | `db status`, `deploy coolify` | `--json` |
 | `config validate`, `ui add` | `--json` |
-| `rsjs explain`, `rsjs crossings`, `font list` | `--json` |
+| `rsjs bytes`, `rsjs explain`, `rsjs crossings`, `font list` | `--json` |
 | `new site` | `--dry-run --json` |
 | `generate component`, `layout`, `data` | `--dry-run json` |
 | `generate page`, `endpoint`, `model`, `migration` | `--json`, with or without `--dry-run` |
 | `site check`, `site routes`, `site status`, `site inspect` | `--json` |
 | `lint` | `--json` or `--github` |
 | `chunks` | `--json` |
+
+## Measure RSJS requests
+
+Export a page load as a HAR file from the browser's Network panel. Keep it
+local because the archive can include authenticated requests. Use separate
+captures for a first visit and a repeat visit. Exercise any interactions that
+load deferred modules before exporting.
+
+```bash
+proa rsjs bytes first.har
+proa rsjs bytes repeat.har --route /catalog --json
+```
+
+The command reads the file locally and makes no requests. It reports successful
+GETs for the canonical RSJS runtime files, generated modules under
+`rsjs/island/` and Proa's fingerprinted runtime files. It recognizes those
+paths under a base path or CDN. Custom names can be missed. Each request
+counts, including repeated loads of one file.
+
+The [HAR response fields](https://webperfwg.org/specs/HAR/Overview.html)
+supply the received body bytes (`bodySize`, excluding headers) and decoded
+bytes (`content.size`). A 304 has a zero-byte body. A negative or missing
+size makes the corresponding total unknown (`null` in JSON). A total of zero
+with no matching modules sums only the requests in the capture. Exporters
+can omit cache hits or include body sizes for cached responses.
+
+When the exporter supplies `response._transferSize`, the CLI lists it
+separately as `transfer_bytes`. This optional field can include headers. For
+example, a cached response may have zero transfer and a nonzero body size.
+The CLI leaves transfer unknown when the field is absent.
+
+Entries without a HAR page reference form a single group. Other entries
+are grouped by page reference. The CLI assigns a route only for a single
+document in a group, using its URL path without query or fragment. When
+the browser omits the resource type, the CLI checks `Sec-Fetch-Dest`. When
+both are absent, it treats HTML responses outside known RSJS paths as
+documents. Other HTML responses such as a missing image's error page can
+make that fallback ambiguous. HTTP error documents count, since they can
+also load modules. Redirects and failed module requests are ignored.
+
+An unassigned group has `route: null`. This can happen when an iframe and
+its parent share a page reference. Use the path as printed with `--route`,
+including percent escapes and any base path. The report includes those
+paths and module filenames. Review them before sharing.
 
 ## File Selection
 

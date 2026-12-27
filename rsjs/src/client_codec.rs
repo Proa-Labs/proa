@@ -67,11 +67,121 @@ pub trait ClientEncode {
     /// Append the wire-format JSON for `self` to `out`.
     fn encode_into(&self, out: &mut String);
 
+    /// Write a signal seed. Only scalar signals known to be floats have a
+    /// decoder for non-finite values.
+    #[doc(hidden)]
+    fn encode_signal_into(&self, out: &mut String, _scalar_float: bool) {
+        self.encode_into(out);
+    }
+
+    /// The macro cannot infer the type of a field in `signal(self.field)`.
+    /// Let rustc identify scalar f32 cells without inspecting JSON digits.
+    #[doc(hidden)]
+    fn is_f32_signal(&self) -> bool {
+        false
+    }
+
+    /// DOM values are decimal strings. Only rustc knows the signedness
+    /// and width of an inferred scalar such as `signal(self.quantity)`.
+    #[doc(hidden)]
+    fn input_number_domain(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Only rustc can distinguish wide integers from user strings in an
+    /// inferred signal seed. The value hook also handles unsized references.
+    #[doc(hidden)]
+    fn signal_wide_paths(&self) -> SignalWidePaths {
+        SignalWidePaths::default()
+    }
+
+    /// Optional or empty containers need a schema even without an element.
+    /// The Sized bound keeps ClientEncode usable as a trait object.
+    #[doc(hidden)]
+    fn signal_wide_type() -> SignalWidePaths
+    where
+        Self: Sized,
+    {
+        SignalWidePaths::default()
+    }
+
     /// Encode `self` to a fresh string. Convenience wrapper.
     fn encode(&self) -> String {
         let mut out = String::new();
         self.encode_into(&mut out);
         out
+    }
+}
+
+/// Rust type information for opaque local signals. Paths are computed once
+/// per ClientProps schema. Leading Vec layers are independent of the schema.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SignalWidePaths {
+    arrays: usize,
+    fields: &'static [Vec<&'static str>],
+}
+
+impl SignalWidePaths {
+    fn scalar() -> Self {
+        static ROOT: [Vec<&str>; 1] = [Vec::new()];
+        Self {
+            arrays: 0,
+            fields: &ROOT,
+        }
+    }
+
+    fn array(mut self) -> Self {
+        self.arrays += 1;
+        self
+    }
+
+    pub fn for_props(
+        meta: &'static ClientPropsMeta,
+        cache: &'static std::sync::OnceLock<Vec<Vec<&'static str>>>,
+    ) -> Self {
+        Self {
+            arrays: 0,
+            fields: cache.get_or_init(|| crate::wide_integer_paths(meta)),
+        }
+    }
+
+    /// Emit only the affected positions. A scalar cell gets a single flag.
+    /// Collections use the same "*" path segments as page-shared state.
+    pub fn write_entry(self, out: &mut String, index: &str, started: &mut bool) {
+        if self.fields.is_empty() {
+            return;
+        }
+        if *started {
+            out.push(',');
+        } else {
+            out.push_str(",\"wide\":{");
+            *started = true;
+        }
+        write_json_string(out, index);
+        out.push(':');
+        if self.arrays == 0 && self.fields[0].is_empty() {
+            out.push_str("true");
+            return;
+        }
+        out.push('[');
+        for (i, path) in self.fields.iter().enumerate() {
+            if i != 0 {
+                out.push(',');
+            }
+            out.push('[');
+            for (j, name) in std::iter::repeat_n("*", self.arrays)
+                .chain(path.iter().copied())
+                .enumerate()
+            {
+                if j != 0 {
+                    out.push(',');
+                }
+                write_json_string(out, name);
+            }
+            out.push(']');
+        }
+        out.push(']');
     }
 }
 
@@ -593,6 +703,10 @@ macro_rules! impl_narrow_int {
     ($($t:ty),* $(,)?) => {
         $(
             impl ClientEncode for $t {
+                fn input_number_domain(&self) -> Option<&'static str> {
+                    Some(stringify!($t))
+                }
+
                 fn encode_into(&self, out: &mut String) {
                     let _ = write!(out, "{}", self);
                 }
@@ -617,6 +731,18 @@ macro_rules! impl_wide_int {
     ($($t:ty),* $(,)?) => {
         $(
             impl ClientEncode for $t {
+                fn input_number_domain(&self) -> Option<&'static str> {
+                    Some(stringify!($t))
+                }
+
+                fn signal_wide_paths(&self) -> SignalWidePaths {
+                    Self::signal_wide_type()
+                }
+
+                fn signal_wide_type() -> SignalWidePaths {
+                    SignalWidePaths::scalar()
+                }
+
                 fn encode_into(&self, out: &mut String) {
                     out.push('"');
                     let _ = write!(out, "{}", self);
@@ -640,9 +766,17 @@ macro_rules! impl_wide_int {
 impl_wide_int!(i64, u64, i128, u128, isize, usize);
 
 macro_rules! impl_float {
-    ($($t:ty),* $(,)?) => {
+    ($($t:ty => $is_f32:literal),* $(,)?) => {
         $(
             impl ClientEncode for $t {
+                fn is_f32_signal(&self) -> bool {
+                    $is_f32
+                }
+
+                fn input_number_domain(&self) -> Option<&'static str> {
+                    Some(stringify!($t))
+                }
+
                 fn encode_into(&self, out: &mut String) {
                     // Round-3 review #9: NaN, +Infinity, and -Infinity
                     // are valid f32/f64 values but not valid JSON. The
@@ -665,6 +799,26 @@ macro_rules! impl_float {
                         let _ = write!(out, "{}", self);
                     }
                 }
+
+                fn encode_signal_into(&self, out: &mut String, scalar_float: bool) {
+                    if self.is_finite() {
+                        // Signal copies, linked props and query keys project
+                        // f32 to the same shortest decimal as bare SSR text.
+                        // Display breaks exact ties differently (e.g. .13
+                        // instead of .12 for 325377.125_f32).
+                        let mut buf = zmij::Buffer::new();
+                        let number = buf.format_finite(*self);
+                        out.push_str(number.strip_suffix(".0").unwrap_or(number));
+                    } else if !scalar_float {
+                        out.push_str("null");
+                    } else if self.is_nan() {
+                        out.push_str("\"NaN\"");
+                    } else if self.is_sign_negative() {
+                        out.push_str("\"-inf\"");
+                    } else {
+                        out.push_str("\"inf\"");
+                    }
+                }
             }
             impl ClientDecode for $t {
                 fn decode_partial(s: &str) -> Result<(Self, usize), ClientDecodeError> {
@@ -680,7 +834,7 @@ macro_rules! impl_float {
     };
 }
 
-impl_float!(f32, f64);
+impl_float!(f32 => true, f64 => false);
 
 impl ClientEncode for String {
     fn encode_into(&self, out: &mut String) {
@@ -705,13 +859,45 @@ impl<T: ClientEncode + ?Sized> ClientEncode for &T {
     fn encode_into(&self, out: &mut String) {
         (**self).encode_into(out);
     }
+
+    fn encode_signal_into(&self, out: &mut String, scalar_float: bool) {
+        (**self).encode_signal_into(out, scalar_float);
+    }
+
+    fn is_f32_signal(&self) -> bool {
+        (**self).is_f32_signal()
+    }
+
+    fn input_number_domain(&self) -> Option<&'static str> {
+        (**self).input_number_domain()
+    }
+
+    fn signal_wide_paths(&self) -> SignalWidePaths {
+        (**self).signal_wide_paths()
+    }
 }
 
 impl<T: ClientEncode> ClientEncode for Option<T> {
+    fn signal_wide_paths(&self) -> SignalWidePaths {
+        self.as_ref()
+            .map_or_else(T::signal_wide_type, ClientEncode::signal_wide_paths)
+    }
+
+    fn signal_wide_type() -> SignalWidePaths {
+        T::signal_wide_type()
+    }
+
     fn encode_into(&self, out: &mut String) {
         match self {
             None => out.push_str("null"),
             Some(v) => v.encode_into(out),
+        }
+    }
+
+    fn encode_signal_into(&self, out: &mut String, _scalar_float: bool) {
+        match self {
+            None => out.push_str("null"),
+            Some(v) => v.encode_signal_into(out, false),
         }
     }
 }
@@ -728,6 +914,14 @@ impl<T: ClientDecode> ClientDecode for Option<T> {
 }
 
 impl<T: ClientEncode> ClientEncode for Vec<T> {
+    fn signal_wide_paths(&self) -> SignalWidePaths {
+        self.as_slice().signal_wide_paths()
+    }
+
+    fn signal_wide_type() -> SignalWidePaths {
+        T::signal_wide_type().array()
+    }
+
     fn encode_into(&self, out: &mut String) {
         out.push('[');
         for (idx, item) in self.iter().enumerate() {
@@ -741,6 +935,25 @@ impl<T: ClientEncode> ClientEncode for Vec<T> {
 }
 
 impl<T: ClientEncode> ClientEncode for [T] {
+    fn signal_wide_paths(&self) -> SignalWidePaths {
+        // Owned types have a schema even when the list is empty. References
+        // can also point to unsized values, so they forward metadata through
+        // the value hook. Never apply one trait object's schema to another
+        // that disagrees (e.g. a numeric ID next to a user string).
+        let schema = T::signal_wide_type();
+        if schema.fields.is_empty() {
+            if let Some((first, rest)) = self.split_first() {
+                let borrowed = first.signal_wide_paths();
+                if !borrowed.fields.is_empty()
+                    && rest.iter().all(|item| item.signal_wide_paths() == borrowed)
+                {
+                    return borrowed.array();
+                }
+            }
+        }
+        schema.array()
+    }
+
     fn encode_into(&self, out: &mut String) {
         out.push('[');
         for (idx, item) in self.iter().enumerate() {
@@ -819,6 +1032,72 @@ mod tests {
         // Finite floats stay byte-stable.
         assert_eq!(1.5f64.encode(), "1.5");
         assert_eq!((-0.0f64).encode(), "-0");
+    }
+
+    #[test]
+    fn inferred_wide_paths_follow_rust_types_even_in_empty_containers() {
+        fn entry(value: &impl ClientEncode) -> serde_json::Value {
+            let mut out = String::from(r#"{"signals":[]"#);
+            let mut started = false;
+            value
+                .signal_wide_paths()
+                .write_entry(&mut out, "1", &mut started);
+            if started {
+                out.push('}');
+            }
+            out.push('}');
+            let state: serde_json::Value = serde_json::from_str(&out).unwrap();
+            state["wide"]["1"].clone()
+        }
+        assert_eq!(entry(&&u64::MAX), true);
+        assert_eq!(entry(&-7_i64), true);
+        assert_eq!(entry(&Some(42_u64)), true);
+        assert_eq!(entry(&None::<u64>), true);
+        assert_eq!(entry(&None::<Option<i64>>), true);
+        assert_eq!(entry(&Vec::<u64>::new()), serde_json::json!([["*"]]));
+        assert_eq!(entry(&vec![&42_u64, &u64::MAX]), serde_json::json!([["*"]]));
+        let mixed: Vec<&dyn ClientEncode> = vec![&42_u64, &"42"];
+        assert!(entry(&mixed).is_null());
+        assert_eq!(
+            entry(&None::<Vec<Vec<Option<i64>>>>),
+            serde_json::json!([["*", "*"]])
+        );
+        assert!(entry(&None::<String>).is_null());
+        assert!(entry(&None::<u32>).is_null());
+        assert!(entry(&Some("42")).is_null());
+        assert!(entry(&vec!["42"]).is_null());
+        assert!(entry(&42_u32).is_null());
+        assert!(entry(&"42").is_null());
+    }
+
+    #[test]
+    fn float_seeds_match_json_keys_without_changing_general_payloads() {
+        fn seed(value: impl ClientEncode, scalar: bool) -> String {
+            let mut out = String::new();
+            value.encode_signal_into(&mut out, scalar);
+            out
+        }
+
+        let midpoint = 325_377.0_f32 + 0.125;
+        assert!(ClientEncode::is_f32_signal(&&midpoint));
+        assert!(!Some(midpoint).is_f32_signal());
+        assert!(!325377.12_f64.is_f32_signal());
+        for value in [midpoint, -midpoint, 0.1, -0.0, f32::from_bits(1), f32::MAX] {
+            let wire = seed(value, true);
+            let key = serde_json::to_string(&value).unwrap();
+            assert_eq!(
+                wire.parse::<f64>().unwrap().to_bits(),
+                key.parse::<f64>().unwrap().to_bits()
+            );
+            assert_eq!(wire.parse::<f32>().unwrap().to_bits(), value.to_bits());
+            assert_eq!(seed(Some(value), false), wire);
+            assert_eq!(seed(value, false), wire);
+            assert_eq!(value.encode(), value.to_string());
+        }
+        assert_eq!(seed(Some(f32::NAN), false), "null");
+        assert_eq!(seed(None::<f32>, false), "null");
+        assert_eq!(seed(f32::INFINITY, false), "null");
+        assert_eq!(seed(f32::INFINITY, true), "\"inf\"");
     }
 
     #[test]

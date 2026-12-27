@@ -4926,6 +4926,49 @@ impl<B: WriteBuf> WebRenderSync<::proa_core::NoLoader, B> for Counter {
 }
 
 #[test]
+fn rsjs_float_matches_are_handler_statements_only() {
+    for (body, invalid) in [
+        (
+            r#"match level.get() { 0.7 => level.set(0.1), _ => level.set(0.0) }"#,
+            false,
+        ),
+        (
+            r#"{ match level.get() { 0.7 => level.set(0.1), _ => level.set(0.0) } }"#,
+            false,
+        ),
+        (
+            r#"level.set(match level.get() { 0.7 => 0.1, _ => 0.0 })"#,
+            true,
+        ),
+        (
+            r#"match level.get() { 0.7 => loop {}, _ => level.set(0.0) }"#,
+            true,
+        ),
+    ] {
+        let source = r#"
+#[rsjs(component, client)]
+impl<L: DataLoader> WebRenderSync<L> for Meter {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let level = signal(0.1_f32);
+        html_sync! {
+            <button on_click={|_| BODY}>{text!("{:.1}", level.get())}</button>
+        }.render(cx)
+    }
+}
+"#
+        .replace("BODY", body);
+        let diagnostics = lint_file(Path::new("sample.rs"), &source);
+        assert_eq!(
+            diagnostics
+                .iter()
+                .any(|diag| diag.code == "slot/invalid-expression"),
+            invalid,
+            "{body}: {diagnostics:#?}"
+        );
+    }
+}
+
+#[test]
 fn lint_defers_reactive_helper_identity_to_the_semantic_linker() {
     let source = r#"
 #[rsjs(component, client)]
@@ -6451,9 +6494,12 @@ impl<L: DataLoader> WebRenderSync<L> for Counter {
         let count = signal(1_u32);
         let subtotal = computed(|| count.get() * 105_u32);
         let label = proa_macros::text!("Subtotal {}", subtotal.get());
+        let size = signal(1.25_f64);
+        let size_label = text!("{:.1} MB", size.get());
         html_sync! {
             <div title={::proa_macros::text!("Count {}", count.get())}>
                 {label}
+                <span>{size_label}</span>
                 <p>{text!("Count {}", count.get())}</p>
             </div>
         }.render(cx)
@@ -6462,11 +6508,47 @@ impl<L: DataLoader> WebRenderSync<L> for Counter {
 "#;
     let diagnostics = lint_file(Path::new("sample.rs"), source);
     assert!(
-        !diagnostics
-            .iter()
-            .any(|diag| diag.code == "rsjs/dead-client-primitive"),
+        !diagnostics.iter().any(|diag| matches!(
+            diag.code,
+            "rsjs/dead-client-primitive" | "rsjs/unsupported-client-alias"
+        )),
         "{diagnostics:#?}"
     );
+}
+
+#[test]
+fn reactive_text_aliases_still_track_captures_and_reject_opaque_macros() {
+    let source = r#"
+#[rsjs(component, client)]
+impl<L: DataLoader> WebRenderSync<L> for Size {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let size = signal(1.25_f64);
+        let label = ::proa_macros::text!("{:.1} MB", size.get());
+        let foreign = other::text!("{:.1}", size.get());
+        let nested = text!("{}", other::text!("{}", size.get()));
+        html_sync! {
+            <div>
+                {rsjs::server_only(label)}
+                <p>{foreign}</p>
+                <p>{nested}</p>
+            </div>
+        }.render(cx)
+    }
+}
+"#;
+    let diagnostics = lint_file(Path::new("sample.rs"), source);
+    for (code, name) in [
+        ("rsjs/unsupported-capture", "label"),
+        ("rsjs/unsupported-client-alias", "foreign"),
+        ("rsjs/unsupported-client-alias", "nested"),
+    ] {
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diag| diag.code == code && diag.message.contains(name)),
+            "{diagnostics:#?}"
+        );
+    }
 }
 
 #[test]

@@ -7,11 +7,12 @@
 //! coercion, comparison, and stringification must match ECMAScript. Every
 //! deliberate divergence is documented in `SEMANTICS.md`.
 
+use super::{check_string_size, EvalError};
 use crate::value::Value;
 
 /// JS `ToNumber`.
-pub fn to_number(value: &Value) -> f64 {
-    match value {
+pub fn to_number(value: &Value) -> Result<f64, EvalError> {
+    Ok(match value {
         Value::Null => 0.0,
         Value::Bool(b) => {
             if *b {
@@ -25,32 +26,44 @@ pub fn to_number(value: &Value) -> f64 {
         Value::String(s) => str_to_number(s),
         // ToPrimitive(array/object) yields a string; objects always give
         // "[object Object]" (NaN), arrays join their elements.
-        Value::Array(_) | Value::Object(_) => str_to_number(&display(value)),
-    }
+        Value::Array(_) | Value::Object(_) => str_to_number(&display(value)?),
+    })
 }
 
-/// JS `String(value)`.
-pub fn display(value: &Value) -> String {
+/// JS `String(value)`. Write nested arrays into the same checked buffer so
+/// conversions used only for a comparison also respect the string limit.
+pub fn display(value: &Value) -> Result<String, EvalError> {
+    let mut out = String::new();
+    append_display(&mut out, value)?;
+    Ok(out)
+}
+
+pub(super) fn append_display(out: &mut String, value: &Value) -> Result<(), EvalError> {
+    fn append(out: &mut String, text: &str) -> Result<(), EvalError> {
+        check_string_size(out.len().saturating_add(text.len()))?;
+        out.push_str(text);
+        Ok(())
+    }
+
     match value {
-        Value::Null => "null".to_string(),
-        Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
-        Value::Int(i) => i.to_string(),
-        Value::Float(f) => number_to_string(*f),
-        Value::String(s) => s.to_string(),
+        Value::Null => append(out, "null"),
+        Value::Bool(b) => append(out, if *b { "true" } else { "false" }),
+        Value::Int(i) => append(out, &i.to_string()),
+        Value::Float(f) => append(out, &number_to_string(*f)),
+        Value::String(s) => append(out, s),
         Value::Array(items) => {
             // Array.prototype.toString == join(","); null elements become "".
-            let mut out = String::new();
             for (i, item) in items.iter().enumerate() {
                 if i > 0 {
-                    out.push(',');
+                    append(out, ",")?;
                 }
                 if !matches!(item, Value::Null) {
-                    out.push_str(&display(item));
+                    append_display(out, item)?;
                 }
             }
-            out
+            Ok(())
         }
-        Value::Object(_) => "[object Object]".to_string(),
+        Value::Object(_) => append(out, "[object Object]"),
     }
 }
 

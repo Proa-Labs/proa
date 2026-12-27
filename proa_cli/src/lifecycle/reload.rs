@@ -375,10 +375,7 @@ fn is_loopback_name(name: &str) -> bool {
 fn host_name(host: &str) -> &str {
     let host = host.trim();
     if host.starts_with('[') {
-        return host
-            .split(']')
-            .next()
-            .map_or(host, |name| &host[..name.len() + 1]);
+        return host.find(']').map_or(host, |end| &host[..=end]);
     }
     host.split(':').next().unwrap_or(host)
 }

@@ -460,6 +460,12 @@ fn matches_evaluates_regex() {
     assert!(b(&e("abc1")));
     assert!(!b(&e("1abc")));
 
+    let username = Expr::Matches {
+        string: boxed("member_23"),
+        pattern: r"^\w{1,32}$".into(),
+    };
+    assert!(b(&username));
+
     let bad = Expr::Matches {
         string: boxed("x"),
         pattern: "(".into(),

@@ -531,13 +531,7 @@ fn append_search_text(search_text: &mut String, text: &str) {
 }
 
 fn safe_url(url: &str) -> &str {
-    let trimmed = url.trim_start();
-    let lower = trimmed
-        .bytes()
-        .take_while(|byte| *byte != b':')
-        .map(|byte| byte.to_ascii_lowercase())
-        .collect::<Vec<_>>();
-    if lower == b"javascript" || lower == b"vbscript" {
+    if proa_html_policy::has_dangerous_url_scheme(url) {
         ""
     } else {
         url
@@ -595,6 +589,20 @@ mod tests {
     use crate::config::{CodeHighlight, MarkdownPipeline, MathMode, MermaidConfig};
     use serde_json::Value as JsonValue;
     use std::fs;
+
+    #[test]
+    fn documentation_urls_follow_the_shared_mime_policy() {
+        for url in [
+            "/docs/api",
+            "https://example.org",
+            "data:image/png;base64,AA==",
+        ] {
+            assert_eq!(safe_url(url), url);
+        }
+        for url in ["data:text/xml,", "data:image/svg+xml,"] {
+            assert_eq!(safe_url(url), "");
+        }
+    }
 
     #[test]
     fn renders_heading_ids_and_toc() {

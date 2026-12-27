@@ -8,6 +8,24 @@ const PROA_BASE_PATH = "";
 
 let proa_page_base_path;
 
+function is_trusted_json_script(element) {
+    return (
+        element != null &&
+        String(element.tagName).toUpperCase() === 'SCRIPT' &&
+        String(element.type ?? element.getAttribute?.('type')).toLowerCase() === 'application/json'
+    );
+}
+
+function is_safe_same_origin_path(value) {
+    if (typeof value !== 'string' || value.includes('?') || value.includes('#')) return false;
+    if (!value.startsWith('/') || value.startsWith('//') || value.startsWith('/\\')) return false;
+    for (let i = 0; i < value.length; i += 1) {
+        const c = value.charCodeAt(i);
+        if (c <= 0x20 || c === 0x7f || c === 0x5c) return false;
+    }
+    return true;
+}
+
 // The page names its base path in `<script type="application/json"
 // id="__proa">`, written ahead of the first runtime tag. No answer is kept
 // until the document exists, because a non-browser host can import this module
@@ -15,18 +33,20 @@ let proa_page_base_path;
 function proa_base_path() {
     if (PROA_BASE_PATH) return PROA_BASE_PATH;
     if (proa_page_base_path !== undefined) return proa_page_base_path;
-    if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return '';
+    if (typeof document === 'undefined' ||
+        (typeof document.querySelector !== 'function' && typeof document.getElementById !== 'function')) {
+        return '';
+    }
     let value = '';
     try {
         // Only the framework's own data block counts: a JSON script element.
-        // Markup from anywhere else that carries this id (a sanitizer keeps
-        // ids and drops scripts) must not be able to redirect requests. The
-        // value has to be a path on this origin.
-        const config = document.getElementById('__proa');
-        const trusted = config && String(config.tagName).toUpperCase() === 'SCRIPT' &&
-            String(config.type).toLowerCase() === 'application/json';
-        const base = trusted ? JSON.parse(config.textContent || '{}').basePath : '';
-        if (typeof base === 'string' && base.startsWith('/') && !base.startsWith('//')) {
+        // Prefer querySelector so a non-script element with id="__proa" earlier
+        // in the DOM cannot shadow the framework's config script.
+        const config = typeof document.querySelector === 'function'
+            ? document.querySelector('script[type="application/json"]#__proa')
+            : document.getElementById('__proa');
+        const base = is_trusted_json_script(config) ? JSON.parse(config.textContent || '{}').basePath : '';
+        if (is_safe_same_origin_path(base)) {
             value = base;
         }
     } catch (_) {
@@ -39,8 +59,9 @@ function proa_base_path() {
 /** Resolve an application URL, preserving external and already-mounted URLs. */
 export function app_url(path) {
     const base = proa_base_path();
-    if (!base || typeof path !== 'string' ||
-        !path.startsWith('/') || path.startsWith('//')) return path;
+    // The root mount already prefixes every application path.
+    if (!base || base === '/' || typeof path !== 'string' ||
+        !path.startsWith('/') || path.startsWith('//') || path.startsWith('/\\')) return path;
     if (path === base || path.startsWith(base + '/') ||
         path.startsWith(base + '?') || path.startsWith(base + '#')) return path;
     return base + path;
@@ -85,8 +106,10 @@ export function app_url(path) {
 //                                  the rsjs JS emitter computes it via the
 //                                  dep_collector pass on the IR. A compiler-
 //                                  proven float passes `text_kind =
-//                                  "rust-float"` so infinities keep Rust's
-//                                  `inf` / `-inf` Display spelling.
+//                                  "rust-float"` (or `"rust-f32"`) so the
+//                                  text matches the server float writer
+//                                  (`5.0`, `1e-7`, `inf`, `-inf`). Raw query
+//                                  numbers use `"json-float"` for serde_json.
 //   - bind_event(node, name, handler)
 //                                → addEventListener wrapper. Trivial; defined
 //                                  for symmetry with bind_text and so the
@@ -98,7 +121,7 @@ export function app_url(path) {
 //                                → one listener per event-name on the island
 //                                  root; dispatches to per-handler functions
 //                                  by reading `data-rsjs-handler` on the
-//                                  click target's closest matching ancestor.
+//                                  matching elements inside the same owner.
 //                                  Replaces N `bind_event` + N `walk_path`
 //                                  calls with a single listener registration
 //                                  during hydrate.
@@ -282,7 +305,8 @@ const MANAGED_MODULE_RUNTIME_INSTANCE = {};
 // downstream subscriber for the NEXT microtask. We snapshot-and-clear
 // `pending_effects` before iterating, so re-entrant writes don't
 // recurse within a single flush.
-const pending_effects = new Set();
+let pending_effects = new Set();
+let flushing_effects = null;
 let scheduled = false;
 let batch_depth = 0;
 // Non-null only while one owner initializer is running synchronously. Form
@@ -302,19 +326,118 @@ function schedule(effect) {
     if (effect?.active === false) {
         return;
     }
+    if (effect.query_key) effect.queued = true;
     pending_effects.add(effect);
     schedule_flush();
 }
 
-function flush() {
-    const batch = Array.from(pending_effects);
-    pending_effects.clear();
-    scheduled = false;
-    for (const effect of batch) {
-        if (effect?.active !== false) {
-            effect.run();
+// A subscription can span both sides of a conditional. Only block an
+// update that actually reads a failed memo, and never report its error twice.
+const WAIT_FOR_MEMO = Symbol('rsjs.wait_for_memo');
+const UNCOMMITTED_ITEM = Symbol('rsjs.uncommitted_item');
+let current_update = null;
+let current_memo = null;
+
+function run_update(effect) {
+    // Re-evaluate from scratch. A different branch may no longer read
+    // the query whose pending key suspended the previous update.
+    if (effect.waiting_on) {
+        effect.waiting_on.delete(effect);
+        effect.waiting_on = null;
+    }
+    const previous = current_update;
+    const previous_memo = current_memo;
+    current_update = effect;
+    // A synchronous publication can run bindings inside a memo. Their
+    // reads belong to those bindings, not to the enclosing memo.
+    current_memo = null;
+    try {
+        effect.run();
+        if (effect.query_key && effect.waiters?.size) {
+            for (const binding of effect.waiters) {
+                if (!flushing_effects?.has(binding)) schedule(binding);
+            }
+            effect.waiters.clear();
+        }
+    } catch (error) {
+        if (effect.query_key) effect.queued = true;
+        if (error !== WAIT_FOR_MEMO) throw error;
+    } finally {
+        current_update = previous;
+        current_memo = previous_memo;
+    }
+}
+
+// Child bindings mount from the last committed values. Their first reads
+// must not inherit a parent lifecycle or list update's suspension guard.
+function mount_child(create, ...args) {
+    const previous = current_update;
+    const previous_memo = current_memo;
+    current_update = null;
+    current_memo = null;
+    try {
+        return create(...args);
+    } finally {
+        current_update = previous;
+        current_memo = previous_memo;
+    }
+}
+
+// Mark the transitive computations whose cached values used this memo.
+// Do this before the next job in the same batch can read a stale result.
+function suspend_memo(output) {
+    const pending = [output];
+    while (pending.length) {
+        const cell = pending.pop();
+        if (cell.failed) continue;
+        cell.failed = true;
+        for (const consumer of cell.consumers) {
+            // A failed memo publishes no value. Let a key check whether
+            // its current branch actually reads the failed dependency.
+            if (consumer.query_key && !consumer.queued) schedule(consumer);
+            const derived = consumer.memo_output;
+            if (derived?.inputs?.has(cell)) pending.push(derived);
         }
     }
+}
+
+function flush() {
+    // Keep the unprocessed part of this batch visible to live keys.
+    const batch = pending_effects;
+    flushing_effects = batch;
+    pending_effects = new Set();
+    scheduled = false;
+    let errors;
+    for (const effect of batch) {
+        batch.delete(effect);
+        if (effect.active === false) continue;
+        if (effect.query_key) {
+            if (pending_effects.has(effect)) continue;
+            // A pending memo can return an unchanged value and never
+            // wake the watcher. Keep this request until its inputs settle.
+            if (has_pending_memo(effect)) {
+                schedule(effect);
+                continue;
+            }
+            effect.queued = false;
+        }
+        // A recovery in this batch schedules consumers for the next
+        // microtask, even when another input had already queued them.
+        if (effect.resuming) {
+            if (pending_effects.has(effect)) continue;
+            effect.resuming = false;
+        }
+        try {
+            run_update(effect);
+        } catch (error) {
+            (errors ??= []).push(error);
+        }
+    }
+    flushing_effects = null;
+    // Retain the host's uncaught microtask error channel, including the
+    // original thrown value for a single failure. Never discard later work.
+    if (errors?.length === 1) throw errors[0];
+    if (errors) throw new AggregateError(errors, 'rsjs: multiple reactive effects failed');
 }
 
 /**
@@ -359,10 +482,241 @@ export function batch(run) {
     }
 }
 
-function rust_float_text(value) {
+// Non-float Numbers keep JS text apart from Rust's infinity spelling.
+function rust_number_text(value) {
     if (value === Infinity) return 'inf';
     if (value === -Infinity) return '-inf';
     return value == null ? '' : String(value);
+}
+
+// Bare `{}` floats and float text bindings render on the server through
+// proa's float writer (zmij 1.0, see proa_core::shared::numeric): the
+// shortest round-trip digits (as f32 when `f32` is set), nearest the exact
+// value with ties to an even last digit, then
+// - positional notation for decimal exponents -5..=15 (f64) or -6..=12
+//   (f32), with `.0` after integral values ("5.0", "-0.0", "0.00001");
+// - otherwise `d.ddde<exp>` without a `+` or padding ("1e-6", "1.5e16").
+// Formatted placeholders use core::fmt instead; see rust_float_abs_text.
+// Raw query data passes through serde_json::Value. Its floating numbers
+// use f64 digits and an explicit plus sign for positive exponents.
+function rust_float_text(value, f32 = false, json = false) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return rust_number_text(value);
+    const number = f32 ? narrow_f32(value) : value;
+    const sign = number < 0 || Object.is(number, -0) ? '-' : '';
+    if (number === 0) return `${sign}0.0`;
+    const [digits, scale] = float_shortest_parts(Math.abs(number), f32, true);
+    const raw = digits.toString();
+    const text = raw.replace(/0+$/, '');
+    const exp = raw.length - 1 + scale;
+    if (exp < (f32 ? -6 : -5) || exp > (f32 ? 12 : 15)) {
+        const exponent = json && exp >= 0 ? `+${exp}` : exp;
+        return `${sign}${text[0]}${text.length > 1 ? '.' : ''}${text.slice(1)}e${exponent}`;
+    }
+    if (exp >= text.length - 1) return `${sign}${text}${'0'.repeat(exp - text.length + 1)}.0`;
+    if (exp >= 0) return `${sign}${text.slice(0, exp + 1)}.${text.slice(exp + 1)}`;
+    return `${sign}0.${'0'.repeat(-exp - 1)}${text}`;
+}
+
+// Formatted float placeholders (`{:.1}`, `{:>8}`, `{:+}`) render on the
+// server through core::fmt Display (or proa's `fixed_decimal` fast path for a
+// bare `{:.N}`, which uses the same exact rounding), so the client mirrors
+// core::fmt without the sign:
+// - with a precision: the exact binary value rounded half-to-even
+//   ("2.5" at .0 is "2", 0.125 at .2 is "0.12"), where Number#toFixed rounds
+//   ties up;
+// - without one: the shortest digits that round-trip (as f32 when `f32` is
+//   set), nearest to the exact value with ties rounded up, printed in plain
+//   positional notation (1e21 is "1000000000000000000000", 1e-7 is
+//   "0.0000001", 5.0 is "5").
+function rust_float_abs_text(abs, precision, f32) {
+    if (abs === Infinity) return 'inf';
+    if (precision === null) return float_shortest_plain(abs, f32);
+    return float_fixed_exact(abs, precision);
+}
+
+const FLOAT_VIEW = new DataView(new ArrayBuffer(8));
+
+// abs = mantissa * 2^exponent exactly, from the IEEE-754 bit pattern.
+function float_exact_parts(abs) {
+    FLOAT_VIEW.setFloat64(0, abs);
+    const bits = FLOAT_VIEW.getBigUint64(0);
+    const biased = Number((bits >> 52n) & 0x7ffn);
+    const fraction = bits & 0xfffffffffffffn;
+    const mantissa = biased === 0 ? fraction : fraction | 0x10000000000000n;
+    const exponent = biased === 0 ? -1074 : biased - 1075;
+    return [mantissa, exponent];
+}
+
+// Shortest digits of a finite positive value as `digits * 10^scale`. Among
+// the candidates that round-trip at the minimal digit count, pick the one
+// nearest the exact value; on an exact tie pick the larger, as core::fmt
+// does, or with `ties_even` the even one, as zmij and Number#toExponential
+// do. For f32 the minimal count is searched explicitly, trying the nearest
+// candidate and both neighbours, because the round-trip interval is
+// asymmetric at powers of two.
+function float_shortest_parts(abs, f32, ties_even = false) {
+    const [mantissa, exponent] = float_exact_parts(abs);
+    // f64: Number() parses decimals correctly rounded. f32: Math.fround of
+    // that f64 can double-round, so test the exact f32 rounding interval.
+    const round_trips = f32
+        ? (digits, scale) => f32_round_trips(digits, scale, abs)
+        : (digits, scale) => Number(`${digits}e${scale}`) === abs;
+    // Integer comparison of |candidate - abs| for candidates at one scale.
+    const distance = (digits, scale) => {
+        const a = BigInt(Math.max(0, -exponent));
+        const b = Math.max(0, -scale);
+        const value = (mantissa << (BigInt(exponent) + a)) * 10n ** BigInt(b);
+        const candidate = digits * 10n ** BigInt(scale + b) * (1n << a);
+        return candidate > value ? candidate - value : value - candidate;
+    };
+    const pick = (nearest_text) => {
+        const [mant, exp] = nearest_text.split('e');
+        const text = mant.replace('.', '');
+        const scale = Number(exp) - (text.length - 1);
+        const nearest = BigInt(text);
+        let best = null;
+        for (const digits of [nearest - 1n, nearest, nearest + 1n]) {
+            if (digits <= 0n || !round_trips(digits, scale)) continue;
+            if (best === null) {
+                best = digits;
+                continue;
+            }
+            const [d_new, d_best] = [distance(digits, scale), distance(best, scale)];
+            const tie_wins = ties_even ? (digits & 1n) === 0n : digits > best;
+            if (d_new < d_best || (d_new === d_best && tie_wins)) best = digits;
+        }
+        return best === null ? null : [best, scale];
+    };
+    if (f32) {
+        for (let count = 1; count <= 9; count += 1) {
+            const found = pick(abs.toExponential(count - 1));
+            if (found !== null) return found;
+        }
+    }
+    return pick(abs.toExponential());
+}
+
+// Sign of digits*10^scale - value*2^power, exactly.
+function compare_decimal_binary(digits, scale, value, power) {
+    const a = Math.max(0, -power);
+    const b = Math.max(0, -scale);
+    const left = digits * 10n ** BigInt(scale + b) * (1n << BigInt(a));
+    const right = (value << BigInt(power + a)) * 10n ** BigInt(b);
+    return left < right ? -1 : left > right ? 1 : 0;
+}
+
+// f32 value as mantissa * 2^exponent (24-bit mantissa).
+function f32_exact_parts(abs) {
+    FLOAT_VIEW.setFloat32(0, abs);
+    const bits = FLOAT_VIEW.getUint32(0);
+    const biased = (bits >>> 23) & 0xff;
+    const fraction = bits & 0x7fffff;
+    const mantissa = BigInt(biased === 0 ? fraction : fraction | 0x800000);
+    return [mantissa, biased === 0 ? -149 : biased - 150];
+}
+
+// Does digits*10^scale round (ties to even) to the f32 `abs`? The interval
+// is half an ulp each side, except below a power of two, where the gap to
+// the next smaller f32 is half as wide.
+function f32_round_trips(digits, scale, abs) {
+    const [m, e] = f32_exact_parts(abs);
+    const even = (m & 1n) === 0n;
+    const above = compare_decimal_binary(digits, scale, 2n * m + 1n, e - 1);
+    const below = m === 0x800000n && e > -149
+        ? compare_decimal_binary(digits, scale, 4n * m - 1n, e - 2)
+        : compare_decimal_binary(digits, scale, 2n * m - 1n, e - 1);
+    return (above < 0 || (above === 0 && even)) && (below > 0 || (below === 0 && even));
+}
+
+// Narrow a client number to the f32 Rust holds. f32 seeds arrive as Rust's
+// shortest f32 text parsed to f64; Math.fround of that f64 can double-round
+// to the neighbouring f32, so when the value is not already an f32, prefer
+// the candidate whose shortest f32 text parses back to this exact number.
+// Some(x) has the same client representation as x. Preserve the absence
+// sentinel when a comparison or conditional supplies the payload width.
+export function narrow_f32(value) {
+    if (value == null) return value;
+    const nearest = Math.fround(value);
+    if (nearest === value || !Number.isFinite(nearest) || nearest === 0) return nearest;
+    FLOAT_VIEW.setFloat32(0, nearest);
+    const bits = FLOAT_VIEW.getUint32(0);
+    const away = Math.abs(value) > Math.abs(nearest) ? 1 : -1;
+    FLOAT_VIEW.setUint32(0, bits + away);
+    const neighbour = FLOAT_VIEW.getFloat32(0);
+    for (const candidate of [nearest, neighbour]) {
+        if (!Number.isFinite(candidate) || candidate === 0) continue;
+        const [digits, scale] = float_shortest_parts(Math.abs(candidate), true);
+        if (Number(`${digits}e${scale}`) === Math.abs(value)) return candidate;
+    }
+    return nearest;
+}
+
+function float_shortest_plain(abs, f32) {
+    if (abs === 0) return '0';
+    const [digits, scale] = float_shortest_parts(abs, f32);
+    const raw = digits.toString();
+    const point = raw.length + scale;
+    const text = raw.replace(/0+$/, '');
+    if (point <= 0) return '0.' + '0'.repeat(-point) + text;
+    if (point >= text.length) return text + '0'.repeat(point - text.length);
+    return text.slice(0, point) + '.' + text.slice(point);
+}
+
+// Ordinary attributes and string-valued browser APIs use Rust Display.
+// String(Math.fround(0.1)) would expose the widened f64 digits instead.
+export function display_f32(value) {
+    if (value == null) return value;
+    const number = Math.fround(value);
+    if (!Number.isFinite(number)) return rust_number_text(number);
+    const sign = number < 0 || Object.is(number, -0) ? '-' : '';
+    return sign + float_shortest_plain(Math.abs(number), true);
+}
+
+// ClientEncode.encode_signal_into and serde_json both round shortest f32
+// ties to even. Ordinary Display attributes use display_f32 instead.
+export function json_f32(value) {
+    return Number.isFinite(value) ? Number(rust_float_text(value, true)) : value;
+}
+
+// An untyped field can come from a parent signal or a local Rust initializer.
+// Keep reads in the JSON number representation for queries while projecting
+// text and attributes from the underlying f32 cell.
+export function f32_prop(source) {
+    let previous, projected;
+    function read(value) {
+        if (!Object.is(previous, value)) {
+            previous = value;
+            projected = json_f32(value);
+        }
+        return projected;
+    }
+    return {
+        ...source,
+        get: () => read(source.get()),
+        peek: () => read(source.peek()),
+        __rsjs_float_width: 'f32',
+        _text_f32: () => rust_float_text(source.get(), true),
+        _display_f32: () => display_f32(source.get()),
+    };
+}
+
+function float_fixed_exact(abs, precision) {
+    const [mantissa, exponent] = float_exact_parts(abs);
+    const scale = 10n ** BigInt(precision);
+    let scaled;
+    if (exponent >= 0) {
+        scaled = (mantissa << BigInt(exponent)) * scale;
+    } else {
+        const shift = BigInt(-exponent);
+        const numerator = mantissa * scale;
+        scaled = numerator >> shift;
+        const remainder = numerator - (scaled << shift);
+        const half = 1n << (shift - 1n);
+        if (remainder > half || (remainder === half && (scaled & 1n) === 1n)) scaled += 1n;
+    }
+    if (precision === 0) return scaled.toString();
+    const text = scaled.toString().padStart(precision + 1, '0');
+    return text.slice(0, -precision) + '.' + text.slice(-precision);
 }
 
 /** Compiler-owned text! layout; values remain raw text for DOM bindings. */
@@ -376,16 +730,42 @@ export function format_text_attr(_template, plan, ...values) {
 }
 
 function render_text_plan(plan, values, attribute) {
-    return JSON.parse(plan).map((part) => {
+    // Older generated modules pass a serialized layout.
+    const parts = Array.isArray(plan) ? plan : JSON.parse(plan);
+    return parts.map((part) => {
         if (Object.hasOwn(part, 'text')) return part.text;
         const value = values[part.arg];
         if (!Object.hasOwn(part, 'width')) {
             if (attribute && part.attr_bool && typeof value === 'boolean') return '';
-            return part.float || typeof value === 'number' ? rust_float_text(value) : String(value ?? '');
+            if (part.float) return rust_float_text(value, part.f32 === true, part.json === true);
+            return typeof value === 'number' ? rust_number_text(value) : String(value ?? '');
         }
         let text;
         let sign = '';
         let prefix = '';
+        if (part.float === true) {
+            // Narrow a decimal f32 seed to the exact Rust value. Old
+            // documents can still carry null for non-finite seeds.
+            // Rust prints NaN without a sign (even with `+`); every
+            // other value, including -0.0 and values that round to zero,
+            // keeps it.
+            const number = value == null ? null : part.f32 === true ? narrow_f32(value) : Number(value);
+            if (number === null) {
+                text = '';
+            } else if (Number.isNaN(number)) {
+                text = 'NaN';
+            } else {
+                if (number < 0 || Object.is(number, -0)) sign = '-';
+                else if (part.plus) sign = '+';
+                text = rust_float_abs_text(Math.abs(number), part.precision, part.f32 === true);
+            }
+            const padding = Math.max(0, part.width - (sign + text).length);
+            if (part.zero) return sign + '0'.repeat(padding) + text;
+            text = sign + text;
+            const align = part.align || 2;
+            const left = align === 1 ? 0 : align === 2 ? padding : Math.floor(padding / 2);
+            return part.fill.repeat(left) + text + part.fill.repeat(padding - left);
+        }
         if (part.domain !== null) {
             let integer = BigInt(value);
             if (part.kind !== 0 && integer < 0n) {
@@ -430,10 +810,17 @@ function render_text_plan(plan, values, attribute) {
  *                    .update internally and exposed for the rare case where
  *                    a binding wants the value without creating a dep.
  */
-export function signal(initial) {
-    let value = initial;
-    const subscribers = new Set();
+export function signal(initial, normalize = null) {
+    return signal_cell(initial, normalize, new Set());
+}
+
+function signal_cell(initial, normalize, subscribers) {
+    let value = normalize !== null && initial != null ? normalize(initial) : initial;
+    let revision = 0;
     const cell = {
+        // Reset reconciliation must distinguish a no-op from two writes
+        // that return to the same value before a batched effect runs.
+        _revision() { return revision; },
         get() {
             if (CURRENT_EFFECT !== null) {
                 subscribers.add(CURRENT_EFFECT);
@@ -442,10 +829,12 @@ export function signal(initial) {
             return value;
         },
         set(next) {
+            if (normalize !== null) next = normalize(next);
             if (Object.is(value, next)) {
                 return;
             }
             value = next;
+            revision++;
             // Enqueue every subscriber for the next microtask flush
             // instead of running them inline. The synchronous read
             // path (`get()` / `peek()`) still observes `next`
@@ -604,6 +993,8 @@ export function integer_signal(initial, domain) {
     };
     const inner = signal(normalize(initial));
     return {
+        __rsjs_input_domain: domain,
+        _revision: inner._revision,
         get: inner.get,
         set(next) {
             inner.set(normalize(next));
@@ -637,7 +1028,8 @@ export function integer_signal(initial, domain) {
  *
  * Recomputation is microtask-batched like every other effect, and the
  * inner cell's `Object.is` equality means downstream subscribers only
- * run when the derived value actually changed. A write to an input
+ * run when the derived value actually changed, or when recovering
+ * from a failed recomputation. A write to an input
  * during flush N recomputes during flush N; dependents of the memo
  * observe the new value at flush N+1 (write-during-flush semantics,
  * see the scheduler comment block).
@@ -647,14 +1039,40 @@ export function integer_signal(initial, domain) {
  * island's disposer list alongside binding disposers.
  */
 export function memo(fn, deps) {
-    const inner = signal(undefined);
+    const consumers = new Set();
+    const inner = signal_cell(undefined, null, consumers);
+    inner.consumers = consumers;
+    inner.initializing = true;
     const apply = () => {
-        inner.set(fn());
+        const previous = current_memo;
+        current_memo = inner;
+        inner.inputs?.clear();
+        let next;
+        try {
+            next = fn();
+        } catch (error) {
+            suspend_memo(inner);
+            if (error === WAIT_FOR_MEMO) return;
+            throw error;
+        } finally {
+            current_memo = previous;
+        }
+        if (inner.failed && !inner.initializing) {
+            inner.failed = false;
+            // A consumer's other inputs could have changed while suspended.
+            // Wake it even if this memo returned to its last good value.
+            for (const consumer of consumers) {
+                consumer.resuming = true;
+                schedule(consumer);
+            }
+        }
+        inner.set(next);
     };
     let dispose;
     if (Array.isArray(deps)) {
-        const effect = { active: true, deps: new Set(), run: apply };
-        dispose = collect_reactive_disposers(effect, deps, null, apply);
+        const effect = { active: true, deps: new Set(), run: apply, memo_output: inner };
+        inner.producer = effect;
+        dispose = collect_reactive_disposers(effect, deps, null);
         try {
             apply();
         } catch (error) {
@@ -663,10 +1081,25 @@ export function memo(fn, deps) {
         }
     } else {
         const effect = tracked_effect(apply);
+        effect.memo_output = inner;
+        inner.producer = effect;
         dispose = once_disposer(() => dispose_effect(effect));
     }
+    inner.initializing = false;
     return {
-        get: inner.get,
+        get() {
+            // Subscribe tracked readers before suspending so recovery can
+            // wake a binding that first encountered this memo during failure.
+            const value = inner.get();
+            if (current_memo) (current_memo.inputs ??= new Set()).add(inner);
+            if (inner.failed) {
+                // A memo mounted during a failure can seed from the last
+                // good value. Its consumers must still wait on later reads.
+                if (current_memo?.initializing) current_memo.failed = true;
+                else if (current_memo || consumers.has(current_update)) throw WAIT_FOR_MEMO;
+            }
+            return value;
+        },
         peek: inner.peek,
         set() {
             throw new Error(
@@ -682,6 +1115,58 @@ export function memo(fn, deps) {
         _unsubscribe: inner._unsubscribe,
         _dispose: dispose,
     };
+}
+
+// Check only the memo chain this key reads. Unrelated writes during a
+// flush must not starve a ready query or cause it to rebind twice.
+function has_pending_memo(effect) {
+    if (!flushing_effects?.size && pending_effects.size === 0) return false;
+    const inputs = new Set(effect.deps);
+    for (const cell of inputs) {
+        if (cell.producer && (flushing_effects?.has(cell.producer) || pending_effects.has(cell.producer))) return true;
+        if (cell.inputs) {
+            for (const input of cell.inputs) inputs.add(input);
+        }
+    }
+    return false;
+}
+
+/** The initial registration already read the key. Watch subsequent changes. */
+export function watch_query_key(run, deps, handle) {
+    const effect = { active: true, deps: new Set(), run, query_key: true };
+    const off = collect_reactive_disposers(effect, deps, null);
+    if (!handle) return off;
+    // A child can be initialized from the last committed value while
+    // its parent memo is suspended. Guard subsequent updates immediately.
+    for (const dep of effect.deps) {
+        if (dep.failed) {
+            schedule(effect);
+            break;
+        }
+    }
+    // Like memo.get(), guard actual reads only. Static dependency lists
+    // include both sides of a conditional, even when a branch is closed.
+    handle.__rsjs_before_read = () => {
+        const binding = current_update;
+        if (!binding?.query_handles?.includes(handle)) return;
+        if (effect.queued) {
+            // A failed key can wait indefinitely. A successful evaluation
+            // wakes the binding even when the key itself is unchanged.
+            binding.waiting_on = effect.waiters ??= new Set();
+            binding.waiting_on.add(binding);
+            throw WAIT_FOR_MEMO;
+        }
+        // A memo-only key is not queued until its final input changes.
+        if (has_pending_memo(effect)) {
+            schedule(binding);
+            throw WAIT_FOR_MEMO;
+        }
+    };
+    return once_disposer(() => {
+        delete handle.__rsjs_before_read;
+        effect.waiters?.clear();
+        off();
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -719,23 +1204,31 @@ export function interval(ms, fn) {
  * disposer list so teardown never fires a stale handler.
  */
 export function debounce(fn, delay_ms) {
-    let id = null;
-    const wrapped = (...args) => {
-        if (id !== null) {
-            clearTimeout(id);
-        }
-        id = setTimeout(() => {
-            id = null;
-            fn(...args);
-        }, delay_ms);
-    };
-    wrapped._dispose = once_disposer(() => {
-        if (id !== null) {
-            clearTimeout(id);
-            id = null;
-        }
-    });
+    const dispatch = debounce_event(fn, delay_ms);
+    const wrapped = (...args) => dispatch(null, ...args);
+    wrapped._dispose = dispatch._dispose;
     return wrapped;
+}
+
+// A repeated template shares one handler declaration. Each occurrence
+// has its own trailing call, including document and window listeners.
+export function debounce_event(fn, delay_ms) {
+    const timers = new Map();
+    let active = true;
+    const dispatch = (owner, ...args) => {
+        if (!active) return;
+        if (timers.has(owner)) clearTimeout(timers.get(owner));
+        timers.set(owner, setTimeout(() => {
+            timers.delete(owner);
+            if (owner?.isConnected !== false) fn(...args);
+        }, delay_ms));
+    };
+    dispatch._dispose = once_disposer(() => {
+        active = false;
+        for (const id of timers.values()) clearTimeout(id);
+        timers.clear();
+    });
+    return dispatch;
 }
 
 const EMPTY_SIGNAL_INITIALS = Object.freeze([]);
@@ -1288,16 +1781,16 @@ function validate_wide_path(value, path, index, seed) {
     validate_wide_path(value[segment], path, index + 1, seed);
 }
 
-function decode_wide_path(value, path, index) {
+function decode_wide_path(value, path, index, decode = decode_wide_seed_value) {
     if (value === null) return null;
-    if (index === path.length) return decode_wide_seed_value(value);
+    if (index === path.length) return decode(value);
     const segment = path[index];
     if (segment === '*') {
-        return value.map((item) => decode_wide_path(item, path, index + 1));
+        return value.map((item) => decode_wide_path(item, path, index + 1, decode));
     }
     return {
         ...value,
-        [segment]: decode_wide_path(value[segment], path, index + 1),
+        [segment]: decode_wide_path(value[segment], path, index + 1, decode),
     };
 }
 
@@ -1525,17 +2018,19 @@ function seed_table_elements() {
     if (typeof document.querySelectorAll === 'function') {
         let found = null;
         try {
-            found = document.querySelectorAll(`#${PAGE_SEED_TABLE_ID}`);
+            found = document.querySelectorAll(
+                `script[type="application/json"][id="${PAGE_SEED_TABLE_ID}"]`,
+            );
         } catch (error) {
             found = null;
         }
         if (found != null && found.length > 0) {
-            return Array.from(found);
+            return Array.from(found).filter(is_trusted_json_script);
         }
     }
     if (typeof document.getElementById !== 'function') return [];
     const element = document.getElementById(PAGE_SEED_TABLE_ID);
-    return element == null ? [] : [element];
+    return is_trusted_json_script(element) ? [element] : [];
 }
 
 /** The document's own seed table: the first one not marked as a fragment. */
@@ -1717,6 +2212,88 @@ export function signal_initial(initials, index, fallback) {
         return initials[index];
     }
     return fallback;
+}
+
+/** Decode scalar float seeds without changing the general JSON codec. */
+export function signal_initial_float(initials, index, fallback, f32 = false) {
+    const value = signal_initial(initials, index, fallback);
+    switch (value) {
+        case 'NaN': return NaN;
+        case 'inf': return Infinity;
+        case '-inf': return -Infinity;
+        default: return f32 && typeof value === 'number' ? narrow_f32(value) : value;
+    }
+}
+
+function check_wide_input(value) {
+    if (typeof value === 'number' && !Number.isSafeInteger(value)) {
+        throw new RangeError('rsjs: wide integer signal requires an exact integer');
+    }
+}
+
+function decode_inferred_wide(value) {
+    check_wide_input(value);
+    return decode_wide_seed_value(value);
+}
+
+// The same JSON number (e.g. 325377.12) can be an f64 or the shortest
+// spelling of a different f32. Only rustc knows the type of signal(self.x).
+export function inferred_signal(root, index, fallback, seeds) {
+    const state = read_island_state(root);
+    const supplied = seeds != null && Object.prototype.hasOwnProperty.call(seeds, index);
+    // A wide integer and a user string can have identical JSON seeds.
+    // Only promote paths marked by rustc, including SeedOnce overrides.
+    const wide = state?.wide?.[index];
+    const input_domain = state?.input_domains?.[index];
+    if (wide === true) {
+        const initial = supplied
+            ? signal_initial_wide([seeds[index]], 0, fallback)
+            : signal_initial_wide(state.signals, index, fallback);
+        const cell = signal(initial);
+        const set = cell.set;
+        cell.__rsjs_repr = 'bigint';
+        if (input_domain) cell.__rsjs_input_domain = input_domain;
+        // signal.update and form bindings both write through cell.set.
+        cell.set = next => {
+            check_wide_input(next);
+            const value = coerce_to_repr(next, 'bigint');
+            if (value !== REPR_REJECT) set(value);
+        };
+        return cell;
+    }
+    if (Array.isArray(wide)) {
+        // Share the typed path walk with shared state. Whole-value writes
+        // must decode the same fields as the first server seed.
+        const initial = supplied ? seeds[index] : signal_initial(state.signals, index, fallback);
+        let previous;
+        return signal(initial, value => {
+            // Writing back the current object is still a no-op.
+            if (Object.is(value, previous)) return value;
+            for (const path of wide) value = decode_wide_path(value, path, 0, decode_inferred_wide);
+            previous = value;
+            return value;
+        });
+    }
+    if (Array.isArray(state?.f32) && state.f32.includes(index)) {
+        const value = supplied
+            ? narrow_f32(seeds[index])
+            : signal_initial_float(state.signals, index, fallback, true);
+        return f32_prop(signal(value, narrow_f32));
+    }
+    if (input_domain === 'f64') {
+        const value = supplied
+            ? signal_initial_float([seeds[index]], 0, fallback)
+            : signal_initial_float(state.signals, index, fallback);
+        const cell = signal(value);
+        cell.__rsjs_float_width = 'f64';
+        // Existing fragments use this optional hook for inferred float
+        // text. Keep the width of the source, including signed zero.
+        cell._text_f32 = () => rust_float_text(cell.get());
+        return cell;
+    }
+    const cell = signal(supplied ? seeds[index] : signal_initial(state?.signals, index, fallback));
+    if (input_domain) cell.__rsjs_input_domain = input_domain;
+    return cell;
 }
 
 function decode_typed_signal_seed(value, ty, path) {
@@ -2056,7 +2633,7 @@ function dispose_effect(effect) {
     }
 }
 
-function collect_reactive_disposers(effect, deps, extra_handles, apply) {
+function collect_reactive_disposers(effect, deps, extra_handles, handles = extra_handles) {
     const disposers = [];
     try {
         if (Array.isArray(deps)) {
@@ -2070,9 +2647,16 @@ function collect_reactive_disposers(effect, deps, extra_handles, apply) {
             }
         }
         if (Array.isArray(extra_handles)) {
+            effect.query_handles = handles;
+            // Query and mutation handles publish synchronously, outside
+            // flush(). A suspended binding will read the latest snapshot
+            // when its memo recovers.
+            const on_change = () => {
+                if (effect.active) run_update(effect);
+            };
             for (const handle of extra_handles) {
                 if (handle && typeof handle.subscribe === 'function') {
-                    const unsubscribe = handle.subscribe(apply);
+                    const unsubscribe = handle.subscribe(on_change);
                     if (typeof unsubscribe === 'function') {
                         disposers.push(unsubscribe);
                     }
@@ -2082,6 +2666,7 @@ function collect_reactive_disposers(effect, deps, extra_handles, apply) {
     } catch (error) {
         effect.active = false;
         pending_effects.delete(effect);
+        effect.waiting_on?.delete(effect);
         dispose_all(disposers, 'binding subscription rollback');
         effect.deps.clear();
         throw error;
@@ -2089,6 +2674,7 @@ function collect_reactive_disposers(effect, deps, extra_handles, apply) {
     return once_disposer(() => {
         effect.active = false;
         pending_effects.delete(effect);
+        effect.waiting_on?.delete(effect);
         dispose_all(disposers, 'binding subscription');
         effect.deps.clear();
     });
@@ -2118,9 +2704,9 @@ function collect_reactive_disposers(effect, deps, extra_handles, apply) {
  *     callback (returns the unsubscribe). The emitter passes
  *     `__rsjs_query_<id>` / `__rsjs_mutation_<id>` references here.
  *   - `text_kind` (optional): `"rust-float"` when the compiler proves
- *     the getter is an f32/f64. This preserves Rust's `Display`
- *     spelling for positive and negative infinity (`inf` / `-inf`)
- *     instead of JavaScript's `Infinity` / `-Infinity`.
+ *     the getter is an f32/f64 (`"rust-f32"` for f32). The text then
+ *     matches proa's server float writer (`5.0`, `-0.0`, `1e-7`, `inf`,
+ *     `-inf`). Raw query numbers use `"json-float"` to match serde_json.
  *
  * If both `deps` and `extra_handles` are omitted (or not arrays),
  * the runtime falls back to a tracked first execution that discovers
@@ -2137,15 +2723,15 @@ export function bind_text(node, getter, deps, extra_handles, text_kind) {
     }
     const apply = () => {
         const value = getter();
-        node.textContent = text_kind === 'rust-float'
-            ? rust_float_text(value)
+        node.textContent = text_kind === 'rust-float' || text_kind === 'rust-f32' || text_kind === 'json-float'
+            ? rust_float_text(value, text_kind === 'rust-f32', text_kind === 'json-float')
             : value == null ? '' : String(value);
     };
     const has_signals = Array.isArray(deps);
     const has_handles = Array.isArray(extra_handles) && extra_handles.length > 0;
     if (has_signals || has_handles) {
         const effect = { active: true, deps: new Set(), run: apply };
-        const dispose = collect_reactive_disposers(effect, deps, extra_handles, apply);
+        const dispose = collect_reactive_disposers(effect, deps, extra_handles);
         try {
             apply();
         } catch (error) {
@@ -2245,7 +2831,7 @@ function with_rsjs_current_target(event, target, handler, owner = target) {
  * Delegated event-listener registration. One listener attaches to the
  * island root and dispatches to the right handler based on the
  * `data-rsjs-handler` marker attribute carried by the SSR-rendered
- * element nearest to the click target.
+ * elements in this owner.
  *
  * `handlers` is a `Map<string, (event: Event) => void>` keyed by the
  * stringified `NodeId` (matching the `data-rsjs-handler` attribute
@@ -2259,13 +2845,9 @@ function with_rsjs_current_target(event, target, handler, owner = target) {
  * registrations to 60 (one per island root), and removes 300
  * `walk_path` calls from the hydrate critical path.
  *
- * Bubbling note: we use `closest('[data-rsjs-handler]')` so that a
- * click on a nested element inside a handler-bearing element (e.g. an
- * `<svg>` icon inside a `<button on_click=...>`) still resolves to
- * the parent handler. The containment and owner checks ensure we
- * never fire for a marker outside this owner, including a
- * same-numbered marker in a nested component fragment or explicit
- * island.
+ * Each event type has its own map. Walk past unrelated markers and
+ * invoke matching handlers from the target out to this root. Nested
+ * components and explicit islands own their entire subtrees.
  */
 export function bind_delegated_events(root, eventName, handlers) {
     if (root == null) {
@@ -2275,22 +2857,54 @@ export function bind_delegated_events(root, eventName, handlers) {
         return noop_disposer;
     }
     const options = delegated_event_options(eventName);
+    let active = true;
     const listener = (event) => {
+        if (!active) return;
+        // A capture listener can see a descendant's focus/scroll/etc. Only
+        // the actual target owns a non-bubbling event.
+        const direct = options !== false || event.bubbles === false;
         let target = event.target;
-        // `event.target` may be a Text node or other non-Element; walk
-        // up to the nearest Element before calling `closest`.
-        if (target != null && target.nodeType !== 1) {
-            target = target.parentElement;
+        if (!direct && target?.nodeType !== 1) target = target?.parentElement;
+        if (target?.nodeType !== 1 || !root.contains(target)) return;
+        if (marker_owner(target) !== marker_owner(root)) return;
+
+        // Snapshot the matching path before any handler can move its node.
+        // The common single-handler case needs no array.
+        let first, first_handler, path;
+        for (let node = target; node; node = node.parentElement) {
+            const id = node.getAttribute('data-rsjs-handler');
+            const handler = id == null ? null : handlers.get(id);
+            if (handler != null) {
+                if (!first) {
+                    first = node;
+                    first_handler = handler;
+                } else {
+                    (path ??= [[first, first_handler]]).push([node, handler]);
+                }
+            }
+            if (direct || node === root) break;
         }
-        if (target == null || typeof target.closest !== 'function') return;
-        const match = target.closest('[data-rsjs-handler]');
-        if (match == null || !root.contains(match)) return;
-        if (marker_owner(match) !== marker_owner(root)) return;
-        const handler = handlers.get(match.getAttribute('data-rsjs-handler'));
-        if (handler != null) with_rsjs_current_target(event, match, handler);
+        if (!first) return;
+        if (!path) return with_rsjs_current_target(event, first, first_handler);
+
+        // As with native listeners, a thrown error does not stop propagation.
+        let errors;
+        for (const [node, handler] of path) {
+            try {
+                with_rsjs_current_target(event, node, handler);
+            } catch (error) {
+                (errors ??= []).push(error);
+            }
+            if (!active || event.cancelBubble) break;
+        }
+        if (errors?.length === 1) throw errors[0];
+        if (errors) throw new AggregateError(errors, 'rsjs: multiple event handlers failed');
     };
     root.addEventListener(eventName, listener, options);
-    return once_disposer(() => root.removeEventListener(eventName, listener, options));
+    return once_disposer(() => {
+        active = false;
+        root.removeEventListener(eventName, listener, options);
+    });
 }
 
 function delegated_event_options(eventName) {
@@ -2298,8 +2912,151 @@ function delegated_event_options(eventName) {
     // listeners must observe them in the capture phase.
     return eventName === 'focus' || eventName === 'blur' || eventName === 'scroll'
         || eventName === 'pointerenter' || eventName === 'pointerleave'
+        || eventName === 'toggle' || eventName === 'beforetoggle'
         ? { capture: true }
         : false;
+}
+
+function parse_float_input(raw, width) {
+    const text = raw.trim();
+    if (text === '') return REPR_REJECT;
+    const number = text === 'inf' ? Infinity : text === '-inf' ? -Infinity : Number(text);
+    if (Number.isNaN(number) && text !== 'NaN') return REPR_REJECT;
+    return width === 'f32' ? narrow_f32(number) : number;
+}
+
+function parse_integer_input(raw, domain) {
+    // Never round through Number or accept BigInt's radix prefixes and
+    // empty-string zero. Bound the conversion even for a very long paste.
+    const parts = /^([+-]?)0*([0-9]{1,20})$/.exec(raw);
+    if (!parts) return REPR_REJECT;
+    const [min, max, wide] = integer_domain(domain);
+    const negative = parts[1] === '-';
+    if (negative && min === 0n) return REPR_REJECT;
+    const magnitude = BigInt(parts[2]);
+    const value = negative ? -magnitude : magnitude;
+    if (value < min || value > max) return REPR_REJECT;
+    return wide ? value : Number(value);
+}
+
+function numeric_control_text(node, value, parse, float_width) {
+    // Selects only accept exact option strings such as "007" and "1.0".
+    if (node.options != null) {
+        const selected = float_width === 'f32' ? narrow_f32(value) : value;
+        if (Object.is(parse(node.value), selected)) return node.value;
+        for (const option of node.options) {
+            if (Object.is(parse(option.value), selected)) return option.value;
+        }
+    }
+    return float_width ? rust_float_text(value, float_width === 'f32') : String(value);
+}
+
+// Native radio changes and resets can affect controls in other owners.
+// Share one set of capture listeners per document or shadow tree. Inspect
+// current form ownership and names, including controls using form="...".
+const form_trees = new WeakMap();
+
+function form_tree(node) {
+    const root = node.getRootNode?.();
+    return root?.host ? root : node.ownerDocument;
+}
+
+function register_form_control(node, property, cell, read, apply) {
+    if (!('form' in node) || property === 'textContent') return;
+    const tree = form_tree(node);
+    if (!tree?.addEventListener) return;
+    let group = form_trees.get(tree);
+    if (!group) {
+        const bindings = new Set();
+        const radio = selected => {
+            if (selected?.type !== 'radio' || !selected.checked || !selected.name) return;
+            // Only the newly checked radio gets input/change. Read the DOM
+            // after the browser has unchecked the other members, even if the
+            // selected radio itself has no binding.
+            batch(() => {
+                for (const entry of bindings) {
+                    const peer = entry.node;
+                    if (entry.property === 'checked' && peer.type === 'radio' &&
+                        peer.name === selected.name && peer.form === selected.form &&
+                        peer.getRootNode() === selected.getRootNode()) {
+                        entry.read();
+                    }
+                }
+            });
+        };
+        const on_radio = event => radio(event.target);
+        const reset = event => {
+            const form = event.target;
+            const affected = [];
+            const reconcile = () => batch(() => {
+                let errors;
+                for (const entry of affected) {
+                    if (!bindings.has(entry)) continue;
+                    const pending = entry.reset;
+                    entry.reset = null;
+                    try {
+                        let last;
+                        for (let i = pending.events.length - 1; i >= 0; i--) {
+                            if (!pending.events[i].event.defaultPrevented) {
+                                last = pending.events[i];
+                                break;
+                            }
+                        }
+                        if (last && entry.node.form === last.form &&
+                            last.revision === entry.cell._revision?.() &&
+                            Object.is(last.value, entry.cell.peek())) {
+                            entry.read();
+                        } else if (pending.deferred) {
+                            // Cancellation or a changed signal wins.
+                            entry.apply();
+                        }
+                    } catch (error) {
+                        // A throwing custom cell must not leave the rest of
+                        // the form permanently waiting for this task.
+                        (errors ??= []).push(error);
+                    }
+                }
+                if (errors?.length === 1) throw errors[0];
+                if (errors) throw new AggregateError(errors, 'rsjs: form reset failed');
+            });
+            for (const entry of bindings) {
+                if (entry.node.form !== form) continue;
+                // These value properties reflect the content attribute. A
+                // reset leaves them alone, including a queued signal write.
+                if (entry.property === 'value' &&
+                    /^(hidden|checkbox|radio|button|submit|reset|image)$/.test(entry.node.type)) continue;
+                const value = entry.cell.peek();
+                const pending = entry.reset ??= { events: [], deferred: false };
+                // A shadow tree can clear event.target after dispatch.
+                pending.events.push({ event, form, value, revision: entry.cell._revision?.() });
+                if (pending.events.length > 1) continue;
+                affected.push(entry);
+                // Even a microtask can run before a later native listener
+                // cancels the reset. Read defaults after the default action.
+                if (affected.length === 1) setTimeout(reconcile, 0);
+            }
+        };
+        group = { bindings, radio, on_radio, reset };
+        form_trees.set(tree, group);
+        tree.addEventListener('input', on_radio, true);
+        tree.addEventListener('change', on_radio, true);
+        tree.addEventListener('reset', reset, true);
+    }
+    const entry = { node, property, cell, read, apply, reset: null };
+    group.bindings.add(entry);
+    return {
+        tree,
+        entry,
+        radio: group.radio,
+        dispose() {
+            group.bindings.delete(entry);
+            if (group.bindings.size) return;
+            tree.removeEventListener('input', group.on_radio, true);
+            tree.removeEventListener('change', group.on_radio, true);
+            tree.removeEventListener('reset', group.reset, true);
+            form_trees.delete(tree);
+        },
+    };
 }
 
 /**
@@ -2330,32 +3087,46 @@ export function bind_input(
     cell,
     ssr_baseline,
     preserve_dirty = true,
+    float_width = null,
 ) {
     if (node == null) {
         console.warn('rsjs: bind_input called with null node; binding skipped');
         return noop_disposer;
     }
-    // Round-3 review #8: the parameter is renamed from `signal` to
-    // `cell` so it does not shadow the module-level `signal` export.
-    // Pull the user's edit into the cell. `checked` is a boolean, every other
-    // property we surface is a string.
-    //
-    // For an island-local cell the raw string is stored as-is: the IR layer is
-    // responsible for any type translation when an integer-typed signal binds
-    // to a text input (M7+). A *page-shared* field cell is different: it is
-    // representation-pinned by `shared_field_cell`, so its `set` coerces the
-    // DOM string into the seed's representation. Without that, one number
-    // input would replace a BigInt-backed field with the string `"5"` for
-    // every island on the page bound to the same provider scope.
-    const read_from_dom = () =>
-        property === 'checked' || property === 'selected'
+    // Parse local numeric values at the DOM boundary. Keep the regular
+    // checked integer setter strict. Shared fields retain their pinned
+    // representation and use their own write coercion.
+    if (property === 'value') float_width ??= cell.__rsjs_float_width;
+    const domain = property === 'value' && cell.__rsjs_input_domain;
+    const parse = domain
+        ? text => parse_integer_input(text, domain)
+        : float_width === 'f32' || float_width === 'f64'
+            ? text => parse_float_input(text, float_width)
+            : null;
+    let edited_value = REPR_REJECT;
+    let edited_text;
+    const on_user_edit = () => {
+        const next = property === 'checked' || property === 'selected'
             ? !!node[property]
             : node[property];
-    const on_user_edit = () => {
-        const next = read_from_dom();
-        if (!Object.is(cell.peek(), next)) {
-            cell.set(next);
+        if (parse) {
+            // Preserve partial and out-of-range edits, the user's spelling
+            // and the caret until a different value arrives from the cell.
+            const number = parse(next);
+            if (number !== REPR_REJECT) cell.set(number);
+            edited_value = cell.peek();
+            edited_text = next;
+            return;
         }
+        if (!Object.is(cell.peek(), next)) cell.set(next);
+    };
+
+    const reconcile = () => {
+        // Reset visits untouched controls too. Preserve an absent or opaque
+        // value when its spelling already matches. Parsed fields always
+        // adopt the restored text so it replaces any earlier edit marker.
+        if (!parse && property === 'value' && node.value === String(cell.peek() ?? '')) return;
+        on_user_edit();
     };
 
     // Users can edit a control before a deferred owner activates. Compare the
@@ -2365,12 +3136,9 @@ export function bind_input(
     // SharedState in another owner).
     if (
         preserve_dirty &&
-        form_control_is_dirty(node, property, ssr_baseline)
+        form_control_is_dirty(node, property, ssr_baseline, parse !== null)
     ) {
-        const next = read_from_dom();
-        if (!Object.is(cell.peek(), next)) {
-            cell.set(next);
-        }
+        on_user_edit();
     }
 
     // Mirror signal -> DOM via an effect that re-applies the property
@@ -2378,7 +3146,14 @@ export function bind_input(
     // the current cell value so the rendered HTML and the signal's
     // initial value agree on first run, even when the SSR-time output
     // forgot to write the attribute.
+    let control;
     const apply = () => {
+        // A pre-reset edit may already have queued a mirror write. Do not
+        // overwrite the restored DOM before the reset task gets to read it.
+        if (control?.entry.reset) {
+            control.entry.reset.deferred = true;
+            return;
+        }
         const value = cell.get();
         if (property === 'checked' || property === 'selected') {
             // Boolean properties: still skip the write when the DOM
@@ -2390,6 +3165,13 @@ export function bind_input(
             const next = !!value;
             if (node[property] !== next) {
                 node[property] = next;
+                if (next && property === 'checked' && node.type === 'radio') {
+                    // A single flush can check several radios. Let the
+                    // browser finish all writes before adopting the winner.
+                    queueMicrotask(() => {
+                        if (effect.active && node.checked) control?.radio(node);
+                    });
+                }
             }
         } else {
             // A representation-pinned cell rejects or normalizes what the user
@@ -2397,13 +3179,21 @@ export function bind_input(
             // differ while still *denoting* the same value ("007" -> 7n). Only
             // mirror back when they denote different values; otherwise every
             // keystroke would rewrite the field mid-typing and move the caret.
-            if (cell.__rsjs_repr !== undefined) {
+            if (parse) {
+                // A reset can replace the text while a later signal write
+                // returns to the same number the user had just entered.
+                if (Object.is(edited_value, value) && node[property] === edited_text) return;
+                edited_value = REPR_REJECT;
+                edited_text = undefined;
+            } else if (cell.__rsjs_repr !== undefined) {
                 const from_dom = coerce_to_repr(node[property], cell.__rsjs_repr);
                 if (from_dom !== REPR_REJECT && Object.is(from_dom, value)) {
                     return;
                 }
             }
-            const next = value == null ? '' : String(value);
+            const next = parse
+                ? numeric_control_text(node, value, parse, float_width)
+                : value == null ? '' : String(value);
             // Skip the write when the DOM already matches. This
             // preserves user state across signal-triggered re-renders:
             //   - <input>:    text-input cursor / IME composition
@@ -2429,6 +3219,7 @@ export function bind_input(
     const dispose = once_disposer(() => {
         effect.active = false;
         pending_effects.delete(effect);
+        control?.dispose();
         node.removeEventListener('input', on_user_edit);
         node.removeEventListener('change', on_user_edit);
         if (typeof unsubscribe === 'function') {
@@ -2444,6 +3235,16 @@ export function bind_input(
     try {
         node.addEventListener('input', on_user_edit);
         node.addEventListener('change', on_user_edit);
+        control = register_form_control(node, property, cell, reconcile, apply);
+        if (control && node.isConnected === false) {
+            // A fragment can bind before its synchronous mount adopts it
+            // from an inert template document into the destination tree.
+            queueMicrotask(() => {
+                if (!effect.active || control.tree === form_tree(node)) return;
+                control.dispose();
+                control = register_form_control(node, property, cell, reconcile, apply);
+            });
+        }
         unsubscribe = cell._subscribe(effect);
         if (ACTIVE_OWNER_INITIALIZATION !== null) {
             ACTIVE_OWNER_INITIALIZATION.form_commits.push(apply);
@@ -2457,7 +3258,7 @@ export function bind_input(
     return dispose;
 }
 
-function form_control_is_dirty(node, property, ssr_baseline) {
+function form_control_is_dirty(node, property, ssr_baseline, numeric) {
     if (property === 'checked' && 'defaultChecked' in node) {
         return !!node.checked !== !!node.defaultChecked;
     }
@@ -2467,6 +3268,17 @@ function form_control_is_dirty(node, property, ssr_baseline) {
     if (property === 'value') {
         const options = node.options;
         if (options != null && typeof options.length === 'number') {
+            // With no selected attribute a single-line select starts on
+            // its first enabled option. Treating that as a user edit can
+            // overwrite a number already adopted from another control.
+            if (numeric && !node.multiple && node.size <= 1 &&
+                !Array.prototype.some.call(options, option => option.defaultSelected)) {
+                const first = Array.prototype.findIndex.call(options, option =>
+                    !option.disabled && !(option.parentElement?.tagName === 'OPTGROUP' && option.parentElement.disabled));
+                // Firefox can start on an earlier option in a disabled
+                // optgroup. A user can only clear or select an enabled item.
+                return first >= 0 && (node.selectedIndex < 0 || node.selectedIndex > first);
+            }
             for (let index = 0; index < options.length; index += 1) {
                 const option = options[index];
                 if (
@@ -2481,6 +3293,16 @@ function form_control_is_dirty(node, property, ssr_baseline) {
             return false;
         }
         if ('defaultValue' in node) {
+            if (numeric && node.type === 'range') {
+                // Browsers can report "10" for value="10.0". A slider can
+                // also clamp or snap its initial value to a step. Let the
+                // browser apply those rules without disturbing a live edit.
+                const current = Number(node.value);
+                if (current === Number(node.defaultValue)) return false;
+                const initial = node.cloneNode(false);
+                initial.value = node.defaultValue;
+                return current !== Number(initial.value);
+            }
             return String(node.value ?? '') !== String(node.defaultValue ?? '');
         }
         return false;
@@ -2572,7 +3394,7 @@ export function bind_attr(node, name, kind, getter, deps, extra_handles) {
     const has_handles = Array.isArray(extra_handles) && extra_handles.length > 0;
     if (has_signals || has_handles) {
         const effect = { active: true, deps: new Set(), run: apply };
-        const dispose = collect_reactive_disposers(effect, deps, extra_handles, apply);
+        const dispose = collect_reactive_disposers(effect, deps, extra_handles);
         try {
             apply();
         } catch (error) {
@@ -2591,6 +3413,53 @@ export function safe_url_attr_value(value) {
     return has_dangerous_url_scheme(text) ? '' : text;
 }
 
+const DANGEROUS_DATA_MIMES = new Set([
+    'text/html',
+    'text/xml',
+    'text/xsl',
+    'text/javascript',
+    'text/ecmascript',
+    'text/jscript',
+    'text/livescript',
+    'text/vbscript',
+    'text/x-javascript',
+    'text/x-ecmascript',
+    'text/javascript1.0',
+    'text/javascript1.1',
+    'text/javascript1.2',
+    'text/javascript1.3',
+    'text/javascript1.4',
+    'text/javascript1.5',
+    'application/xhtml',
+    'application/xml',
+    'application/javascript',
+    'application/x-javascript',
+    'application/ecmascript',
+    'application/x-ecmascript',
+]);
+
+const SCHEME_NAMED_ENTITIES = [
+    ['&Tab;', 0x09],
+    ['&NewLine;', 0x0a],
+    ['&colon;', 0x3a],
+    ['&sol;', 0x2f],
+    ['&semi;', 0x3b],
+    ['&comma;', 0x2c],
+    ['&plus;', 0x2b],
+    ['&period;', 0x2e],
+];
+
+function decode_scheme_named_entity_at(input, index) {
+    if (input.charCodeAt(index) !== 0x26) return null;
+    for (let i = 0; i < SCHEME_NAMED_ENTITIES.length; i += 1) {
+        const entry = SCHEME_NAMED_ENTITIES[i];
+        if (input.startsWith(entry[0], index)) {
+            return { code: entry[1], next: index + entry[0].length };
+        }
+    }
+    return null;
+}
+
 function has_dangerous_url_scheme(url) {
     const normalized = normalize_url_scheme_prefix(String(url ?? ''));
     if (normalized.startsWith('javascript:') || normalized.startsWith('vbscript:')) {
@@ -2600,18 +3469,20 @@ function has_dangerous_url_scheme(url) {
         return false;
     }
     const rest = normalized.slice('data:'.length);
-    return (
-        rest.startsWith('text/html') ||
-        rest.startsWith('application/xhtml+xml') ||
-        rest.startsWith('application/xml') ||
-        rest.startsWith('image/svg+xml')
-    );
+    let end = rest.length;
+    const semi = rest.indexOf(';');
+    const comma = rest.indexOf(',');
+    if (semi !== -1 && semi < end) end = semi;
+    if (comma !== -1 && comma < end) end = comma;
+    const mime = rest.slice(0, end);
+    // Match proa_html_policy and reject an incomplete MIME token.
+    return mime.length > 90 || DANGEROUS_DATA_MIMES.has(mime) || mime.endsWith('+xml');
 }
 
 function normalize_url_scheme_prefix(input) {
     let out = '';
     for (let i = 0; i < input.length && out.length < 96; ) {
-        const decoded = decode_numeric_entity_at(input, i);
+        const decoded = decode_numeric_entity_at(input, i) ?? decode_scheme_named_entity_at(input, i);
         let code;
         if (decoded) {
             code = decoded.code;
@@ -2758,7 +3629,7 @@ export function bind_conditional(getter, deps, then_nodes, else_nodes, extra_han
         try {
             apply();
         } catch (error) {
-            if (initializing) {
+            if (initializing || error === WAIT_FOR_MEMO) {
                 throw error;
             }
             // Conditional visibility and linked component lifetime may
@@ -2774,12 +3645,7 @@ export function bind_conditional(getter, deps, then_nodes, else_nodes, extra_han
             deps: new Set(),
             run: apply_transition,
         };
-        const dispose = collect_reactive_disposers(
-            effect,
-            deps,
-            extra_handles,
-            apply_transition,
-        );
+        const dispose = collect_reactive_disposers(effect, deps, extra_handles);
         try {
             apply_transition();
             initializing = false;
@@ -2930,7 +3796,7 @@ export function bind_component_lifecycle(control, branch, mount, scope) {
             if (active_disposer !== null) {
                 return;
             }
-            const mounted = mount();
+            const mounted = mount_child(mount);
             if (typeof mounted !== 'function') {
                 throw new TypeError(
                     'rsjs/component-lifecycle: mount must return a disposer',
@@ -2938,6 +3804,7 @@ export function bind_component_lifecycle(control, branch, mount, scope) {
             }
             active_disposer = once_disposer(mounted);
         } catch (error) {
+            if (error === WAIT_FOR_MEMO) throw error;
             deactivate();
             if (strict) {
                 throw error;
@@ -2955,12 +3822,7 @@ export function bind_component_lifecycle(control, branch, mount, scope) {
     };
     let unsubscribe = noop_disposer;
     try {
-        unsubscribe = collect_reactive_disposers(
-            effect,
-            lifecycle_deps,
-            lifecycle_handles,
-            () => transition(initializing),
-        );
+        unsubscribe = collect_reactive_disposers(effect, lifecycle_deps, lifecycle_handles, control.handles);
         transition(true);
         initializing = false;
     } catch (error) {
@@ -2977,6 +3839,92 @@ export function bind_component_lifecycle(control, branch, mount, scope) {
         unsubscribe();
         deactivate();
     });
+}
+
+// Atomic moves preserve focus, selection and other browser-owned state.
+// On older engines restore focus and the caret for the one row that moved.
+function place_list_row(container, node, before) {
+    if (node.parentNode !== container) {
+        container.insertBefore(node, before);
+        return;
+    }
+    if (typeof container.moveBefore === 'function') {
+        container.moveBefore(node, before);
+        return;
+    }
+    const root = container.getRootNode?.() ?? container.ownerDocument;
+    const active = root?.activeElement;
+    if (!active || (active !== node && !node.contains?.(active))) {
+        container.insertBefore(node, before);
+        return;
+    }
+    let field = active;
+    while (field.shadowRoot?.activeElement) field = field.shadowRoot.activeElement;
+    const { selectionStart, selectionEnd, selectionDirection } = field;
+    container.insertBefore(node, before);
+    // A blur listener may have intentionally focused another control.
+    const next = root.activeElement;
+    if (next && next !== active && next !== root.body) return;
+    // A shadow root has no active element after focus moves outside
+    // it. Check the active element in each enclosing tree as well.
+    let tree = root;
+    while (tree.host) {
+        const host = tree.host;
+        tree = host.getRootNode();
+        const focused = tree.activeElement;
+        if (focused && focused !== host && focused !== tree.body) return;
+    }
+    field.focus?.({ preventScroll: true });
+    if (selectionStart != null && typeof field.setSelectionRange === 'function') {
+        field.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+    }
+}
+
+function place_list_rows(container, desired) {
+    // Hydration, unchanged rows and appends need no placement scratch space.
+    let start = 0;
+    let cursor = container.firstChild;
+    while (start < desired.length && desired[start].node === cursor) {
+        start++;
+        cursor = cursor.nextSibling;
+    }
+    if (start === desired.length) return;
+    if (cursor == null) {
+        for (let i = start; i < desired.length; i++) {
+            container.insertBefore(desired[i].node, null);
+        }
+        return;
+    }
+
+    // Read the actual sibling order, including SSR adoption and recovery
+    // after a suspended update. Rows that can stay in place form an
+    // increasing subsequence of their desired indices. Keep the longest.
+    const positions = new Map();
+    for (let i = start; i < desired.length; i++) positions.set(desired[i].node, i);
+    const previous = new Int32Array(desired.length - start);
+    const tails = [];
+    while (cursor != null) {
+        const index = positions.get(cursor);
+        // Unmanaged siblings stay together after the managed prefix.
+        if (index === undefined) break;
+        let low = 0, high = tails.length;
+        if (high && tails[high - 1] < index) low = high;
+        while (low < high) {
+            const mid = (low + high) >>> 1;
+            if (tails[mid] < index) low = mid + 1;
+            else high = mid;
+        }
+        previous[index - start] = low ? tails[low - 1] : -1;
+        tails[low] = index;
+        cursor = cursor.nextSibling;
+    }
+    let keep = tails[tails.length - 1];
+    for (let i = desired.length - 1; i >= start; i--) {
+        const node = desired[i].node;
+        if (i === keep) keep = previous[i - start];
+        else place_list_row(container, node, cursor ?? null);
+        cursor = node;
+    }
 }
 
 /**
@@ -3009,10 +3957,9 @@ export function bind_component_lifecycle(control, branch, mount, scope) {
  *
  * Reconciliation is keyed and order-preserving: removals dispose,
  * existing keys update in place when `Object.is(prev, next)` fails,
- * and a single forward pass moves nodes with `insertBefore` only when
- * they are out of position. Disposal of the binding stops updates and
- * runs every item disposer but leaves the current DOM in place, the
- * same contract as the other bind_* primitives.
+ * and reorders retain a longest sequence of already ordered nodes.
+ * Connected rows use `moveBefore` where available. Disposal stops
+ * updates and runs every item disposer, leaving the DOM in place.
  *
  * This runtime slice canonicalizes keys with `String(...)`. Consequently the
  * string `"1"` and numeric `1` currently collide. Preserving their distinct
@@ -3076,7 +4023,8 @@ export function bind_list(container, getter, options) {
         }
     }
 
-    let records = [];
+    // Own each row as soon as it is created. If another row suspends
+    // reconciliation, even rows not yet inserted still need cleanup.
     const by_key = new Map();
 
     const apply = () => {
@@ -3106,16 +4054,23 @@ export function bind_list(container, getter, options) {
                 if (!Object.is(record.item, item)) {
                     record.item = item;
                     if (typeof record.update === 'function') {
-                        record.update(item, index);
+                        try {
+                            record.update(item, index);
+                        } catch (error) {
+                            // The DOM may already be partially updated. Retry
+                            // even if the list reverts to the previous item.
+                            record.item = UNCOMMITTED_ITEM;
+                            throw error;
+                        }
                     }
                 }
             } else {
                 const ssr_node = adoptable.get(k);
                 if (ssr_node !== undefined) {
                     adoptable.delete(k);
-                    record = normalize(adopt(ssr_node, item, index), item) ?? normalize(ssr_node, item);
+                    record = normalize(mount_child(adopt, ssr_node, item, index), item) ?? normalize(ssr_node, item);
                 } else {
-                    record = normalize(create(item, index), item);
+                    record = normalize(mount_child(create, item, index), item);
                 }
                 if (record == null) {
                     continue;
@@ -3128,7 +4083,7 @@ export function bind_list(container, getter, options) {
 
         // Removal pass: anything keyed that is no longer wanted leaves
         // the DOM and runs its disposer.
-        for (const record of records) {
+        for (const record of by_key.values()) {
             if (!seen.has(record.key)) {
                 by_key.delete(record.key);
                 // A structural binding owns the complete lifetime of the
@@ -3156,23 +4111,11 @@ export function bind_list(container, getter, options) {
         }
         adoptable.clear();
 
-        // Placement pass: one forward walk; insertBefore only when a
-        // node is not already in position. insertBefore moves nodes
-        // that are already connected, so this handles insert and
-        // reorder uniformly.
-        let prev = null;
-        for (const record of desired) {
-            const ref = prev === null ? container.firstChild : prev.node.nextSibling;
-            if (ref !== record.node) {
-                container.insertBefore(record.node, ref ?? null);
-            }
-            prev = record;
-        }
-        records = desired;
+        place_list_rows(container, desired);
     };
 
     const dispose_items = () => {
-        for (const record of records) {
+        for (const record of by_key.values()) {
             if (typeof record.dispose === 'function') {
                 try {
                     record.dispose();
@@ -3185,26 +4128,24 @@ export function bind_list(container, getter, options) {
 
     const has_signals = Array.isArray(deps);
     const has_handles = Array.isArray(extra_handles) && extra_handles.length > 0;
-    if (has_signals || has_handles) {
-        const effect = { active: true, deps: new Set(), run: apply };
-        const dispose = collect_reactive_disposers(effect, deps, extra_handles, apply);
-        try {
+    let dispose;
+    try {
+        if (has_signals || has_handles) {
+            const effect = { active: true, deps: new Set(), run: apply };
+            dispose = collect_reactive_disposers(effect, deps, extra_handles);
             apply();
-        } catch (error) {
-            // `bind_list` has not returned its disposer to the owner yet.
-            // Unsubscribe eagerly so the owner's partial-init rollback cannot
-            // leave this failed binding scheduled.
-            dispose();
-            throw error;
+        } else {
+            const effect = tracked_effect(apply);
+            dispose = () => dispose_effect(effect);
         }
-        return once_disposer(() => {
-            dispose();
-            dispose_items();
-        });
+    } catch (error) {
+        // A failed initial mount has no owner disposer yet.
+        dispose?.();
+        dispose_items();
+        throw error;
     }
-    const effect = tracked_effect(apply);
     return once_disposer(() => {
-        dispose_effect(effect);
+        dispose();
         dispose_items();
     });
 }

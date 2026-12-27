@@ -171,9 +171,13 @@ unsafe extern "C" fn on_snapshot_ready(
     let raw = ffi::webkit_web_view_get_snapshot_finish(source.cast(), result, &mut error);
     let surface = (!raw.is_null()).then(|| Surface(raw));
     let result = if !error.is_null() {
-        let message = CStr::from_ptr((*error).message)
-            .to_string_lossy()
-            .into_owned();
+        let message = if (*error).message.is_null() {
+            "unknown WebKit snapshot error".to_string()
+        } else {
+            CStr::from_ptr((*error).message)
+                .to_string_lossy()
+                .into_owned()
+        };
         ffi::g_error_free(error);
         Err(OgImageError::SnapshotFailed(message))
     } else if state.phase.get() != Phase::Snapshot {
@@ -198,12 +202,20 @@ unsafe fn read_image(source: Surface) -> Result<OgImage, OgImageError> {
             "invalid snapshot dimensions {width}x{height}"
         )));
     }
-    let copy = Surface(ffi::cairo_image_surface_create(
-        ffi::_cairo_format_CAIRO_FORMAT_ARGB32,
-        width,
-        height,
-    ));
+    let copy_raw =
+        ffi::cairo_image_surface_create(ffi::_cairo_format_CAIRO_FORMAT_ARGB32, width, height);
+    if copy_raw.is_null() {
+        return Err(OgImageError::SnapshotFailed(
+            "failed to allocate ARGB32 surface".into(),
+        ));
+    }
+    let copy = Surface(copy_raw);
     let cr = ffi::cairo_create(copy.0);
+    if cr.is_null() {
+        return Err(OgImageError::SnapshotFailed(
+            "failed to allocate cairo context".into(),
+        ));
+    }
     ffi::cairo_set_source_surface(cr, source.0, 0.0, 0.0);
     ffi::cairo_paint(cr);
     let status = ffi::cairo_status(cr);

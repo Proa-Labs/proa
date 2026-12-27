@@ -536,8 +536,18 @@ its accessor tokens, so direct shared operands require an explicit turbofish:
 
 ```rust,ignore
 let per_item = rsjs::div_int::<u64>(total.get(), count.get()); // checked u64
-let average  = rsjs::div_f64(total.get(), count.get());        // fractional f64
 ```
+
+For a fractional result, `rsjs::div_f64` converts each operand to `f64` before
+division. Both must implement `Into<f64>`. For example, with a `Signal<f32>`
+and a `Signal<u32>` you can write
+
+```rust,ignore
+let average = rsjs::div_f64(weight.get(), samples.get());
+```
+
+Rust excludes `i64` and `u64` from this conversion because some values lose
+precision.
 
 Without the turbofish, `div_int` is accepted only when both operands
 independently prove the same supported domain. A typed literal beside a `Dyn`
@@ -600,8 +610,8 @@ ordinary application control flow:
 - `mixed-width-arithmetic`: a legacy/schema-less runtime path combined a
   BigInt-backed value with a fractional Number, which has no exact BigInt
   image. New fixed-width integer arithmetic is domain-checked before emission.
-  If fractional behavior is intentional, use `rsjs::div_f64(a, b)` so both
-  sides deliberately become Numbers.
+  For fractional division, use `rsjs::div_f64(a, b)` when both operands
+  implement `Into<f64>`.
 
 Each thrown `RsjsSharedStateError` has a stable `.code` and structured
 `.details`; the complete seed table is validated before any store is installed,

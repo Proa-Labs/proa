@@ -56,7 +56,7 @@ sudo apt-get install libwebkit2gtk-4.0-dev libgtk-3-dev
 On macOS and with stock WPE SDKs, `OgRenderer::new()` returns `OgImageError::PlatformNotAvailable`. On Linux with WebKitGTK and Xvfb installed, run the native tests from the workspace root.
 
 ```bash
-xvfb-run -a -s "-screen 0 1280x720x24" cargo test --locked -p proa_og
+PROA_OG_REQUIRE_NATIVE=1 xvfb-run -a -s "-screen 0 1280x720x24" cargo test --locked -p proa_og
 ```
 
 ## Architecture

@@ -202,7 +202,7 @@ function fullPage(listings: Listing[], query: string): string {
     const hydrate = `<script type="module" src="/client.bundle.js"></script>`;
     // Seed + hydrate tags go just before </body> so the SSR'd DOM exists
     // before the hydration entry runs.
-    return `<!DOCTYPE html>${doc.replace("</body>", `${seed}${hydrate}</body>`)}`;
+    return `<!DOCTYPE html>${doc.replace("</body>", () => `${seed}${hydrate}</body>`)}`;
 }
 
 type SharedPageConfig = {

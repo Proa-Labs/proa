@@ -302,6 +302,10 @@ where
     command
         .args(&forwarded_args)
         .env(CARGO_UNIT_ID_ENV, &cargo_unit_id_hex)
+        .env(
+            rsjs_ir::final_plan::INSPECTION_DIR_ENV,
+            source_exclusion.join("rsjs/inspection"),
+        )
         .env(DESCRIPTOR_PHASE_ENV, "1");
     if let DescriptorCarrierMode::Native(linker) = &carrier {
         command
@@ -971,7 +975,8 @@ fn rustc_visible_environment() -> Result<BTreeMap<String, String>, WrapperError>
     Ok(environment)
 }
 
-const WRAPPER_CONTROL_ENVIRONMENT: [&str; 20] = [
+const WRAPPER_CONTROL_ENVIRONMENT: [&str; 21] = [
+    rsjs_ir::final_plan::INSPECTION_DIR_ENV,
     handoff::DIRECTORY,
     super::descriptor_objects::LINKER_PROGRAM_ENV,
     super::descriptor_objects::LINKER_CARRIER_ENV,
@@ -3190,7 +3195,7 @@ pub(crate) fn validate_descriptor_observed_inputs(
     Ok(())
 }
 
-fn validate_portable_relative_path(path: &str) -> Result<(), String> {
+pub(crate) fn validate_portable_relative_path(path: &str) -> Result<(), String> {
     if path.is_empty() {
         return Err("path is empty".to_string());
     }
@@ -3198,7 +3203,7 @@ fn validate_portable_relative_path(path: &str) -> Result<(), String> {
         if component.is_empty() || matches!(component, "." | "..") {
             return Err(format!("invalid path component `{component}`"));
         }
-        if component.contains('\\')
+        if component.contains(['\\', ':'])
             || component.bytes().any(|byte| byte == 0)
             || component
                 .chars()

@@ -2864,10 +2864,7 @@ impl<'ast> Visit<'ast> for RsjsNamedClientLocalUsageCollector<'_> {
     }
 
     fn visit_expr_macro(&mut self, node: &'ast ExprMacro) {
-        if let Some(Ok(text)) = proa_dsl::text::parse_expr(&Expr::Macro(node.clone())) {
-            for argument in &text.args {
-                self.visit_expr(argument);
-            }
+        if visit_rsjs_text_arguments(self, node) {
             return;
         }
 
@@ -2929,12 +2926,20 @@ impl<'ast> Visit<'ast> for RsjsNamedClientLocalDepFinder<'_> {
         visit::visit_expr_call(self, node);
     }
     fn visit_expr_macro(&mut self, node: &'ast ExprMacro) {
-        if let Some(Ok(text)) = proa_dsl::text::parse_expr(&Expr::Macro(node.clone())) {
-            for argument in &text.args {
-                self.visit_expr(argument);
-            }
-        }
+        visit_rsjs_text_arguments(self, node);
     }
+}
+
+/// RSJS lowers a direct `text!` intrinsic as an expression. Follow its
+/// arguments for dependencies and captures, including nested opaque macros.
+fn visit_rsjs_text_arguments(visitor: &mut impl for<'ast> Visit<'ast>, node: &ExprMacro) -> bool {
+    let Some(Ok(text)) = proa_dsl::text::parse_expr(&Expr::Macro(node.clone())) else {
+        return false;
+    };
+    for argument in &text.args {
+        visitor.visit_expr(argument);
+    }
+    true
 }
 
 /// Peel `(expr)` and invisible token groups so a shape check sees the real
@@ -6481,7 +6486,22 @@ impl<'ast> Visit<'ast> for UnsupportedRsjsSlotExprVisitor {
             );
             return;
         }
-        visit::visit_expr_closure(self, node);
+        // The handler compiler lowers a match in statement position, including
+        // a single-expression handler. Still visit its scrutinee and arms.
+        if let Expr::Match(branch) = node.body.as_ref() {
+            visit::visit_expr_match(self, branch);
+        } else {
+            visit::visit_expr_closure(self, node);
+        }
+    }
+
+    fn visit_stmt(&mut self, node: &'ast syn::Stmt) {
+        match node {
+            syn::Stmt::Expr(Expr::Match(branch), _) if self.allow_event_closure => {
+                visit::visit_expr_match(self, branch);
+            }
+            _ => visit::visit_stmt(self, node),
+        }
     }
 
     fn visit_expr_match(&mut self, node: &'ast syn::ExprMatch) {
@@ -6646,6 +6666,10 @@ impl ReactiveCaptureFinder<'_> {
 }
 
 impl<'ast> Visit<'ast> for ReactiveCaptureFinder<'_> {
+    fn visit_expr_macro(&mut self, node: &'ast ExprMacro) {
+        visit_rsjs_text_arguments(self, node);
+    }
+
     fn visit_expr_path(&mut self, node: &'ast ExprPath) {
         if let Some(ident) = node.path.get_ident() {
             let name = ident.to_string();
@@ -6682,7 +6706,7 @@ struct ReactiveMacroCaptureFinder<'a> {
 
 impl<'ast> Visit<'ast> for ReactiveMacroCaptureFinder<'_> {
     fn visit_expr_macro(&mut self, node: &'ast ExprMacro) {
-        if self.capture.is_some() {
+        if self.capture.is_some() || visit_rsjs_text_arguments(self, node) {
             return;
         }
         let parser = syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated;

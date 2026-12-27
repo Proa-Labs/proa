@@ -60,7 +60,7 @@
 
 use crate::abi::HelperCallEdgeId;
 use crate::analysis::dep_collector::{collect_deps, collect_reactive_deps, ReactiveDeps};
-use crate::analysis::typing::TypeEnv;
+use crate::analysis::typing::{BareFloatText, TypeEnv};
 use crate::analysis::{
     validate_client_root_helper_block_types, validate_client_root_helper_expr_types,
     ClientHelperTypeSite, ClientReachabilityRoot,
@@ -70,7 +70,7 @@ use crate::client::{
     emit_client_block_js_with_context_and_indent, emit_client_expr_js_with_context,
     write_client_type_json, ClientBlock, ClientBrowserEffect, ClientBrowserRead, ClientEmitContext,
     ClientEmitError, ClientExpr, ClientNodeRefEffect, ClientStmt, ClientType, ClientUnaryOp,
-    LinkedHelperCallTarget, LinkedHelperEmitError, LinkedHelperProgram, QueryAccessor,
+    LinkedHelperCallTarget, LinkedHelperEmitError, LinkedHelperProgram,
 };
 use crate::island::{HydrationStrategy, Island, ViewNode, ViewTreeRef};
 use crate::lists::{ListItemExpr, ListSource, ListTemplateNode};
@@ -100,7 +100,10 @@ struct EmitContext {
     excluded_signals: HashSet<SignalId>,
     excluded_handlers: HashSet<EventHandlerId>,
     excluded_node_refs: HashSet<NodeRefId>,
+    f32_signals: HashSet<SignalId>,
+    inferred_signals: HashSet<SignalId>,
     linked_helper_calls: Option<BTreeMap<HelperCallEdgeId, LinkedHelperCallTarget>>,
+    text_plans: crate::client::TextPlans,
 }
 
 impl EmitContext {
@@ -114,6 +117,18 @@ impl EmitContext {
 
     fn for_root_mode(island: &Island, root_mode: RootMode) -> Self {
         let mut ctx = Self::empty(root_mode);
+        let env = TypeEnv::for_island(island);
+        ctx.f32_signals
+            .extend(island.signals.iter().filter_map(|signal| {
+                (env.signal_type(signal.id) == ClientType::F32).then_some(signal.id)
+            }));
+        ctx.inferred_signals.extend(
+            island
+                .signals
+                .iter()
+                .filter(|signal| uses_inferred_signal(signal))
+                .map(|signal| signal.id),
+        );
         for mount in &island.component_fragment_mounts {
             ctx.excluded_nodes.extend(mount.owned_nodes.iter().copied());
             ctx.excluded_signals
@@ -133,7 +148,10 @@ impl EmitContext {
             excluded_signals: HashSet::new(),
             excluded_handlers: HashSet::new(),
             excluded_node_refs: HashSet::new(),
+            f32_signals: HashSet::new(),
+            inferred_signals: HashSet::new(),
             linked_helper_calls: None,
+            text_plans: None,
         }
     }
 
@@ -143,9 +161,13 @@ impl EmitContext {
     }
 
     fn client_emit_context(&self) -> ClientEmitContext {
+        let mut ctx = ClientEmitContext::default();
+        ctx.f32_signals.clone_from(&self.f32_signals);
+        ctx.text_plans.clone_from(&self.text_plans);
+        ctx.inferred_signals.clone_from(&self.inferred_signals);
         match &self.linked_helper_calls {
-            Some(calls) => ClientEmitContext::default().with_linked_helper_calls(calls.clone()),
-            None => ClientEmitContext::default(),
+            Some(calls) => ctx.with_linked_helper_calls(calls.clone()),
+            None => ctx,
         }
     }
 
@@ -400,7 +422,7 @@ fn try_emit_impl(
         &reachable_component_fragment_mounts,
     );
     if let Some(helpers) = linked_helpers {
-        numeric_runtime_helpers.extend(linked_helper_numeric_runtime_helpers(helpers));
+        extend_linked_helper_numeric_runtime_helpers(&mut numeric_runtime_helpers, helpers);
     }
     let mut out = String::new();
     out.push_str(&runtime_import_line(
@@ -410,7 +432,7 @@ fn try_emit_impl(
         &reachable_signal_ids,
         &reachable_node_ref_ids,
         &reachable_query_ids,
-        &numeric_runtime_helpers,
+        &numeric_runtime_helpers.imports,
     ));
     if !reachable_query_ids.is_empty()
         || !reachable_mutation_ids.is_empty()
@@ -444,6 +466,7 @@ fn try_emit_impl(
         &reachable_component_fragment_mounts,
     ));
     out.push('\n');
+    ctx.text_plans = numeric_runtime_helpers.emit_text_plans(&mut out);
     if let Some(helpers) = linked_helpers {
         helpers.emit_private_functions(&mut out)?;
     }
@@ -786,7 +809,7 @@ pub fn try_emit_fragment_resolving_helpers_and_node_refs(
 struct FragmentReachability {
     has_browser_roots: bool,
     uses_query_runtime_helpers: bool,
-    numeric_runtime_helpers: BTreeSet<&'static str>,
+    numeric_runtime_helpers: NumericRuntimeHelpers,
     signal_ids: Vec<SignalId>,
     node_ref_ids: Vec<NodeRefId>,
     query_ids: Vec<QueryId>,
@@ -886,6 +909,12 @@ impl FragmentReachability {
             &mutation_ids,
             &component_fragment_mounts,
         );
+        if forced_signal_ids
+            .iter()
+            .any(|id| ctx.f32_signals.contains(id))
+        {
+            numeric_runtime_helpers.imports.insert("f32_prop");
+        }
         for handler in payload_handlers {
             uses_query_runtime_helpers |= client_block_uses_runtime_helpers(&handler.body);
             extend_numeric_runtime_helpers_from_block(&mut numeric_runtime_helpers, &handler.body);
@@ -1015,7 +1044,7 @@ fn emit_fragment_impl_with_reachability(
     }
     let has_live_query_keys = island_has_live_query_keys(island, &reachable_query_ids);
     if let Some(helpers) = linked_helpers {
-        numeric_runtime_helpers.extend(linked_helper_numeric_runtime_helpers(helpers));
+        extend_linked_helper_numeric_runtime_helpers(&mut numeric_runtime_helpers, helpers);
     }
     let mut out = String::new();
     out.push_str(&runtime_import_line(
@@ -1025,7 +1054,7 @@ fn emit_fragment_impl_with_reachability(
         &reachable_signal_ids,
         &reachable_node_ref_ids,
         &reachable_query_ids,
-        &numeric_runtime_helpers,
+        &numeric_runtime_helpers.imports,
     ));
     if !reachable_query_ids.is_empty()
         || !reachable_mutation_ids.is_empty()
@@ -1045,6 +1074,7 @@ fn emit_fragment_impl_with_reachability(
         &reachable_component_fragment_mounts,
     ));
     out.push('\n');
+    ctx.text_plans = numeric_runtime_helpers.emit_text_plans(&mut out);
     if let Some(helpers) = linked_helpers {
         helpers.emit_private_functions(&mut out)?;
     }
@@ -1151,7 +1181,7 @@ fn emit_linked_fragment_exports(
         for signal in exported_signals {
             out.push_str("        options.expose.signals[");
             let _ = write!(out, "{}", signal.id.0);
-            let _ = writeln!(out, "] = {v};", v = signal_var(signal.id));
+            let _ = writeln!(out, "] = {};", prop_signal_var(signal.id, ctx));
         }
         out.push_str("    }\n");
     }
@@ -1607,25 +1637,72 @@ fn linked_helper_uses_runtime_helpers(program: &LinkedHelperProgram) -> bool {
         .any(client_block_uses_runtime_helpers)
 }
 
-fn linked_helper_numeric_runtime_helpers(program: &LinkedHelperProgram) -> BTreeSet<&'static str> {
-    let mut helpers = BTreeSet::new();
-    for block in program.helper_bodies() {
-        extend_numeric_runtime_helpers_from_block(&mut helpers, block);
+#[derive(Default)]
+struct NumericRuntimeHelpers {
+    imports: BTreeSet<&'static str>,
+    text_plans: BTreeSet<String>,
+}
+
+impl NumericRuntimeHelpers {
+    fn emit_text_plans(self, out: &mut String) -> crate::client::TextPlans {
+        let mut ids = BTreeMap::new();
+        for plan in self.text_plans {
+            // Descriptors also come from outside this crate. Only emit flat
+            // JSON records as literals, and never splice descriptor source
+            // directly into JS. Fall back to the string ABI for other shapes.
+            let Ok(parts) = serde_json::from_str::<Vec<BTreeMap<String, serde_json::Value>>>(&plan)
+            else {
+                continue;
+            };
+            if !parts.iter().all(|fields| {
+                fields.iter().all(|(key, value)| {
+                    key != "__proto__" && !value.is_array() && !value.is_object()
+                })
+            }) {
+                continue;
+            }
+            let literal = serde_json::to_string(&parts)
+                .expect("JSON values serialize")
+                .replace('<', "\\u003c")
+                .replace('\u{2028}', "\\u2028")
+                .replace('\u{2029}', "\\u2029");
+            let id = ids.len();
+            let _ = writeln!(out, "const __rsjs_text_plan_{id} = {literal};");
+            ids.insert(plan, id);
+        }
+        if ids.is_empty() {
+            return None;
+        }
+        out.push('\n');
+        Some(std::sync::Arc::new(ids))
     }
-    helpers
+}
+
+fn extend_linked_helper_numeric_runtime_helpers(
+    helpers: &mut NumericRuntimeHelpers,
+    program: &LinkedHelperProgram,
+) {
+    for block in program.helper_bodies() {
+        extend_numeric_runtime_helpers_from_block(helpers, block);
+    }
 }
 
 fn extend_numeric_runtime_helpers_from_block(
-    helpers: &mut BTreeSet<&'static str>,
+    helpers: &mut NumericRuntimeHelpers,
     block: &ClientBlock,
 ) {
+    // A Some(payload) binding or query result can introduce a scalar f32
+    // even in an island without any scalar f32 signals.
+    if !helpers.imports.contains("display_f32") && crate::client::block_declares_f32(block) {
+        helpers.imports.extend(crate::client::F32_RUNTIME_HELPERS);
+    }
     crate::walk_client_block(block, &mut |expression| {
         record_numeric_runtime_helper(helpers, expression);
     });
 }
 
 fn extend_numeric_runtime_helpers_from_expr(
-    helpers: &mut BTreeSet<&'static str>,
+    helpers: &mut NumericRuntimeHelpers,
     expression: &ClientExpr,
 ) {
     crate::walk_client_expr(expression, &mut |expression| {
@@ -1633,34 +1710,31 @@ fn extend_numeric_runtime_helpers_from_expr(
     });
 }
 
-fn record_numeric_runtime_helper(helpers: &mut BTreeSet<&'static str>, expression: &ClientExpr) {
+fn record_numeric_runtime_helper(helpers: &mut NumericRuntimeHelpers, expression: &ClientExpr) {
     match expression {
-        ClientExpr::Call {
-            function: crate::ClientFunctionRef::Runtime(name),
-            ..
-        } if name == "format_text" => {
-            helpers.insert("format_text");
-        }
-        ClientExpr::Call {
-            function: crate::ClientFunctionRef::Runtime(name),
-            ..
-        } if name == "format_text_attr" => {
-            helpers.insert("format_text_attr");
+        ClientExpr::Call { function, args } => {
+            let Some(name) = function.text_formatter() else {
+                return;
+            };
+            helpers.imports.insert(name);
+            if let Some(ClientExpr::Literal(Value::String(plan))) = args.get(1) {
+                helpers.text_plans.insert(plan.clone());
+            }
         }
 
         ClientExpr::Binary { op, .. } => {
             if let Some(helper) = op.dyn_helper_js() {
-                helpers.insert(helper);
+                helpers.imports.insert(helper);
             }
             if let Some(helper) = op.checked_helper_js() {
-                helpers.insert(helper);
+                helpers.imports.insert(helper);
             }
         }
         ClientExpr::Unary {
             op: ClientUnaryOp::CheckedNeg(_),
             ..
         } => {
-            helpers.insert("checked_int_neg");
+            helpers.imports.insert("checked_int_neg");
         }
         _ => {}
     }
@@ -1712,8 +1786,17 @@ fn island_numeric_runtime_helpers(
     reachable_query_ids: &[QueryId],
     reachable_mutation_ids: &[MutationId],
     reachable_component_fragment_mounts: &[(NodeId, String)],
-) -> BTreeSet<&'static str> {
-    let mut helpers = BTreeSet::new();
+) -> NumericRuntimeHelpers {
+    let mut helpers = NumericRuntimeHelpers::default();
+    if reachable_signal_ids
+        .iter()
+        .any(|id| ctx.f32_signals.contains(id))
+    {
+        helpers.imports.extend(crate::client::F32_RUNTIME_HELPERS);
+        if !reachable_component_fragment_mounts.is_empty() {
+            helpers.imports.insert("f32_prop");
+        }
+    }
     for_each_reachable_client_root(
         island,
         ctx,
@@ -1993,15 +2076,23 @@ fn runtime_import_line(
     };
     let uses_typed_seed_decoder =
         || local_leaf_signals().any(|sig| client_type_needs_typed_seed_decode(&sig.ty));
-    if local_leaf_signals().next().is_some() {
+    if local_leaf_signals().any(|sig| !uses_inferred_signal(sig)) {
         imports.push("read_signal_initials");
+    }
+    if local_leaf_signals().any(uses_inferred_signal) {
+        imports.push("inferred_signal");
     }
     if local_leaf_signals().any(|sig| {
         sig.integer_domain.is_none()
             && !matches!(sig.init, Value::BigInt(_))
+            && !uses_inferred_signal(sig)
+            && !is_scalar_float(&sig.ty)
             && !client_type_needs_typed_seed_decode(&sig.ty)
     }) {
         imports.push("signal_initial");
+    }
+    if local_leaf_signals().any(|sig| is_scalar_float(&sig.ty)) {
+        imports.push("signal_initial_float");
     }
     if local_leaf_signals()
         .any(|sig| sig.integer_domain.is_none() && matches!(sig.init, Value::BigInt(_)))
@@ -2027,9 +2118,11 @@ fn runtime_import_line(
         sig.derived.is_some()
             && ctx.includes_signal(sig.id)
             && reachable_signal_ids.contains(&sig.id)
-    }) || island_has_live_query_keys(island, reachable_query_ids)
-    {
+    }) {
         imports.push("memo");
+    }
+    if island_has_live_query_keys(island, reachable_query_ids) {
+        imports.push("watch_query_key");
     }
     if !island.intervals.is_empty() {
         imports.push("interval");
@@ -2052,7 +2145,7 @@ fn runtime_import_line(
         handler.debounce_ms().is_some()
             && handler_is_bound_to_included_node(island, ctx, handler.id)
     }) {
-        imports.push("debounce");
+        imports.push("debounce_event");
     }
     if island
         .bindings
@@ -2143,6 +2236,18 @@ fn runtime_import_line(
     out
 }
 
+fn is_scalar_float(ty: &ClientType) -> bool {
+    matches!(ty, ClientType::F32 | ClientType::F64)
+}
+
+fn uses_inferred_signal(decl: &crate::reactive::SignalDecl) -> bool {
+    decl.ty == ClientType::Unknown
+        && decl.derived.is_none()
+        && decl.shared.is_none()
+        && decl.integer_domain.is_none()
+        && !matches!(decl.init, Value::BigInt(_))
+}
+
 /// Whether a compound signal seed contains fixed-width integers that require
 /// recursive hydration decoding. Top-level integers use the stricter
 /// `signal_initial_integer` + `integer_signal` path; this predicate covers
@@ -2188,23 +2293,28 @@ fn emit_signals(
     if signals.is_empty() {
         return;
     }
-    if signals
-        .iter()
-        .any(|decl| decl.derived.is_none() && decl.shared.is_none())
-    {
-        out.push_str(INDENT);
-        if ctx.root_mode == RootMode::FragmentRoot {
-            out.push_str(
-                "const __rsjs_signal_initials = read_signal_initials(options.seedRoot ?? root);\n",
-            );
-        } else {
-            out.push_str("const __rsjs_signal_initials = read_signal_initials(root);\n");
-        }
-        if ctx.root_mode == RootMode::FragmentRoot {
-            out.push_str(
-                "    const __rsjs_signal_overrides = options.signals ?? {};\n    const __rsjs_signal_seeds = options.signalSeeds ?? {};\n",
-            );
-        }
+    let fragment = ctx.root_mode == RootMode::FragmentRoot;
+    let seed_root = if fragment {
+        "options.seedRoot ?? root"
+    } else {
+        "root"
+    };
+    let leaves = || {
+        signals
+            .iter()
+            .copied()
+            .filter(|s| s.derived.is_none() && s.shared.is_none())
+    };
+    if leaves().any(|decl| !uses_inferred_signal(decl)) {
+        let _ = writeln!(
+            out,
+            "    const __rsjs_signal_initials = read_signal_initials({seed_root});"
+        );
+    }
+    if fragment && leaves().next().is_some() {
+        out.push_str(
+            "    const __rsjs_signal_overrides = options.signals ?? {};\n    const __rsjs_signal_seeds = options.signalSeeds ?? {};\n",
+        );
     }
     let mut acquired_shared_stores = HashSet::new();
     for decl in signals {
@@ -2248,10 +2358,21 @@ fn emit_signals(
             continue;
         }
         let _ = write!(out, "    const {v}", v = signal_var(decl.id));
-        if ctx.root_mode == RootMode::FragmentRoot {
-            out.push_str(" = __rsjs_signal_overrides[");
-            let _ = write!(out, "{}", decl.id.0);
-            out.push_str("] ?? (Object.prototype.hasOwnProperty.call(__rsjs_signal_seeds, ");
+        out.push_str(" = ");
+        if fragment {
+            let _ = write!(out, "__rsjs_signal_overrides[{}] ?? ", decl.id.0);
+        }
+        if uses_inferred_signal(decl) {
+            let _ = write!(out, "inferred_signal({seed_root}, {}, ", decl.id.0);
+            emit_value(out, &decl.init);
+            if fragment {
+                out.push_str(", __rsjs_signal_seeds");
+            }
+            out.push_str(");\n");
+            continue;
+        }
+        if fragment {
+            out.push_str("(Object.prototype.hasOwnProperty.call(__rsjs_signal_seeds, ");
             let _ = write!(out, "{}", decl.id.0);
             out.push_str(") ? ");
             emit_linked_signal_seed_initializer(out, decl);
@@ -2260,7 +2381,6 @@ fn emit_signals(
             out.push_str(");\n");
             continue;
         }
-        out.push_str(" = ");
         emit_ssr_signal_initializer(out, decl);
         out.push_str(";\n");
     }
@@ -2277,10 +2397,14 @@ fn emit_linked_signal_seed_initializer(out: &mut String, decl: &crate::reactive:
         out.push_str("integer_signal(__rsjs_signal_seeds[");
         let _ = write!(out, "{}", decl.id.0);
         let _ = write!(out, "], \"{domain}\")", domain = domain.as_str());
+    } else if decl.ty == ClientType::F32 {
+        let _ = write!(
+            out,
+            "signal(narrow_f32(__rsjs_signal_seeds[{}]), Math.fround)",
+            decl.id.0
+        );
     } else {
-        out.push_str("signal(__rsjs_signal_seeds[");
-        let _ = write!(out, "{}", decl.id.0);
-        out.push_str("])");
+        let _ = write!(out, "signal(__rsjs_signal_seeds[{}])", decl.id.0);
     }
 }
 
@@ -2312,6 +2436,18 @@ fn emit_ssr_signal_initializer(out: &mut String, decl: &crate::reactive::SignalD
         out.push_str(", ");
         write_client_type_json(out, &decl.ty);
         out.push_str("))");
+        return;
+    }
+    if is_scalar_float(&decl.ty) {
+        out.push_str("signal(signal_initial_float(__rsjs_signal_initials, ");
+        let _ = write!(out, "{}", decl.id.0);
+        out.push_str(", ");
+        emit_value(out, &decl.init);
+        if decl.ty == ClientType::F32 {
+            out.push_str(", true), Math.fround)");
+        } else {
+            out.push_str("))");
+        }
         return;
     }
     // Legacy representation-only BigInt seeds still decode their JSON-string
@@ -2392,7 +2528,7 @@ fn island_has_live_query_keys(island: &Island, reachable_query_ids: &[QueryId]) 
 ///
 /// Static keys retain the compact one-shot registration shape. A key that
 /// reads one or more signals gets a stable registration factory plus one
-/// scheduler-backed watcher. `memo` deduplicates synchronous writes in the
+/// scheduler-backed watcher. `watch_query_key` coalesces synchronous writes in the
 /// runtime scheduler, while [`collect_deps`] deduplicates repeated reads of the
 /// same signal before the dependency array is emitted.
 fn emit_query_registration(
@@ -2453,7 +2589,7 @@ fn emit_live_query_registration(
 
     let _ = writeln!(
         out,
-        "    const {v} = memo(() => {{",
+        "    const {v} = watch_query_key(() => {{",
         v = query_key_watcher_var(q.id)
     );
     let _ = writeln!(
@@ -2462,12 +2598,12 @@ fn emit_live_query_registration(
         query = query_var(q.id),
         reg = query_registration_var(q.id)
     );
-    out.push_str("        return null;\n    }, ");
+    out.push_str("    }, ");
     emit_dep_array(out, deps);
-    out.push_str(");\n");
+    let _ = writeln!(out, ", {});", query_var(q.id));
     let _ = writeln!(
         out,
-        "    __rsjs_disposers.push({v}._dispose);",
+        "    __rsjs_disposers.push({v});",
         v = query_key_watcher_var(q.id)
     );
 }
@@ -2678,23 +2814,34 @@ fn emit_handlers_v3(
             continue;
         }
         if let Some(ms) = handler.debounce_ms() {
-            // Debounced handler: the runtime `debounce(fn, delay_ms)` wrapper
-            // owns the trailing-edge timer; the delegation tables
-            // reference the wrapped function by the usual
-            // `__handler_<id>` name, and the wrapper's `_dispose`
-            // joins the island disposer list so teardown cancels any
-            // pending trailing call.
-            out.push('\n');
-            let _ = write!(out, "    const {v}", v = handler_var(handler.id));
-            out.push_str(" = debounce((event) => {");
-            out.push('\n');
-            emit_client_block_js_with_context_and_indent(out, handler.body_ir(), &client_ctx, 2)?;
+            // Dispatch-time projections are evaluated before delegation
+            // releases currentTarget. Only scalar arguments cross the timer.
+            let mut delayed = client_ctx.clone();
+            delayed.event_captures = handler
+                .body_ir()
+                .debounce_captures()
+                .map_err(ClientEmitError::UnsupportedStmt)?;
+            let name = handler_var(handler.id);
+            let _ = write!(out, "\n    const {name}_run = debounce_event((");
+            for i in 0..delayed.event_captures.len() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                let _ = write!(out, "__event_{i}");
+            }
+            out.push_str(") => {\n");
+            emit_client_block_js_with_context_and_indent(out, handler.body_ir(), &delayed, 2)?;
             let _ = writeln!(out, "    }}, {ms});");
-            let _ = writeln!(
+            let _ = writeln!(out, "    __rsjs_disposers.push({name}_run._dispose);");
+            let _ = write!(
                 out,
-                "    __rsjs_disposers.push({v}._dispose);",
-                v = handler_var(handler.id)
+                "    function {name}(event) {{\n        {name}_run(event.__rsjsOwnerTarget"
             );
+            for capture in &delayed.event_captures {
+                out.push_str(", ");
+                emit_client_expr_js_with_context(out, capture, &client_ctx)?;
+            }
+            out.push_str(");\n    }\n");
             continue;
         }
         out.push('\n');
@@ -3310,7 +3457,7 @@ fn emit_component_fragment_mounts(
                     out.push_str(", ");
                 }
                 let _ = write!(out, "{}", alias.child.0);
-                let _ = write!(out, ": {sig}", sig = signal_var(alias.parent));
+                let _ = write!(out, ": {}", prop_signal_var(alias.parent, ctx));
             }
             out.push_str(" } }");
         }
@@ -3358,7 +3505,13 @@ fn emit_text_bindings(
     for (node, expr_id) in entries {
         out.push('\n');
         let deps = collect_reactive_deps(&island.exprs, expr_id);
-        let rust_float_text = expression_uses_rust_float_text(island, &type_env, expr_id);
+        let float_text = type_env
+            .bare_float_text(island.exprs.client_expr(expr_id))
+            .map(|kind| match kind {
+                BareFloatText::F32 => "rust-f32",
+                BareFloatText::F64 => "rust-float",
+                BareFloatText::Json => "json-float",
+            });
         if node_is_in_for_loop(&island.view_tree, node) {
             let node_name = node_var(node);
             let _ = write!(
@@ -3377,7 +3530,7 @@ fn emit_text_bindings(
                 &deps,
                 &node_name,
                 Some(&node_name),
-                rust_float_text,
+                float_text,
                 ctx,
             );
             out.push_str("    }\n");
@@ -3386,109 +3539,9 @@ fn emit_text_bindings(
             let node_name = node_var(node);
             out.push_str(INDENT);
             emit_bind_text_call(
-                out,
-                island,
-                expr_id,
-                &deps,
-                &node_name,
-                None,
-                rust_float_text,
-                ctx,
+                out, island, expr_id, &deps, &node_name, None, float_text, ctx,
             );
         }
-    }
-}
-
-/// Whether a text expression has an actual Rust f32/f64 value shape.
-///
-/// `ClientType::F64` alone is intentionally not enough evidence: a value can
-/// acquire an f64-shaped representation through a generic/runtime path without
-/// a statically proven Rust `Display` source. Walk the expression's value
-/// sources to distinguish float-producing paths from Number-shaped values with
-/// a different text-formatting contract.
-fn expression_uses_rust_float_text(
-    island: &Island,
-    type_env: &TypeEnv<'_>,
-    expr_id: ExprId,
-) -> bool {
-    expression_has_rust_float_source(
-        island,
-        type_env,
-        island.exprs.client_expr(expr_id),
-        &mut HashSet::new(),
-    )
-}
-
-fn expression_has_rust_float_source(
-    island: &Island,
-    type_env: &TypeEnv<'_>,
-    expr: &ClientExpr,
-    visiting_signals: &mut HashSet<SignalId>,
-) -> bool {
-    if !matches!(type_env.type_of(expr), ClientType::F32 | ClientType::F64) {
-        return false;
-    }
-
-    match expr {
-        ClientExpr::Literal(Value::Float(_)) => true,
-        ClientExpr::SignalRead(id) => {
-            let Some(signal) = island.signals.get(id.0 as usize) else {
-                return false;
-            };
-            if let Some(derived) = signal.derived {
-                if !visiting_signals.insert(*id) {
-                    return false;
-                }
-                let result = expression_has_rust_float_source(
-                    island,
-                    type_env,
-                    island.exprs.client_expr(derived),
-                    visiting_signals,
-                );
-                visiting_signals.remove(id);
-                result
-            } else {
-                matches!(signal.ty, ClientType::F32 | ClientType::F64)
-            }
-        }
-        ClientExpr::QueryRead {
-            id,
-            accessor: QueryAccessor::Data,
-        } => matches!(
-            type_env.query_data_type(*id),
-            ClientType::F32 | ClientType::F64
-        ),
-        ClientExpr::QueryRead {
-            accessor: QueryAccessor::DownloadPercent,
-            ..
-        } => true,
-        ClientExpr::BrowserRead(_)
-        | ClientExpr::EventRead(_)
-        | ClientExpr::EventCollectionRead { .. }
-        | ClientExpr::DomRead { .. }
-        | ClientExpr::NodeRefRead { .. }
-        | ClientExpr::Project { .. }
-        | ClientExpr::AsType { .. } => true,
-        ClientExpr::Unary { expr, .. } => {
-            expression_has_rust_float_source(island, type_env, expr, visiting_signals)
-        }
-        ClientExpr::Binary { left, right, .. } => {
-            expression_has_rust_float_source(island, type_env, left, visiting_signals)
-                || expression_has_rust_float_source(island, type_env, right, visiting_signals)
-        }
-        ClientExpr::Conditional {
-            then_expr,
-            else_expr,
-            ..
-        } => {
-            expression_has_rust_float_source(island, type_env, then_expr, visiting_signals)
-                && expression_has_rust_float_source(island, type_env, else_expr, visiting_signals)
-        }
-        ClientExpr::Coalesce { target, fallback } => {
-            matches!(fallback, Value::Float(_))
-                && expression_has_rust_float_source(island, type_env, target, visiting_signals)
-        }
-        _ => false,
     }
 }
 
@@ -3499,11 +3552,19 @@ fn emit_bind_text_call(
     deps: &ReactiveDeps,
     node_name: &str,
     node_context: Option<&str>,
-    rust_float_text: bool,
+    float_text: Option<&'static str>,
     ctx: &EmitContext,
 ) {
     let _ = write!(out, "__rsjs_disposers.push(bind_text({node_name}, () => ");
-    emit_arena_expr_with_node(out, island, expr_id, node_context, ctx);
+    if float_text.is_none() && !ctx.inferred_signals.is_empty() {
+        let mut client_ctx = ctx.client_emit_context();
+        client_ctx.node_name = node_context.map(str::to_string);
+        client_ctx
+            .emit_inferred_read(out, island.exprs.client_expr(expr_id), "_text_f32")
+            .expect("text expression should emit");
+    } else {
+        emit_arena_expr_with_node(out, island, expr_id, node_context, ctx);
+    }
     out.push_str(", ");
     emit_dep_array(out, &deps.signals);
     let has_extra_handles = !deps.queries.is_empty() || !deps.mutations.is_empty();
@@ -3511,11 +3572,11 @@ fn emit_bind_text_call(
         out.push_str(", ");
         emit_handle_array(out, deps);
     }
-    if rust_float_text {
+    if let Some(kind) = float_text {
         if !has_extra_handles {
             out.push_str(", []");
         }
-        out.push_str(", \"rust-float\"");
+        let _ = write!(out, ", \"{kind}\"");
     }
     out.push_str("));\n");
 }
@@ -3561,8 +3622,8 @@ fn emit_node_ref_bindings(
 /// values matching the `data-rsjs-handler` attribute the SSR layer
 /// emits, and the values are the per-handler functions defined in
 /// `emit_handlers`. No `walk_path` lookup is emitted for delegated
-/// handlers: dispatch happens at click-time via
-/// `event.target.closest('[data-rsjs-handler]')`.
+/// handlers. Dispatch matches the registered event type and marker along
+/// the path from the target to this owner.
 ///
 /// `submit` keeps its per-form `bind_submit(node, handler)` shape.
 /// `bind_submit` calls `event.preventDefault()` before the handler
@@ -3810,12 +3871,12 @@ fn emit_input_bindings(
             let value = format!("{}", node.0);
             let _ = writeln!(out, "{value}\"]')) {{", value = JsStr(&value));
             out.push_str("        ");
-            emit_bind_input_call(out, &node_name, binding, ctx);
+            emit_bind_input_call(out, &node_name, binding, island, ctx);
             out.push_str("    }\n");
         } else {
             emit_node_lookup(out, node, marker, declared, island, ctx);
             out.push_str(INDENT);
-            emit_bind_input_call(out, &node_name, binding, ctx);
+            emit_bind_input_call(out, &node_name, binding, island, ctx);
         }
     }
 }
@@ -3824,6 +3885,7 @@ fn emit_bind_input_call(
     out: &mut String,
     node_name: &str,
     binding: &InputBinding,
+    island: &Island,
     ctx: &EmitContext,
 ) {
     let _ = write!(
@@ -3832,8 +3894,25 @@ fn emit_bind_input_call(
         property = binding.kind.as_dom_property(),
         signal = signal_var(binding.signal)
     );
+    // Supply any known width here. For an opaque field, bind_input can
+    // recover f32 from the seed. Shared fields keep their own representation.
+    let local_type = island
+        .signals
+        .get(binding.signal.0 as usize)
+        .filter(|decl| decl.shared.is_none())
+        .map(|decl| &decl.ty);
+    let float = match (local_type, binding.kind) {
+        (Some(ClientType::F32), InputKind::Value | InputKind::Selected) => Some("f32"),
+        (Some(ClientType::F64), InputKind::Value | InputKind::Selected) => Some("f64"),
+        _ => None,
+    };
     if ctx.root_mode == RootMode::FragmentRoot {
         out.push_str(", undefined, options.preserveDirtyControls !== false");
+    } else if float.is_some() {
+        out.push_str(", undefined, true");
+    }
+    if let Some(width) = float {
+        let _ = write!(out, ", \"{width}\"");
     }
     out.push_str("));\n");
 }
@@ -3902,7 +3981,12 @@ fn emit_bind_attr_call(
         name = JsStr(&binding.name),
         kind = binding.kind.as_runtime_kind()
     );
-    emit_arena_expr_with_node(out, island, binding.expr, node_context, ctx);
+    let mut client_ctx = ctx.client_emit_context();
+    client_ctx.node_name = node_context.map(str::to_string);
+    let expr = island.exprs.client_expr(binding.expr);
+    client_ctx
+        .emit_display_value(out, expr)
+        .expect("attribute expression should emit");
     out.push_str(", ");
     emit_dep_array(out, &deps.signals);
     if !deps.queries.is_empty() || !deps.mutations.is_empty() {
@@ -4330,7 +4414,7 @@ fn emit_walk_call(
 ///
 /// Ordinary non-submit event bindings are excluded: as of OPTIMIZATIONS
 /// item #2 they route through `bind_delegated_events`, which dispatches
-/// via `event.target.closest('[data-rsjs-handler]')` and does not need a
+/// using the event type and handler markers and does not need a
 /// `walk_path` lookup. Repeated input and submit bindings are also
 /// excluded because they resolve via `querySelectorAll`. Stable form
 /// bindings and document/window-level events still need the lookup
@@ -4449,9 +4533,11 @@ fn emit_request_config_expr(out: &mut String, island: &Island, expr_id: ExprId, 
 fn emit_query_key_expr(out: &mut String, island: &Island, expr_id: ExprId, ctx: &EmitContext) {
     match island.exprs.client_expr(expr_id) {
         ClientExpr::QueryKey(_) => emit_arena_expr(out, island, expr_id, ctx),
-        _ => {
+        part => {
             out.push('[');
-            emit_arena_expr(out, island, expr_id, ctx);
+            ctx.client_emit_context()
+                .emit_json_value(out, part)
+                .expect("query key expression should emit");
             out.push(']');
         }
     }
@@ -4594,6 +4680,17 @@ fn emit_dep_array(out: &mut String, deps: &[SignalId]) {
 /// Generated identifier for a signal.
 fn signal_var(id: SignalId) -> String {
     format!("__sig_{}", id.0)
+}
+
+/// Child props see the same short decimal as the child's adjacent JSON seed.
+/// Keep the exact binary32 value for arithmetic inside the parent.
+fn prop_signal_var(id: SignalId, ctx: &EmitContext) -> String {
+    let signal = signal_var(id);
+    if ctx.f32_signals.contains(&id) {
+        format!("f32_prop({signal})")
+    } else {
+        signal
+    }
 }
 
 fn node_ref_var(id: NodeRefId) -> String {
@@ -5426,6 +5523,45 @@ mod tests {
     }
 
     #[test]
+    fn linked_and_direct_fragment_props_expose_f32_seed_values() {
+        use crate::builder::IslandBuilder;
+
+        let mut b = IslandBuilder::new();
+        let level = b.signal_typed(Value::Float(0.0), ClientType::F32);
+        let read = b.expr(ClientExpr::SignalRead(level));
+        let derived = b.memo(read);
+        let root = b.element("section", None);
+        let child = b.element("div", Some(root));
+        b.component_fragment_mount(
+            child,
+            "gauge".into(),
+            vec![],
+            vec![crate::ComponentFragmentSignalAlias {
+                child: SignalId(0),
+                parent: level,
+                prop_name: Some("level".into()),
+                source_anchor: None,
+            }],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        );
+        b.set_root(root);
+        let island = b.build();
+        let fragment =
+            emit_fragment_with_linked_exports(&island, "linked_gauge", &[level, derived], &[], &[]);
+        assert!(fragment.lines().next().unwrap().contains("f32_prop"));
+        assert!(fragment.contains("options.expose.signals[0] = f32_prop(__sig_0);"));
+        assert!(fragment.contains("options.expose.signals[1] = f32_prop(__sig_1);"));
+        assert!(fragment.contains("signal(narrow_f32(__rsjs_signal_seeds[0]), Math.fround)"));
+        let direct = emit(&island, "parent");
+        assert!(direct.lines().next().unwrap().contains("f32_prop"));
+        assert!(direct.contains("signals: { 0: f32_prop(__sig_0) }"));
+    }
+
+    #[test]
     fn linked_fragment_payload_handler_emits_browser_reads_and_writes_directly() {
         use crate::builder::IslandBuilder;
         use crate::{ClientBrowserEffect, ClientBrowserRead, LocationField};
@@ -5504,6 +5640,14 @@ mod tests {
             producer_id: 7,
             payload_arity: 0,
             body: ClientBlock::from_stmts(vec![
+                ClientStmt::Expr(ClientExpr::call(
+                    ClientFunctionRef::Runtime("format_text".to_owned()),
+                    vec![
+                        ClientExpr::string("{}"),
+                        ClientExpr::string(r#"[{"arg":0}]"#),
+                        ClientExpr::int(1),
+                    ],
+                )),
                 ClientStmt::Expr(ClientExpr::Project {
                     target: Box::new(ClientExpr::Literal(Value::Null)),
                     path: JsonPointer::new("/value"),
@@ -5528,6 +5672,8 @@ mod tests {
         );
         assert!(
             fragment.contains("checked_int_add")
+                && fragment.contains(r#"const __rsjs_text_plan_0 = [{"arg":0}];"#)
+                && fragment.contains(r#"format_text("{}", __rsjs_text_plan_0, 1)"#)
                 && fragment.contains("from \"/rsjs-runtime.js\"")
                 && fragment.contains("from \"/rsjs-runtime-query.js\""),
             "forced payload code must bring every runtime symbol it emits into scope:\n{fragment}"
@@ -5812,6 +5958,30 @@ mod tests {
     }
 
     #[test]
+    fn div_f64_of_integers_uses_rust_float_text_directly_and_in_a_memo() {
+        use crate::builder::IslandBuilder;
+
+        let mut b = IslandBuilder::new();
+        let total = b.signal_typed(Value::Int(6), ClientType::U32);
+        let count = b.signal_typed(Value::Int(2), ClientType::U32);
+        let quotient = b.expr(ClientExpr::binary(
+            ClientBinaryOp::DynDiv,
+            ClientExpr::SignalRead(total),
+            ClientExpr::SignalRead(count),
+        ));
+        let derived = b.memo(quotient);
+        let read = b.expr(ClientExpr::SignalRead(derived));
+        let root = b.element("div", None);
+        b.text_node(root, quotient);
+        b.text_node(root, read);
+        b.set_root(root);
+
+        let js = emit(&b.build(), "WholeQuotient");
+        // The server emits 3.0 for this quotient. Generic JS text would emit 3.
+        assert_eq!(js.matches("\"rust-float\"").count(), 2, "{js}");
+    }
+
+    #[test]
     fn emit_recursively_decodes_integer_leaves_in_compound_signal_seeds() {
         use crate::builder::IslandBuilder;
 
@@ -6000,6 +6170,56 @@ mod tests {
                 && !js.contains("/rsjs-runtime-query.js"),
             "unreachable query/mutation declarations must not ship JS runtime state; got:\n{js}"
         );
+    }
+
+    #[test]
+    fn text_plans_are_shared_only_by_reachable_formatters_in_the_module() {
+        use crate::builder::IslandBuilder;
+
+        let mut b = IslandBuilder::new();
+        let value = b.signal(Value::Bool(true));
+        let root = b.element("div", None);
+        let plan = "[{\"text\":\"</script>\u{2028}\u{2029}\"},{\"arg\":0,\"attr_bool\":true}]";
+        let format = |name: &str, layout: &str| {
+            ClientExpr::call(
+                ClientFunctionRef::Runtime(name.to_string()),
+                vec![
+                    ClientExpr::string("{}"),
+                    ClientExpr::string(layout),
+                    ClientExpr::SignalRead(value),
+                ],
+            )
+        };
+        for name in ["format_text", "format_text_attr", "format_text"] {
+            let expr = b.expr(format(name, plan));
+            let span = b.element("span", Some(root));
+            b.bind_text(span, expr);
+        }
+        let _unused = b.expr(format("format_text", r#"[{"text":"unreachable"}]"#));
+        b.set_root(root);
+        let island = b.build();
+        for js in [
+            emit(&island, "Labels"),
+            emit_fragment(&island, "labels_123"),
+        ] {
+            assert_eq!(js.matches("const __rsjs_text_plan_").count(), 1, "{js}");
+            assert_eq!(js.matches(", __rsjs_text_plan_0,").count(), 3, "{js}");
+            assert!(js.contains(r#"\u003c/script>\u2028\u2029"#), "{js}");
+            assert!(!js.contains("unreachable") && !js.contains("</script>"));
+        }
+        let standalone = crate::client::emit_client_expr_js(&format("format_text", plan)).unwrap();
+        assert!(!standalone.contains("__rsjs_text_plan_"));
+    }
+
+    #[test]
+    fn arbitrary_descriptor_strings_are_never_embedded_as_javascript_source() {
+        let mut helpers = NumericRuntimeHelpers::default();
+        for input in [r#"[]; run()"#, r#"[{"__proto__":42}]"#, r#"[{"arg":{}}]"#] {
+            helpers.text_plans.insert(input.into());
+        }
+        let mut out = String::new();
+        assert!(helpers.emit_text_plans(&mut out).is_none());
+        assert_eq!(out, "");
     }
 
     #[test]
@@ -6318,11 +6538,11 @@ mod tests {
             );
             assert!(
                 js.contains(
-                    "const __rsjs_query_key_watcher_0 = memo(() => {\n\
+                    "const __rsjs_query_key_watcher_0 = watch_query_key(() => {\n\
                      \u{20}\u{20}\u{20}\u{20}\u{20}\u{20}\u{20}\u{20}rebind_query(\
                      __rsjs_query_0, __rsjs_query_registration_0());"
-                ) && js.contains("}, [__sig_0]);")
-                    && js.contains("__rsjs_disposers.push(__rsjs_query_key_watcher_0._dispose);"),
+                ) && js.contains("}, [__sig_0], __rsjs_query_0);")
+                    && js.contains("__rsjs_disposers.push(__rsjs_query_key_watcher_0);"),
                 "live query keys need one coalesced, disposer-owned watcher; got:\n{js}"
             );
         }

@@ -758,10 +758,16 @@ impl RootHelperTypeVerifier<'_, '_> {
                 let left = self.infer_expr(left)?;
                 let right = self.infer_expr(right)?;
                 let contains_helper = left.contains_helper || right.contains_helper;
-                let ty = if contains_helper {
-                    infer_binary_type(*op, left.ty, right.ty)?
-                } else {
+                let ty = if !contains_helper {
                     ClientHelperInferredType::Exact(self.env.type_of(expression))
+                } else if matches!(op, ClientBinaryOp::DynEq | ClientBinaryOp::DynNe)
+                    && root_equality_compatible(&left.ty, &right.ty)
+                {
+                    // A component may lower equality before it knows a helper's
+                    // return type. Keep dynamic operators out of helper bodies.
+                    ClientHelperInferredType::Exact(ClientType::Bool)
+                } else {
+                    infer_binary_type(*op, left.ty, right.ty)?
                 };
                 Ok(RootExprInference {
                     ty,
@@ -1693,6 +1699,68 @@ fn infer_float_binary(
     }
 }
 
+// num_eq/num_ne compare JavaScript arrays and objects by reference.
+// Look through both declared and inferred options. A helper used only in
+// a condition can leave the operands as inferred signals, including an
+// optional choice of signal. Keep the ordinary type checks for those.
+fn needs_structural_equality(value: &ClientHelperInferredType) -> bool {
+    use ClientHelperInferredType::*;
+    match value {
+        Exact(ty) => {
+            let mut ty = ty;
+            while let ClientType::Option(inner) = ty {
+                ty = inner;
+            }
+            matches!(
+                ty,
+                ClientType::Vec(_)
+                    | ClientType::Object(_)
+                    | ClientType::Struct(_)
+                    | ClientType::ValueObject { .. }
+            )
+        }
+        Optional(inner) => needs_structural_equality(inner),
+        ArrayLiteral { .. } | ValueObject { .. } => true,
+        NumberIntegerLiteral { .. } | WideIntegerLiteral { .. } | FloatLiteral | Length | Null => {
+            false
+        }
+    }
+}
+
+// num_eq/num_ne compare exact Numbers and BigInts by value. A contextual
+// Number literal may therefore match a resolved wide return type, provided
+// its digits survive as a Number and its sign fits the Rust domain.
+fn root_equality_compatible(
+    left: &ClientHelperInferredType,
+    right: &ClientHelperInferredType,
+) -> bool {
+    use ClientHelperInferredType::{Exact, Null, NumberIntegerLiteral, WideIntegerLiteral};
+
+    match (left, right) {
+        // Comparing an optional list with None never compares two arrays.
+        (Null, _) | (_, Null) => comparison_compatible(left, right),
+        (Exact(ty), NumberIntegerLiteral { min, max })
+        | (NumberIntegerLiteral { min, max }, Exact(ty))
+            if ty.is_wide_int() =>
+        {
+            min.unsigned_abs() < 1 << 53
+                && max.unsigned_abs() < 1 << 53
+                && is_assignable(
+                    &WideIntegerLiteral {
+                        min: *min,
+                        max: *max,
+                    },
+                    ty,
+                )
+        }
+        _ => {
+            !needs_structural_equality(left)
+                && !needs_structural_equality(right)
+                && comparison_compatible(left, right)
+        }
+    }
+}
+
 fn comparison_compatible(
     left: &ClientHelperInferredType,
     right: &ClientHelperInferredType,
@@ -1822,6 +1890,157 @@ mod tests {
             edge,
             authored_path: format!("crate::{name}"),
             name: name.to_owned(),
+        }
+    }
+
+    #[test]
+    fn linked_caller_equality_checks_the_resolved_helper_signature() {
+        let edge = HelperCallEdgeId::new(0);
+        let compare = |op, value| {
+            ClientExpr::binary(
+                op,
+                ClientExpr::call(helper_ref(edge, "stay_length"), vec![]),
+                ClientExpr::int(value),
+            )
+        };
+        for result in [ClientType::U32, ClientType::U64] {
+            let targets =
+                BTreeMap::from([(edge, ClientHelperTargetSignature::new(vec![], result))]);
+            let check = |expr: &ClientExpr| {
+                validate_client_root_helper_expr_types(
+                    expr,
+                    TypeEnv::new(&[], None),
+                    &targets,
+                    Some((&ClientType::Bool, ClientHelperTypeSite::IfCondition)),
+                )
+            };
+            for op in [ClientBinaryOp::DynEq, ClientBinaryOp::DynNe] {
+                // The component does not know the helper's return type until linking.
+                let comparison = compare(op, 1);
+                check(&comparison).expect("valid comparison with a contextual integer");
+                assert!(matches!(
+                    check(&compare(op, -1)),
+                    Err(ClientHelperBodyTypeError::InvalidBinaryOperands { .. })
+                ));
+
+                let reversed = ClientExpr::binary(
+                    op,
+                    ClientExpr::int(1),
+                    ClientExpr::call(helper_ref(edge, "stay_length"), vec![]),
+                );
+                check(&reversed).expect("a contextual literal can also appear on the left");
+                assert!(check(&compare(op, 9_007_199_254_740_993)).is_err());
+
+                // A standalone helper body must still use closed, typed operators.
+                let body = ClientBlock::from_stmts(vec![ClientStmt::Return(Some(comparison))]);
+                assert!(matches!(
+                    validate_client_helper_block_types(&body, &[], &ClientType::Bool, &targets),
+                    Err(ClientHelperBodyTypeError::InvalidBinaryOperands { .. })
+                ));
+            }
+            assert!(matches!(
+                check(&compare(ClientBinaryOp::DynAdd, 1)),
+                Err(ClientHelperBodyTypeError::InvalidBinaryOperands { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn linked_caller_equality_requires_value_comparable_helper_results() {
+        let left = HelperCallEdgeId::new(0);
+        let right = HelperCallEdgeId::new(1);
+        for (result, accepted) in [
+            (ClientType::Bool, true),
+            (ClientType::String, true),
+            (ClientType::F64, true),
+            (ClientType::option(ClientType::U64), true),
+            (ClientType::vec(ClientType::U32), false),
+            (ClientType::option(ClientType::vec(ClientType::U32)), false),
+        ] {
+            let signature = ClientHelperTargetSignature::new(vec![], result.clone());
+            let targets = BTreeMap::from([(left, signature.clone()), (right, signature)]);
+            for op in [ClientBinaryOp::DynEq, ClientBinaryOp::DynNe] {
+                // Separate calls may allocate distinct arrays with identical elements.
+                let comparison = ClientExpr::binary(
+                    op,
+                    ClientExpr::call(helper_ref(left, "values"), vec![]),
+                    ClientExpr::call(helper_ref(right, "values"), vec![]),
+                );
+                let check = validate_client_root_helper_expr_types(
+                    &comparison,
+                    TypeEnv::new(&[], None),
+                    &targets,
+                    Some((&ClientType::Bool, ClientHelperTypeSite::IfCondition)),
+                );
+                if accepted {
+                    check.expect("primitive results compare by value");
+                } else {
+                    assert!(
+                        matches!(
+                            check,
+                            Err(ClientHelperBodyTypeError::InvalidBinaryOperands { .. })
+                        ),
+                        "unexpected {op:?} result for {result:?}: {check:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn linked_caller_equality_preserves_absence_checks_and_inferred_ids() {
+        let find = HelperCallEdgeId::new(0);
+        let choose = HelperCallEdgeId::new(1);
+        let targets = BTreeMap::from([
+            (
+                find,
+                ClientHelperTargetSignature::new(
+                    vec![],
+                    ClientType::option(ClientType::vec(ClientType::U32)),
+                ),
+            ),
+            (
+                choose,
+                ClientHelperTargetSignature::new(vec![], ClientType::Bool),
+            ),
+        ]);
+        let mut builder = crate::IslandBuilder::new();
+        let first = ClientExpr::signal_read(builder.signal(Value::Null));
+        let second = ClientExpr::signal_read(builder.signal(Value::Null));
+        let island = builder.build();
+        let choice = |value, otherwise| ClientExpr::Conditional {
+            condition: Box::new(ClientExpr::call(helper_ref(choose, "use_first"), vec![])),
+            then_expr: Box::new(value),
+            else_expr: Box::new(otherwise),
+        };
+        let items = ClientExpr::call(helper_ref(find, "find_items"), vec![]);
+        let none = ClientExpr::Literal(Value::Null);
+        let selected = choice(first.clone(), second);
+        let optional = choice(first.clone(), none.clone());
+        let optional_list = choice(ClientExpr::ArrayLit(vec![Value::Int(1)]), none.clone());
+        for op in [ClientBinaryOp::DynEq, ClientBinaryOp::DynNe] {
+            let check = |left: &ClientExpr, right: &ClientExpr| {
+                validate_client_root_helper_expr_types(
+                    &ClientExpr::binary(op, left.clone(), right.clone()),
+                    TypeEnv::for_island(&island),
+                    &targets,
+                    Some((&ClientType::Bool, ClientHelperTypeSite::IfCondition)),
+                )
+            };
+            assert!(matches!(
+                check(&optional_list, &optional_list),
+                Err(ClientHelperBodyTypeError::InvalidBinaryOperands { .. })
+            ));
+            for (left, right) in [
+                (&items, &none),
+                (&none, &items),
+                (&selected, &first),
+                (&optional, &first),
+                (&first, &optional),
+                (&optional, &optional),
+            ] {
+                check(left, right).expect("comparison does not require comparing two arrays");
+            }
         }
     }
 

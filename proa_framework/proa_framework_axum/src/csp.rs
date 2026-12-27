@@ -109,7 +109,7 @@ impl CspPolicy {
     /// Set or replace a directive, e.g.
     /// `with_directive("img-src", "'self' data: https://cdn.example")`.
     ///
-    /// `script-src` cannot be set this way: replacing it would drop the
+    /// `script-src` and `script-src-elem` cannot be set this way: replacing it would drop the
     /// nonce and silently break hydration. Use
     /// [`allow_script_source`](Self::allow_script_source) instead. Passing
     /// `"script-src"` logs a warning and leaves the policy unchanged.
@@ -119,23 +119,40 @@ impl CspPolicy {
         value: impl Into<String>,
     ) -> Self {
         let name = name.into();
-        if name.eq_ignore_ascii_case("script-src") {
+        let value = value.into();
+        if name.is_empty()
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            || value.contains([';', ','])
+        {
+            tracing::warn!("ignored malformed CSP directive");
+            return self;
+        }
+        if name.eq_ignore_ascii_case("script-src") || name.eq_ignore_ascii_case("script-src-elem") {
             tracing::warn!(
-                "CspPolicy::with_directive cannot set script-src; the nonce and \
+                directive = %name,
+                "CspPolicy::with_directive cannot set script-src or script-src-elem; the nonce and \
                  'strict-dynamic' are managed by the layer. Use \
                  CspPolicy::allow_script_source to add sources."
             );
             return self;
         }
+        // Remove any prior entry with different ASCII casing so duplicate
+        // directives cannot shadow each other in the serialized header.
+        self.directives
+            .retain(|existing, _| !existing.eq_ignore_ascii_case(&name));
+        self.explicit
+            .retain(|existing| !existing.eq_ignore_ascii_case(&name));
         self.explicit.insert(name.clone());
-        self.directives.insert(name, value.into());
+        self.directives.insert(name, value);
         self
     }
 
     /// Remove a directive from the policy entirely.
     pub fn without_directive(mut self, name: &str) -> Self {
-        self.directives.remove(name);
-        self.explicit.remove(name);
+        self.directives
+            .retain(|existing, _| !existing.eq_ignore_ascii_case(name));
+        self.explicit
+            .retain(|existing| !existing.eq_ignore_ascii_case(name));
         self
     }
 
@@ -147,7 +164,12 @@ impl CspPolicy {
     /// (`'wasm-unsafe-eval'`) or as a fallback for browsers without
     /// `'strict-dynamic'` support.
     pub fn allow_script_source(mut self, source: impl Into<String>) -> Self {
-        self.script_src_extra.push(source.into());
+        let source = source.into();
+        if source.contains([';', ',']) {
+            tracing::warn!("ignored malformed script source");
+            return self;
+        }
+        self.script_src_extra.push(source);
         self
     }
 
@@ -571,6 +593,25 @@ mod tests {
         let policy = policy_string(CspPolicy::strict().allow_script_source("'wasm-unsafe-eval'"));
         assert!(policy
             .contains("script-src 'nonce-dGVzdC1ub25jZQ' 'strict-dynamic' 'wasm-unsafe-eval';"));
+    }
+
+    #[test]
+    fn case_variants_cannot_replace_script_policy_or_duplicate_directives() {
+        let policy = policy_string(
+            CspPolicy::strict()
+                .with_directive("SCRIPT-src-Elem", "*")
+                .with_directive("script-src-elem ", "*")
+                .with_directive("img-src", "self; script-src-elem *")
+                .allow_script_source("self; script-src-elem *")
+                .with_directive("STYLE-src", "'none'")
+                .with_directive("object-SRC", "https:")
+                .without_directive("OBJECT-src"),
+        )
+        .to_ascii_lowercase();
+        assert!(!policy.contains("script-src-elem"));
+        assert_eq!(policy.matches("style-src").count(), 1);
+        assert!(policy.contains("style-src 'none'"));
+        assert!(!policy.contains("object-src"));
     }
 
     #[test]

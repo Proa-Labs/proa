@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/Proa-Labs/proa/compare/proa_og-v0.1.4...proa_og-v0.2.0) - 2026-12-25
+
+### Breaking changes
+
+- Create GTK and WPE renderers on the process main thread and handle
+  `OgImageError::WrongThread` in exhaustive matches. Native constructors
+  must stay on the same thread even after an earlier renderer is dropped.
+- Use `WpeRenderer::new()` instead of a struct literal. `WpeRenderer` no longer
+  implements `Send` or `Sync`, including on stub builds.
+
+### Other
+
+- Keep GTK and WPE renderer construction on one thread ([#200](https://github.com/Proa-Labs/proa/pull/200))
+
 ## [0.1.4](https://github.com/Proa-Labs/proa/compare/proa_og-v0.1.3...proa_og-v0.1.4) - 2026-11-27
 
 ### Other

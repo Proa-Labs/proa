@@ -156,10 +156,11 @@ fn parse_scalar(value: &str) -> Value {
     if let Ok(value) = trimmed.parse::<i64>() {
         return Value::Number(value.into());
     }
-    if (trimmed.starts_with('"') && trimmed.ends_with('"'))
-        || (trimmed.starts_with('\'') && trimmed.ends_with('\''))
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
     {
-        return Value::String(trimmed[1..trimmed.len().saturating_sub(1)].to_string());
+        return Value::String(trimmed[1..trimmed.len() - 1].to_string());
     }
     Value::String(trimmed.to_string())
 }
@@ -167,6 +168,14 @@ fn parse_scalar(value: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lone_quote_is_literal_and_paired_quotes_are_empty() {
+        for quote in ["'", "\""] {
+            assert_eq!(parse_scalar(quote), Value::String(quote.into()));
+            assert_eq!(parse_scalar(&quote.repeat(2)), Value::String(String::new()));
+        }
+    }
 
     #[test]
     fn parses_frontmatter() {

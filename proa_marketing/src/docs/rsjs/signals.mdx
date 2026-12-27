@@ -101,9 +101,22 @@ conditional contribute dependencies, as do live arguments passed to pure
 
 A memo evaluates at creation and stores one current result. Input writes
 schedule recomputation in the microtask flush, and several synchronous writes
-coalesce. Reads before the flush return the previous result. Downstream
-subscribers run only when the result changes according to `Object.is`; island
-teardown removes the input subscriptions.
+coalesce. Reads before the flush return the previous result. Normally a memo
+notifies its subscribers only when the result changes according to `Object.is`.
+Island teardown removes the input subscriptions.
+
+If a scheduled calculation throws, RSJS finishes the independent updates in
+that flush, including those in other islands. The browser receives an uncaught
+error after the flush, or an `AggregateError` for multiple uncaught errors.
+Conditional visibility and component lifecycle handlers still report their own
+transition errors locally.
+
+After a memo fails, updates that read its value wait for recovery. A conditional
+can still switch to a fallback that does not read the memo. A live query that
+reads both a row ID and the failed memo keeps its current key. A successful
+recomputation wakes the subscribers even if the result equals the last good
+value, so they can pick up changes to the row ID. A component mounting during
+a failure initially reads the last good value.
 
 Use a memo to share a cached derivation across consumers or suppress work when
 the derived result stays equal. Inline reactive expressions and supported

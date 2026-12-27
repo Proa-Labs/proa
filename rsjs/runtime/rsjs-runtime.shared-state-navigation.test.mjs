@@ -79,7 +79,7 @@ function seed_table_json(value) {
 }
 
 function seed_script(json) {
-    return { textContent: json, isConnected: true };
+    return { tagName: 'SCRIPT', type: 'application/json', textContent: json, isConnected: true };
 }
 
 const previous_document = globalThis.document;

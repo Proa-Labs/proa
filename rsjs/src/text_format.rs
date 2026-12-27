@@ -31,6 +31,10 @@ impl proa_core::shared::attr_value::AttrValue for TextString<'_> {
         false
     }
 
+    fn url_str(&self) -> Option<&str> {
+        Some(self.0.as_ref())
+    }
+
     fn render_attr_value<B: WriteBuf, L: DataLoader>(
         &self,
         cx: &mut WebContext<L, B>,

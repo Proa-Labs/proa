@@ -6,6 +6,23 @@ For release highlights and upgrade steps, see the [Proa 0.4.0 overview](docs/rel
 
 ## Unreleased
 
+## 0.4.5
+
+**This patch release includes source-breaking changes.** Cargo can select it
+for an existing `0.4` requirement. If you need to defer the upgrade, keep your
+working lockfile and build with `--locked`. Pinning only the facade can still
+update its dependencies.
+
+- Update exhaustive matches on `proa::rsjs::ResponseKind` and
+  `proa::ir::EvalError`. See the [migration notes](proa/CHANGELOG.md)
+  for the new variants and compatible direct dependency versions.
+- Use Proa CLI 0.2.5 with RSJS 0.4.0 for live queries and streaming mutations.
+  Rebuild linked applications after upgrading.
+- Compiler integrations should review the [RSJS IR changes](rsjs_ir/CHANGELOG.md).
+  Native image renderers now require [one UI thread](proa_og/CHANGELOG.md).
+
+## Earlier 0.4.x changes
+
 - Generated sites declare application modules in `src/lib.rs`. Their binary and integration tests share the same RSJS component definitions when the first island is added.
 - `proa build`, `check`, `run`, and `test` use one Cargo pass for applications that expand no RSJS macros. Projects with islands retain the linked build.
 - RSJS linker diagnostics name unsupported expressions and include a source location when available. Failed queries and mutations remain observable through their state and returned promises.

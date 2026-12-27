@@ -47,5 +47,8 @@ tokio = { workspace = true, optional = true, features = ["fs", "macros", "net", 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
+[dev-dependencies]
+tempfile = { workspace = true }
+
 [lints]
 workspace = true

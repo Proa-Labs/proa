@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1](https://github.com/Proa-Labs/proa/compare/proa_html_policy-v0.1.0...proa_html_policy-v0.1.1) - 2026-12-25
+
+### Other
+
+- Apply one URL policy across rendered attributes, bindings and docs ([#188](https://github.com/Proa-Labs/proa/pull/188))
+
 ## [0.1.0](https://github.com/Proa-Labs/proa/releases/tag/proa_html_policy-v0.1.0) - 2026-11-24
 
 ### Other

@@ -7,11 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0](https://github.com/Proa-Labs/proa/compare/rsjs-v0.3.4...rsjs-v0.4.0) - 2026-12-25
+
+### Other
+
+- Guard client navigation and DOM attributes and validate JSON seeds ([#194](https://github.com/Proa-Labs/proa/pull/194))
+- Apply one URL policy across rendered attributes, bindings and docs ([#188](https://github.com/Proa-Labs/proa/pull/188))
+- Add live RSJS queries and streaming mutations with Axum ([#185](https://github.com/Proa-Labs/proa/pull/185))
+
 ### Added
 
 - Subscribe to live query updates with `QueryOptions::refetch_on_sse` and stream mutation responses with progress and cancellation.
 
-### Changed
+### Breaking changes
 
 - Exhaustive matches on `ResponseKind` now need arms for `StreamText` and `EventStream`.
 

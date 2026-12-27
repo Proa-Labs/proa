@@ -31,7 +31,11 @@ impl Demo {
     }
 
     pub(super) fn invalid_reason(&self) -> Option<&'static str> {
-        if !self.src.starts_with('/') {
+        if !self.src.starts_with('/')
+            || self.src.starts_with("//")
+            || self.src.starts_with("/\\")
+            || self.src.bytes().any(|b| b <= 0x20 || b == 0x7f)
+        {
             Some("src must be a same-origin path starting with `/`")
         } else if self.title.is_empty() {
             Some("title is required so the frame is labelled for assistive technology")
@@ -98,6 +102,11 @@ mod tests {
 
     #[test]
     fn validates_origin_and_title() {
+        for path in ["//outside.test", "/\\outside.test", "/\t/outside.test"] {
+            assert!(Demo::new(path.into(), "T".into(), None)
+                .invalid_reason()
+                .is_some());
+        }
         let external = Demo::new("https://example.com".into(), "External".into(), None);
         assert!(external.invalid_reason().unwrap().contains("same-origin"));
         let untitled = Demo::new("/demo".into(), String::new(), None);

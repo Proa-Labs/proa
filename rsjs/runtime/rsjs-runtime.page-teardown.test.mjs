@@ -193,6 +193,7 @@ try {
         rust_type: 'NavCartState',
     };
     const seed = {
+        tagName: 'SCRIPT', type: 'application/json',
         textContent: JSON.stringify({
             abi_version: 1,
             stores: [{ ...nav_binding, state: { value: 'seeded' } }],

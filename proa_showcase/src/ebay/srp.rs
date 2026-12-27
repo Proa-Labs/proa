@@ -457,9 +457,6 @@ impl AttrValue for ItemUrl {
 }
 
 /// `src="https://i.ebayimg.com/images/g/HASH/s-l500.webp"`
-///
-/// Written by hand because the hash is trusted fixture data that skips the
-/// attribute escape; a `text!` placeholder would escape it.
 struct ImgUrl<'a>(&'a str);
 impl<'a> AttrValue for ImgUrl<'a> {
     #[inline(always)]
@@ -472,7 +469,7 @@ impl<'a> AttrValue for ImgUrl<'a> {
         cx: &mut WebContext<L, B>,
     ) -> Result<(), CoreWriteError> {
         cx.out.extend_str("https://i.ebayimg.com/images/g/")?;
-        cx.out.extend_str(self.0)?;
+        self.0.render_attr_value(cx)?;
         cx.out.extend_str("/s-l500.webp")
     }
 }
@@ -964,6 +961,17 @@ pub fn render_listings_into_zerocopy(listings: &[Listing]) -> ZeroCopyBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_ids_are_escaped_inside_the_attribute() {
+        let mut cx = WebContext::new();
+        ImgUrl("a\"&b").render_attr_value(&mut cx).unwrap();
+        let value = cx.into_output().into_string();
+        assert_eq!(
+            value,
+            "https://i.ebayimg.com/images/g/a&quot;&amp;b/s-l500.webp"
+        );
+    }
 
     #[test]
     fn zerocopy_matches_vec_render() {

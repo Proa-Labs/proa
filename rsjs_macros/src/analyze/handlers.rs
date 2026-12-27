@@ -126,6 +126,12 @@ impl Analyzer {
         };
         let statements = self.lower_handler_closure_hir_body(closure, &scope)?;
         let mut lowered = lower_handler_hir_to_client_lowering(statements)?;
+        lowered.body_ir.debounce_captures().map_err(|help| {
+            syn::Error::new(
+                call.span(),
+                format!("rsjs::debounce cannot delay this operation. {help}"),
+            )
+        })?;
         lowered.debounce_ms = Some(ms);
         Ok(lowered)
     }
@@ -913,6 +919,12 @@ impl Analyzer {
                     "set_attribute",
                     "node_ref.set_attribute(\"aria-expanded\", value)",
                 )?;
+                if is_dynamic_attr_rejected_for_safety(&name) {
+                    return Err(syn::Error::new(
+                        mc.args[0].span(),
+                        format!("node_ref.set_attribute cannot set the dynamic attribute `{name}`"),
+                    ));
+                }
                 let value = self.lower_handler_payload_hir_expr(&mc.args[1], scope)?;
                 Ok(HandlerHirNodeRefEffect::SetAttribute { name, value })
             }
@@ -2832,9 +2844,16 @@ pub(super) fn handler_literal_match_pattern(
     if let Some(domain) = integer_domain {
         coerce_integer_literals_to_domain(&mut value, domain, pat.span())?;
     }
+    // Pattern tests bypass binary expression lowering. The scrutinee
+    // can still be an inferred integer whose seed selected BigInt.
+    let op = if integer_domain.is_none() && integer_literal_only(&value) {
+        BinOp::DynEq
+    } else {
+        BinOp::Eq
+    };
     Ok(HandlerLiteralMatchPattern {
         condition: FrontendExpr::BinaryOp {
-            op: BinOp::Eq,
+            op,
             lhs: Box::new(FrontendExpr::Local(local)),
             rhs: Box::new(value),
         },

@@ -250,7 +250,17 @@ compiled RSJS pipeline.
 - `max_iterations` (default 10 000) bounds total combinator element
   visits (`Map`/`Filter`/`Find`/`FindIndex`/`Some`/`Every`/`Reduce`/
   `Flat`) across the whole evaluation, so nested loops multiply against
-  one shared budget.
+  one shared budget. Split parts, joined items and concatenation steps
+  count toward this limit.
+- Strings, including temporary conversions, are limited to 1 MiB. Input
+  and intermediate values share a 16 MiB accounting budget. Split charges
+  each part before inserting it into the result. The evaluator counts each value's in-memory
+  size plus string and key lengths, including values inside collections.
+  It returns `StringLimit` or `ValueLimit` when a limit is exceeded.
+  Input and intermediate values must fit 64 levels of nesting.
+- Pattern length and DFA cache size are each limited to 1 MiB. Compiled
+  regexes retain the 10 MiB limit to allow bounded repeats of Unicode
+  classes. Invalid and oversized patterns return `InvalidRegex`.
 
 Evaluation never panics on malformed input; every failure is a typed
 `EvalError`. Keep serde's recursion limit (default 128) in front of

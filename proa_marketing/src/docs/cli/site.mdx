@@ -142,6 +142,10 @@ proa site inspect /contact --json
 
 `site inspect` takes a path exactly as `site routes` prints it and reports its method, source file, kind, and representations. For a generated home page it also names the Markdown representation and the database loader key when they are present.
 
+The route registry cannot establish how much JavaScript a browser loaded.
+`clientJavaScript` is `"unmeasured"`. To inspect a captured page load, use
+[`proa rsjs bytes`](/docs/cli#measure-rsjs-requests).
+
 ## Route Mapping Rules
 
 Older sites without an `application` section fall back to a page-file convention: Rust files under `src/pages` map to routes, and every route is `GET`:

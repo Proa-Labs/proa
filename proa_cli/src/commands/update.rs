@@ -30,6 +30,29 @@ pub(crate) struct UpdateArgs {
     build_from_source: bool,
 }
 
+fn allowed_redirect(first: &reqwest::Url, next: &reqwest::Url) -> bool {
+    if next.scheme() != "https"
+        || next.port().is_some()
+        || !next.username().is_empty()
+        || next.password().is_some()
+    {
+        return false;
+    }
+    if first.path().starts_with("/downloads/cli/") && first.host_str() == Some("proa.so") {
+        return matches!(
+            next.host_str(),
+            Some(
+                "proa.so"
+                    | "github.com"
+                    | "objects.githubusercontent.com"
+                    | "release-assets.githubusercontent.com"
+            )
+        );
+    }
+    // Installers and registry metadata never change origin, even in transit.
+    next.origin() == first.origin()
+}
+
 pub(crate) fn run(args: UpdateArgs) -> Result<()> {
     let requested = args
         .version
@@ -44,6 +67,17 @@ pub(crate) fn run(args: UpdateArgs) -> Result<()> {
     }
     let client = Client::builder()
         .https_only(true)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 5 {
+                return attempt.error("too many redirects");
+            }
+            let first = &attempt.previous()[0];
+            if allowed_redirect(first, attempt.url()) {
+                attempt.follow()
+            } else {
+                attempt.error("refusing cross-origin redirect to untrusted host")
+            }
+        }))
         .connect_timeout(Duration::from_secs(30))
         .timeout(Duration::from_secs(120))
         .user_agent(concat!("proa/", env!("CARGO_PKG_VERSION")))
@@ -191,10 +225,17 @@ fn run_installer(
         .get(format!("https://proa.so/{filename}"))
         .send()?
         .error_for_status()?;
+    ensure!(
+        response.url().scheme() == "https" && response.url().host_str() == Some("proa.so"),
+        "refusing installer script from unexpected origin: {}",
+        response.url()
+    );
     let script = staging.path().join(filename);
     let script_body = read_response(response)?;
-    ensure!(std::str::from_utf8(&script_body)?.contains("PROA_BUNDLE_INSTALLER_V1"),
-        "the published installer is older than this CLI's bundle format; retry after the Proa installer has been updated");
+    ensure!(
+        supports_release_downloads(std::str::from_utf8(&script_body)?),
+        "the published installer lacks verified download redirects. Retry after the Proa installer has been updated"
+    );
     fs::write(&script, script_body)?;
     let program = if cfg!(windows) {
         "powershell.exe"
@@ -271,4 +312,35 @@ fn installer_log_setting(root: &Path, requested: Option<OsString>) -> Result<OsS
     }
     // Resolve caller-supplied relative paths before entering private staging.
     Ok(std::path::absolute(requested)?.into_os_string())
+}
+
+fn supports_release_downloads(installer: &str) -> bool {
+    installer.contains("PROA_BUNDLE_INSTALLER_V1") && installer.contains("PROA_PINNED_REDIRECTS_V1")
+}
+
+#[test]
+fn older_installers_must_be_updated_before_use() {
+    assert!(!supports_release_downloads("# PROA_BUNDLE_INSTALLER_V1"));
+    assert!(!supports_release_downloads("# PROA_PINNED_REDIRECTS_V1"));
+    assert!(supports_release_downloads(
+        "# PROA_BUNDLE_INSTALLER_V1\n# PROA_PINNED_REDIRECTS_V1"
+    ));
+}
+
+#[test]
+fn redirects_preserve_installer_origin_and_pin_metadata_hosts() {
+    let url = |s: &str| reqwest::Url::parse(s).unwrap();
+    let installer = url("https://proa.so/install.sh");
+    let bridge = url("https://proa.so/downloads/cli/latest.json");
+    let release = url("https://release-assets.githubusercontent.com/file");
+    assert!(allowed_redirect(&installer, &installer));
+    assert!(!allowed_redirect(&installer, &release));
+    assert!(allowed_redirect(&bridge, &release));
+    for other in [
+        "http://proa.so/file",
+        "https://proa.so:8443/file",
+        "https://github.com.example/file",
+    ] {
+        assert!(!allowed_redirect(&bridge, &url(other)));
+    }
 }

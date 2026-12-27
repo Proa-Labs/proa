@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4](https://github.com/Proa-Labs/proa/compare/proa_source_tools-v0.1.3...proa_source_tools-v0.1.4) - 2026-12-25
+
+### Other
+
+- Validate documentation paths and reject option-like Git revisions ([#198](https://github.com/Proa-Labs/proa/pull/198))
+
 ## [0.1.3](https://github.com/Proa-Labs/proa/compare/proa_source_tools-v0.1.2...proa_source_tools-v0.1.3) - 2026-12-15
 
 ### Other

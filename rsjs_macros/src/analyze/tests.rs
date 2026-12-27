@@ -12,6 +12,7 @@ fn test_analyzer() -> Analyzer {
         shared_fields: HashMap::new(),
         signals: HashMap::new(),
         unsupported_integer_signals: HashMap::new(),
+        unproven_float_signals: HashSet::new(),
         memo_cells: HashSet::new(),
         queries: HashMap::new(),
         mutations: HashMap::new(),
@@ -20,6 +21,7 @@ fn test_analyzer() -> Analyzer {
         handlers: HashMap::new(),
         server_prelude_locals: HashSet::new(),
         client_prelude_locals: HashMap::new(),
+        f32_prelude_aliases: HashSet::new(),
         unsupported_client_prelude_locals: HashMap::new(),
         hir_sidecar: HirSidecar::default(),
         client_module_imports: Vec::new(),
@@ -228,6 +230,34 @@ fn direct_inbound_projection_reuses_one_latent_identity_until_linking() {
         analyzer.inbound_inputs.prop_sites.is_empty(),
         "temporal live-read sites are materialized only after the linked child proves a value role"
     );
+}
+
+#[test]
+fn two_way_inputs_reject_incompatible_known_cells_at_the_attribute() {
+    for (ty, template) in [
+        (
+            ClientType::Bool,
+            quote::quote!(<input bind_value={field} />),
+        ),
+        (
+            ClientType::U64,
+            quote::quote!(<input bind_checked={field} />),
+        ),
+        (
+            ClientType::vec(ClientType::String),
+            quote::quote!(<select bind_selected={field}></select>),
+        ),
+    ] {
+        let mut analyzer = test_analyzer();
+        let id = analyzer.builder.signal_typed(Value::Null, ty);
+        analyzer.signals.insert("field".into(), id);
+        let root = syn::parse2::<HtmlRoot>(template).unwrap();
+        let error = analyzer.walk_root(&root).unwrap_err();
+        assert!(
+            error.to_string().contains("rsjs/input-binding-type"),
+            "{error}"
+        );
+    }
 }
 
 #[test]
@@ -2464,6 +2494,44 @@ fn ordinary_server_local_query_key_remains_locator_backed() {
 }
 
 #[test]
+fn debounce_rejects_dispatching_validation_but_allows_the_validity_flag() {
+    let mut analyzer = test_analyzer();
+    let input = analyzer.builder.element("input", None);
+    let validate: Expr = syn::parse_quote! {
+        rsjs::debounce(|event| {
+            if event.current_target().checked() {
+                console::log(event.current_target().check_validity());
+            }
+        }, 250)
+    };
+    let error = match analyzer.lower_handler(&validate, input) {
+        Ok(_) => panic!("must not fire invalid events while taking snapshots"),
+        Err(error) => error.to_string(),
+    };
+    assert!(
+        error.contains("check_validity") && error.contains("validity_valid"),
+        "{error}"
+    );
+    let inspect: Expr = syn::parse_quote! {
+        rsjs::debounce(|event| console::log(event.current_target().validity_valid()), 250)
+    };
+    analyzer.lower_handler(&inspect, input).unwrap();
+}
+
+#[test]
+fn timer_literals_must_fit_the_browser_delay_range() {
+    for name in ["debounce", "interval"] {
+        let delay = |expr| super::prelude::timer_ms_literal(&expr, name);
+        assert_eq!(delay(syn::parse_quote!(0)).unwrap(), 0);
+        assert_eq!(delay(syn::parse_quote!(2147483647)).unwrap(), 2147483647);
+        assert!(delay(syn::parse_quote!(2147483648))
+            .unwrap_err()
+            .to_string()
+            .contains("browser timer delays"));
+    }
+}
+
+#[test]
 fn interval_binds_the_signal_visible_at_its_statement_position() {
     let (statements, lets) = prelude_from_block(syn::parse_quote! {{
         let tick = rsjs::signal(0_i32);
@@ -2697,8 +2765,18 @@ fn supported_wide_integer_literals_are_always_bigint() {
     // BigInt domain merely because they carry an explicit suffix.
     assert_eq!(int_literal_value(7, "usize"), Value::Int(7));
 
-    // Unsuffixed and narrow-suffixed literals never widen while they fit the
-    // internal Number carrier.
+    // An unsuffixed literal can reach a signal whose type only rustc knows.
+    // Never let a representation-only rewrite round it before the write.
+    for n in [
+        1_i128 << 53,
+        (1_i128 << 53) + 1,
+        -(1_i128 << 53),
+        i64::MIN as i128,
+    ] {
+        let mut expr = FrontendExpr::Literal(int_literal_value(n, ""));
+        demote_bigint_literals(&mut expr);
+        assert_eq!(expr, FrontendExpr::Literal(Value::BigInt(n)));
+    }
     assert_eq!(
         int_literal_value(9_007_199_254_740_991, ""),
         Value::Int(9_007_199_254_740_991)
@@ -5092,6 +5170,42 @@ fn component_callback_hir_fixture() -> Vec<HandlerHirStmt> {
         .unwrap()
 }
 
+#[test]
+fn node_ref_attribute_writes_are_checked_during_analysis() {
+    let scope = HandlerScope {
+        handler_param: None,
+        event_param: None,
+        handler_locals: Vec::new(),
+        event_node: Some(NodeId(7)),
+    };
+    for name in ["style", "srcdoc", "OnClick", "srcset"] {
+        let mut analyzer = test_analyzer();
+        analyzer.node_refs.insert("input".to_owned(), NodeRefId(0));
+        let closure: ExprClosure = syn::parse_quote!(|_| {
+            input.set_attribute(#name, "value");
+        });
+        let error = analyzer
+            .lower_handler_closure_hir_body(&closure, &scope)
+            .err()
+            .expect("forbidden attribute must fail during analysis");
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("cannot set the dynamic attribute `{name}`")),
+            "{error}"
+        );
+    }
+    let mut analyzer = test_analyzer();
+    analyzer.node_refs.insert("input".to_owned(), NodeRefId(0));
+    let closure: ExprClosure = syn::parse_quote!(|_| {
+        input.set_attribute("aria-label", "title");
+        input.remove_attribute("style");
+    });
+    analyzer
+        .lower_handler_closure_hir_body(&closure, &scope)
+        .unwrap();
+}
+
 fn node_refs_hir_fixture() -> Vec<HandlerHirStmt> {
     let mut analyzer = test_analyzer();
     analyzer.signals.insert("current".to_string(), SignalId(0));
@@ -5357,21 +5471,271 @@ fn client_block_snapshot_json(block: &ClientBlock) -> serde_json::Value {
 
 #[test]
 fn reactive_text_unsupported_format_does_not_fall_back_to_ssr() {
+    for template in ["{:e}", "{:.2E}", "{:x}"] {
+        let mut analyzer = test_analyzer();
+        let signal = analyzer
+            .builder
+            .signal_typed(Value::Float(1.25), ClientType::F64);
+        analyzer.signals.insert("amount".to_owned(), signal);
+        let parent = analyzer.builder.element("p", None);
+        let template = syn::LitStr::new(template, proc_macro2::Span::call_site());
+        let expr = syn::parse_quote! { proa_macros::text!(#template, amount.get()) };
+        let error = analyzer
+            .lower_text_binding_expr(&expr, parent, false)
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("rsjs/text-format-unsupported"),
+            "{error}"
+        );
+        assert!(analyzer.server_expressions.is_empty());
+    }
+}
+
+fn float_text_test_analyzer() -> (Analyzer, rsjs_ir::NodeId) {
     let mut analyzer = test_analyzer();
-    let signal = analyzer
-        .builder
-        .signal_typed(Value::Float(1.25), ClientType::F64);
-    analyzer.signals.insert("amount".to_owned(), signal);
+    for (name, init, ty) in [
+        ("count", Value::Int(3), ClientType::U32),
+        ("amount", Value::Float(1.25), ClientType::F32),
+        ("price", Value::Float(9.5), ClientType::F64),
+    ] {
+        let signal = analyzer.builder.signal_typed(init, ty);
+        analyzer.signals.insert(name.to_owned(), signal);
+    }
     let parent = analyzer.builder.element("p", None);
-    let expr = syn::parse_quote! { proa_macros::text!("{:.2}", amount.get()) };
-    let error = analyzer
-        .lower_text_binding_expr(&expr, parent, false)
-        .unwrap_err();
-    assert!(
-        error.to_string().contains("rsjs/text-format-unsupported"),
-        "{error}"
-    );
-    assert!(analyzer.server_expressions.is_empty());
+    (analyzer, parent)
+}
+
+#[test]
+fn reactive_text_rejects_floats_typed_only_by_literals() {
+    // Client typing types every float literal as F64, but Rust may type it
+    // f32 (`format!("{:.9}", 0.1_f32)` is `0.100000001`, f64 formatting gives
+    // `0.100000000`), so a float whose width rests on literals is rejected.
+    for literal in [
+        quote::quote! { 0.1_f32 },
+        quote::quote! { -2.5f32 },
+        quote::quote! { (0.1_f32) },
+        quote::quote! { 0.1_f32 * 2.0 },
+        quote::quote! { 0.1_f32 + 0.2_f32 },
+        quote::quote! { if count.get() > 1 { 0.1_f32 } else { 0.2_f32 } },
+        quote::quote! { if count.get() > 1 { 0.1 } else { 0.2 } },
+        quote::quote! { 0.1 },
+        quote::quote! { 0.1_f64 },
+    ] {
+        let (mut analyzer, parent) = float_text_test_analyzer();
+        let expr = syn::parse_quote! { proa_macros::text!("{} {:.9}", count.get(), #literal) };
+        let error = analyzer
+            .lower_text_binding_expr(&expr, parent, false)
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("rsjs/text-format-unsupported")
+                && error
+                    .to_string()
+                    .contains("float literals, block locals, query data and browser reads"),
+            "{literal}: {error}"
+        );
+        assert!(analyzer.server_expressions.is_empty());
+    }
+}
+
+#[test]
+fn div_f64_checks_aliased_operand_width_before_and_after_shadowing() {
+    let (mut analyzer, parent) = float_text_test_analyzer();
+    let (_, locals) = prelude_from_block(syn::parse_quote!({
+        let x = if count.get() > 0 { 0.1_f32 } else { 0.2_f32 };
+        let alias = x;
+        let annotated: f32 = if count.get() > 0 { 0.1 } else { 0.2 };
+        let x = price.get();
+    }));
+    analyzer.collect_client_prelude_locals(&locals).unwrap();
+    for arg in [quote::quote! { alias }, quote::quote! { annotated + 0.5 }] {
+        let expr =
+            syn::parse_quote! { proa_macros::text!("{:.9}", rsjs::div_f64(#arg, price.get())) };
+        let error = analyzer
+            .lower_text_binding_expr(&expr, parent, false)
+            .unwrap_err();
+        assert!(error.to_string().contains("typed `Signal<f32>`"), "{error}");
+    }
+    for arg in [quote::quote! { x }, quote::quote! { alias + amount.get() }] {
+        let expr = syn::parse_quote! { rsjs::div_f64(#arg, price.get()) };
+        analyzer
+            .lower_reactive_expr(&expr)
+            .unwrap_or_else(|err| panic!("{arg}: {err}"));
+    }
+}
+
+#[test]
+fn div_f64_does_not_silently_widen_untyped_conditional_arithmetic() {
+    let (mut analyzer, _) = float_text_test_analyzer();
+    for arg in [
+        quote::quote! { if count.get() > 0 { 0.1_f32 + 0.2 } else { 0.1 } },
+        quote::quote! { (if count.get() > 0 { 0.1 } else { 0.2_f32 }) + 0.2 },
+    ] {
+        let expr = syn::parse_quote! { rsjs::div_f64(#arg, price.get()) };
+        let error = analyzer.lower_reactive_expr(&expr).unwrap_err();
+        assert!(error.to_string().contains("typed `Signal<f32>`"), "{error}");
+    }
+    for arg in [
+        quote::quote! { if amount.get() > 0.1_f32 { price.get() } else { 0.2 } },
+        quote::quote! { if count.get() > 0 { amount.get() } else { 0.2_f32 } },
+        quote::quote! { rsjs::div_f64(0.1_f32, 1.0) + 0.2 },
+    ] {
+        let expr = syn::parse_quote! { rsjs::div_f64(price.get(), #arg) };
+        analyzer
+            .lower_reactive_expr(&expr)
+            .unwrap_or_else(|err| panic!("{arg}: {err}"));
+    }
+}
+
+#[test]
+fn reactive_text_formats_floats_pinned_by_a_typed_producer() {
+    for (arg, f32) in [
+        // F32 by the operand; literal precision is KNOWN_LIMITATIONS §2.
+        (quote::quote! { amount.get() * 1.5_f32 }, Some(true)),
+        (quote::quote! { price.get() * 2.0 }, Some(false)),
+        (
+            quote::quote! { if count.get() > 1 { price.get() } else { 0.0 } },
+            Some(false),
+        ),
+        (
+            quote::quote! { if amount.get() > 0.5_f32 { price.get() } else { 2.25 } },
+            Some(false),
+        ),
+        // Not a float: an f32 literal in the condition does not matter.
+        (
+            quote::quote! { if amount.get() >= 0.5_f32 { "high" } else { "low" } },
+            None,
+        ),
+    ] {
+        let (mut analyzer, parent) = float_text_test_analyzer();
+        let expr = syn::parse_quote! { proa_macros::text!("{} {:>9.3}", count.get(), #arg) };
+        analyzer
+            .lower_text_binding_expr(&expr, parent, false)
+            .unwrap_or_else(|err| panic!("{arg} should lower: {err}"));
+        let island = format!("{:?}", analyzer.builder.build());
+        if let Some(f32) = f32 {
+            for needle in [
+                "\\\"float\\\":true".to_owned(),
+                format!("\\\"f32\\\":{f32}"),
+                "\\\"precision\\\":3".to_owned(),
+            ] {
+                assert!(island.contains(&needle), "{needle} missing for {arg}");
+            }
+        }
+    }
+}
+
+#[test]
+fn reactive_text_rejects_query_values_in_float_branches_and_operands() {
+    let (statements, lets) = prelude_from_block(syn::parse_quote! {{
+        let amount: rsjs::Signal<f64> = rsjs::signal(1.0);
+        let flag: rsjs::Signal<bool> = rsjs::signal(true);
+        let price: rsjs::Query<f64> = rsjs::query_with_initial(
+            rsjs::QueryKey::new(("price", "initial")),
+            2.0_f64,
+            "/api/price",
+            rsjs::QueryOptions::default(),
+        );
+    }});
+    for expression in [
+        quote::quote! { if flag.get() { amount.get() } else { price.data() } },
+        quote::quote! { if flag.get() { price.data() } else { amount.get() } },
+        quote::quote! { amount.get() + price.data() },
+    ] {
+        let mut analyzer = test_analyzer();
+        analyzer
+            .collect_prelude_bindings(&statements, &lets)
+            .unwrap();
+        let parent = analyzer.builder.element("p", None);
+        let text = syn::parse_quote! { proa_macros::text!("{:.2}", #expression) };
+        let err = analyzer
+            .lower_text_binding_expr(&text, parent, false)
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("rsjs/text-format-unsupported"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn reactive_text_rejects_floats_seeded_by_an_unsuffixed_literal() {
+    // rustc can infer `signal(0.615)` as f32 from a later use, where `{:.2}`
+    // prints `0.62`; the client's f64 prints `0.61`.
+    let (statements, lets) = prelude_from_block(syn::parse_quote! {{
+        let price = rsjs::signal(0.615);
+        let total = rsjs::memo(|| price.get() * 2.0);
+        let annotated: rsjs::Signal<f64> = rsjs::signal(0.615);
+        let turbofish = rsjs::signal::<f32>(0.615);
+        let wide = rsjs::signal(0.615_f64);
+        let narrow = rsjs::signal(-0.615_f32);
+    }});
+    let lower = |text: syn::Expr| {
+        let mut analyzer = test_analyzer();
+        analyzer
+            .collect_prelude_bindings(&statements, &lets)
+            .unwrap();
+        let parent = analyzer.builder.element("p", None);
+        analyzer.lower_text_binding_expr(&text, parent, false)
+    };
+    for arg in [
+        quote::quote! { price.get() },
+        quote::quote! { total.get() },
+        quote::quote! { wide.get() + price.get() },
+    ] {
+        let error = lower(syn::parse_quote! { proa_macros::text!("{:.2}", #arg) })
+            .expect_err("an unsuffixed float seed does not prove its width");
+        assert!(
+            error.to_string().contains(
+                "needs the Rust width of `price`, but its seed `signal(0.615)` is an unsuffixed float literal"
+            ) && error.to_string().contains("`signal(0.615_f64)`"),
+            "{arg}: {error}"
+        );
+    }
+    for arg in [
+        quote::quote! { annotated.get() },
+        quote::quote! { turbofish.get() },
+        quote::quote! { wide.get() * 2.0 },
+        quote::quote! { narrow.get() },
+    ] {
+        lower(syn::parse_quote! { proa_macros::text!("{:.2}", #arg) })
+            .unwrap_or_else(|err| panic!("{arg} should lower: {err}"));
+    }
+    // Bare `{}` is not width-formatted and keeps its existing behavior.
+    lower(syn::parse_quote! { proa_macros::text!("{}", price.get()) }).unwrap();
+}
+
+#[test]
+fn reactive_text_float_display_lowers_to_a_float_plan() {
+    for (ty, template, precision, f32) in [
+        (ClientType::F64, "{:.2}", "2", false),
+        (ClientType::F64, "{:+08.1}", "1", false),
+        (ClientType::F64, "{:>6}", "null", false),
+        (ClientType::F32, "{:.3}", "3", true),
+    ] {
+        let mut analyzer = test_analyzer();
+        let signal = analyzer.builder.signal_typed(Value::Float(1.25), ty);
+        analyzer.signals.insert("amount".to_owned(), signal);
+        let parent = analyzer.builder.element("p", None);
+        let template = syn::LitStr::new(template, proc_macro2::Span::call_site());
+        let expr = syn::parse_quote! { proa_macros::text!(#template, amount.get()) };
+        analyzer
+            .lower_text_binding_expr(&expr, parent, false)
+            .unwrap_or_else(|err| panic!("{} should lower: {err}", template.value()));
+        assert!(analyzer.server_expressions.is_empty());
+        let island = format!("{:?}", analyzer.builder.build());
+        for needle in [
+            "\\\"float\\\":true".to_owned(),
+            format!("\\\"f32\\\":{f32}"),
+            format!("\\\"precision\\\":{precision}"),
+            "\\\"domain\\\":null".to_owned(),
+        ] {
+            assert!(
+                island.contains(&needle),
+                "{needle} missing for {}",
+                template.value()
+            );
+        }
+    }
 }
 
 #[test]

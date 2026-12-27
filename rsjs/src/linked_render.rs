@@ -80,6 +80,19 @@ impl<T: AttrValue> AttrValue for LinkedMarkerAttr<T> {
             None => Ok(()),
         }
     }
+
+    #[inline(always)]
+    fn render_url_attr<B: WriteBuf, L: DataLoader>(
+        &self,
+        name_prefix: &'static str,
+        name_bool: &'static str,
+        cx: &mut WebContext<L, B>,
+    ) -> Result<(), WriteError> {
+        match self.value.as_ref() {
+            Some(value) => value.render_url_attr(name_prefix, name_bool, cx),
+            None => Ok(()),
+        }
+    }
 }
 
 /// Build one browser-owner-only value without evaluating its factory for a
@@ -667,6 +680,28 @@ mod tests {
         assert!(cx.rsjs_islands_used().is_empty());
         drop(cx);
         assert_eq!(output, b"<p>server</p>");
+    }
+
+    #[test]
+    fn linked_url_attributes_delegate_to_the_inner_value_only_for_owners() {
+        use proa_core::shared::attr_value::display_attr;
+        let mut output = Vec::new();
+        let mut cx = WebContext::with_buffer(&mut output);
+        let text = crate::text_format::TextString("/docs?a=1&b=2".into());
+        let owner = LinkedMarkerAttr::new(&ROOT_SITE, text);
+        assert_eq!(owner.url_str(), Some("/docs?a=1&b=2"));
+        owner.render_url_attr(" href=\"", " href", &mut cx).unwrap();
+        LinkedMarkerAttr::new(&ROOT_SITE, display_attr("/images/a&b.png"))
+            .render_url_attr(" src=\"", " src", &mut cx)
+            .unwrap();
+        LinkedMarkerAttr::new(&SERVER_SITE, display_attr("/omitted"))
+            .render_url_attr(" src=\"", " src", &mut cx)
+            .unwrap();
+        drop(cx);
+        assert_eq!(
+            output,
+            br#" href="/docs?a=1&amp;b=2" src="/images/a&amp;b.png""#
+        );
     }
 
     #[test]

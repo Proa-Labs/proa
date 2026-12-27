@@ -287,7 +287,7 @@ impl IslandBuilder {
 
     /// Declare a new debounced event handler from an already-lowered
     /// Client IR v3 block. The emitted JS wraps the body with the
-    /// runtime's `debounce(fn, delay_ms)` (trailing edge) and pushes the
+    /// runtime's `debounce_event(fn, delay_ms)` (trailing edge) and pushes the
     /// wrapper's `_dispose` into the island disposer list.
     pub fn debounce_handler_from_ir(&mut self, ms: u64, body_ir: ClientBlock) -> EventHandlerId {
         let id = EventHandlerId(self.handlers.len() as u32);

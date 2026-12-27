@@ -15,10 +15,13 @@
 
 import {
     bind_event,
+    bind_input,
     bind_text,
     checked_int_add,
     dispose_all,
+    inferred_signal,
     integer_signal,
+    json_f32,
     read_signal_initials,
     signal_initial_integer,
 } from './rsjs-runtime.js';
@@ -35,10 +38,10 @@ function tick() {
     return Promise.resolve();
 }
 
-function seed_wrapper(name, initial) {
+function seed_wrapper(name, initial, f32, wide) {
     const script = {
         tagName: 'SCRIPT',
-        textContent: JSON.stringify({ signals: [initial] }),
+        textContent: JSON.stringify({ signals: [initial], f32, wide }),
         getAttribute(attribute) {
             if (attribute === 'type') return 'application/json';
             if (attribute === 'data-rsjs-island') return name;
@@ -96,6 +99,129 @@ function mount_seeded_counter(root, options = {}) {
     }));
 
     return () => dispose_all(disposers, 'SeedOnce fragment bindings');
+}
+
+// A supplied SeedOnce value wins over the SSR value but still has the
+// destination field's width. Remounting must construct a fresh local cell.
+const floatRoot = seed_wrapper('untyped-float', 'inf', [0]);
+const localFloat = inferred_signal(floatRoot, 0, null, { 0: -325377.12 });
+assert(localFloat.get() === -325377.12, 'local reads preserve numeric query keys');
+assert(localFloat._display_f32() === '-325377.13', 'attributes display the supplied f32');
+// This shortest decimal would round to the adjacent f32 through Math.fround.
+const tiny = new Float32Array(new Uint32Array([0x15ae43fd]).buffer)[0];
+localFloat.set(json_f32(tiny));
+assert(localFloat.peek() === json_f32(tiny), 'copying an f32 through its JSON digits preserves the original value');
+localFloat.set(-0);
+assert(localFloat._text_f32() === '-0.0' && localFloat._display_f32() === '-0',
+    'a write keeps the signed zero for each renderer');
+assert(inferred_signal(floatRoot, 0, null).get() === Infinity, 'a fresh mount decodes the original float');
+assert(inferred_signal(seed_wrapper('string', 'inf'), 0, null).get() === 'inf',
+    'unmarked strings keep their original type');
+
+const optionalWide = inferred_signal(seed_wrapper('optional-wide', null, undefined, { 0: true }), 0, null);
+assert(optionalWide.get() === null, 'a wide optional can start absent');
+optionalWide.set(42);
+assert(optionalWide.get() === 42n, 'the first present value keeps the optional integer representation');
+
+const wideRoot = seed_wrapper('wide', '18446744073709551615', undefined, { 0: true });
+const wide = inferred_signal(wideRoot, 0, null);
+assert(wide.get() === 18446744073709551615n, 'an inferred u64 field retains its exact integer identity');
+wide.set(42);
+assert(wide.get() === 42n, 'small writes preserve the integer representation');
+wide.update(n => n + 1n);
+assert(wide.get() === 43n, 'updates receive the same integer representation');
+wide.update(() => 7);
+assert(wide.get() === 7n, 'updates normalize safe integer results');
+let rejected = false;
+try {
+    wide.set(2 ** 53);
+} catch (error) {
+    rejected = error instanceof RangeError;
+}
+assert(rejected && wide.get() === 7n, 'an unsafe Number cannot replace an exact ID');
+wide.set(null);
+assert(wide.get() === null, 'an absent optional value stays null');
+wide.set('9007199254740993');
+assert(wide.get() === 9007199254740993n, 'a form control writes decimal digits without rounding');
+assert(inferred_signal(wideRoot, 0, 1n, { 0: null }).get() === null,
+    'an absent SeedOnce override wins over a present wide seed');
+assert(inferred_signal(wideRoot, 0, null, { 0: 42n }).get() === 42n,
+    'a supplied wide value wins over the server seed');
+assert(inferred_signal(seed_wrapper('code', '18446744073709551615'), 0, null).get() === '18446744073709551615',
+    'decimal strings are never promoted by their spelling');
+
+// Numeric IDs and text IDs can have identical wire digits in the same row.
+const entries = [{ id: '9007199254740993', code: '9007199254740993' }];
+const rows = inferred_signal(seed_wrapper('rows', entries, undefined, { 0: [['*', 'id']] }), 0, null);
+assert(rows.get()[0].id === 9007199254740993n && rows.get()[0].code === '9007199254740993',
+    'nested wide paths do not promote string fields');
+const current = rows.get();
+rows.update(items => items);
+assert(rows.get() === current, 'a no-op update keeps the original array');
+rows.set([{ id: 42, code: '42' }]);
+assert(rows.get()[0].id === 42n && rows.get()[0].code === '42', 'a row replacement preserves field types');
+rejected = false;
+try {
+    rows.set([{ id: 2 ** 53, code: '42' }]);
+} catch (error) {
+    rejected = error instanceof RangeError;
+}
+assert(rejected && rows.get()[0].id === 42n, 'a rounded Number cannot replace a nested integer');
+
+// An inferred float binding receives no width argument from the compiler.
+// A pre-hydration edit wins, then partial inputs keep their exact spelling.
+const amount = inferred_signal(seed_wrapper('amount', 5, [0]), 0, null);
+const input = Object.assign(button(), { value: '0.70', defaultValue: '5.0' });
+const disposeInput = bind_input(input, 'value', amount);
+assert(input.value === '0.70' && amount.peek() === 0.7, 'a dirty inferred float is adopted without rewriting it');
+for (const [text, expected] of [['', 0.7], ['-', 0.7], ['-3', -3], ['0.70', 0.7]]) {
+    input.value = text;
+    input.dispatchEvent({ type: 'input' });
+    await tick();
+    assert(input.value === text && amount.peek() === expected, 'preserve the edit ' + JSON.stringify(text));
+}
+const select = Object.assign(button(), {
+    value: '1',
+    selectedIndex: 0,
+    size: 0,
+    options: [
+        { value: '1', selected: true, defaultSelected: false },
+        { value: '0.70', selected: false, defaultSelected: false },
+    ],
+});
+const disposeSelect = bind_input(select, 'value', amount);
+assert(select.value === '0.70', 'implicit selection must not overwrite the edit from the text field');
+amount.set(1);
+await tick();
+assert(select.value === '1' && input.value === '1.0', 'programmatic writes use each control’s spelling');
+amount.set(0.7);
+await tick();
+assert(select.value === '0.70' && input.value === '0.7', 'compare option values at f32 width');
+disposeSelect();
+disposeInput();
+
+const changed = inferred_signal(seed_wrapper('changed', 1, [0]), 0, null);
+select.selectedIndex = 1;
+select.options[0].selected = false;
+select.options[1].selected = true;
+const disposeChanged = bind_input(select, 'value', changed);
+assert(changed.peek() === 0.7 && select.value === '0.70', 'adopt a real pre-hydration selection');
+disposeChanged();
+
+// Browsers can start either on the first option of a disabled optgroup
+// or on the first enabled option after it. Neither is a user edit.
+for (const selectedIndex of [0, 1]) {
+    const grouped = Object.assign(button(), {
+        value: selectedIndex === 0 ? '2' : '1', selectedIndex, size: 0,
+        options: [
+            { value: '2', parentElement: { tagName: 'OPTGROUP', disabled: true } },
+            { value: '1' },
+            { value: '0.70' },
+        ],
+    });
+    const dispose = bind_input(grouped, 'value', changed);
+    assert(grouped.value === '0.70' && changed.peek() === 0.7, 'ignore implicit selection in a grouped select');
+    dispose();
 }
 
 const parent = integer_signal(7, 'u32');

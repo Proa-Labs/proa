@@ -68,6 +68,7 @@ function seed_table_json(value) {
 function seed_script(value, scope) {
     return {
         tagName: 'SCRIPT',
+        type: 'application/json',
         textContent: seed_table_json(value),
         isConnected: true,
         getAttribute(attribute) {
@@ -89,7 +90,7 @@ try {
             return id === 'rsjs-shared-state-seed-table' ? (tables[0] ?? null) : null;
         },
         querySelectorAll(selector) {
-            return selector === '#rsjs-shared-state-seed-table' ? tables.slice() : [];
+            return selector === 'script[type="application/json"][id="rsjs-shared-state-seed-table"]' ? tables.slice() : [];
         },
     };
 

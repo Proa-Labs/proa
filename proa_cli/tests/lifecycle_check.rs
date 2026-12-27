@@ -32,6 +32,23 @@ fn run_check(root: &Path, target: &Path) -> Output {
         .unwrap()
 }
 
+fn inspect(root: &Path, target: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_cargo-proa"))
+        .current_dir(root)
+        .env("CARGO_TARGET_DIR", target)
+        .arg("rsjs")
+        .args(args)
+        .arg("--json")
+        .output()
+        .unwrap()
+}
+
+fn inspection_json(root: &Path, target: &Path, args: &[&str]) -> serde_json::Value {
+    let output = inspect(root, target, args);
+    assert_success(&output);
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
 fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
@@ -201,6 +218,10 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for StatusBadge {
         "{unchanged_cache:?}"
     );
 
+    let badge = inspection_json(&app, &target, &["explain", "StatusBadge"]);
+    assert_eq!(badge["inspection"]["build"]["plan_id"], linked_plan(&first));
+    assert!(badge["staleness"].is_null(), "{badge}");
+
     // Dropping the dependency leaves nothing to link. The next full build
     // observes the empty plan, and the build after it runs in a single pass.
     fs::write(&manifest, package).unwrap();
@@ -212,8 +233,20 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for StatusBadge {
         "{}",
         stdout(&emptied)
     );
+    let empty = inspection_json(&app, &target, &["crossings"]);
+    assert_eq!(empty["inspection"]["mode"], "linked");
+    assert_eq!(empty["sidecar_count"], 0);
+    assert!(!inspect(&app, &target, &["explain", "StatusBadge"])
+        .status
+        .success());
     let single_pass = run_check(&app, &target);
     assert_success(&single_pass);
+    let single = inspection_json(&app, &target, &["crossings"]);
+    assert_eq!(
+        single["inspection"]["build"]["plan_id"],
+        linked_plan(&single_pass)
+    );
+    assert_eq!(single["sidecar_count"], 0);
     assert!(
         stdout(&single_pass).contains("linked RSJS check cache: single pass; "),
         "{}",
@@ -306,6 +339,8 @@ fn main() {
     );
 
     let target = temp.path().join("outer-target");
+    let before = inspection_json(temp.path(), &target, &["crossings"]);
+    assert_eq!(before["inspection"]["mode"], "unavailable");
     let checked = run_check(temp.path(), &target);
     assert_success(&checked);
     let first_cache = cache_reuse(&checked);
@@ -323,6 +358,24 @@ fn main() {
     assert!(stdout.contains("proa_linked_check_fixture"), "{stdout}");
     assert!(stdout.contains("final Cargo check artifacts:"), "{stdout}");
 
+    // A version 1 snapshot has local diagnostics, but no linked timing.
+    // Refuse to guess until a check refreshes it, even on a full cache hit.
+    let first = inspection_json(temp.path(), &target, &["explain", "StatusBadge"]);
+    let snapshot = Path::new(first["sidecar_path"].as_str().unwrap());
+    let mut old: serde_json::Value = serde_json::from_slice(&fs::read(snapshot).unwrap()).unwrap();
+    old["version"] = 1.into();
+    old["components"][0]["linked"]["sites"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("owner_strategy");
+    fs::write(snapshot, serde_json::to_vec(&old).unwrap()).unwrap();
+    let obsolete = inspect(temp.path(), &target, &["explain", "StatusBadge"]);
+    assert!(!obsolete.status.success());
+    assert!(String::from_utf8_lossy(&obsolete.stderr).contains("proa check"));
+
+    // Reuse the exact diagnostic record when temporary mirrors are gone.
+    let records = target.join("rsjs/inspection");
+    fs::remove_dir_all(&records).unwrap();
     let unchanged = run_check(temp.path(), &target);
     assert_success(&unchanged);
     let unchanged_cache = cache_reuse(&unchanged);
@@ -357,10 +410,61 @@ fn main() {
     );
     assert_eq!(plan["components"].as_array().unwrap().len(), 1);
 
+    let explain = |name: &str| inspection_json(temp.path(), &target, &["explain", name]);
+    let index = || inspection_json(temp.path(), &target, &["crossings"]);
+    let badge = explain("StatusBadge");
+    assert_eq!(badge["hydration_strategy"]["kind"], "immediate");
+    assert_eq!(
+        badge["inspection"]["selection"],
+        first["inspection"]["selection"]
+    );
+    assert_eq!(badge["inspection"]["mode"], "linked");
+    assert_eq!(badge["inspection"]["build"]["plan_id"], first_plan);
+    assert_eq!(badge["inspection"]["selection"]["sites"][0]["role"], "root");
+    let asset_id = badge["source"]["runtime_asset_id"].as_str().unwrap();
+    assert!(asset_id.starts_with("rsjs_owner_"));
+    assert_eq!(explain(asset_id), badge);
+    let definition = badge["inspection"]["definition_key"].as_str().unwrap();
+    assert_eq!(definition.len(), 64);
+    assert_eq!(explain(definition), badge);
+    let selected = inspection_json(temp.path(), &target, &["crossings", definition]);
+    assert_eq!(selected["sidecar_count"], 1);
+    assert!(badge["staleness"].is_null(), "{badge}");
+    assert_eq!(index()["sidecar_count"], 1);
+
+    // Leave a valid, but obsolete, plain-Cargo record beside the linked snapshot.
+    let strategy_dir = target.join("rsjs/strategy");
+    fs::create_dir_all(&strategy_dir).unwrap();
+    let legacy = strategy_dir.join("old.json");
+    fs::write(&legacy, r#"{"format":"rsjs.strategy","strategy_version":1,"strategy_mode":"manifest","analysis_id":"old","struct_name":"StatusBadge","struct_path":"StatusBadge","render_strategy":"server_only"}"#).unwrap();
+    assert_eq!(
+        explain(legacy.to_str().unwrap())["inspection"]["mode"],
+        "provisional"
+    );
     let changed_source = initial_source
+        .replace("StatusBadge", "UpdatedBadge")
         .replace("strong", "em")
         .replace("label: \"ready\"", "label: \"changed\"");
-    fs::write(&source, changed_source).unwrap();
+    // The same name with a different definition must never reuse that record.
+    // A diagnostic write failure cannot turn a valid application into a failed build.
+    fs::write(&records, "not a directory").unwrap();
+    fs::write(&source, initial_source.replace("strong", "small")).unwrap();
+    let incomplete = run_check(temp.path(), &target);
+    assert_success(&incomplete);
+    assert!(String::from_utf8_lossy(&incomplete.stderr).contains("CARGO_TARGET_DIR"));
+    assert_eq!(
+        index()["inspection"]["missing"],
+        serde_json::json!(["StatusBadge"])
+    );
+    let missing = inspect(temp.path(), &target, &["explain", "StatusBadge"]);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("CARGO_TARGET_DIR"));
+    fs::remove_file(&records).unwrap();
+    fs::write(&source, initial_source).unwrap();
+    assert_success(&run_check(temp.path(), &target));
+    fs::write(&source, &changed_source).unwrap();
+    assert!(explain("StatusBadge")["staleness"].is_string());
+    assert_eq!(index()["inspection"]["stale"].as_array().unwrap().len(), 1);
     let source_changed = run_check(temp.path(), &target);
     assert_success(&source_changed);
     let changed_cache = cache_reuse(&source_changed);
@@ -373,6 +477,53 @@ fn main() {
         "{changed_cache:?}"
     );
     assert_ne!(linked_plan(&source_changed), first_plan);
+    assert!(!inspect(temp.path(), &target, &["explain", "StatusBadge"])
+        .status
+        .success());
+    let updated = explain("UpdatedBadge");
+    assert_eq!(
+        updated["inspection"]["build"]["plan_id"],
+        linked_plan(&source_changed)
+    );
+    assert_eq!(index()["sidecar_count"], 1);
+    assert_eq!(index()["inspection"]["stale"], serde_json::json!([]));
+
+    fs::write(&source, "fn main(").unwrap();
+    assert!(!run_check(temp.path(), &target).status.success());
+    let failed = explain("UpdatedBadge");
+    assert_eq!(
+        failed["inspection"]["build"],
+        updated["inspection"]["build"]
+    );
+    assert!(failed["staleness"].is_string());
+
+    let manifest = temp.path().join("Cargo.toml");
+    let original = fs::read(&manifest).unwrap();
+    fs::write(&manifest, "[broken").unwrap();
+    let broken = inspect(temp.path(), &target, &["explain", "UpdatedBadge"]);
+    assert!(!broken.status.success());
+    assert!(String::from_utf8_lossy(&broken.stderr).contains("Cargo manifest"));
+    fs::write(&manifest, original).unwrap();
+
+    let other = initial_source.replace("strong", "span");
+    let both = format!("{initial_source}\n#[allow(dead_code)] mod second {{\n{other}\n}}");
+    fs::write(&source, both).unwrap();
+    assert_success(&run_check(temp.path(), &target));
+    let ambiguous = inspect(temp.path(), &target, &["explain", "StatusBadge"]);
+    assert!(!ambiguous.status.success());
+    let error = String::from_utf8_lossy(&ambiguous.stderr);
+    let keys = error
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|key| key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()))
+        .collect::<Vec<_>>();
+    assert_eq!(keys.len(), 2, "{error}");
+    assert_ne!(
+        explain(keys[0])["source"]["analysis_id"],
+        explain(keys[1])["source"]["analysis_id"]
+    );
+    check_linked_hydration(temp.path(), &target, &plans);
+    fs::write(&source, &changed_source).unwrap();
 
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let plain_check_target = temp.path().join("plain-check-target");
@@ -435,11 +586,52 @@ fn main() {
     assert!(stderr.contains("RSJS_PLAN_ID"), "{stderr}");
     assert!(stderr.contains("cargo proa build"), "{stderr}");
 
-    // A real proc macro under the linked rustc wrapper must point back into the authored file.
-    let unsupported = initial_source.replace(
+    // Keep the linker's source locations covered separately from the
+    // synchronous-operation error the debounce macro diagnoses below.
+    let unknown_type = initial_source
+        .replace(
+            "let value =",
+            r#"let items = rsjs::signal(vec!["item".to_string()]);
+        let value ="#,
+        )
+        .replace(
+            "<section>",
+            r#"<section>
+                <ul>
+                    {for item in items.get() {
+                        proa_macros::html_sync! {
+                            <li key={item}>{item}</li>
+                        }
+                    }}
+                </ul>"#,
+        );
+    let (line, binding) = unknown_type
+        .lines()
+        .enumerate()
+        .find(|(_, text)| text.contains("let items ="))
+        .unwrap();
+    let column = binding.find("rsjs::signal").unwrap() + 1;
+    fs::write(&source, &unknown_type).unwrap();
+    let failed_link = run_check(temp.path(), &target);
+    assert!(!failed_link.status.success());
+    let message = String::from_utf8_lossy(&failed_link.stderr).replace('\\', "/");
+    assert!(
+        message.contains(&format!("src/main.rs:{}:{column}:", line + 1))
+            && message.contains("signal `items`")
+            && message.contains("no client type")
+            && !message.contains("CargoUnitId(["),
+        "{message}"
+    );
+
+    let supported = initial_source.replace(
         "on_input={update()}",
         "on_input={rsjs::debounce(|event| value.set(event.value()), 300)}",
     );
+    fs::write(&source, &supported).unwrap();
+    assert_success(&run_check(temp.path(), &target));
+
+    // A real proc macro under the linked rustc wrapper must point back into the authored file.
+    let unsupported = supported.replace("value.set(event.value())", "event.prevent_default()");
     let (line, expression) = unsupported
         .lines()
         .enumerate()
@@ -451,11 +643,103 @@ fn main() {
     assert!(!check.status.success());
     let stderr = String::from_utf8_lossy(&check.stderr).replace('\\', "/");
     assert!(
-        stderr.contains(&format!("src/main.rs:{}:{column}:", line + 1)),
+        stderr.lines().any(|text| {
+            text.split_once(&format!("src/main.rs:{}:{column}", line + 1))
+                .is_some_and(|(_, rest)| !rest.starts_with(|c: char| c.is_ascii_digit()))
+        }),
         "{stderr}"
     );
     assert!(
-        stderr.contains("rsjs::debounce") && !stderr.contains("CargoUnitId(["),
+        stderr.contains("rsjs::debounce")
+            && stderr.contains("synchronous handler")
+            && !stderr.contains("CargoUnitId(["),
         "{stderr}"
     );
+}
+
+// A live value couples the two components. Only the child specifies a delay,
+// but both must wait for the browser owner selected by the final plan.
+fn check_linked_hydration(root: &Path, target: &Path, plans: &Path) {
+    fs::write(
+        root.join("src/main.rs"),
+        r#"
+use proa_core::{DataLoader, WebContext, WebRenderSync, WriteBuf, WriteError};
+use rsjs::rsjs;
+
+struct Count {
+    value: u32,
+}
+
+#[rsjs(component, client, strategy = "visible")]
+impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Count {
+    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+        proa_macros::html_sync! {
+            <output>{self.value}</output>
+        }
+        .render(cx)
+    }
+}
+
+struct Cart;
+
+struct Title {}
+
+#[rsjs(component)]
+impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Title {
+    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+        proa_macros::html_sync! {
+            <h2>"Cart"</h2>
+        }
+        .render(cx)
+    }
+}
+
+#[rsjs(component, client)]
+impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Cart {
+    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+        let count = rsjs::signal(1_u32);
+        proa_macros::html_sync! {
+            <section>
+                {Title {}}
+                <button on_click={|_| count.set(count.get() + 1_u32)}>"Add"</button>
+                {Count { value: count.get() }}
+            </section>
+        }
+        .render(cx)
+    }
+}
+
+fn main() {
+    let _ = Cart;
+}
+"#,
+    )
+    .unwrap();
+    let checked = run_check(root, target);
+    assert_success(&checked);
+    let title = inspection_json(root, target, &["explain", "Title"]);
+    assert_eq!(title["render_strategy"], "ServerOnly");
+    assert!(title["hydration_strategy"].is_null());
+    let plan_path = plans.join(format!("{}.semantic-plan.json", linked_plan(&checked)));
+    let plan: serde_json::Value = serde_json::from_slice(&fs::read(plan_path).unwrap()).unwrap();
+    let owner = &plan["owners"][0];
+    assert_eq!(owner["strategy"]["kind"], "visible");
+    let candidates = owner["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 2);
+    for (name, role) in [("Cart", "root"), ("Count", "member")] {
+        let report = inspection_json(root, target, &["explain", name]);
+        let timing = &report["hydration_strategy"];
+        assert_eq!(timing["kind"], owner["strategy"]["kind"]);
+        assert_eq!(timing["label"], "visible");
+        assert_eq!(timing["ignored"], false);
+        let sites = report["inspection"]["selection"]["sites"]
+            .as_array()
+            .unwrap();
+        let active = sites.iter().find(|site| site["role"] == role).unwrap();
+        assert_eq!(&active["owner_strategy"], timing);
+        assert!(candidates.contains(&active["candidate_id"]));
+        for site in sites.iter().filter(|site| site["role"] == "server_only") {
+            assert_eq!(site.get("owner_strategy"), Some(&serde_json::Value::Null));
+        }
+    }
 }

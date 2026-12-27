@@ -8,6 +8,24 @@ const PROA_BASE_PATH = "";
 
 let proa_page_base_path;
 
+function is_trusted_json_script(element) {
+    return (
+        element != null &&
+        String(element.tagName).toUpperCase() === 'SCRIPT' &&
+        String(element.type ?? element.getAttribute?.('type')).toLowerCase() === 'application/json'
+    );
+}
+
+function is_safe_same_origin_path(value) {
+    if (typeof value !== 'string' || value.includes('?') || value.includes('#')) return false;
+    if (!value.startsWith('/') || value.startsWith('//') || value.startsWith('/\\')) return false;
+    for (let i = 0; i < value.length; i += 1) {
+        const c = value.charCodeAt(i);
+        if (c <= 0x20 || c === 0x7f || c === 0x5c) return false;
+    }
+    return true;
+}
+
 // The page names its base path in `<script type="application/json"
 // id="__proa">`, written ahead of the first runtime tag. No answer is kept
 // until the document exists, because a non-browser host can import this module
@@ -15,18 +33,17 @@ let proa_page_base_path;
 function proa_base_path() {
     if (PROA_BASE_PATH) return PROA_BASE_PATH;
     if (proa_page_base_path !== undefined) return proa_page_base_path;
-    if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return '';
+    if (typeof document === 'undefined' ||
+        (typeof document.querySelector !== 'function' && typeof document.getElementById !== 'function')) {
+        return '';
+    }
     let value = '';
     try {
-        // Only the framework's own data block counts: a JSON script element.
-        // Markup from anywhere else that carries this id (a sanitizer keeps
-        // ids and drops scripts) must not be able to redirect requests. The
-        // value has to be a path on this origin.
-        const config = document.getElementById('__proa');
-        const trusted = config && String(config.tagName).toUpperCase() === 'SCRIPT' &&
-            String(config.type).toLowerCase() === 'application/json';
-        const base = trusted ? JSON.parse(config.textContent || '{}').basePath : '';
-        if (typeof base === 'string' && base.startsWith('/') && !base.startsWith('//')) {
+        const config = typeof document.querySelector === 'function'
+            ? document.querySelector('script[type="application/json"]#__proa')
+            : document.getElementById('__proa');
+        const base = is_trusted_json_script(config) ? JSON.parse(config.textContent || '{}').basePath : '';
+        if (is_safe_same_origin_path(base)) {
             value = base;
         }
     } catch (_) {
@@ -39,8 +56,9 @@ function proa_base_path() {
 /** Resolve an application URL, preserving external and already-mounted URLs. */
 export function app_url(path) {
     const base = proa_base_path();
-    if (!base || typeof path !== 'string' ||
-        !path.startsWith('/') || path.startsWith('//')) return path;
+    // The root mount already prefixes every application path.
+    if (!base || base === '/' || typeof path !== 'string' ||
+        !path.startsWith('/') || path.startsWith('//') || path.startsWith('/\\')) return path;
     if (path === base || path.startsWith(base + '/') ||
         path.startsWith(base + '?') || path.startsWith(base + '#')) return path;
     return base + path;
@@ -209,12 +227,36 @@ function stringify_key(key) {
         }
         return '{' + parts.join(',') + '}';
     }
-    // `JSON.stringify` throws on a BigInt. A wide shared field reaching a
-    // query key is now ordinary (shared fields hydrate as BigInt whenever the
-    // Rust type is in the i64 family), so serialize it explicitly. The `n`
-    // suffix keeps `1n` and `"1"` distinct cache keys.
-    if (typeof key === 'bigint') return key.toString() + 'n';
+    // A safe integer has one identity across Rust widths and JS Number /
+    // BigInt. A wide BigInt never aliases a rounded Number or a quoted ID.
+    if (typeof key === 'bigint') {
+        return Number.isSafeInteger(Number(key)) ? String(key) : key.toString() + 'n';
+    }
     return JSON.stringify(key);
+}
+
+// Prefix matching, live updates and registration must use the same equality
+// as cache lookup, including for nested fields containing integers.
+function key_eq(a, b) {
+    return Object.is(a, b) || stringify_key(a) === stringify_key(b);
+}
+
+// Only the server's key slots opt into this codec. Never reinterpret user
+// data, request bodies, untagged keys, or keys passed directly by JS callers.
+function decode_wire_key(key) {
+    if (!has_own(key, '$rsjsKeyV1')) return key;
+    return decode_key_part(key.$rsjsKeyV1);
+}
+
+function decode_key_part(value) {
+    if (typeof value === 'string' && value.startsWith('~')) {
+        return value.startsWith('~~') ? value.slice(1) : BigInt(value.slice(1));
+    }
+    if (Array.isArray(value)) return value.map(decode_key_part);
+    if (value && typeof value === 'object') {
+        return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, decode_key_part(v)]));
+    }
+    return value;
 }
 
 /**
@@ -259,6 +301,9 @@ function make_entry(initial) {
         in_flight: null,
         in_flight_controller: null,
         refresh_after_fetch: false,
+        write_version: 0,
+        public_lookup: false,
+        notifying: false,
         revision: null,
         sources: null,
         // Entry-wide fetch semantics. Observer policy remains independent,
@@ -321,12 +366,12 @@ function page_query_seed_tables() {
             found = null;
         }
         if (found != null && found.length > 0) {
-            return Array.from(found);
+            return Array.from(found).filter(is_trusted_json_script);
         }
     }
     if (typeof document.getElementById !== 'function') return [];
     const table = document.getElementById('rsjs-query-seed-table');
-    return table == null ? [] : [table];
+    return is_trusted_json_script(table) ? [table] : [];
 }
 
 function compare_utf8(left, right) {
@@ -383,22 +428,68 @@ function reconcile_ranked_ssr_seed(skey, state, rank) {
 }
 
 function install_page_query_seed(key, state, rank) {
-    const skey = stringify_key(key);
+    const skey = stringify_key(decode_wire_key(key));
     const current = PAGE_DEHYDRATED.get(skey);
     if (current && compare_utf8(current.rank, rank) <= 0) return;
     PAGE_DEHYDRATED.set(skey, { state, rank });
     reconcile_ranked_ssr_seed(skey, state, rank);
 }
 
+// A clean scan is reusable only while this exact document is unchanged.
+// Disconnect on the first mutation: a quiet page pays no polling cost and
+// a busy one stops producing records until the next query actually needs it.
+let page_seed_scan;
+
+function forget_page_seed_scan() {
+    page_seed_scan?.observer.disconnect();
+    page_seed_scan = undefined;
+}
+
+function needs_page_seed_scan() {
+    if (typeof document === 'undefined') return false;
+    const previous = page_seed_scan;
+    // Streaming/morph code may register a query in the very same turn as
+    // inserting or editing a script, before observer callbacks can run.
+    if (previous?.complete && previous.document === document &&
+        !previous.observer.takeRecords().length) {
+        return false;
+    }
+    forget_page_seed_scan();
+    if (typeof MutationObserver === 'function') {
+        let observer;
+        try {
+            observer = new MutationObserver(forget_page_seed_scan);
+            if (typeof observer.takeRecords !== 'function') return true;
+            observer.observe(document, {
+                subtree: true, childList: true, characterData: true,
+                attributes: true, attributeFilter: ['id', 'type'],
+            });
+            page_seed_scan = { document, observer, complete: false };
+        } catch {
+            // A partial/non-browser DOM must keep rescanning on demand.
+            observer?.disconnect?.();
+        }
+    }
+    return true;
+}
+
 /** Parse every new or changed page/fragment query seed table. */
 function seed_page_query_table() {
+    if (!needs_page_seed_scan()) return;
+    // Applying a better seed can synchronously notify a subscriber. Its own
+    // lookup needs the later rows too, so never reuse a partial discovery.
+    const scan = page_seed_scan;
+    let complete = true;
     for (const blob of page_query_seed_tables()) {
         const source = blob.textContent || '{}';
         if (PAGE_DEHYDRATED_TABLE_SOURCES.get(blob) === source) continue;
         try {
             const parsed = JSON.parse(source);
             const entries = Array.isArray(parsed) ? parsed : parsed.queries;
-            if (!Array.isArray(entries)) continue;
+            if (!Array.isArray(entries)) {
+                complete = false;
+                continue;
+            }
             for (const entry of entries) {
                 let key;
                 let state;
@@ -423,14 +514,16 @@ function seed_page_query_table() {
             }
             PAGE_DEHYDRATED_TABLE_SOURCES.set(blob, source);
         } catch (e) {
+            // The response may still be streaming the rest of this table.
+            complete = false;
             console.warn('rsjs: failed to parse page-level query seed table', e);
         }
     }
+    if (scan) scan.complete = complete;
 }
 
 function page_dehydrated_seed_for_key(key) {
     if (key === undefined) return undefined;
-    seed_page_query_table();
     return PAGE_DEHYDRATED.get(stringify_key(key));
 }
 
@@ -627,13 +720,14 @@ function mutation_state_script_for(root, island) {
 }
 
 /**
- * Notify every subscriber of an entry that its value changed. Each
- * subscriber receives the entry's current data (the .data() projection
- * is what most consumers want; the handle exposes raw status etc.).
+ * Deliver the current data to all subscribers on a write, or only the
+ * subscriptions that moved to this entry on a live key change.
  */
-function notify(entry) {
-    const snapshot = Array.from(entry.subscribers);
+function notify(entry, subscribers = entry.subscribers) {
+    const snapshot = Array.from(subscribers);
     for (const fn of snapshot) {
+        // An earlier callback may have disposed or moved this subscription.
+        if (!entry.subscribers.has(fn)) continue;
         try {
             fn(entry.data);
         } catch (e) {
@@ -1097,14 +1191,10 @@ function set_download_progress(entry, loaded, total) {
     notify(entry);
 }
 
-function reset_stream_text(entry) {
-    if (!entry.options || !entry.options.stream_text) return;
-    entry.optimistic_write = undefined;
-    entry.data = '';
-}
-
 function set_stream_text(entry, text) {
-    entry.optimistic_write = undefined;
+    // Wait for actual text before replacing a cached value. An empty
+    // response still commits at EOF. A failure before the first chunk keeps data.
+    if (!text && entry.data !== undefined) return;
     entry.data = String(text ?? '');
     notify(entry);
 }
@@ -1133,7 +1223,7 @@ function claim_client_query_entry(entry) {
  * still reported as that caller's own unhandled rejection.
  *
  * Pass only a promise whose every rejection is recorded in state, or belongs
- * to a disposed page generation whose state is already gone.
+ * to a disposed page generation or a request replaced by a later write.
  */
 function mark_failure_recorded(promise) {
     promise.catch(() => {});
@@ -1144,7 +1234,7 @@ function mark_failure_recorded(promise) {
  * Begin (or join) a fetch for `entry`. Returns the in-flight
  * promise so callers can await completion if they want to.
  */
-function refetch(entry) {
+function refetch(entry, trailing = false) {
     if (entry.in_flight) return entry.in_flight;
     if (entry.disposed || entry.generation !== QUERY_GENERATION) {
         return Promise.reject(
@@ -1169,12 +1259,18 @@ function refetch(entry) {
     entry.in_flight_controller = controller;
     const had_data = entry.data !== undefined;
     const before = entry.revision;
-    const writer = entry.optimistic_write;
+    // A local write has no server revision. Even after its optimistic
+    // owner goes away, an earlier request cannot establish freshness.
+    const version = entry.write_version;
     const catching_up = entry.is_stale;
     let revision = null;
+    const older_response = () => entry.revision !== null && (revision === null || revision < entry.revision);
+    const can_stream = () => !entry.disposed && entry.in_flight === request &&
+        entry.write_version === version && !entry.optimistic_write && !older_response();
     entry.status = had_data ? 'refetching' : 'loading';
     reset_download_progress(entry);
-    reset_stream_text(entry);
+    const streaming = entry.options.stream_text;
+    if (streaming && !had_data) entry.data = '';
     const request = execute_fetch(
         entry.fetcher,
         entry.options,
@@ -1191,11 +1287,11 @@ function refetch(entry) {
             },
             on_progress:
                 entry.options && entry.options.download_progress
-                    ? (loaded, total) => set_download_progress(entry, loaded, total)
+                    ? (loaded, total) => { if (can_stream()) set_download_progress(entry, loaded, total); }
                     : null,
             on_stream_text:
-                entry.options && entry.options.stream_text
-                    ? (text) => set_stream_text(entry, text)
+                streaming
+                    ? (text) => { if (can_stream()) set_stream_text(entry, text); }
                     : null,
             signal: controller?.signal,
         },
@@ -1204,32 +1300,59 @@ function refetch(entry) {
             if (entry.disposed || generation !== QUERY_GENERATION || entry.in_flight !== request) {
                 return data;
             }
-            const superseded = entry.revision !== null && (revision === null || revision < entry.revision);
-            // A later optimistic write owns the visible value. Reconcile on its
-            // success or rollback, never with a read started before the write.
-            const newer_write = entry.optimistic_write && entry.optimistic_write !== writer;
-            if (superseded || newer_write) {
+            if (entry.write_version !== version) {
+                // A push after the last local write has already replaced it.
+                // Prefer a strictly newer server revision, but keep the
+                // catch-up policy since neither revision proves write order.
+                if (!entry.optimistic_write && entry.snapshot_version === entry.write_version &&
+                    revision !== null && revision > entry.revision) {
+                    accept_snapshot(entry, data, revision);
+                }
+                finish_fetch(entry, version, trailing);
+                return entry.data;
+            }
+            const superseded = older_response();
+            // An optimistic writer still owns the value until it commits or rolls back.
+            if (superseded || entry.optimistic_write) {
+                if (!superseded) {
+                    // Save the latest complete response for rollback. This
+                    // includes empty text and replaces any streamed prefix.
+                    let first = entry.optimistic_write;
+                    // A confirmed edit is a rollback boundary. The version
+                    // check above ensures this GET started after it committed.
+                    while (first.previous && first.previous.confirmed_at_fetch_count === undefined) {
+                        first = first.previous;
+                    }
+                    first.before.data = data;
+                    first.before.data_updated_at = Date.now();
+                    // Remember the server revision even while the draft is
+                    // visible, so an older GET cannot replace this fallback.
+                    entry.revision = revision;
+                    entry.snapshot_version = version;
+                }
                 entry.status = entry.data === undefined ? 'idle' : 'success';
                 entry.error = undefined;
-                // An authoritative push already covers an older response.
-                entry.is_stale = entry.data === undefined || !superseded;
+                // A newer snapshot covers an older response unless a local
+                // write has replaced that snapshot and still needs validation.
+                entry.is_stale = entry.data === undefined || !!entry.optimistic_write ||
+                    entry.snapshot_version !== version;
             } else {
                 accept_snapshot(entry, data, revision);
             }
-            finish_fetch(entry);
+            finish_fetch(entry, version, trailing);
             return entry.data;
         },
         (error) => {
             if (!entry.disposed && generation === QUERY_GENERATION && entry.in_flight === request) {
                 // A delayed push can precede the write that prompted this
                 // catch-up. Retain its value but expose the failed recovery.
-                if (catching_up) entry.is_stale = true;
-                if (catching_up || entry.revision === before) {
+                if (entry.write_version === version && (catching_up || entry.revision === before)) {
+                    if (catching_up) entry.is_stale = true;
                     entry.error = error;
                     entry.status = 'error';
                     entry.error_updated_at = Date.now();
                 }
-                finish_fetch(entry);
+                finish_fetch(entry, version, trailing);
             }
             throw error;
         },
@@ -1244,21 +1367,33 @@ function accept_snapshot(entry, data, revision) {
     entry.optimistic_write = undefined;
     entry.data = data;
     entry.revision = revision;
+    entry.snapshot_version = entry.write_version;
     entry.error = undefined;
     entry.status = 'success';
     entry.is_stale = false;
     entry.data_updated_at = Date.now();
 }
 
-function finish_fetch(entry) {
+function finish_fetch(entry, version, trailing) {
     entry.fetch_count += 1;
     entry.in_flight = null;
     entry.in_flight_controller = null;
-    const again = entry.refresh_after_fetch;
+    const replaced = version !== entry.write_version;
+    if (replaced && (entry.status === 'loading' || entry.status === 'refetching')) {
+        entry.error = undefined;
+        entry.status = entry.data === undefined ? 'idle' : 'success';
+    }
+    // A subscriber can echo values asynchronously or between two keys.
+    // Limit a write to one automatic trailing read. A second conflict
+    // remains stale for the next subscription, poll or explicit request.
+    // Explicit invalidations still schedule their own catch-up.
+    const again = entry.refresh_after_fetch || (replaced && !trailing);
     entry.refresh_after_fetch = false;
-    if (again) entry.is_stale = true;
+    if (again || replaced) entry.is_stale = true;
     notify(entry);
-    if (again && !entry.optimistic_write) refetch_stale_if_observed(entry);
+    if (again && !entry.optimistic_write && entry.is_stale && entry.subscribers.size > 0) {
+        refetch_in_background(entry, replaced);
+    }
 }
 
 /**
@@ -1305,8 +1440,8 @@ function observer_needs_fetch(entry, observer) {
  * unhandled promise rejection. Explicit `handle.refetch()` calls keep those
  * rejections loud, because nothing in handle state records them.
  */
-function refetch_in_background(entry) {
-    const request = refetch(entry);
+function refetch_in_background(entry, trailing = false) {
+    const request = refetch(entry, trailing);
     if (request && typeof request.catch === 'function') {
         request.catch(() => {});
     }
@@ -1317,11 +1452,9 @@ function refetch_stale_if_observed(entry, observer) {
     if (
         entry.fetch_semantics !== null &&
         entry.subscribers.size > 0 &&
-        (observer === undefined
-            ? entry.is_stale
-            : observer.subscribers.size > 0 &&
-              observer.entry === entry &&
-              observer_needs_fetch(entry, observer))
+        observer.subscribers.size > 0 &&
+        observer.entry === entry &&
+        observer_needs_fetch(entry, observer)
     ) {
         refetch_in_background(entry);
     }
@@ -1391,7 +1524,7 @@ function live_event(pool, event) {
         if (type === 'set') {
             // Use the same structural integer equality as prefix invalidation.
             // A shared field may hydrate as 42n while the event carries 42.
-            if (entry.response_kind !== 'json' || !deep_eq(frame.key, key) ||
+            if (entry.response_kind !== 'json' || !key_eq(frame.key, key) ||
                 (entry.revision !== null && revision <= entry.revision)) continue;
             const catching_up = entry.in_flight && entry.is_stale;
             accept_snapshot(entry, frame.data, revision);
@@ -1664,6 +1797,8 @@ function resolve_query_registration(
         );
     }
 
+    // The declared and effective keys share one DOM discovery pass.
+    seed_page_query_table();
     const static_seed = page_dehydrated_seed_for_key(key);
     const static_initial = static_seed?.state;
     // Adjacent dehydration describes only the SSR key. A live rebind must
@@ -1693,7 +1828,7 @@ function resolve_query_registration(
     const effective_key = rebinding || live_key
         ? key
         : locator && locator.key !== undefined
-          ? locator.key
+          ? decode_wire_key(locator.key)
           : key;
     const initial_seed = page_dehydrated_seed_for_key(effective_key) || static_seed;
     const initial = initial_seed?.state || (live_key ? undefined : adjacent_initial);
@@ -1791,51 +1926,67 @@ export function register_query(options) {
  * Build the typed accessor surface for an observer. Accessors resolve its
  * mutable current entry so a live-key rebind does not replace the handle.
  */
-function make_handle(entry, options = query_observer_options()) {
+function make_handle(entry, options) {
+    // Generated registrations have an explicit disposal contract. A public
+    // handle is owned by its caller, so snapshot reads need no strong link
+    // from the cache, and the last unsubscribe releases that link again.
     const observer = {
         entry,
-        options,
+        registered: options !== undefined,
+        options: options ?? query_observer_options(),
         subscribers: new Set(),
         disposed: false,
     };
-    entry.observers.add(observer);
+    if (observer.registered) entry.observers.add(observer);
     const handle = {
-        data: () => observer.entry.data,
-        status: () => observer.entry.status,
-        is_loading: () => observer.entry.status === 'loading',
-        is_success: () => observer.entry.status === 'success',
-        is_error: () => observer.entry.status === 'error',
-        is_refetching: () => observer.entry.status === 'refetching',
+        data: () => read().data,
+        status: () => read().status,
+        is_loading: () => read().status === 'loading',
+        is_success: () => read().status === 'success',
+        is_error: () => read().status === 'error',
+        is_refetching: () => read().status === 'refetching',
         // Staleness is computed on demand: an entry is stale if its
         // `is_stale` flag has been imperatively set (e.g. via
         // `invalidate()`), or if its `stale_time_ms` policy threshold
         // has elapsed since the last successful fetch. Computing this
         // on every read (rather than via a one-shot timer) means the
         // staleness window naturally re-arms after every refetch.
-        is_stale: () => observer_is_stale(observer.entry, observer),
-        error: () => observer.entry.error,
-        data_updated_at: () => observer.entry.data_updated_at,
-        error_updated_at: () => observer.entry.error_updated_at,
-        fetch_count: () => observer.entry.fetch_count,
-        download_loaded: () => observer.entry.download_loaded,
-        download_total: () => observer.entry.download_total,
-        download_percent: () => observer.entry.download_percent,
+        is_stale: () => observer_is_stale(read(), observer),
+        error: () => read().error,
+        data_updated_at: () => read().data_updated_at,
+        error_updated_at: () => read().error_updated_at,
+        fetch_count: () => read().fetch_count,
+        download_loaded: () => read().download_loaded,
+        download_total: () => read().download_total,
+        download_percent: () => read().download_percent,
         // Imperative actions (M8). Mutations land in M9.
         refetch: () => refetch(observer.entry),
         invalidate: () => invalidate(observer.entry),
         // Subscription surface used by bind_text / bind_conditional
         // and by cross-framework consumers.
         subscribe: (cb) => {
-            if (observer.disposed) {
+            if (observer.disposed || observer.entry.disposed) {
                 throw new Error(
                     'rsjs/query-disposed: cannot subscribe a handle from a disposed page generation',
                 );
             }
             let active = true;
             const subscription = (value) => {
-                if (active) cb(value);
+                if (!active || observer.disposed) return;
+                // Both ordinary notifications and a live key move deliver a
+                // snapshot here. An equal, synchronous echo is not a write.
+                // Capture the entry because cb can move the handle again.
+                const source = observer.entry;
+                const previous = source.notifying;
+                source.notifying = true;
+                try {
+                    cb(value);
+                } finally {
+                    source.notifying = previous;
+                }
             };
             const current_entry = observer.entry;
+            current_entry.observers.add(observer);
             current_entry.subscribers.add(subscription);
             observer.subscribers.add(subscription);
             current_entry.active_observers.add(observer);
@@ -1849,12 +2000,19 @@ function make_handle(entry, options = query_observer_options()) {
                 observer.subscribers.delete(subscription);
                 if (observer.subscribers.size === 0) {
                     subscribed_entry.active_observers.delete(observer);
+                    if (!observer.registered) subscribed_entry.observers.delete(observer);
                 }
                 recompute_query_entry_policy(subscribed_entry);
             };
         },
-        getSnapshot: () => observer.entry.data,
+        getSnapshot: () => read().data,
     };
+    // Only a generated live key installs this hook. Other query handles
+    // remain independent of the core scheduler.
+    function read() {
+        handle.__rsjs_before_read?.();
+        return observer.entry;
+    }
     QUERY_HANDLE_OBSERVERS.set(handle, observer);
     return handle;
 }
@@ -1880,7 +2038,7 @@ export function dispose_query(handle) {
             'rsjs/query-dispose-handle: dispose_query requires a query handle from this runtime',
         );
     }
-    if (observer.disposed) {
+    if (observer.disposed || observer.entry.disposed) {
         return false;
     }
 
@@ -1907,7 +2065,7 @@ export function dispose_query(handle) {
  */
 export function rebind_query(handle, options) {
     const observer = QUERY_HANDLE_OBSERVERS.get(handle);
-    if (!observer || observer.disposed) {
+    if (!observer || observer.disposed || observer.entry.disposed) {
         throw new Error(
             'rsjs/query-rebind-handle: rebind_query requires a live query handle from this page generation',
         );
@@ -1919,7 +2077,12 @@ export function rebind_query(handle, options) {
     observer.options = observer_options;
     if (next_entry === previous_entry) {
         recompute_query_entry_policy(previous_entry);
-        refetch_stale_if_observed(previous_entry, observer);
+        // A generated watcher checks even a failed dependency on the
+        // inactive side of a branch. Re-evaluating an identical key is
+        // not a freshness trigger. Keep explicit rebind policy intact.
+        if (!options.live_key || !handle.__rsjs_before_read) {
+            refetch_stale_if_observed(previous_entry, observer);
+        }
         return false;
     }
 
@@ -1937,7 +2100,7 @@ export function rebind_query(handle, options) {
     recompute_query_entry_policy(previous_entry);
 
     observer.entry = next_entry;
-    next_entry.observers.add(observer);
+    if (observer.registered || active) next_entry.observers.add(observer);
     if (active && observer_needs_fetch(next_entry, observer)) {
         // Start/join before attaching the moved callbacks. Existing observers
         // see the entry transition; the moved observer receives one explicit
@@ -1953,11 +2116,7 @@ export function rebind_query(handle, options) {
     if (observer.subscribers.size) next_entry.active_observers.add(observer);
     recompute_query_entry_policy(next_entry);
 
-    if (active) {
-        for (const subscription of Array.from(observer.subscribers)) {
-            subscription(next_entry.data);
-        }
-    }
+    if (active) notify(next_entry, observer.subscribers);
     return true;
 }
 
@@ -1993,6 +2152,7 @@ export function dispose_page_query_state() {
     PAGE_DEHYDRATED.clear();
     DEHYDRATED.clear();
     MUTATION_METADATA.clear();
+    forget_page_seed_scan();
     PAGE_DEHYDRATED_TABLE_SOURCES = new WeakMap();
 
     for (const entry of MUTATIONS.values()) {
@@ -2018,6 +2178,7 @@ export const rsjs = {
     /** Look up (or create-if-missing) a handle for the given key. */
     query(key) {
         seed_dehydrated_state();
+        seed_page_query_table();
         const initial_seed = page_dehydrated_seed_for_key(key);
         const skey = stringify_key(key);
         let entry = CACHE.get(skey);
@@ -2032,6 +2193,9 @@ export const rsjs = {
                 reconcile_ranked_ssr_seed(skey, initial_seed.state, initial_seed.rank);
             }
         }
+        // A failed speculative insert must leave this page-scoped slot
+        // reachable by a handle that has yet to subscribe.
+        entry.public_lookup = true;
         return make_handle(entry);
     },
 
@@ -2189,31 +2353,9 @@ export function get_entry(key) {
 }
 
 /**
- * Iterate every cache entry. **Internal**: used by the M9 mutation
- * runtime's `invalidates: [keys]` walker. Not part of the stable
- * public surface; entries are yielded by reference so cross-
- * framework consumers could mutate them. The double-underscore
- * prefix marks the bridge as runtime-internal.
- */
-function __iter_entries() {
-    return CACHE.entries();
-}
-
-/**
- * Imperatively replace an entry's data. Used by M9 optimistic
- * updates: a mutation's `optimistic` block calls `set_data(key,
- * next)` synchronously to snap the UI into the optimistic shape,
- * then rolls back on rejection.
- *
- * Cost: O(structure) `deep_eq` walk on every write. For large query
- * results (deeply-nested objects / long arrays) this is non-trivial.
- * The trade-off is avoiding a duplicate `notify` on the rare
- * optimistic-rollback equality case (rollback to a value that
- * happens to match the post-mutation value). v0.2 may switch to
- * `Object.is` if subscribers prove tolerant of the occasional
- * double-notify; the structural compare is the safer default for v0.1
- * because re-rendering large query results can be expensive on the
- * subscriber side.
+ * Imperatively replace cached data. Even an equal value supersedes older
+ * requests. Compare structurally to preserve snapshot identity and avoid
+ * duplicate notifications when the visible value and status are unchanged.
  */
 export function set_data(key, data) {
     write_query_data(key, data);
@@ -2225,8 +2367,13 @@ function write_query_data(key, data, changes) {
     const created = !entry;
     if (created) {
         entry = make_entry();
+        entry._raw_key = key;
         CACHE.set(skey, entry);
     }
+    const equal = !created && deep_eq(entry.data, data);
+    // A subscriber echoing its current snapshot during notification is not a
+    // new write. Otherwise every trailing request can supersede itself.
+    if (equal && !changes && entry.notifying) return;
     // Record the exact fields this write changes before notifying subscribers.
     let change;
     if (changes) {
@@ -2236,6 +2383,7 @@ function write_query_data(key, data, changes) {
             before: {
                 data: entry.data,
                 status: entry.status,
+                error: entry.error,
                 data_updated_at: entry.data_updated_at,
                 fetch_count: entry.fetch_count,
             },
@@ -2244,6 +2392,7 @@ function write_query_data(key, data, changes) {
     }
     claim_client_query_entry(entry);
     entry.optimistic_write = change;
+    if (!change) entry.write_version += 1;
     if (created) {
         entry.data = data;
         entry.status = data !== undefined ? 'success' : 'idle';
@@ -2252,23 +2401,12 @@ function write_query_data(key, data, changes) {
         notify(entry);
         return;
     }
-    // Short-circuit when the new value is structurally equal to the
-    // previous value. This matters most for optimistic-update
-    // rollback: if `prev === optimistic_value` (e.g. the user set
-    // the cart to its existing contents), the rollback path used to
-    // fire two notifications back-to-back. Subscribers that drive
-    // expensive renders would re-paint twice for no net change.
-    if (deep_eq(entry.data, data)) {
-        // Still bump status / timestamp so the entry no longer reads
-        // as `loading`, but skip the subscriber walk.
-        entry.status = 'success';
-        entry.data_updated_at = Date.now();
-        return;
-    }
-    entry.data = data;
+    const recovered = entry.status !== 'success' || entry.error !== undefined;
+    if (!equal) entry.data = data;
+    entry.error = undefined;
     entry.status = 'success';
     entry.data_updated_at = Date.now();
-    notify(entry);
+    if (!equal || recovered) notify(entry);
 }
 
 // Concurrent mutations may touch the same query. Only its current writer can
@@ -2278,24 +2416,52 @@ function finish_optimistic_writes(changes, failed, defer_read = false) {
         write.finished = true;
         write.failed = failed;
         const entry = write.entry;
+        // A confirmation can arrive underneath another provisional writer.
+        // Its value is still the rollback target if that newer write fails.
+        if (!failed) {
+            // A reset, push or independent write can revoke the whole chain.
+            // Its replacement must not lose a later refetch to this old save.
+            let owner = entry.optimistic_write;
+            while (owner && owner !== write) owner = owner.previous;
+            if (!owner) continue;
+            entry.write_version += 1;
+            write.confirmed_at_fetch_count = entry.fetch_count;
+        }
         if (entry.optimistic_write !== write) continue;
         if (!failed) {
             entry.optimistic_write = undefined;
+            // A GET may have failed while this value was provisional.
+            if (entry.status === 'error') {
+                entry.status = 'success';
+                entry.error = undefined;
+                notify(entry);
+            }
             continue;
         }
         let restore = write;
-        while (restore.previous?.failed) restore = restore.previous;
+        // Restore an error cleared by the speculative write, but retain
+        // the result of any fetch that completed after that write.
+        for (;;) {
+            if (entry.fetch_count === restore.before.fetch_count) entry.error = restore.before.error;
+            if (!restore.previous?.failed) break;
+            restore = restore.previous;
+        }
         entry.optimistic_write = restore.previous?.finished ? undefined : restore.previous;
-        if (restore.created && !entry.fetch_semantics && !entry.subscribers.size && !entry.observers.size) {
+        if (restore.created && !entry.public_lookup && !entry.fetch_semantics &&
+            !entry.subscribers.size && !entry.observers.size) {
             if (CACHE.get(write.skey) === entry) CACHE.delete(write.skey);
             continue;
         }
         entry.data = restore.before.data;
         entry.data_updated_at = restore.before.data_updated_at;
         if (restore.counted_initial_data) entry.fetch_count -= 1;
+        // An earlier save may have committed while hidden underneath this
+        // edit. Only an error from a fetch after that commit can survive.
+        const confirmed = restore.previous?.confirmed_at_fetch_count === entry.fetch_count;
+        if (confirmed) entry.error = undefined;
         if (entry.in_flight) {
             entry.status = entry.data === undefined ? 'loading' : 'refetching';
-        } else if (entry.fetch_count !== restore.before.fetch_count) {
+        } else if (confirmed || entry.fetch_count !== restore.before.fetch_count) {
             // A discarded old revision also increments the fetch count while
             // leaving the optimistic write in place.
             entry.status = entry.error !== undefined ? 'error'
@@ -2554,15 +2720,12 @@ function invalidate_keys(targets, strategy) {
         return [t];
     });
     const generation = QUERY_GENERATION;
-    for (const [skey, entry] of __iter_entries()) {
+    for (const entry of CACHE.values()) {
         // A notification can navigate synchronously and repopulate the map.
         if (generation !== QUERY_GENERATION) break;
-        // Reverse-engineer the entry's structural key from its
-        // stringified form. We cached the raw key on the entry the
-        // first time it was registered; fall back to JSON.parse for
-        // entries we have only the stringified form for.
-        const entry_key = entry._raw_key ?? safe_parse_key(skey);
-        if (!entry_key) continue;
+        // BigInt cache identities are not JSON. Every entry retains its
+        // original structural key, including entries created by set_data.
+        const entry_key = entry._raw_key;
         if (any_prefix_matches(target_keys, entry_key)) {
             if (strategy === 'reconcile' && entry.optimistic_write) {
                 // The remaining writer owns this value. Its success or
@@ -2599,7 +2762,7 @@ function any_prefix_matches(targets, entry_key) {
         if (t_arr.length > entry_arr.length) continue;
         let ok = true;
         for (let i = 0; i < t_arr.length; i += 1) {
-            if (!deep_eq(t_arr[i], entry_arr[i])) {
+            if (!key_eq(t_arr[i], entry_arr[i])) {
                 ok = false;
                 break;
             }
@@ -2607,19 +2770,6 @@ function any_prefix_matches(targets, entry_key) {
         if (ok) return true;
     }
     return false;
-}
-
-/**
- * Best-effort recovery of a structural key from its stringified
- * form. The stringify_key helper produces JSON-ish output for the
- * common (array-of-primitives) case; we lean on JSON.parse here.
- */
-function safe_parse_key(skey) {
-    try {
-        return JSON.parse(skey);
-    } catch (_) {
-        return null;
-    }
 }
 
 /**
@@ -2636,10 +2786,10 @@ function safe_parse_key(skey) {
  */
 export function register_mutation({ island, mutation_id, key, runner, invalidates, options, root }) {
     const metadata = mutation_metadata_for(island, mutation_id, root);
-    const effective_key = has_own(metadata, 'key') ? metadata.key : key;
+    const effective_key = has_own(metadata, 'key') ? decode_wire_key(metadata.key) : key;
     const effective_runner = has_own(metadata, 'runner') ? metadata.runner : runner;
     const effective_invalidates = has_own(metadata, 'invalidates')
-        ? metadata.invalidates
+        ? decode_wire_key(metadata.invalidates)
         : invalidates;
     const effective_options = has_own(metadata, 'options') ? metadata.options : options;
 
@@ -2650,7 +2800,7 @@ export function register_mutation({ island, mutation_id, key, runner, invalidate
         // sharing a mutation key must agree on the runner +
         // invalidates + options. Mismatches almost always indicate a
         // bug (e.g. two islands targeting different endpoints).
-        const invalidates_eq = deep_eq(entry.invalidates || [], effective_invalidates || []);
+        const invalidates_eq = key_eq(entry.invalidates || [], effective_invalidates || []);
         if (
             !shallow_eq_fetcher(entry.runner, effective_runner) ||
             !invalidates_eq ||

@@ -175,7 +175,7 @@ fn print_inspect(args: SiteInspectArgs) -> Result<()> {
         "loaderKey": (!consumers.is_empty()).then_some("system:database-status"),
         "consumers": consumers,
         "uniqueStaticKeys": usize::from(!consumers.is_empty()),
-        "clientJavaScript": "none"
+        "clientJavaScript": "unmeasured"
     });
     if args.json {
         println!("{}", serde_json::to_string_pretty(&value)?);
@@ -196,7 +196,7 @@ fn print_inspect(args: SiteInspectArgs) -> Result<()> {
                 consumers.len()
             );
         }
-        println!("Client JS   none");
+        println!("Client JS   unmeasured (see proa rsjs bytes --help)");
     }
     Ok(())
 }

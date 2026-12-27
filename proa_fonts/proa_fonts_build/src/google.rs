@@ -29,36 +29,76 @@ pub struct GoogleFace {
     pub unicode_range: String,
 }
 
+/// Maximum size of a Google Fonts CSS or binary font download (16 MiB).
+#[cfg(feature = "fetch")]
+const MAX_GOOGLE_FETCH_BYTES: usize = 16 * 1024 * 1024;
+
 /// Fetch and resolve a Google declaration into the face inputs to vend.
 #[cfg(feature = "fetch")]
 pub fn resolve(req: &FontRequest) -> Result<Vec<FaceInput>, BuildError> {
+    use std::time::Duration;
+
     let url = css_url(req);
     let client = reqwest::blocking::Client::builder()
         .user_agent(BROWSER_UA)
+        .timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| BuildError::Fetch(e.to_string()))?;
-    let css = client
-        .get(&url)
-        .send()
-        .and_then(reqwest::blocking::Response::error_for_status)
-        .and_then(reqwest::blocking::Response::text)
-        .map_err(|e| BuildError::Fetch(format!("{url}: {e}")))?;
+    let css_bytes = fetch_bytes(&client, &url)?;
+    let css = String::from_utf8(css_bytes)
+        .map_err(|e| BuildError::Fetch(format!("{url}: invalid UTF-8: {e}")))?;
 
     let faces = select_faces(req, &css)?;
 
     let mut out = Vec::with_capacity(faces.len());
     for face in faces {
-        let bytes = client
-            .get(&face.url)
-            .send()
-            .and_then(reqwest::blocking::Response::error_for_status)
-            .map_err(|e| BuildError::Fetch(format!("{}: {e}", face.url)))?
-            .bytes()
-            .map_err(|e| BuildError::Fetch(format!("{}: {e}", face.url)))?
-            .to_vec();
+        if !is_trusted_google_font_url(&face.url) {
+            return Err(BuildError::Fetch(format!(
+                "refusing untrusted font asset URL `{}`",
+                face.url
+            )));
+        }
+        let bytes = fetch_bytes(&client, &face.url)?;
         out.push(face_input(req, &face, bytes));
     }
     Ok(out)
+}
+
+#[cfg(feature = "fetch")]
+fn fetch_bytes(client: &reqwest::blocking::Client, url: &str) -> Result<Vec<u8>, BuildError> {
+    use std::io::Read as _;
+    let response = client
+        .get(url)
+        .send()
+        .map_err(|e| BuildError::Fetch(format!("{url}: {e}")))?;
+    if !response.status().is_success() {
+        return Err(BuildError::Fetch(format!("{url}: {}", response.status())));
+    }
+    let mut bytes = Vec::new();
+    response
+        .take((MAX_GOOGLE_FETCH_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| BuildError::Fetch(format!("{url}: {e}")))?;
+    if bytes.len() > MAX_GOOGLE_FETCH_BYTES {
+        return Err(BuildError::Fetch(format!(
+            "{url}: response exceeded {MAX_GOOGLE_FETCH_BYTES} byte limit"
+        )));
+    }
+    Ok(bytes)
+}
+
+/// Only allow Google Fonts binary downloads from the canonical `fonts.gstatic.com`
+/// HTTPS origin to prevent SSRF via tampered CSS responses.
+#[cfg(any(feature = "fetch", test))]
+fn is_trusted_google_font_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://fonts.gstatic.com/") else {
+        return false;
+    };
+    !rest.is_empty()
+        && !rest.starts_with('/')
+        && !rest.contains(['@', '\\'])
+        && !rest.bytes().any(|b| b <= 0x20 || b == 0x7f)
 }
 
 /// Filter the parsed CSS down to the faces the declaration selects.
@@ -132,7 +172,7 @@ pub fn wanted_subsets(req: &FontRequest) -> Vec<String> {
 
 /// Build the Google Fonts `css2` request URL for a declaration.
 pub fn css_url(req: &FontRequest) -> String {
-    let family = req.family.replace(' ', "+");
+    let family = encode_query_component(&req.family);
     let italic = req.styles.contains(&FontStyle::Italic);
     let mut weights = req.weights.clone();
     if weights.is_empty() {
@@ -159,8 +199,55 @@ pub fn css_url(req: &FontRequest) -> String {
         format!(":wght@{}", list.join(";"))
     };
 
-    let display = req.display.as_deref().unwrap_or("swap");
+    let display = encode_query_component(req.display.as_deref().unwrap_or("swap"));
     format!("https://fonts.googleapis.com/css2?family={family}{axis}&display={display}")
+}
+
+fn encode_query_component(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        match b {
+            b' ' => out.push('+'),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => {
+                use std::fmt::Write;
+                let _ = write!(out, "%{b:02X}");
+            }
+        }
+    }
+    out
+}
+
+/// Validate a CSS `unicode-range` value against the CSS Fonts `<urange>`
+/// grammar so external CSS responses cannot break out of `<style>` or inject
+/// arbitrary CSS rules.
+pub(crate) fn is_valid_unicode_range(value: &str) -> bool {
+    fn code_point(s: &str) -> Option<u32> {
+        if !(1..=6).contains(&s.len()) || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        u32::from_str_radix(s, 16).ok().filter(|cp| *cp <= 0x10ffff)
+    }
+    value.split(',').all(|part| {
+        let part = part.trim();
+        let Some(rest) = part.strip_prefix("U+").or_else(|| part.strip_prefix("u+")) else {
+            return false;
+        };
+        if let Some((start, end)) = rest.split_once('-') {
+            matches!((code_point(start), code_point(end)), (Some(a), Some(b)) if a <= b)
+        } else if rest.ends_with('?') {
+            (1..=6).contains(&rest.len())
+                && rest
+                    .trim_end_matches('?')
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit())
+                && code_point(&rest.replace('?', "F")).is_some()
+        } else {
+            code_point(rest).is_some()
+        }
+    })
 }
 
 /// Parse the `@font-face` blocks out of a Google Fonts CSS response, tagging
@@ -191,7 +278,7 @@ pub fn parse_google_css(css: &str) -> Vec<GoogleFace> {
                 }
             }
         }
-        i += 1;
+        i += css[i..].chars().next().map_or(1, char::len_utf8);
     }
     faces
 }
@@ -215,7 +302,12 @@ fn parse_font_face_block(block: &str, subset: &str) -> Option<GoogleFace> {
             }
             "font-weight" => weight = parse_weight(v),
             "src" => url = extract_url(v),
-            "unicode-range" => unicode_range = Some(v.to_string()),
+            "unicode-range" => {
+                if !is_valid_unicode_range(v) {
+                    return None;
+                }
+                unicode_range = Some(v.to_string());
+            }
             _ => {}
         }
     }
@@ -297,6 +389,36 @@ mod tests {
   unicode-range: U+0000-00FF;
 }
 ";
+
+    #[test]
+    fn google_inputs_are_confined_and_validated() {
+        assert!(is_trusted_google_font_url(
+            "https://fonts.gstatic.com/s/font.woff2"
+        ));
+        for url in [
+            "http://fonts.gstatic.com/s/font",
+            "https://fonts.gstatic.com.example/s/font",
+            "https://fonts.gstatic.com@other.test/font",
+        ] {
+            assert!(!is_trusted_google_font_url(url));
+        }
+        assert!(is_valid_unicode_range("U+0-FF, u+4??, U+10FFFF"));
+        for invalid in [
+            "U+0; body{}",
+            "U+fff</style>",
+            "U+?0",
+            "U+FF-01",
+            "U+110000",
+        ] {
+            assert!(!is_valid_unicode_range(invalid));
+        }
+        assert_eq!(parse_google_css(&format!("世界🌊{SAMPLE_CSS}")).len(), 3);
+        assert!(parse_google_css(
+            &SAMPLE_CSS.replace("unicode-range: U+", "unicode-range: invalid U+")
+        )
+        .is_empty());
+        assert_eq!(encode_query_component("A & B#"), "A+%26+B%23");
+    }
 
     #[test]
     fn parses_google_css_blocks_with_subsets() {

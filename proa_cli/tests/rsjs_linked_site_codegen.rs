@@ -443,6 +443,7 @@ mod query_ui {
 
     pub struct QueryResults {
         pub topic: &'static str,
+        pub level: f32,
     }
 
     #[rsjs(component, client)]
@@ -454,7 +455,7 @@ mod query_ui {
         {
             RenderOutcome::pending(async move {
                 let results: rsjs::Query<String> = rsjs::query_with_initial(
-                    rsjs::QueryKey::new(("results", self.topic)),
+                    rsjs::QueryKey::new(("results", self.topic, self.level)),
                     String::from("ready"),
                     rsjs::FetchRequest {
                         url: "/api/results",
@@ -466,6 +467,8 @@ mod query_ui {
 
                 proa_macros::html! {
                     <section data-query-results>
+                        <p data-level={self.level}>{self.level}</p>
+                        <p>{self.level >= 0.7}</p>
                         <output>{results.data()}</output>
                         <button type="button" on_click={|_| results.refetch()}>
                             "Refresh"
@@ -500,16 +503,21 @@ mod query_page {
         {
             RenderOutcome::pending(async move {
                 let topic = rsjs::signal("rust");
+                let level: rsjs::Signal<f32> = rsjs::signal(325377.125);
 
                 proa_macros::html! {
                     <main data-query-page>
                         {ImportedQueryResults {
                             topic: topic.get(),
+                            level: level.get(),
                         }}
                         <button
                             type="button"
                             data-change-query-key
-                            on_click={|_| topic.set("web")}
+                            on_click={|_| {
+                                topic.set("web");
+                                level.set(0.7);
+                            }}
                         >
                             "Change topic"
                         </button>
@@ -1006,6 +1014,20 @@ fn main() {
         "the SeedOnce child must retain a child-owned local signal rather than requiring a parent alias:\n{}",
         seeded_fragment.js_source
     );
+    assert!(
+        query.contains("data-level=\"325377.13\"")
+            && query.contains("[\"results\",\"rust\",325377.12]"),
+        "Display attributes and JSON keys choose different digits on an f32 tie: {query}"
+    );
+    assert!(
+        query_results_fragment.js_source.contains("._display_f32?.() ?? "),
+        "the child must read the parent's Display spelling for its ordinary attribute"
+    );
+    assert!(
+        query_page_fragment.js_source.contains(" = f32_prop(__sig_"),
+        "the parent must export the seed representation for the child's live prop:\n{}",
+        query_page_fragment.js_source
+    );
     for fragment in [query_page_fragment, query_results_fragment] {
         assert!(
             query_owner
@@ -1473,8 +1495,8 @@ fn assert_live_query_key(
         .collect::<Vec<_>>();
     assert_eq!(
         key_dependencies.len(),
-        1,
-        "the inbound topic must remain a normative query-key dependency"
+        2,
+        "both the inbound topic and level must remain query-key dependencies"
     );
     assert_eq!(
         plan.owners.candidate_to_owner[&root_site.candidate],
