@@ -293,9 +293,10 @@ This async example expects the route's loader to return
 `LoadValue::typed(42_u32)` for `price:featured`. Use a normal value and the
 synchronous implementation when there is no async work.
 
-For managed HTML documents, the selected Page declares `ROLE = PAGE`, ancestor
-layouts declare `LAYOUT`, and the document contains one head outlet. Ordinary
-components keep the default `COMPONENT` role. The low-level drivers below use
+The Page router supplies metadata roles at registration. If you assemble a
+managed HTML document by hand, declare `ROLE = PAGE` on the selected Page and
+`LAYOUT` on ancestors with head hooks. Place one head outlet in the document.
+Ordinary children keep the default `COMPONENT` role. The low-level drivers below use
 manual rendering unless you configure a managed document explicitly. See
 [Layouts and Pages](/docs/framework/layouts-and-pages).
 

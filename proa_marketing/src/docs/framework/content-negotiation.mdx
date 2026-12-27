@@ -33,9 +33,7 @@ pub fn routes() -> Router {
 Put the HTML and Markdown renderers in the same file. The title and body come from the same fields. Each renderer chooses how to present them.
 
 ```rust filename="src/app/guide.rs" check="formats/guide"
-use proa::{
-    html_sync, md_sync, ComponentRole, MdRenderSync, WebContext, WebRenderSync, WriteError,
-};
+use proa::{html_sync, md_sync, MdRenderSync, WebContext, WebRenderSync, WriteError};
 
 #[derive(Clone, Copy)]
 pub struct GuidePage {
@@ -44,8 +42,6 @@ pub struct GuidePage {
 }
 
 impl WebRenderSync for GuidePage {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
-
     fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
         html_sync! {
             <main data-guide>
@@ -102,15 +98,11 @@ Here is a complete dynamic Page. Pass the constructor `Issue` to `.page("/issues
 
 ```rust filename="src/app/issue.rs" check="formats/issue"
 use axum::extract::Path;
-use proa::{
-    html_sync, md_sync, ComponentRole, MdRenderSync, WebContext, WebRenderSync, WriteError,
-};
+use proa::{html_sync, md_sync, MdRenderSync, WebContext, WebRenderSync, WriteError};
 
 pub struct Issue(pub Path<u32>);
 
 impl WebRenderSync for Issue {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
-
     fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
         let Self(Path(id)) = self;
         html_sync! { <main data-issue><h1>"Issue "{id}</h1></main> }.render(cx)

@@ -31,7 +31,7 @@ let app = FrameworkBuilder::new()
     .try_build()?;
 ```
 
-`RootDocument` is the `LAYOUT` component containing the document markup and head outlet; `HomePage` declares `ROLE = PAGE`. See [Layouts and Pages](/docs/framework/layouts-and-pages) for complete implementations. Replace the public origin with trusted application configuration.
+This handler builds its document by hand, so `RootDocument` declares `ROLE = LAYOUT` and contains the head outlet. `HomePage` declares `ROLE = PAGE`. The [Page router](/docs/framework/layouts-and-pages) supplies these roles automatically. Replace the public origin with trusted application configuration.
 
 Use `with_dynamic_routes` for an ordinary Axum router. Route specifications are optional: use `with_dynamic_routes_and_metadata` when you also need their route-mode or other specification metadata. Legacy route titles do not populate the managed head; use `render_head` or app-wide defaults.
 

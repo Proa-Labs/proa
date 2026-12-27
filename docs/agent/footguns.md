@@ -380,14 +380,15 @@ and removes the call-site adapter. Explicit custom components use
 
 ### "E0080: evaluation panicked: render_head requires an explicit role"
 
-**Triggered by:** overriding `render_head` (or `render_head_send` /
-`render_head_send_sync`) without `const ROLE`, or with an explicit
-`ComponentRole::COMPONENT`. Ordinary components never run head hooks, so the
-override would be skipped silently. The error appears during `cargo build`
-(code generation), not `cargo check`. It points into `proa_core`; the offending
-type is in the `evaluation of ... <YourType as WebRender>::render_head` note.
+This error comes from dispatching a component directly with a head hook and
+no provider role. It appears during `cargo build`. The `evaluation of ...` note
+names the component.
 
-**Fix:** declare the role on the impl that overrides the hook:
+The Page router supplies roles. If the component is already registered, look
+for a second use in a template or a manually assembled response. If the handler
+can use the router's document, call `shell.render(page)`. To keep a hand-built
+managed document, declare the role on its render implementation.
+
 ```rust
 impl<L: DataLoader> WebRender<L> for ProductPage {
     const ROLE: proa::ComponentRole = proa::ComponentRole::PAGE; // or LAYOUT
@@ -400,8 +401,9 @@ impl<L: DataLoader> WebRender<L> for ProductPage {
 A forwarding wrapper (`const ROLE = T::ROLE`) must return the inner hook's
 future directly, `fn render_head(&self, cx) -> impl Future<..> {
 self.0.render_head(cx) }`; wrapping it in `async { .. }` reads as an override
-when `T` is an ordinary component. `cargo proa lint` reports the same mistake as
-`render/head-role-required` without building.
+when `T` is an ordinary component. `cargo proa lint` reports
+`render/head-role-required` for direct uses it can resolve. Build the app to
+check generic or forwarded roles.
 
 ---
 

@@ -120,11 +120,12 @@ pub trait WebRender<L: DataLoader = NoLoader, B: WriteBuf = RenderBuffer> {
 Use `WebRenderSync` by default. Use `WebRender` when the body or metadata hook
 needs to `.await`. Async head hooks use native
 `async fn render_head(&self, cx: &mut WebContext<L>) -> Result<(), WriteError>`.
-Declare `const ROLE: ComponentRole = ComponentRole::PAGE` on the selected Page,
-including inherited-only Pages; ancestor metadata providers declare `LAYOUT`.
-Run `cargo proa lint <changed-paths> --deny warnings` to catch head overrides
-with missing roles or an explicit `COMPONENT` role. Async role validation is a
-source check; sync hooks also retain a code-generation assertion.
+Omit `const ROLE` on components used only through `.page()`, `.page_html()`,
+`.layout()`, `.document()` or `shell.render(page)`. The Page router supplies it.
+In hand-built managed documents, declare `ComponentRole::PAGE` even on a Page
+with no hook and `ComponentRole::LAYOUT` on ancestor metadata providers.
+Run `cargo proa lint <changed-paths> --deny warnings` and build the app to
+check direct render sites and both sync and async hooks.
 The `B` parameter is the advanced custom-writer escape hatch. Application
 components normally omit it and implement `WebRenderSync<L>` or `WebRender<L>`;
 that selects the default owned `RenderBuffer` and leaves only the loader

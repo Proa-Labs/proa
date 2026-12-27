@@ -115,6 +115,8 @@ where
     C: WebRenderSync<L, B>,
     Ef: WebRenderSync<L, B>,
 {
+    const __PROA_CAN_REGISTER: bool = false;
+
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         if Ef::ROLE.is_page() {
             if let Some(document) = cx.head_state().document() {
@@ -150,6 +152,8 @@ where
     C: WebRender<L, B>,
     Ef: Clone + WebRenderSync<L, B> + WebRenderSync<L, RenderBuffer> + 'static,
 {
+    const __PROA_CAN_REGISTER: bool = false;
+
     fn render(
         self,
         cx: &mut WebContext<L, B>,

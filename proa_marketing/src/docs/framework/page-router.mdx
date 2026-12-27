@@ -72,12 +72,12 @@ src/
 
 ## Write the Pages
 
-A Page is a render component with `ComponentRole::PAGE`. Use a cloneable value for a fixed page like `Home`. For a request-dependent Page, pass a constructor. Here `Project` takes Axum's `Path<String>` extractor. Both render methods receive the same decoded name.
+Register a render component with `.page()` or `.page_html()` and the router treats it as the selected Page. You can implement `render_head` without declaring `const ROLE`. Use a cloneable value for a fixed page like `Home`. For a request-dependent Page, pass a constructor. Here `Project` takes Axum's `Path<String>` extractor. Both render methods receive the same decoded name.
 
 ```rust filename="src/app/project.rs" check="app/project"
 use axum::extract::Path;
 use proa::{
-    html_sync, md_sync, ComponentRole, MdRenderSync, SyncHeadOperation,
+    html_sync, md_sync, MdRenderSync, SyncHeadOperation,
     WebContext, WebRenderSync, WriteError,
 };
 
@@ -85,8 +85,6 @@ use proa::{
 pub struct Home;
 
 impl WebRenderSync for Home {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
-
     fn render_head(&self, cx: &mut WebContext) -> impl SyncHeadOperation {
         cx.head_mut().title("Projects")
     }
@@ -104,8 +102,6 @@ impl WebRenderSync for Home {
 pub struct Project(pub Path<String>);
 
 impl WebRenderSync for Project {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
-
     fn render_head(&self, cx: &mut WebContext) -> impl SyncHeadOperation {
         let Self(Path(name)) = self;
         cx.head_mut().title(name.clone())
@@ -137,14 +133,12 @@ impl MdRenderSync for Project {
 `.layout(Projects)` wraps the Pages already on that router, including any nested routers registered above the call. It leaves later registrations and ordinary Axum handlers alone. If you call `.layout(Inner).layout(Outer)`, the HTML order is `Outer → Inner → Page`.
 
 ```rust filename="src/app/layout.rs" check="app/layout"
-use proa::{html, ComponentRole, RenderOutcome, WebContext, WebRender, WriteError};
+use proa::{html, RenderOutcome, WebContext, WebRender, WriteError};
 use std::future::Future;
 
 pub struct Projects<C>(pub C);
 
 impl<C: WebRender> WebRender for Projects<C> {
-    const ROLE: ComponentRole = ComponentRole::LAYOUT;
-
     async fn render_head(&self, cx: &mut WebContext) -> Result<(), WriteError> {
         cx.head_mut().title_template("%s | Projects")
     }
@@ -179,14 +173,12 @@ Every visit goes through the server. When the account, permissions or other visi
 Proa supplies a minimal HTML document and managed head by default. Omit `.document(SiteDocument)` to use it. Define your own when you need global CSS, fonts, theme setup, or custom markup. Put `{cx.head()}` once inside `<head>` and render the child once inside `<body>`. If nested routers specify documents, the one closest to the Page wins.
 
 ```rust filename="src/app/document.rs" check="app/document"
-use proa::{html, ComponentRole, RenderOutcome, WebContext, WebRender, WriteError};
+use proa::{html, RenderOutcome, WebContext, WebRender, WriteError};
 use std::future::Future;
 
 pub struct SiteDocument<C>(pub C);
 
 impl<C: WebRender> WebRender for SiteDocument<C> {
-    const ROLE: ComponentRole = ComponentRole::LAYOUT;
-
     fn render(
         self,
         cx: &mut WebContext,

@@ -13,9 +13,13 @@ macros and shared HTML/Markdown implementations, including cached documents.
 
 ## Managed HTML Page boundary
 
-Every managed-head HTML document needs one explicitly declared Page. Put this
-constant in the selected Page's `WebRender` or `WebRenderSync` impl, and in any
-corresponding Send render impl:
+Every managed document needs one selected Page. The Axum Page router supplies
+its role through `.page()`, `.page_html()` or `shell.render(page)` and the
+ancestor role through `.layout()` or `.document()`. Omit `const ROLE` on
+components used only there, including components with `render_head`.
+
+If you also compose a managed document directly, declare the role on that
+component's render impl, including any corresponding Send render impl.
 
 ```rust
 const ROLE: proa::ComponentRole = proa::ComponentRole::PAGE;
@@ -35,25 +39,25 @@ the same for sync, async, Send and adapted rendering. Plain
 `HeadError::ManualMode`. Keep visual wrappers on the default `COMPONENT` role
 when they need to render inside a Page or in manual mode.
 
-Test through the document's actual managed route, including an outlet and an
-explicit Page, and verify head publication while body work remains pending.
+Test through the document's actual managed route, including an outlet and a
+selected Page, and verify head publication while body work remains pending.
 Calling `render` directly exercises only the body and bypasses lifecycle dispatch.
 Run `cargo proa lint <changed-paths> --deny warnings` for changed hooks.
-`render/head-role-required` rejects an override with a missing role declaration
-or an explicit `COMPONENT` role. Forwarded roles and application constants are
-not evaluated by the lint; ensure they resolve to `LAYOUT` or `PAGE`. Every hook
-surface, sync and async, also retains a compiler assertion during code
-generation; run `cargo build`, since `cargo check` does not instantiate it.
+`render/head-role-required` checks explicit `COMPONENT` hooks and Send hooks
+without a role at their definitions. For local hooks with no declaration, the
+lint checks direct uses that it can resolve. A registration may be in another
+crate. Build the app for checks on generic dispatch and forwarded constants.
+`cargo check` alone does not instantiate the code-generation assertions.
 
-A Page with neither a hook nor a declared role remains indistinguishable from an
+Outside the Page router, a Page with no hook or declared role looks like an
 ordinary component. Choosing `LAYOUT` for the selected Page also leaves no Page
-boundary. These cases leave preparation unsealed: a completed render fails with
+boundary. These cases leave preparation unsealed. A completed render fails with
 `MissingPage` or `OrphanProvider`, while pending body work can wait until the
 preparation deadline (30 seconds by default in the Axum streaming adapter).
 
 Keep interactive islands inside an ordinary SSR Page wrapper. The current
-`#[rsjs(component...)]` analyzer accepts only the render method in its impl;
-put the Page role and head hook on the wrapper rather than the analyzed island.
+`#[rsjs(component...)]` analyzer accepts only the render method in its impl.
+Put head hooks on the wrapper and register that wrapper as the Page.
 See [managed document head](api-reference/render-traits.md#managed-document-head)
 for dispatch, inheritance, and hook signatures.
 

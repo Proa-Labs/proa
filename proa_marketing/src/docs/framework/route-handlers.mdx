@@ -142,7 +142,7 @@ pub async fn submit_contact(
 }
 ```
 
-`ContactPage` declares `ComponentRole::PAGE`. Keep `Form` last because it consumes the body. On success, the redirect takes the visitor to a URL they can refresh without submitting the form again.
+`shell.render(page)` selects `ContactPage` and keeps the registered layouts. You can omit `const ROLE` on the Page. Keep `Form` last because it consumes the body. On success, the redirect takes the visitor to a URL they can refresh without submitting the form again.
 
 See [Forms and actions](/docs/guides/forms-actions) for the full form workflow.
 
@@ -269,7 +269,7 @@ async fn health_check_returns_ok() -> Result<(), FrameworkBuildError> {
 Before shipping:
 
 - Use `.route()` for API, form, webhook, health and static text handlers.
-- Declare `ROLE = PAGE` and use `render_head` for a managed document's selected Page. A handler can extract `Shell` and return `shell.render(page)` to use the registered layouts.
+- Use `shell.render(page)` for a Page inside registered layouts. If you build a managed document by hand, [declare its roles](/docs/framework/layouts-and-pages#roles-are-explicit).
 - Return `Json<T>`, tuples, `Redirect`, `StatusCode`, or `Response` directly from Axum handlers.
 - Keep server mutations in handlers or service-layer functions.
 - Validate form and JSON input on the server.

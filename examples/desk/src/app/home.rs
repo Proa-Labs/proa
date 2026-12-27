@@ -1,7 +1,7 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use proa::{html_sync, ComponentRole, SyncHeadOperation, WebContext, WebRenderSync, WriteError};
+use proa::{html_sync, SyncHeadOperation, WebContext, WebRenderSync, WriteError};
 
 #[derive(Clone, Copy, Default)]
 pub struct Home {
@@ -9,8 +9,6 @@ pub struct Home {
 }
 
 impl WebRenderSync for Home {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
-
     fn render_head(&self, cx: &mut WebContext) -> impl SyncHeadOperation {
         cx.head_mut().title("Home")
     }

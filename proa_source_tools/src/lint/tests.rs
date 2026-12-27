@@ -54,7 +54,7 @@ fn copy_input() { let _ = FileCopy { src: "public/local.png" }; }
 }
 
 #[test]
-fn head_hooks_require_explicit_metadata_roles() {
+fn local_head_hooks_can_get_their_role_at_registration() {
     for (render_trait, hook) in [
         ("WebRender", "render_head"),
         ("WebRenderSend", "render_head_send"),
@@ -73,6 +73,10 @@ fn head_hooks_require_explicit_metadata_roles() {
                 .iter()
                 .filter(|d| d.code == "render/head-role-required")
                 .collect();
+            if role.is_empty() && hook == "render_head" {
+                assert!(errors.is_empty(), "{render_trait}: {diagnostics:?}");
+                continue;
+            }
             assert_eq!(errors.len(), 1, "{render_trait}: {diagnostics:?}");
             assert_eq!(errors[0].severity, Severity::Error);
         }
@@ -94,6 +98,205 @@ fn head_hooks_require_explicit_metadata_roles() {
 }
 
 #[test]
+fn a_roleless_hook_is_checked_where_it_is_rendered_manually() {
+    let source = r#"
+struct Item;
+impl WebRenderSync for Item {
+    fn render_head(&self, cx: &mut WebContext) -> impl SyncHeadOperation { cx.head_mut().title("Item") }
+}
+struct Frame<C>(C);
+impl<C: WebRender> WebRender for Frame<C> {
+    async fn render_head(&self, cx: &mut WebContext) -> Result<(), WriteError> { Ok(()) }
+    fn render(self, cx: &mut WebContext) -> Outcome {
+        html! { <head>{cx.head()}</head><body>{self.0}</body> }.render(cx)
+    }
+}
+fn routes() {
+    Router::new().page_html("/", Item).layout(Frame).document(Frame);
+    shell.render(Item);
+    html_sync! { {Item} };
+    html! { {to_async(Item)} };
+    render_child(cx, Frame(())).await;
+    RouteResponse::ssr_async(Frame(Item));
+}
+"#;
+    let diagnostics = lint_file(Path::new("app.rs"), source);
+    assert_eq!(
+        codes_at(&diagnostics, "render/head-role-required"),
+        [16, 17, 18, 19, 19],
+        "{diagnostics:#?}"
+    );
+}
+
+#[test]
+fn manual_roles_defer_to_the_concrete_head_operation() {
+    let source = r#"
+struct Card<C>(C);
+impl<C: WebRenderSync> WebRenderSync for Card<C> {
+    fn render_head(&self, cx: &mut WebContext) -> impl SyncHeadOperation { HOOK }
+}
+struct Silent;
+impl WebRender for Silent {
+    fn render_head(&self, _: &mut WebContext) -> impl Future<Output = Result<(), WriteError>> { proa_core::NoHead }
+}
+struct Header<C>(C);
+impl<C: WebRender> WebRender for Header<C> {
+    async fn render_head(&self, cx: &mut WebContext) -> Result<(), WriteError> { self.0.render_head(cx).await }
+}
+struct Forward<C>(C);
+impl<C: WebRender> WebRender for Forward<C> {
+    fn render_head(&self, cx: &mut WebContext) -> impl Future<Output = Result<(), WriteError>> { <C as WebRender>::render_head(&self.0, cx) }
+}
+fn render() {
+    html_sync! { {Card(Body)} };
+    html! { {Silent} {Forward(Body)} };
+    html! { {Header(Body)} };
+}
+"#;
+    for hook in [
+        "self.0.render_head(cx)",
+        "WebRenderSync::render_head(&self.0, cx)",
+        "return <C as WebRenderSync>::render_head(&self.0, cx);",
+    ] {
+        let source = source.replace("HOOK", hook);
+        let diagnostics = lint_file(Path::new("app.rs"), &source);
+        assert_eq!(
+            codes_at(&diagnostics, "render/head-role-required"),
+            [21],
+            "{hook}: {diagnostics:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_registered_sync_hook_runs_before_a_body_only_tree() {
+    let source = r#"
+struct Item;
+impl WebRenderSync for Item {
+    fn render_head(&self, cx: &mut WebContext) -> impl SyncHeadOperation { cx.head_mut().title("Item") }
+    fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
+        html_sync! { {Nested} {Details} }.render(cx)
+    }
+}
+struct Nested;
+impl WebRenderSync for Nested { const ROLE: ComponentRole = ComponentRole::LAYOUT; }
+struct Details;
+impl WebRenderSync for Details { fn render_head(&self, cx: &mut WebContext) -> impl SyncHeadOperation { cx.head_mut().title("Details") } }
+fn routes() {
+    Router::new().page_html("/", Item);
+    Suspense::new(Details, ());
+}
+"#;
+    let diagnostics = lint_file(Path::new("app.rs"), source);
+    assert_eq!(codes_at(&diagnostics, "render/head-role-in-page"), [6]);
+    assert_eq!(codes_at(&diagnostics, "render/head-role-required"), [6, 15]);
+    for d in diagnostics
+        .iter()
+        .filter(|d| d.code == "render/head-role-required")
+    {
+        let help = d.help.as_deref().unwrap();
+        assert!(
+            help.contains("body-only") && !help.contains("ComponentRole"),
+            "{help}"
+        );
+    }
+}
+
+#[test]
+fn page_bodies_are_resolved_from_router_and_shell_calls_across_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join(".codex/worktrees/checkout");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.0.0\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("src/lib.rs"),
+        r#"
+mod screens;
+use axum::Router;
+use proa::axum::{PageRoutes, Shell};
+use screens::{Product as Selected, Plain, Missing};
+fn routes() -> Router {
+    Router::new().page_html("/p", Selected).page("/plain", Plain::default())
+}
+fn missing(shell: Shell) {
+    shell.render(Missing);
+}
+"#,
+    )
+    .unwrap();
+    let screens = root.join("src/screens.rs");
+    std::fs::write(&screens, r#"
+pub struct Product;
+pub struct Plain;
+pub struct Missing;
+struct Sidebar;
+struct Details;
+impl WebRender for Product {
+    async fn render_head(&self, cx: &mut WebContext) -> Result<(), WriteError> { Ok(()) }
+    fn render(self, cx: &mut WebContext) -> Outcome {
+        html! { {Sidebar} {to_async(Details)} }.render(cx)
+    }
+}
+impl WebRender for Plain {
+    fn render(self, cx: &mut WebContext) -> Outcome { html! { {Sidebar} }.render(cx) }
+}
+impl WebRenderSync for Missing {
+    fn render(self, cx: &mut WebContext) -> Result<(), WriteError> { html_sync! { {Sidebar} }.render(cx) }
+}
+impl WebRender for Sidebar { const ROLE: ComponentRole = ComponentRole::LAYOUT; }
+impl WebRenderSync for Details {
+    fn render_head(&self, cx: &mut WebContext) -> impl SyncHeadOperation { cx.head_mut().title("Details") }
+}
+"#).unwrap();
+    let diagnostics = lint_paths(&[screens], LintOptions::default()).unwrap();
+    assert_eq!(
+        codes_at(&diagnostics, "render/head-role-in-page"),
+        [10, 14, 17],
+        "{diagnostics:#?}"
+    );
+    let d = diagnostics
+        .iter()
+        .find(|d| d.code == "render/head-role-required")
+        .unwrap();
+    assert_eq!(d.line, 10);
+    assert!(!d.help.as_deref().unwrap().contains("ComponentRole"));
+}
+
+#[test]
+fn unrelated_methods_and_shadowed_receivers_do_not_select_a_page() {
+    let source = r#"
+use axum::Router;
+use proa::axum::{PageRoutes, Shell};
+struct Frame;
+struct Sidebar;
+impl WebRender for Frame {
+    async fn render_head(&self, cx: &mut WebContext) -> Result<(), WriteError> { Ok(()) }
+    fn render(self, cx: &mut WebContext) -> Outcome { html! { {Sidebar} }.render(cx) }
+}
+impl WebRender for Sidebar { const ROLE: ComponentRole = ComponentRole::LAYOUT; }
+fn routes(shell: Shell) {
+    let router = Router::new();
+    let router = Other;
+    router.page_html("/", Frame);
+    let shell = Other;
+    shell.render(Frame);
+    Other.page("/", Frame);
+    Router::new().layout(Frame::new);
+}
+"#;
+    let diagnostics = lint_file(Path::new("app.rs"), source);
+    assert!(
+        codes_at(&diagnostics, "render/head-role-in-page").is_empty(),
+        "{diagnostics:#?}"
+    );
+}
+
+#[test]
 fn head_role_lint_ignores_body_only_components_other_traits_and_excluded_tests() {
     let source = r#"
         impl WebRender for BodyOnly { fn render(self, cx: &mut WebContext) {} }
@@ -104,7 +307,10 @@ fn head_role_lint_ignores_body_only_components_other_traits_and_excluded_tests()
         impl OtherTrait for Other { async fn render_head(&self) {} }
         #[cfg(test)]
         mod tests {
-            impl WebRender for Fixture { async fn render_head(&self) {} }
+            impl WebRender for Fixture {
+                const ROLE: ComponentRole = ComponentRole::COMPONENT;
+                async fn render_head(&self) {}
+            }
         }
     "#;
     assert!(!lint_file(Path::new("page.rs"), source)
@@ -129,7 +335,7 @@ fn head_role_lint_ignores_body_only_components_other_traits_and_excluded_tests()
 
 #[test]
 fn head_role_help_names_the_public_facade() {
-    let source = "impl WebRender for Page { async fn render_head(&self, cx: &mut WebContext) -> Result<(), WriteError> { Ok(()) } }";
+    let source = "impl WebRender for Page { const ROLE: ComponentRole = ComponentRole::COMPONENT; async fn render_head(&self, cx: &mut WebContext) -> Result<(), WriteError> { Ok(()) } }";
     let diagnostics = lint_file(Path::new("page.rs"), source);
     let help = diagnostics
         .iter()
@@ -8203,12 +8409,13 @@ impl WebRenderSync for Home {
 }
 struct Untitled;
 impl WebRenderSync for Untitled {
-    fn render_head(&self, cx: &mut WebContext) -> impl proa::SyncHeadOperation { proa::NoHead }
+    fn render_head(&self, cx: &mut WebContext) -> impl proa::SyncHeadOperation { cx.head_mut().title("Item") }
     fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
         let label = String::new();
         html_sync! { <main>{label}</main> }.render(cx)
     }
 }
+fn manual() -> RouteResponse { RouteResponse::ssr(Untitled) }
 fn api() -> Router { Router::new().route("/issues/:id", axum::routing::get(show)) }
 "####;
     let guides = [

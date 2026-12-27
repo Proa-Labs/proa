@@ -43,7 +43,7 @@ The catalog owns the contents of `<main>`. It also supplies the title and a Mark
 
 ```rust filename="src/app/catalog.rs" check="shop/catalog"
 use proa::{
-    html_sync, md_sync, ComponentRole, MdRenderSync, SyncHeadOperation,
+    html_sync, md_sync, MdRenderSync, SyncHeadOperation,
     WebContext, WebRenderSync, WriteError,
 };
 
@@ -53,8 +53,6 @@ const PRODUCT: &str = "/shop/products/42";
 pub struct Catalog;
 
 impl WebRenderSync for Catalog {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
-
     fn render_head(&self, cx: &mut WebContext) -> impl SyncHeadOperation {
         cx.head_mut().title("Catalog")
     }
@@ -83,7 +81,7 @@ impl MdRenderSync for Catalog {
 }
 ```
 
-Use `.page()` for this component. A Page with only an HTML renderer, like `ProductPage`, uses `.page_html()`. Both declare `ComponentRole::PAGE` even if they inherit every metadata field.
+Use `.page()` for this component and `.page_html()` for an HTML-only Page like `ProductPage`. Both calls select the Page. If the catalog inherits its title from the shop, you can delete its entire `render_head` method.
 
 ![The same Catalog component serves /shop as HTML and /shop/index.md as Markdown. Only the HTML view includes the sidebar.](public/images/docs/page-and-route.svg)
 
@@ -92,14 +90,12 @@ Use `.page()` for this component. A Page with only an HTML renderer, like `Produ
 The router passes `ShopLayout` an `Outlet`. Think of it as the spot where the selected Page goes. In this tuple struct, `{self.0}` puts that child immediately after the sidebar.
 
 ```rust filename="src/app/layout.rs" check="shop/layout"
-use proa::{html, ComponentRole, RenderOutcome, WebContext, WebRender, WriteError};
+use proa::{html, RenderOutcome, WebContext, WebRender, WriteError};
 use std::future::Future;
 
 pub struct ShopLayout<C>(pub C);
 
 impl<C: WebRender> WebRender for ShopLayout<C> {
-    const ROLE: ComponentRole = ComponentRole::LAYOUT;
-
     async fn render_head(&self, cx: &mut WebContext) -> Result<(), WriteError> {
         cx.head_mut().title_template("%s | Shop")
     }
@@ -134,14 +130,12 @@ For navigation shared across the whole site, apply `.layout(SiteLayout)` to the 
 Use `.document(SiteDocument)` to own the HTML tags, language, fonts or global styles. Put `{cx.head()}` once inside `<head>` and the child once inside `<body>`.
 
 ```rust filename="src/app/document.rs" check="shop/document"
-use proa::{html, ComponentRole, RenderOutcome, WebContext, WebRender, WriteError};
+use proa::{html, RenderOutcome, WebContext, WebRender, WriteError};
 use std::future::Future;
 
 pub struct SiteDocument<C>(pub C);
 
 impl<C: WebRender> WebRender for SiteDocument<C> {
-    const ROLE: ComponentRole = ComponentRole::LAYOUT;
-
     fn render(
         self,
         cx: &mut WebContext,
@@ -197,19 +191,37 @@ Use `WebRender` and `html!` when a Page needs to await a loader or stream part o
 
 Put access checks in [extractors](/docs/framework/page-router#load-data-and-check-access). A request for Markdown runs the extractors and head hooks, then skips the layout's HTML body. A check inside the sidebar's `render` method would miss that request.
 
-## Roles are explicit
+## How the router assigns roles
 
-| Component | Role | Responsibility |
-| --- | --- | --- |
-| Selected Page | `PAGE` | The one Page for this request, including inherited-only Pages |
-| Layout or custom document | `LAYOUT` | Shared markup and metadata above the Page |
-| Ordinary child | `COMPONENT` by default | Body content inside a Page |
+The router knows which component owns the URL. That tells Proa when to finish the document head and start sending the body.
 
-Set the role on the render implementation the router uses. Only Pages and ancestor layouts can supply `render_head`. Keep them outside `Suspense` and body-only fragments. Use `proa lint src/app --deny warnings` to check head hooks and `proa check` to catch a missing Page boundary.
+| Registration | What happens |
+| --- | --- |
+| `.document(SiteDocument)` | The document can set defaults and places `{cx.head()}` once. |
+| `.layout(ShopLayout)` | The shop can add a title template or replace a default. |
+| `.page("/", Catalog)` or `.page_html("/products/{id}", ProductPage)` | The selected Page gets the last word. Proa finishes the head before rendering its body, even if it inherits every field. |
+
+If you already use these methods, remove `const ROLE` and the unused `ComponentRole` import from components used only through the router. Keep any `render_head` methods. Existing matching declarations still work. A Page declared as a layout, or a layout declared as a Page, fails to build.
+
+Pass a synchronous Page directly. The router handles the conversion to async. Calling `to_async(page)` first requires an explicit role if the Page has a head hook. A layout receives an `Outlet` and returns the layout component. Returning an `Outlet` in place of a Page or layout is a build error.
+
+If two layouts set response headers, register both with `.layout(Inner).layout(Outer)`. A Markdown request runs both registered hooks. If `Outer` only puts `Inner` inside its `html!` body, Markdown skips that body and never sees the header from `Inner`.
 
 ## Compose a document in a handler
 
-Existing handlers can still return `RouteResponse::ssr(...)` and build the component tree themselves. If you need a custom status or fallback inside a Page router, extract `Shell` and call `shell.render(page)` to reuse the registered layouts. See [Rendering a 404 page](/docs/framework/errors#rendering-a-404-page).
+For a custom status or [404 page](/docs/framework/errors#rendering-a-404-page), extract `Shell` and call `shell.render(page)`. This selects the Page and uses the registered layouts, so it also needs no `const ROLE`.
+
+### Roles are explicit
+
+If you build a managed document by hand with `RouteResponse::ssr(...)` or `RouteResponse::ssr_stream(...)`, Proa sees a tree of children. Tell it which child finishes the head. Put this line in the selected Page's render implementation, even if it has no head hook.
+
+```rust
+const ROLE: ComponentRole = ComponentRole::PAGE;
+```
+
+Use `ComponentRole::LAYOUT` on ancestors that provide metadata. Keep both kinds of providers outside `Suspense` and body-only fragments. Ordinary children keep the default `COMPONENT` role. If a component also appears in a hand-built document, keep its declaration for that use.
+
+Run `proa lint src/app --deny warnings` to check direct template uses and build the app to catch mistakes in generic components.
 
 `Route::layout` in a [route specification](/docs/framework/routing#route-specifications) describes metadata. Use the router's `.layout()` method to compose the HTML shown here.
 

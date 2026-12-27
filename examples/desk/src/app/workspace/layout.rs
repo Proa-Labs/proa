@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::app::Account;
-use proa::{html, ComponentRole, RenderOutcome, WebContext, WebRender, WriteError};
+use proa::{html, RenderOutcome, WebContext, WebRender, WriteError};
 use std::future::Future;
 
 pub struct Workspace<C = ()> {
@@ -22,8 +22,6 @@ impl<C> Workspace<C> {
 }
 
 impl<C: WebRender> WebRender for Workspace<C> {
-    const ROLE: ComponentRole = ComponentRole::LAYOUT;
-
     async fn render_head(&self, cx: &mut WebContext) -> Result<(), WriteError> {
         cx.head_mut().title_template("%s | Workspace")
     }

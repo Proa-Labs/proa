@@ -177,7 +177,9 @@ where
     }
 }
 
-/// Component intent declared on the render trait and visible to generic dispatch.
+/// Metadata role used by the head dispatcher. The Page router supplies this
+/// at registration without changing the component's role in other templates.
+/// Declare it on the render trait for hand-built managed documents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ComponentRole {
     kind: RoleKind,
@@ -189,7 +191,7 @@ enum RoleKind {
     Page,
 }
 impl ComponentRole {
-    /// Ordinary body-only component; a real head hook requires an explicit role.
+    /// Ordinary body-only component. A head hook needs a registered or declared role.
     pub const COMPONENT: Self = Self {
         kind: RoleKind::Component,
     };
@@ -210,7 +212,7 @@ impl ComponentRole {
     const fn assert_head_role(self, has_head: bool) {
         assert!(
             !has_head || self.is_layout() || self.is_page(),
-            "render_head requires an explicit role: this component overrides its head hook, but ComponentRole::COMPONENT never runs head hooks; set const ROLE to ComponentRole::LAYOUT or ComponentRole::PAGE. A wrapper that forwards ROLE from an inner component must return the inner render_head future directly instead of awaiting it in a new async block"
+            "render_head requires an explicit role in manual composition. Set ROLE to ComponentRole::LAYOUT or ComponentRole::PAGE. With the Page router, pass the component directly without to_async. A wrapper forwarding ROLE must return the inner render_head future directly without awaiting it in a new async block"
         );
     }
 }

@@ -12,8 +12,8 @@ use axum::{
     Extension, Router,
 };
 use proa_core::{
-    shared::attr_value::AttrValue, ComponentRole, DataLoader, MdRenderSync, StaticRaw, WebContext,
-    WebRenderSync, WriteBuf, WriteError,
+    shared::attr_value::AttrValue, DataLoader, MdRenderSync, StaticRaw, WebContext, WebRenderSync,
+    WriteBuf, WriteError,
 };
 use proa_docs::{DocPage, Docs, DocsResponse};
 use proa_framework_axum::Shell;
@@ -251,8 +251,6 @@ impl<C> CompiledPage<C> {
 }
 
 impl<L: DataLoader, B: WriteBuf, C: WebRenderSync<L, B>> WebRenderSync<L, B> for CompiledPage<C> {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
-
     fn render_head(&self, cx: &mut WebContext<L, B>) -> impl proa_core::SyncHeadOperation {
         cx.response_mut().insert_header(
             HeaderName::from_static("x-markdown-tokens"),

@@ -4,9 +4,7 @@
 use crate::data::{routes, site};
 
 use super::document::PageMeta;
-use proa_core::{
-    ComponentRole, DataLoader, MdRenderSync, WebContext, WebRenderSync, WriteBuf, WriteError,
-};
+use proa_core::{DataLoader, MdRenderSync, WebContext, WebRenderSync, WriteBuf, WriteError};
 use proa_macros::{html_sync, md_sync};
 
 pub(super) const CONTACT: InfoPage = InfoPage {
@@ -42,8 +40,6 @@ pub(super) struct InfoPage {
 }
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for InfoPage {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
-
     fn render_head(&self, cx: &mut WebContext<L, B>) -> impl proa_core::SyncHeadOperation {
         self.meta.apply(cx)
     }

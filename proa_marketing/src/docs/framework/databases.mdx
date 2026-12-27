@@ -140,7 +140,7 @@ See [Route handlers](/docs/framework/route-handlers#sharing-application-state) f
 
 The route keeps the identifier as a string. Each loader parses it into its own key type: an integer for SQLx/Diesel or a UUID for Toasty. This keeps the component and route interface consistent.
 
-These examples focus on data-loading body components. When you enable managed metadata, compose the body inside a role-marked Page and document layout as shown in [Layouts and Pages](/docs/framework/layouts-and-pages).
+These examples focus on data-loading body components. For managed metadata, render the body inside a registered Page as shown in [Layouts and Pages](/docs/framework/layouts-and-pages).
 
 Everything below differs only in how the pool is built and what the loader runs.
 

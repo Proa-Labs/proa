@@ -3,8 +3,7 @@
 
 use super::Account;
 use proa::{
-    html_sync, md_sync, ComponentRole, MdRenderSync, SyncHeadOperation, WebContext, WebRenderSync,
-    WriteError,
+    html_sync, md_sync, MdRenderSync, SyncHeadOperation, WebContext, WebRenderSync, WriteError,
 };
 
 // Shared by the title, the HTML and the Markdown.
@@ -26,8 +25,6 @@ impl Billing {
 }
 
 impl WebRenderSync for Billing {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
-
     fn render_head(&self, cx: &mut WebContext) -> impl SyncHeadOperation {
         cx.head_mut()
             .title(format!("{HEADING} {}", self.account.name))

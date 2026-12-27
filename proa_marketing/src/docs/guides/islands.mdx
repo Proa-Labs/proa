@@ -61,7 +61,7 @@ html_sync! {
 
 The server still sends real button HTML. RSJS adds the handler, signal seed, and per-island runtime metadata next to that HTML.
 
-For managed metadata, keep `ROLE = PAGE` and `render_head` on an ordinary SSR Page wrapper around the island. Ancestor metadata layouts declare `LAYOUT`; the analyzed island impl keeps the default component role and contains its render method only. See [Layouts and Pages](/docs/framework/layouts-and-pages).
+For managed metadata, put `render_head` on an ordinary SSR wrapper around the island. Register the wrapper with `.page()` or `.page_html()`. The analyzed island implementation contains only its render method. See [Layouts and Pages](/docs/framework/layouts-and-pages).
 
 ## When A Page Needs An Island
 

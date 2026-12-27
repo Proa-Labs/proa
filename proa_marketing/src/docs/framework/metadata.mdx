@@ -25,11 +25,9 @@ This guide covers setup, request-loaded metadata, layout defaults, and sharing i
 Put the hook in the selected Page's `WebRender<L>` implementation. Keep its existing `render(self, cx)` body.
 
 ```rust filename="ProductPage"
-use proa::{ComponentRole, DataLoader, WebContext, WebRender, WriteError};
+use proa::{DataLoader, WebContext, WebRender, WriteError};
 
 impl<L: DataLoader> WebRender<L> for ProductPage {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
-
     async fn render_head(&self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         cx.head_mut().title("Trail Jacket")?;
         cx.head_mut().description("Built for the outdoors.")?;
@@ -129,11 +127,9 @@ Head and body share the request, headers, route parameters, and loader. When bot
 
 ## Inherit layout defaults
 
-A layout can supply defaults and a title template. Declare its role as `LAYOUT`:
+Register `ShopLayout` with `.layout(ShopLayout)` to give every product a default description and a title template.
 
 ```rust filename="ShopLayout::render_head"
-const ROLE: ComponentRole = ComponentRole::LAYOUT;
-
 async fn render_head(&self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
     cx.head_mut().title("Shop")?;
     cx.head_mut().description("Browse our products.")?;
@@ -142,11 +138,9 @@ async fn render_head(&self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
 }
 ```
 
-The selected Page overrides only the fields it writes:
+The selected Page overrides only the fields it writes.
 
 ```rust filename="ProductPage::render_head"
-const ROLE: ComponentRole = ComponentRole::PAGE;
-
 async fn render_head(&self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
     cx.head_mut().title("Trail Jacket")?;
     Ok(())
@@ -160,13 +154,9 @@ async fn render_head(&self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
 
 The layout description survives. The Page title replaces the layout title and uses the ancestor's template. Use `absolute_title("Checkout")` to bypass a template, or the [clear methods](/docs/framework/metadata-reference#clear-inherited-metadata) to remove inherited fields.
 
-| Role | Head behavior |
-| --- | --- |
-| `COMPONENT` (default) | Skips the head method entirely. |
-| `LAYOUT` | Runs its hook, then its body; leaves metadata open for the Page. |
-| `PAGE` | Runs its hook, seals metadata, then starts its body. |
+If you delete `ProductPage::render_head`, the product inherits the shop's title and description. The router still finishes the head before the product body starts. You can omit `const ROLE` from both components.
 
-A Page that only inherits metadata can omit its hook, but it still declares `ROLE = PAGE`. Only the Page establishes the cutoff. Run `cargo proa lint <changed-paths> --deny warnings` to catch async hook overrides with a missing role or an explicit `COMPONENT` role.
+For a managed document assembled by hand, [declare the roles explicitly](/docs/framework/layouts-and-pages#roles-are-explicit). Only the Page finishes the head. Ordinary children render their bodies without a head hook.
 
 ### Configure app-wide defaults
 
@@ -253,7 +243,7 @@ The previous `cx.head()` inspection getter is `cx.head_state()`. Managed documen
 
 ## Next steps
 
-- [Layouts and Pages](/docs/framework/layouts-and-pages): role-marked document and page components.
+- [Layouts and Pages](/docs/framework/layouts-and-pages) shows how the router selects the Page and its ancestors.
 - [Metadata reference](/docs/framework/metadata-reference): mutations with their generated HTML.
 - [Data loading](/docs/framework/data-loading): request-scoped loading and reuse.
 - [Static assets](/docs/framework/static-assets): serve images, icons, and other files.

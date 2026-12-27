@@ -5,8 +5,7 @@
 
 use const_format::concatcp;
 use proa_core::{
-    ComponentRole, DataLoader, HeadMetadata, MdRenderSync, WebContext, WebRenderSync, WriteBuf,
-    WriteError,
+    DataLoader, HeadMetadata, MdRenderSync, WebContext, WebRenderSync, WriteBuf, WriteError,
 };
 use proa_macros::{html_sync, md_sync, omit};
 
@@ -130,8 +129,6 @@ struct CopyHex(&'static str);
 struct HexCode(&'static str);
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for BrandKit {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
-
     fn render_head(&self, cx: &mut WebContext<L, B>) -> impl proa_core::SyncHeadOperation {
         cx.head_mut().metadata(HeadMetadata {
             title: TITLE.into(),
