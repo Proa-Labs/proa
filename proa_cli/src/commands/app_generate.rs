@@ -17,7 +17,9 @@ use crate::{
     config,
     scaffold::{
         self,
-        registered_routes::{canonical_route, ensure_routes_unregistered, markdown_path},
+        registered_routes::{
+            canonical_route, ensure_page_unregistered, ensure_routes_unregistered,
+        },
         rust_string_literal, APP_ROUTER,
     },
     util::resolve_config_root,
@@ -396,11 +398,10 @@ fn app_page(
     layout: Option<&str>,
 ) -> Result<Vec<(PathBuf, String)>> {
     let mut router = fs::read_to_string(root.join(APP_ROUTER))?;
-    let alias = markdown.then(|| markdown_path(&route.canonical));
     if markdown && route.canonical.contains("{*") {
         bail!("a wildcard cannot be followed by /index.md; use --no-markdown for this page");
     }
-    ensure_routes_unregistered(&router, &route.canonical, alias.as_deref())?;
+    ensure_page_unregistered(&router, &route.canonical, markdown)?;
     // A module can be taken even when the URL is free. For example, a
     // shop/cart layout creates shop/mod.rs before the shop page exists.
     let occupied = |name: &str| {

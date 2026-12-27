@@ -34,7 +34,7 @@ Use `--no-markdown` for an HTML-only `.page_html` registration. A wildcard such 
 | `--dry-run` | Print the plan without writing. |
 | `--json` | Print the plan or result as JSON. |
 
-The generator checks the page path and its Markdown URL before writing. Keep the `proa:pages` and `proa:endpoints` markers in the router. On sites with an older `src/routes.rs`, generation continues to use `src/pages/` and the existing route specification.
+Before writing files, the generator checks the page URL, its Markdown URL and the internal routes Proa uses for layout navigation. For example, the home page reserves `/.proa-layout` even when it serves HTML alone. Keep the `proa:pages` and `proa:endpoints` markers in the router. On sites with an older `src/routes.rs`, generation continues to use `src/pages/` and the existing route specification.
 
 ## Endpoints
 

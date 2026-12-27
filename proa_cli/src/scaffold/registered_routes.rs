@@ -27,13 +27,26 @@ pub(crate) fn canonical_route(path: &str) -> String {
 }
 
 /// Match PageRoutes: a capture has to occupy the whole last segment.
-pub(crate) fn markdown_path(path: &str) -> String {
+fn markdown_path(path: &str) -> String {
     let suffix = if path.ends_with(['/', '}']) {
         "/index.md"
     } else {
         ".md"
     };
     format!("{}{suffix}", path.trim_end_matches('/'))
+}
+
+// Match proa_framework_axum::route::navigation::register. Both kinds of Page
+// reserve a GET route, even without a layout. Axum requires a catch-all to be
+// last, so its marker is a sibling instead of a child.
+fn navigation_path(path: &str) -> String {
+    if let Some((parent, _)) = path.rsplit_once("/{*") {
+        format!("{parent}/.proa-layout-catchall")
+    } else if path == "/" {
+        "/.proa-layout".to_owned()
+    } else {
+        format!("{path}/.proa-layout")
+    }
 }
 
 fn registrations(source: &str) -> Result<RegisteredRoutes> {
@@ -77,13 +90,13 @@ pub(super) fn app_routes(source: &str) -> Result<Vec<RouteInfo>> {
 
 /// Check names, suffixes, captures and wildcards with Axum's path matcher
 /// before writing any files. Existing registrations may repeat across methods.
-pub(crate) fn ensure_routes_unregistered(
+pub(crate) fn ensure_routes_unregistered<'a>(
     source: &str,
-    canonical: &str,
-    alias: Option<&str>,
+    canonical: &'a str,
+    additional: impl IntoIterator<Item = &'a str>,
 ) -> Result<()> {
     let existing = registrations(source)?.paths;
-    for path in std::iter::once(canonical).chain(alias) {
+    for path in std::iter::once(canonical).chain(additional) {
         // Compare one pair at a time. Existing methods or conditional
         // branches can overlap and must not hide subsequent conflicts.
         let mut candidate = matchit::Router::new();
@@ -100,6 +113,16 @@ pub(crate) fn ensure_routes_unregistered(
         }
     }
     Ok(())
+}
+
+pub(crate) fn ensure_page_unregistered(source: &str, path: &str, markdown: bool) -> Result<()> {
+    let marker = navigation_path(path);
+    let alias = markdown.then(|| markdown_path(path));
+    ensure_routes_unregistered(
+        source,
+        path,
+        std::iter::once(marker.as_str()).chain(alias.as_deref()),
+    )
 }
 
 #[derive(Default)]
@@ -306,6 +329,8 @@ impl RegisteredRoutes {
                 };
                 let file = source_file(component, "app");
                 self.paths.insert(path.clone());
+                // Reserve the internal route without exposing it in `site routes`.
+                self.paths.insert(navigation_path(&path));
                 let mut representations = String::from("html");
                 if method == "page" {
                     let alias = markdown_path(&path);
@@ -472,6 +497,50 @@ mod tests {
         "#;
         assert_eq!(app_routes(source).unwrap().len(), 1);
         ensure_routes_unregistered(source, "/new", None).unwrap();
+    }
+
+    #[test]
+    fn navigation_paths_follow_the_page_router_and_stay_out_of_reports() {
+        let source = r#"fn routes() {
+            Router::new()
+                .page_html("/", Home)
+                .page("/blog/{slug}", Post)
+                .page_html("/files/{*rest}", Files)
+                .nest("/shop", Router::new().page("/", Shop))
+                .without_layout_navigation();
+        }"#;
+        for path in [
+            "/.proa-layout",
+            "/blog/{id}/.proa-layout",
+            "/files/.proa-layout-catchall",
+            "/shop/.proa-layout",
+        ] {
+            assert!(
+                ensure_routes_unregistered(source, path, None).is_err(),
+                "{path}"
+            );
+        }
+        assert!(app_routes(source)
+            .unwrap()
+            .iter()
+            .all(|route| !route.path.contains(".proa-layout")));
+        ensure_routes_unregistered(source, "/other/.proa-layout", None).unwrap();
+        ensure_page_unregistered(source, "/other", true).unwrap();
+    }
+
+    #[test]
+    fn new_pages_cannot_shadow_existing_handlers_with_their_markers() {
+        let source = r#"fn routes() {
+            Router::new()
+                .route("/blog/{id}/.proa-layout", get(post))
+                .route("/files/.proa-layout-catchall", get(files));
+        }"#;
+        for (path, markdown) in [("/blog/{slug}", true), ("/files/{*rest}", false)] {
+            let error = ensure_page_unregistered(source, path, markdown).unwrap_err();
+            assert!(error.to_string().contains(".proa-layout"), "{error}");
+            // An ordinary endpoint at that path would not install a marker.
+            ensure_routes_unregistered(source, path, None).unwrap();
+        }
     }
 
     #[test]

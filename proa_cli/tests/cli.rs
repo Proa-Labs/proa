@@ -647,6 +647,43 @@ fn section_layout_and_page_can_share_a_name_without_overwriting_modules() {
 }
 
 #[test]
+fn generators_leave_navigation_routes_to_the_page_router() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = new_minimal_site(temp.path());
+    let router = root.join("src/app/mod.rs");
+    let before = fs::read(&router).unwrap();
+    let result = proa(
+        &["generate", "page", ".proa-layout", "--no-markdown"],
+        &root,
+    );
+    assert!(!result.status.success());
+    assert!(stderr(&result).contains("already registered: /.proa-layout"));
+    assert_eq!(fs::read(&router).unwrap(), before);
+    assert!(!root.join("src/app/proa_layout.rs").exists());
+
+    // The inverse order is also unsafe. A new page would register an extra
+    // GET route on top of this endpoint, even with Markdown turned off.
+    generate(
+        &[
+            "generate",
+            "endpoint",
+            "shop/.proa-layout",
+            "--method",
+            "get",
+            "--response",
+            "json",
+        ],
+        &root,
+    );
+    let before = fs::read(&router).unwrap();
+    let result = proa(&["generate", "page", "shop", "--no-markdown"], &root);
+    assert!(!result.status.success());
+    assert!(stderr(&result).contains("already registered: /shop/.proa-layout"));
+    assert_eq!(fs::read(&router).unwrap(), before);
+    assert!(!root.join("src/app/shop.rs").exists());
+}
+
+#[test]
 fn app_generator_rejects_conflicts_and_missing_markers_without_partial_files() {
     let temp = tempfile::tempdir().unwrap();
     let root = new_minimal_site(temp.path());
@@ -656,7 +693,12 @@ fn app_generator_rejects_conflicts_and_missing_markers_without_partial_files() {
     let before = fs::read_to_string(&router).unwrap();
     let modules = root.join("src/endpoints/mod.rs");
     let modules_before = fs::read(&modules).unwrap();
-    for path in ["healthz", "blog/{id}", "blog/{id}/index.md"] {
+    for path in [
+        "healthz",
+        "blog/{id}",
+        "blog/{id}/index.md",
+        "blog/{id}/.proa-layout",
+    ] {
         let result = proa(
             &[
                 "generate",
