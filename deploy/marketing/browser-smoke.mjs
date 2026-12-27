@@ -344,6 +344,9 @@ async function assertDocsNavigation(page, mobile) {
   await Promise.all([page.waitForEvent("load"), page.evaluate(() => location.reload())]);
   await page.goBack();
   await article(page, email).waitFor();
+  // A trailing-slash alias can require a document visit. Its server-rendered
+  // article is visible before the module listening for pageshow has run.
+  await page.waitForLoadState("load");
   assert.equal(new URL(page.url()).pathname, email + "/");
   assert.equal(await rail.locator('[aria-current="page"]').getAttribute("href"), email);
 
@@ -354,6 +357,7 @@ async function assertDocsNavigation(page, mobile) {
     window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
   }, billing);
   await article(page, billing).waitFor();
+  await page.waitForLoadState("load");
 
   // Another set of guides needs a new menu. The parent layout owns
   // the site header and search island, which survive the section change.
