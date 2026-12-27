@@ -20,6 +20,10 @@ linkedTest('layout-navigation', async ({ page }) => {
     let payload = response => response;
     let extraHead = '';
     await page.route('**/navigation.js', route => route.fulfill({ body: navigation, contentType: 'text/javascript' }));
+    // A CDN can append a module and a newline to full HTML only. The JSON
+    // layout response still contains exactly what the origin rendered.
+    const beacon = '\n<script type="module" src="/beacon.mjs"></script>\n';
+    await page.route('**/beacon.mjs', route => route.fulfill({ body: '', contentType: 'text/javascript' }));
     await page.route('**/_proa/visit', route => {
         const request = route.request();
         assert.equal(request.method(), 'HEAD');
@@ -51,7 +55,7 @@ linkedTest('layout-navigation', async ({ page }) => {
             '<div style="height:1000px"></div><!--/proa:outlet--></main><!--/proa:outlet-->' +
             `<footer>${footer.html}</footer>` +
             `<script type="module" src="/_proa/navigation.js" data-proa-navigation="0"></script>` +
-            `${client ? '' : assets}</body></html>`;
+            `${client ? '' : assets + beacon}</body></html>`;
         if (client) {
             visits.push(slug);
             return route.fulfill({ json: payload({ html, assets }), headers: { 'x-proa-navigation': '1' } });
@@ -234,6 +238,8 @@ linkedTest('layout-navigation', async ({ page }) => {
         ['home', ({ html, assets }) => ({ html: html.replace('</h1>', '</h1><script data-proa-once>run()</script>'), assets })],
         ['billing', ({ html, assets }) => ({ html, assets: assets + '<script>run()</script>' })],
         ['home', ({ html, assets }) => ({ html: html.replace('</body>', '<footer>Changed</footer></body>'), assets })],
+        ['billing', ({ html, assets }) => ({ html: html.replace('</body>', 'Changed\n</body>'), assets })],
+        ['home', ({ html, assets }) => ({ html: html.replace('</body>', '&nbsp;</body>'), assets })],
         ['billing', ({ html, assets }) => ({ html: html.replace('menu for alpha', 'menu for beta'), assets })],
         ['home', ({ html, assets }) => ({ html: html.replace('<html ', '<html class="editor" '), assets })],
     ]) {
