@@ -159,14 +159,14 @@ use axum::Router;
 use proa_framework_axum::PageRoutes;
 
 Router::new()
-    .page_html("/", Overview)  // HTML
-    .page("/billing", Billing) // HTML and Markdown
-    .layout(Workspace)         // around every Page above
+    .page_html("/", Overview::default()) // HTML
+    .page("/billing", Billing::new)      // HTML and Markdown
+    .layout(Workspace::new)             // around every Page above
 ```
 
-- A Page is a component, and sets its title in `render_head`. If it needs
-  something from the request, make it a tuple struct whose fields are
-  extractors: `struct Billing(Account)`.
+- A Page sets its title in `render_head`. If it needs data from the request,
+  pass a constructor that takes Axum extractors. Both `Billing::new` taking
+  an `Account` and the tuple constructor of `struct Billing(Account)` work.
 - A status or header set in `render_head` applies to HTML and Markdown.
 - A `WebRenderSync` Page is sent once it is complete, so an error is a 500. A
   `WebRender` Page streams.
@@ -192,7 +192,11 @@ Router::new()
 - A router with its own state implements `PageState` to name its data loader.
 - `route_url(cx, "/w/{org}/billing")` fills captures from the current request.
 
-[`examples/desk`](../../examples/desk) is a complete application.
+The [Page router guide](../../proa_marketing/src/docs/framework/page-router.mdx)
+walks through a small application and how to migrate an existing route.
+[`examples/desk`](../../examples/desk) demonstrates a request-dependent layout.
+The [Proa website](../../proa_marketing/src/app) registers its marketing
+pages, blog and documentation on nested routers.
 
 ## Composing a server
 

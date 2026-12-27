@@ -1,0 +1,266 @@
+---
+title: Page router
+description: Register Pages on an Axum router, share a layout across a section, and serve HTML and Markdown from one component.
+keywords: [PageRoutes, "src/app", ".page()", ".page_html()", ".layout()", ".document()", Outlet, PageState, Shell, route_url, "app router"]
+---
+
+Suppose a project has a web page and a Markdown version. If you add a navigation bar, every project page should pick it up. If you restrict access, the same rule needs to protect both versions. With `PageRoutes`, you register the project once and put the shared behavior on the router that owns it.
+
+```rust filename="src/app/mod.rs" check="app/mod"
+mod document;
+mod layout;
+mod project;
+
+use axum::Router;
+use proa::axum::PageRoutes;
+use document::SiteDocument;
+use layout::Projects;
+use project::{Home, Project};
+
+pub fn routes() -> Router {
+    let projects = Router::new()
+        .page("/{name}", Project)
+        .layout(Projects);
+
+    Router::new()
+        .page_html("/", Home)
+        .nest("/projects", projects)
+        .document(SiteDocument)
+}
+```
+
+Follow a request for `/projects/atlas`. Axum captures `atlas` and passes it to `Project`. The browser sees the project inside `Projects` and `SiteDocument`. A request for `/projects/atlas/index.md` gets the same project's Markdown without the navigation or document markup.
+
+| Request | Result |
+| --- | --- |
+| `GET /` | The HTML home page, outside the projects layout |
+| `GET /projects/atlas` | The HTML project page with the shared navigation |
+| `GET /projects/atlas` with `Accept: text/markdown` | The project's Markdown |
+| `GET /projects/atlas/index.md` | The same Markdown, even in a browser |
+
+## Organize the app
+
+The `proa` 0.4.5 release predates `PageRoutes`. To run this example from source, create `examples/projects/` in a [Proa checkout](https://github.com/Proa-Labs/proa) that contains this guide. Save the manifest there and put the five Rust files under `examples/projects/src/`. The documentation tests compile those files together using this manifest.
+
+```toml filename="Cargo.toml" check="manifest"
+[workspace]
+
+[package]
+name = "projects"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+proa = { path = "../../proa", features = ["axum"] }
+axum = { version = "0.8" }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
+```
+
+The empty `[workspace]` table keeps this example independent of the repository's workspace members. In an existing application, enable the `axum` feature on a version of `proa` that exports `PageRoutes`.
+
+```text
+src/
+├── main.rs             starts the server
+└── app/
+    ├── mod.rs          registers URLs and chooses layouts
+    ├── project.rs      owns the home and project Pages
+    ├── layout.rs       wraps just the projects section
+    └── document.rs     writes the outer HTML document
+```
+
+`src/app/` is a Rust module convention. Adding a file creates no public URL. Declare each module in `mod.rs` and register the paths you want to serve. A section can have its own `routes()` function in `app/projects/mod.rs` as the site grows.
+
+## Write the Pages
+
+A Page is a render component with `ComponentRole::PAGE`. Use a cloneable value for a fixed page like `Home`. For a request-dependent Page, pass a constructor. Here `Project` takes Axum's `Path<String>` extractor. Both render methods receive the same decoded name.
+
+```rust filename="src/app/project.rs" check="app/project"
+use axum::extract::Path;
+use proa::{
+    html_sync, md_sync, ComponentRole, MdRenderSync, SyncHeadOperation,
+    WebContext, WebRenderSync, WriteError,
+};
+
+#[derive(Clone, Copy)]
+pub struct Home;
+
+impl WebRenderSync for Home {
+    const ROLE: ComponentRole = ComponentRole::PAGE;
+
+    fn render_head(&self, cx: &mut WebContext) -> impl SyncHeadOperation {
+        cx.head_mut().title("Projects")
+    }
+
+    fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
+        html_sync! {
+            <main data-home>
+                <a href={cx.url("/projects/atlas")}>"Open Atlas"</a>
+            </main>
+        }
+        .render(cx)
+    }
+}
+
+pub struct Project(pub Path<String>);
+
+impl WebRenderSync for Project {
+    const ROLE: ComponentRole = ComponentRole::PAGE;
+
+    fn render_head(&self, cx: &mut WebContext) -> impl SyncHeadOperation {
+        let Self(Path(name)) = self;
+        cx.head_mut().title(name.clone())
+    }
+
+    fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
+        let Self(Path(name)) = self;
+        html_sync! {
+            <main data-project>
+                <h1>{name}</h1>
+            </main>
+        }
+        .render(cx)
+    }
+}
+
+impl MdRenderSync for Project {
+    fn render_md(self, cx: &mut WebContext) -> Result<(), WriteError> {
+        let Self(Path(name)) = self;
+        md_sync! { "# {name}" }.render_md(cx)
+    }
+}
+```
+
+`.page_html` needs only an HTML renderer. `.page` also needs a Markdown renderer. A synchronous HTML Page finishes before the router sends the response. A `WebRender` Page can stream, so an error after the head has been sent can cut the stream short.
+
+## Share navigation with a layout
+
+`.layout(Projects)` wraps the Pages already on that router, including any nested routers registered above the call. It leaves later registrations and ordinary Axum handlers alone. If you call `.layout(Inner).layout(Outer)`, the HTML order is `Outer → Inner → Page`.
+
+```rust filename="src/app/layout.rs" check="app/layout"
+use proa::{html, ComponentRole, RenderOutcome, WebContext, WebRender, WriteError};
+use std::future::Future;
+
+pub struct Projects<C>(pub C);
+
+impl<C: WebRender> WebRender for Projects<C> {
+    const ROLE: ComponentRole = ComponentRole::LAYOUT;
+
+    async fn render_head(&self, cx: &mut WebContext) -> Result<(), WriteError> {
+        cx.head_mut().title_template("%s | Projects")
+    }
+
+    fn render(
+        self,
+        cx: &mut WebContext,
+    ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+        html! {
+            <nav data-projects aria-label="Projects">
+                <a href={cx.url("/")}>"All projects"</a>
+            </nav>
+            {self.0}
+        }
+        .render(cx)
+    }
+}
+```
+
+The router supplies an `Outlet` as the child. It can contain a synchronous or streaming Page, so a router layout implements `WebRender`. In this example the layout supplies a title template, the Page supplies `atlas`, and the resulting browser title is `atlas | Projects`.
+
+## Choose the document
+
+Proa supplies a minimal HTML document and managed head by default. Omit `.document(SiteDocument)` to use it. Define your own when you need global CSS, fonts, theme setup, or custom markup. Put `{cx.head()}` once inside `<head>` and render the child once inside `<body>`. If nested routers specify documents, the one closest to the Page wins.
+
+```rust filename="src/app/document.rs" check="app/document"
+use proa::{html, ComponentRole, RenderOutcome, WebContext, WebRender, WriteError};
+use std::future::Future;
+
+pub struct SiteDocument<C>(pub C);
+
+impl<C: WebRender> WebRender for SiteDocument<C> {
+    const ROLE: ComponentRole = ComponentRole::LAYOUT;
+
+    fn render(
+        self,
+        cx: &mut WebContext,
+    ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+        html! {
+            <!DOCTYPE html>
+            <html lang="en">
+                <head>
+                    <meta charset="utf-8" />
+                    <meta name="viewport" content="width=device-width, initial-scale=1" />
+                    {cx.head()}
+                </head>
+                <body>{self.0}</body>
+            </html>
+        }
+        .render(cx)
+    }
+}
+```
+
+## Start the server
+
+Mount the router with `FrameworkBuilder`. Use `.with_head(...)` when the site needs shared [metadata defaults](/docs/framework/metadata) or a URL policy for canonical links.
+
+```rust filename="src/main.rs" check="main"
+mod app;
+
+use proa::axum::FrameworkBuilder;
+use tokio::net::TcpListener;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let site = FrameworkBuilder::new()
+        .with_dynamic_routes(app::routes())
+        .try_build()?;
+    let listener = TcpListener::bind("127.0.0.1:3000").await?;
+    axum::serve(listener, site).await?;
+    Ok(())
+}
+```
+
+Run `cargo run` from `examples/projects/`, then try all three requests in another terminal. The first response advertises its Markdown URL in the `Link` header. The last two print the same heading.
+
+```bash
+curl -i http://127.0.0.1:3000/projects/atlas
+curl -H 'Accept: text/markdown' http://127.0.0.1:3000/projects/atlas
+curl http://127.0.0.1:3000/projects/atlas/index.md
+```
+
+## Choose the Markdown URL
+
+| Registration | HTML URL | Explicit Markdown URL |
+| --- | --- | --- |
+| `.page("/", Home)` for a Page with both renderers | `/` | `/index.md` |
+| `.page("/about", About)` | `/about` | `/about.md` |
+| `.page("/projects/{name}", Project)` | `/projects/atlas` | `/projects/atlas/index.md` |
+| `.nest("/blog", Router::new().page("/", Archive))` | `/blog` | `/blog/index.md` |
+
+An index or a final capture gets a separate `index.md` segment. A wildcard such as `/{*rest}` consumes every remaining segment, so registering it with `.page` panics at startup. Use `.page_html` for an HTML wildcard or an Axum handler for a file service.
+
+At the canonical URL, `.page` chooses Markdown when the client explicitly requests `text/markdown` with positive quality and ranks it at least as high as HTML. A browser sending only `*/*` gets HTML. A reading client such as `ChatGPT-User` or `Claude-User` can get Markdown when its `Accept` allows it. That user-agent-selected response is private and cannot be stored in a shared cache. See [Content negotiation](/docs/framework/content-negotiation) for the separate rules used by explicit handlers.
+
+## Load data and check access
+
+A Page constructor can take up to four Axum `FromRequestParts` extractors. A layout can take one extractor before the child, or a tuple of extractors in that position. A rejection stops both the canonical request and the explicit Markdown request.
+
+Put a shared access check in a layout extractor. Markdown runs the head hooks but skips the layout's HTML body. A page cache hit can skip a Page's own extractors and head hook. `PageCacheLayer` skips storage for Pages inside a layout that reads the request. Protect ordinary handlers with middleware when they share the same access rule.
+
+For stateful routers, implement `PageState` to choose a loader for each request. Register layouts before `.with_state(...)` and use the same state type on the routers that share a request-dependent layout. Use `route_url(cx, "/projects/{name}/settings")?` to build a link from the current capture.
+
+[Desk](https://github.com/Proa-Labs/proa/tree/main/examples/desk/src/app) shows a workspace layout that rejects an unknown account and shares one account lookup with its billing Page. Run `cargo run -p proa_desk` from the repository root.
+
+## Migrate one section at a time
+
+1. Keep the existing HTML and Markdown renderers together. Move the title and canonical URL into the Page's `render_head` if the handler supplied them.
+2. Replace the GET handler and its explicit Markdown route with one `.page` call. Check the table above before removing an old alias. Keep a compatibility route for any different public URL.
+3. Register the section layout after its Pages. Place document-wide markup in `.document`. Keep POST actions, JSON APIs, redirects, and files on `.route`.
+4. For a custom handler that returns a Page, extract `proa::axum::Shell` and call `shell.render(page).buffered().await`. This lets a form response or a 404 use the same layouts as the rest of the section. For a missing page, set `cx.response_mut().set_status(StatusCode::NOT_FOUND)` in `render_head`. Rendering a component called `NotFound` alone still returns 200.
+5. Verify the old URLs, redirects, status codes, canonical links, Markdown bodies and `Cache-Control` headers. Test access checks against the explicit Markdown URL too.
+
+By default, `RouteContextLayer` sets `Cache-Control: private, no-store` on framework documents without a cache policy. If a page is public, you can choose a policy in its head hook or with a response layer inside `RouteContextLayer`. Keep existing private policies, including the one for Markdown selected by a reading client's user agent.
+
+The [Proa website](https://github.com/Proa-Labs/proa/tree/main/proa_marketing/src/app) uses this structure for its marketing pages, blog and documentation. The blog archive is a nested index, so existing links to `/blog/index.md` continue to work.
+
+`proa new site` still generates [route specifications](/docs/framework/routing) in `src/routes.rs`. You can combine that router with `PageRoutes` using Axum's `.merge` or `.nest`. The generators and `proa site routes` understand the starter's registration markers. Declare hand-written Page routes in Rust and test the running router to verify them.

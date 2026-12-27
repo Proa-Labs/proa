@@ -3,7 +3,7 @@ title: Route handlers
 description: Build JSON, form, and webhook endpoints with Route::endpoint.
 ---
 
-Proa does not invent a second request-handler model: a route handler is an Axum handler, and `Route::endpoint` registers routes that need no page metadata.
+A route handler is an Axum handler. Use one for APIs, form submissions, and other HTTP responses. For a GET that just renders a Page, the [Page router](/docs/framework/page-router) can register the component directly.
 
 ```rust filename="src/routes/mod.rs"
 use axum::{routing::{get, post}, Router};
@@ -286,7 +286,7 @@ async fn health_check_returns_ok() -> Result<(), FrameworkBuildError> {
 Before shipping:
 
 - Use `Route::endpoint` for API, form, webhook, health, and static text handlers.
-- Declare `ROLE = PAGE` and use `render_head` for a managed document's selected Page; compose its layout in the handler.
+- Declare `ROLE = PAGE` and use `render_head` for a managed document's selected Page. A handler can extract `Shell` and return `shell.render(page)` to use the registered layouts.
 - Return `Json<T>`, tuples, `Redirect`, `StatusCode`, or `Response` directly from Axum handlers.
 - Keep server mutations in handlers or service-layer functions.
 - Validate form and JSON input on the server.

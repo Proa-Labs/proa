@@ -14,5 +14,19 @@ cargo run -p proa_desk
 | [/w/acme/billing.md](http://127.0.0.1:3000/w/acme/billing.md) | The same Page as Markdown |
 | [/w/missing](http://127.0.0.1:3000/w/missing) | The layout refuses an unknown account |
 
-Start with [the workspace router](src/app/workspace/mod.rs). The layout and
-Billing both ask for the [account](src/app/site.rs), and share one lookup.
+Start with [the workspace router](src/app/workspace/mod.rs).
+
+```rust
+Router::new()
+    .page_html("/", Overview::default())
+    .page("/billing", Billing::new)
+    .layout(Workspace::new)
+```
+
+The layout and Billing both ask for the [account](src/app/site.rs) and share
+one lookup. Their constructors take only request data and the layout child,
+so an optional CSS class stays a presentation choice.
+
+The [Page router guide](../../proa_marketing/src/docs/framework/page-router.mdx)
+walks through a smaller app. The [Proa site](../../proa_marketing/src/app/mod.rs)
+uses the same registration methods for its blog, documentation and marketing Pages.

@@ -25,6 +25,7 @@
       "icon": "Route"
     },
     "framework/routing",
+    "framework/page-router",
     "framework/layouts-and-pages",
     "framework/linking",
     "framework/route-handlers",

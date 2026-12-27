@@ -28,6 +28,27 @@ try {
   await page.locator("#search-input").fill("streaming");
   await page.locator("[data-search-hit]").first().waitFor({ state: "visible" });
 
+  await page.locator("#search-input").fill("Page router");
+  const guide = "/docs/framework/page-router";
+  await page.locator(`[data-search-hit][href="${guide}"]`).first().click();
+  await page.waitForURL(`**${guide}`);
+  const article = page.locator("[data-component=docs-article-actions]");
+  assert.equal(await article.locator("[data-docs-copy-markdown]").getAttribute("data-docs-markdown-src"), `${guide}.md`);
+  assert.equal(await article.locator(`a[href="${guide}.md"]`).count(), 1);
+
+  // A standalone page load cannot catch a document that refuses to be framed.
+  // Submit inside the tutorial so both the demo and the receipt are covered.
+  await page.goto(`${base}/docs/guides/tutorial`, { waitUntil: "networkidle" });
+  const frame = page.locator('iframe[src="/demos/quantity-stepper"]');
+  await frame.scrollIntoViewIfNeeded();
+  const demo = frame.contentFrame();
+  await demo.getByRole("button", { name: "Increase quantity" }).click();
+  assert.equal(await demo.locator('input[name="qty"]').inputValue(), "2");
+  await demo.locator('form button[type="submit"]').click();
+  const receipt = demo.locator(".demo-receipt dd");
+  await receipt.first().waitFor({ state: "visible" });
+  assert.deepEqual(await receipt.allTextContents(), ["atlas-jacket", "2", "$496"]);
+
   await page.goto(`${base}/showcase/espn/proa`, { waitUntil: "networkidle" });
   const box = page.getByRole("button", { name: "Box Score", exact: true });
   await box.click();
@@ -130,7 +151,7 @@ try {
   assert.ok(downloads.every(file => file.includes("-on-dark.")));
 
   assert.deepEqual(errors, [], "packaged RSJS assets must hydrate without runtime errors");
-  console.log("Navigation, ESPN panels, Airbnb booking controls, and brand downloads passed the browser smoke test.");
+  console.log("Navigation, docs search, embedded checkout, ESPN panels, Airbnb booking controls, and brand downloads passed the browser smoke test.");
 } finally {
   await browser.close();
 }

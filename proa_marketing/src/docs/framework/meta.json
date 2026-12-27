@@ -6,6 +6,7 @@
     "project-config",
     "---Request lifecycle---",
     "routing",
+    "page-router",
     "linking",
     "route-handlers",
     "sitemaps",

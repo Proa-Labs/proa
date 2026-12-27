@@ -3,7 +3,20 @@ title: Content negotiation
 description: Serve HTML and Markdown representations of one resource through HTTP content negotiation.
 ---
 
-One URL can serve HTML to a browser and Markdown to an agent. Give a page an HTML and a Markdown implementation, then let `negotiate` choose from the request's `Accept` header:
+One URL can serve HTML to a browser and Markdown to a reader. With the [Page router](/docs/framework/page-router), implement both renderers on the Page and register it once.
+
+```rust filename="src/app/mod.rs"
+use axum::Router;
+use proa::axum::PageRoutes;
+
+let app: Router = Router::new().page("/guide", GuidePage);
+```
+
+This registers `/guide` and `/guide.md`. A path ending in a capture, such as `/issues/{id}`, gets `/issues/42/index.md` for issue 42. The router runs layout extractors for both URLs. It skips the layout's HTML when rendering Markdown.
+
+## Negotiate inside a handler
+
+Use `negotiate` when an existing handler needs to choose the response or keep a custom Markdown path. The examples below use this API.
 
 ```rust check="pages/guide" filename="src/pages/guide.rs"
 use axum::http::{HeaderMap, StatusCode};
@@ -261,7 +274,9 @@ The Markdown representation renders without the HTML document shell. See [Markdo
 
 ## How the representation is chosen
 
-Markdown wins only when the client gives `text/markdown` a positive quality greater than the quality that applies to HTML. Everything else stays on HTML:
+The two APIs handle a tie differently. `.page` serves Markdown when a client explicitly names `text/markdown` at a positive quality equal to or greater than HTML. It can also serve Markdown for a reading client such as `ChatGPT-User` when the request permits it. Those user-agent-selected responses carry `Cache-Control: private, no-store`. Search crawlers and ordinary browsers with `*/*` get HTML.
+
+The table below applies to `negotiate` and `negotiate_async_with_loader`. These helpers use only the `Accept` header and require a strictly higher preference for Markdown.
 
 | `Accept` | Response |
 |---|---|

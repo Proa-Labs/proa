@@ -2,6 +2,23 @@
 
 Rust SSR marketing site for Proa.
 
+## Where to change a page
+
+Start with [the site router](src/app/mod.rs). Each URL is registered in Rust.
+Use `.page` for a component with HTML and Markdown, or `.page_html` for an
+HTML-only component. Add page-specific metadata in `render_head`. The
+[site layouts](src/app/layout.rs) share navigation and the footer, and the
+[document](src/app/document.rs) owns the head, fonts, theme and search assets.
+
+[Docs](src/app/docs.rs) and [the blog](src/app/blog.rs) register their compiled
+articles at startup. Keep their content in `src/docs` and `src/blog`. The
+[collection adapter](src/app/collection.rs) preserves older URLs and serves
+the generated search files. Keep APIs, downloads and health probes in
+[src/main.rs](src/main.rs).
+
+See the [Page router guide](src/docs/framework/page-router.mdx) for a complete
+example and the migration checklist.
+
 ## Agent interfaces
 
 Authored document output uses typed Proa components and format-specific macros.
