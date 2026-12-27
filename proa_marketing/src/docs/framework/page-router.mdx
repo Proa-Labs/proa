@@ -264,4 +264,4 @@ By default, `RouteContextLayer` sets `Cache-Control: private, no-store` on frame
 
 The [Proa website](https://github.com/Proa-Labs/proa/tree/main/proa_marketing/src/app) uses this structure for its marketing pages, blog and documentation. The blog archive is a nested index, so existing links to `/blog/index.md` continue to work.
 
-`proa new site` still generates [route specifications](/docs/framework/routing#route-specifications) in `src/routes.rs`. You can combine that router with `PageRoutes` using Axum's `.merge` or `.nest`. The generators and `proa site routes` understand the starter's registration markers. Declare hand-written Page routes in Rust and test the running router to verify them.
+New starters register Pages in `src/app/mod.rs`. The [generators](/docs/cli/generators) add registrations there, and `proa site routes` reports literal paths and their Markdown URLs. If an earlier CLI created `src/routes.rs`, the generators keep its [route specifications](/docs/framework/routing#route-specifications). Use Axum's `.merge` or `.nest` to combine both styles during a migration.

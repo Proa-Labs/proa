@@ -6,7 +6,6 @@
 #![allow(dead_code, clippy::module_inception)]
 
 pub mod agent_surface;
-mod atlas_page;
 pub mod dialog;
 pub mod dossier;
 pub mod flood_lab;
@@ -16,7 +15,7 @@ pub mod receipt;
 pub mod site_header;
 pub mod theme_toggle;
 
-pub use atlas_page::{markdown_string, markdown_string_with_base_path, AtlasMd, AtlasPage};
+pub use crate::app::home::{markdown_string, markdown_string_with_base_path, AtlasMd, AtlasPage};
 pub use dialog::*;
 pub use flood_lab::LabRows;
 pub use theme_toggle::*;

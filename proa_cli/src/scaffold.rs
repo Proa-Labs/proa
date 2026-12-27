@@ -12,6 +12,17 @@ use clap::ValueEnum;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+pub(crate) mod registered_routes;
+
+pub(crate) const APP_ROUTER: &str = "src/app/mod.rs";
+
+/// Keep projects created with the old split routes/pages tree on that convention.
+pub(crate) fn uses_app_directory(root: &Path) -> bool {
+    root.join("src/app").is_dir()
+        && !root.join("src/routes.rs").is_file()
+        && !root.join("src/app.rs").is_file()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ValueEnum)]
 pub enum DryRunFormat {
     Text,
@@ -79,7 +90,7 @@ pub struct SiteCheckReport {
     pub warnings: Vec<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct RouteInfo {
     pub method: &'static str,
     pub path: String,
@@ -150,13 +161,31 @@ pub fn generate_layout(options: GenerateLayoutOptions) -> Result<()> {
     }
 
     let root = resolve_root(options.root)?;
-    let target = ModuleTarget::new(&root, "layouts", &options.name)?;
-    let struct_name = format!("{}Layout", pascal_case(&target.leaf));
+    // A partly migrated site may still use its original HTML document.
+    let app = uses_app_directory(&root)
+        && !(options.document && root.join("src/layouts/root.rs").is_file());
+    let folder = if app { "app" } else { "layouts" };
+    let target = if app {
+        ModuleTarget::app_layout(&root, &options.name, options.document)?
+    } else {
+        ModuleTarget::new(&root, folder, &options.name)?
+    };
+    if options.replace_root && !options.force && target.file_path.exists() {
+        bail!(
+            "{} already exists (use --force to overwrite)",
+            target.file_path.display()
+        );
+    }
+    let struct_name = if app {
+        pascal_case(&target.leaf)
+    } else {
+        format!("{}Layout", pascal_case(&target.leaf))
+    };
     let mut plan = ScaffoldPlan::new(root.clone());
 
     if options.document {
         let mut current_roots = Vec::new();
-        let layouts = root.join("src/layouts");
+        let layouts = root.join("src").join(folder);
         if layouts.is_dir() {
             for path in rust_files(&layouts)? {
                 if path != target.file_path
@@ -182,7 +211,18 @@ pub fn generate_layout(options: GenerateLayoutOptions) -> Result<()> {
     }
 
     target.plan_mod_updates(&mut plan);
-    let source = if options.document {
+    let source = if app {
+        let module = target.module_path();
+        if options.document {
+            plan.follow_up.push(format!("Select .document({module}::{struct_name}) in {APP_ROUTER} after moving any custom head tags and assets."));
+            crate::site_scaffold::app_document().replace("SiteDocument", &struct_name)
+        } else {
+            plan.follow_up.push(format!(
+                "Add .layout({module}::{struct_name}) after the pages it wraps in {APP_ROUTER}."
+            ));
+            app_layout_source(&struct_name)
+        }
+    } else if options.document {
         document_layout_source(&struct_name, site_manages_head(&root))
     } else {
         section_layout_source(&struct_name)
@@ -230,11 +270,12 @@ fn site_routes_in_library(root: &Path) -> bool {
 /// Hand-written Page routers can keep the whole site under `src/app/`.
 /// Ignore comments and numeric pagination calls. A non-literal path counts
 /// with an explicit `PageRoutes` import. Cargo checks method resolution.
-fn has_app_router(root: &Path) -> Result<bool> {
+fn has_app_router(root: &Path, markdown: bool) -> Result<bool> {
     use syn::visit::Visit;
 
     #[derive(Default)]
     struct Finder {
+        markdown: bool,
         imports_routes: bool,
         glob: bool,
         literal_path: bool,
@@ -254,7 +295,9 @@ fn has_app_router(root: &Path) -> Result<bool> {
         }
 
         fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
-            if (call.method == "page" || call.method == "page_html") && call.args.len() == 2 {
+            if (call.method == "page" || (!self.markdown && call.method == "page_html"))
+                && call.args.len() == 2
+            {
                 match &call.args[0] {
                     syn::Expr::Lit(literal) => {
                         if let syn::Lit::Str(path) = &literal.lit {
@@ -293,7 +336,10 @@ fn has_app_router(root: &Path) -> Result<bool> {
         let source = fs::read_to_string(path)?;
         if source.contains("page")
             && syn::parse_file(&source).is_ok_and(|file| {
-                let mut finder = Finder::default();
+                let mut finder = Finder {
+                    markdown,
+                    ..Finder::default()
+                };
                 finder.visit_file(&file);
                 // A glob may import PageRoutes via a parent or prelude. Only
                 // accept computed paths if the trait import is unambiguous.
@@ -342,7 +388,26 @@ pub(crate) fn site_check_with_config(
     };
 
     let application_first = config.application.is_some();
-    let required: &[&str] = if site_routes_in_library(&root) {
+    let app_directory = application_first && uses_app_directory(&root);
+    let markdown = if application_first {
+        let lock = crate::config::load_component_lock(&root)?;
+        lock.scaffold_markdown() == Some(true)
+            && lock.scaffold_capabilities().any(|id| id == "base:site")
+    } else {
+        false
+    };
+    let required: &[&str] = if app_directory {
+        if !has_app_router(&root, markdown)? {
+            report.errors.push(if markdown {
+                "Markdown representation contract is missing a `.page()` registration under src/app".into()
+            } else {
+                "declare `mod app;` and register a Page with `.page()` or `.page_html()` under src/app".into()
+            });
+        }
+        check_declared_modules(&root, APP_ROUTER, &mut report)?;
+        check_declared_modules(&root, "src/lib.rs", &mut report)?;
+        &[APP_ROUTER, "src/components/mod.rs", "src/endpoints/mod.rs"]
+    } else if site_routes_in_library(&root) {
         &[
             "src/lib.rs",
             "src/main.rs",
@@ -364,7 +429,7 @@ pub(crate) fn site_check_with_config(
         ]
     } else if !root.join("src/routes.rs").is_file()
         && !root.join("src/pages/mod.rs").is_file()
-        && has_app_router(&root)?
+        && has_app_router(&root, false)?
     {
         // A mixed site still needs all of the files used by its starter.
         &[]
@@ -453,25 +518,36 @@ pub(crate) fn site_check_with_config(
                 }
             }
         }
-        let lock = crate::config::load_component_lock(&root)?;
-        let markdown = lock.scaffold_markdown() == Some(true)
-            && lock.scaffold_capabilities().any(|id| id == "base:site");
         if markdown {
-            for (sync, asynchronous) in [
-                ("MdRenderSync", "MdRender<"),
-                ("explicit_markdown(", "explicit_markdown_async_with_loader("),
-            ] {
-                if !has_source(sync) && !has_source(asynchronous) {
-                    report.errors.push(format!(
-                        "Markdown representation contract is missing `{sync}`"
-                    ));
-                }
+            if !has_source("MdRenderSync") && !has_source("MdRender<") {
+                report.errors.push(
+                    "Markdown representation contract is missing `MdRenderSync` or `MdRender`"
+                        .into(),
+                );
             }
-            let layout = fs::read_to_string(root.join("src/layouts/root.rs")).unwrap_or_default();
-            if layout.contains("MdRender") {
+            if !app_directory
+                && !has_source("explicit_markdown(")
+                && !has_source("explicit_markdown_async_with_loader(")
+            {
+                report.errors.push(
+                    "Markdown representation contract is missing `explicit_markdown(`".into(),
+                );
+            }
+            let document_renders_markdown = if app_directory {
+                sources.iter().any(|source| {
+                    source
+                        .lines()
+                        .any(|line| line.trim() == "// proa:document-root")
+                        && source.contains("MdRender")
+                })
+            } else {
+                fs::read_to_string(root.join("src/layouts/root.rs"))
+                    .is_ok_and(|source| source.contains("MdRender"))
+            };
+            if document_renders_markdown {
                 report
                     .errors
-                    .push("RootDocument must remain HTML-only".to_string());
+                    .push("the document root must remain HTML-only".into());
             }
         }
         let validation = crate::config::validate_build_config(&root, config);
@@ -515,6 +591,39 @@ pub(crate) fn site_check_with_config(
     }
 
     Ok(report)
+}
+
+/// Check unconditionally declared modules without prescribing the names of
+/// the state, document, or layout files. Cargo resolves cfg and path attributes.
+fn check_declared_modules(root: &Path, entry: &str, report: &mut SiteCheckReport) -> Result<()> {
+    let path = root.join(entry);
+    if !path.is_file() {
+        return Ok(());
+    }
+    let source = fs::read_to_string(&path)?;
+    let file = match syn::parse_file(&source) {
+        Ok(file) => file,
+        Err(error) => {
+            report.errors.push(format!("{entry}: {error}"));
+            return Ok(());
+        }
+    };
+    for item in file.items {
+        let syn::Item::Mod(module) = item else {
+            continue;
+        };
+        if module.content.is_some() || !module.attrs.is_empty() {
+            continue;
+        }
+        let name = module.ident.to_string();
+        let base = path.parent().unwrap().join(name.trim_start_matches("r#"));
+        if !base.with_extension("rs").is_file() && !base.join("mod.rs").is_file() {
+            report
+                .errors
+                .push(format!("{entry} declares missing module `{name}`"));
+        }
+    }
+    Ok(())
 }
 
 fn domain_root_is_empty(path: &Path) -> bool {
@@ -611,6 +720,26 @@ pub fn site_routes(root: Option<PathBuf>) -> Result<Vec<RouteInfo>> {
     let root = resolve_root(root)?;
     let config = crate::config::load_project_config(&root)?;
     if config.application.is_some() {
+        if uses_app_directory(&root) {
+            let source = fs::read_to_string(root.join(APP_ROUTER))
+                .with_context(|| format!("read {APP_ROUTER}"))?;
+            let mut routes = registered_routes::app_routes(&source)?;
+            for route in &mut routes {
+                if !root.join(&route.file).is_file() {
+                    let module = route.file.with_extension("").join("mod.rs");
+                    route.file = if root.join(&module).is_file() {
+                        module
+                    } else {
+                        APP_ROUTER.into()
+                    };
+                }
+            }
+            // Different handler expressions may both resolve to the router
+            // file. Report each resulting row once, preserving GET-first order.
+            let mut seen = std::collections::BTreeSet::new();
+            routes.retain(|route| seen.insert(route.clone()));
+            return Ok(routes);
+        }
         let (router_file, home_file, health_file) = if site_routes_in_library(&root) {
             ("src/lib.rs", "src/lib.rs", "src/lib.rs")
         } else {
@@ -1026,7 +1155,7 @@ impl ModuleTarget {
             } else {
                 base.join(parts[..index].join("/")).join("mod.rs")
             };
-            mod_updates.push((mod_path, format!("pub mod {part};")));
+            mod_updates.push((mod_path, part.clone()));
             if index + 1 < parts.len() {
                 dir.push(part);
             }
@@ -1040,10 +1169,82 @@ impl ModuleTarget {
     }
 
     fn plan_mod_updates(&self, plan: &mut ScaffoldPlan) {
-        for (path, line) in &self.mod_updates {
-            plan.append_line(path.clone(), line.clone(), "add module export");
+        for (path, name) in &self.mod_updates {
+            // A private module is already visible to its parent router.
+            if fs::read_to_string(path).is_ok_and(|src| declares_module(&src, name)) {
+                continue;
+            }
+            plan.append_line(
+                path.clone(),
+                format!("pub mod {name};"),
+                "add module export",
+            );
         }
     }
+
+    fn module_path(&self) -> String {
+        self.mod_updates
+            .iter()
+            .map(|(_, name)| name.as_str())
+            .collect::<Vec<_>>()
+            .join("::")
+    }
+
+    fn app_layout(root: &Path, raw_name: &str, document: bool) -> Result<Self> {
+        let name = raw_name.trim_matches('/');
+        if name.is_empty() {
+            bail!("name cannot be empty");
+        }
+        let suffix = if document { "document" } else { "layout" };
+        let target = Self::new(root, "app", &format!("{name}_{suffix}"))?;
+        if reserved_app_module(&target.mod_updates[0].1)
+            || syn::parse_str::<syn::Ident>(&pascal_case(&target.leaf)).is_err()
+        {
+            bail!("choose a layout name that can be used as a Rust module in {APP_ROUTER}");
+        }
+        for (path, part) in &target.mod_updates {
+            if syn::parse_str::<syn::Ident>(part).is_err() {
+                bail!("`{part}` cannot be used as a Rust module name");
+            }
+            let base = path.parent().unwrap().join(part);
+            let flat = base.with_extension("rs");
+            if (flat != target.file_path && flat.exists())
+                || (flat == target.file_path && base.join("mod.rs").exists())
+            {
+                bail!("layout conflicts with existing module `{part}`");
+            }
+        }
+        Ok(target)
+    }
+}
+
+pub(crate) fn declares_module(source: &str, name: &str) -> bool {
+    syn::parse_file(source).is_ok_and(|file| {
+        file.items
+            .iter()
+            .any(|item| matches!(item, syn::Item::Mod(m) if m.ident == name))
+    })
+}
+
+pub(crate) fn reserved_app_module(name: &str) -> bool {
+    matches!(
+        name,
+        "endpoints" | "static_assets" | "axum" | "proa" | "tower_http" | "std"
+    )
+}
+
+pub(crate) fn section_layout(root: &Path, name: &str) -> Result<String> {
+    let layout = ModuleTarget::app_layout(root, name, false)?;
+    let ty = pascal_case(&layout.leaf);
+    let source = fs::read_to_string(&layout.file_path).unwrap_or_default();
+    if source.contains("// proa:document-")
+        || !syn::parse_file(&source).is_ok_and(|file| {
+            file.items.iter().any(|item| matches!(item, syn::Item::Struct(s) if s.ident == ty && matches!(s.fields, syn::Fields::Unnamed(_))))
+        })
+    {
+        bail!("expected a section layout from `proa generate layout {name} --section`");
+    }
+    Ok(format!("{}::{ty}", layout.module_path()))
 }
 
 pub fn resolve_root(root: Option<PathBuf>) -> Result<PathBuf> {
@@ -1407,6 +1608,28 @@ impl Default for __STRUCT__Recipe {
         .to_string(),
         &[("__STRUCT__", struct_name)],
     )
+}
+
+fn app_layout_source(struct_name: &str) -> String {
+    r#"use std::future::Future;
+
+use proa::{html, DataLoader, RenderOutcome, WebContext, WebRender, WriteError};
+
+pub struct __STRUCT__<C>(pub C);
+
+impl<L: DataLoader, C: WebRender<L>> WebRender<L> for __STRUCT__<C> {
+    fn render(
+        self,
+        cx: &mut WebContext<L>,
+    ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+        html! {
+            <section data-section-layout>{self.0}</section>
+        }
+        .render(cx)
+    }
+}
+"#
+    .replace("__STRUCT__", struct_name)
 }
 
 fn section_layout_source(struct_name: &str) -> String {
@@ -1778,7 +2001,7 @@ mod tests {
         fs::create_dir_all(layout.parent().unwrap()).unwrap();
         let manual = "pub struct RootDocument<C> {\n    pub title: &'static str,\n    pub content: C,\n}\n\nfn render() {\n    html! { <head><title>{raw_text_ok(title)}</title></head> }\n}\n";
         for (source, managed) in [
-            (crate::site_scaffold::root_layout().to_string(), true),
+            (document_layout_source("RootDocument", true), true),
             (manual.to_string(), false),
             // Commented-out managed code does not make an older root managed.
             (

@@ -40,7 +40,29 @@ pub const SOURCE_FILES: &[(&str, &str)] = &[
         include_str!("origin/public/styles.css"),
     ),
     ("src/api.rs", include_str!("origin/src/api.rs")),
-    ("src/app.rs", include_str!("origin/src/app.rs")),
+    (
+        "src/app/document.rs",
+        include_str!("origin/src/app/document.rs"),
+    ),
+    ("src/app/home.rs", include_str!("origin/src/app/home.rs")),
+    ("src/app/mod.rs", include_str!("origin/src/app/mod.rs")),
+    ("src/app/state.rs", include_str!("origin/src/app/state.rs")),
+    (
+        "src/endpoints/health.rs",
+        include_str!("origin/src/endpoints/health.rs"),
+    ),
+    (
+        "src/endpoints/lab.rs",
+        include_str!("origin/src/endpoints/lab.rs"),
+    ),
+    (
+        "src/endpoints/mod.rs",
+        include_str!("origin/src/endpoints/mod.rs"),
+    ),
+    (
+        "src/endpoints/site.rs",
+        include_str!("origin/src/endpoints/site.rs"),
+    ),
     (
         "src/components/_proa/anatomy.rs",
         include_str!("origin/src/components/_proa/anatomy.rs"),
@@ -120,10 +142,6 @@ pub const SOURCE_FILES: &[(&str, &str)] = &[
     (
         "src/components/agent_surface/recipe.rs",
         include_str!("origin/src/components/agent_surface/recipe.rs"),
-    ),
-    (
-        "src/components/atlas_page.rs",
-        include_str!("origin/src/components/atlas_page.rs"),
     ),
     (
         "src/components/badge/badge.rs",
@@ -369,14 +387,6 @@ pub const SOURCE_FILES: &[(&str, &str)] = &[
         "src/components/tooltip/tooltip.rs",
         include_str!("origin/src/components/tooltip/tooltip.rs"),
     ),
-    (
-        "src/layouts/mod.rs",
-        include_str!("origin/src/layouts/mod.rs"),
-    ),
-    (
-        "src/layouts/root.rs",
-        include_str!("origin/src/layouts/root.rs"),
-    ),
     ("src/lib.rs", include_str!("origin/src/lib.rs")),
     ("src/loader.rs", include_str!("origin/src/loader.rs")),
     ("src/main.rs", include_str!("origin/src/main.rs")),
@@ -473,7 +483,15 @@ pub fn populate(
     )?;
 
     for (path, source) in SOURCE_FILES {
-        plan.write(*path, render_source(source, &ident))?;
+        let mut content = render_source(source, &ident);
+        if *path == "proa.lock.json" {
+            // Keep ORIGIN's source-installed catalog while recording the same
+            // capabilities that page generation reads for the other presets.
+            let mut lock: serde_json::Value = serde_json::from_str(&content)?;
+            lock["scaffold"] = super::scaffold_metadata(selection);
+            content = format!("{}\n", serde_json::to_string_pretty(&lock)?);
+        }
+        plan.write(*path, content)?;
     }
     for (path, bytes) in VENDORED_FILES {
         plan.write_binary(*path, bytes)?;
@@ -544,13 +562,15 @@ remain unprefixed.
 
 | Path | What lives there |
 | --- | --- |
-| `src/lib.rs` | Routes: the page, `/site/<host>.md`, `/lab/rows`, health |
+| `src/app/mod.rs` | Registers pages, the HTML document and endpoint routes |
+| `src/app/home.rs` | Resolves the lookup and renders the atlas as HTML or Markdown |
+| `src/endpoints/` | Handles `/site/<host>.md`, `/lab/rows` and health checks |
 | `src/loader.rs` | The RIPEstat `DataLoader`: request-scoped dedup + 60s TTL cache |
 | `src/api.rs` | RIPEstat client with per-widget timeout budgets |
 | `src/model.rs` | Curated dossiers, carrier names, collector locations |
 | `src/components/` | One directory per component: `mod.rs`, `recipe.rs`, the component, and `md.rs` |
 | `src/components/_proa/` | Vendored proa-ui foundation (owned source, edit like any file) |
-| `src/layouts/root.rs` | Document shell: fonts, theme bootstrap, cache-busted assets |
+| `src/app/document.rs` | Document shell: fonts, theme bootstrap, cache-busted assets |
 | `public/fonts/`, `proa-fonts.lock` | Vendored fonts (SIL OFL-1.1). Builds regenerate them offline; after adding or changing a `google_font!`, run `proa font sync` |
 | `styles/input.css` | Tailwind v4 entry: ORIGIN palette tokens, keyframes, responsive layer |
 | `public/origin.js` | Progressive engine: RIS Live socket, feeds, render lab |

@@ -231,12 +231,16 @@ It then builds the candidate CLI and verifies all generated templates against
 crates.io using a fresh Cargo home, without workspace dependency overrides.
 Only after those checks pass and the source still matches current `main` does
 it publish the CLI. Stable CLI binary releases run the same standalone check
-before publishing their archives. Experimental main snapshots instead run
-ORIGIN acceptance against workspace libraries, allowing snapshots of APIs
-that have not been released to crates.io yet. Both checks add a first RSJS
-island to the default `app` template before they test and build it: that
-edit is where a site whose binary declares the modules stops passing
-`proa test`.
+before publishing their archives. Experimental main snapshots run ORIGIN
+acceptance against workspace libraries. Both acceptance checks add a first
+RSJS island to the default `app` template before testing and building it.
+
+Before updating the public `main` download, the workflow also runs
+`check_registry_install.py --check-only` on all five unmodified starters.
+If any starter fails to compile against crates.io, GitHub Actions keeps the
+archives as artifacts and the installer keeps serving the last verified CLI.
+Once those libraries are published, rerun the **Release CLI** workflow for
+the current `main` commit, or let the next successful push run it automatically.
 
 Registry resolution retries unavailable Proa/RSJS versions up to three times,
 waiting 5 then 10 seconds for index propagation. Build, test, and HTTP failures

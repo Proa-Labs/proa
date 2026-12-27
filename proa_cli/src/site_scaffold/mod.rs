@@ -22,6 +22,7 @@ use crate::{
 };
 
 pub use plan::{PlannedFile, SitePlan};
+pub(crate) use templates::app_document;
 
 pub(crate) fn deployment_dockerfile(has_database: bool) -> String {
     templates::current_deployment_dockerfile(has_database)
@@ -30,12 +31,6 @@ pub(crate) fn deployment_dockerfile(has_database: bool) -> String {
 /// The `src/db.rs` that `proa new site` and `proa add database sqlite` both write.
 pub(crate) fn database_module() -> &'static str {
     templates::database_module()
-}
-
-/// The managed-head `src/layouts/root.rs` that `proa new site` writes.
-#[cfg(test)]
-pub(crate) fn root_layout() -> &'static str {
-    templates::root_layout()
 }
 
 #[derive(Debug, Clone)]
@@ -446,34 +441,42 @@ mod tests {
         assert!(!root.join("rust-toolchain.toml").exists());
         let cargo_toml = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
         assert!(cargo_toml.contains("rust-version = \"1.98\""));
-        let home = std::fs::read_to_string(root.join("src/pages/home.rs")).unwrap();
+        let home = std::fs::read_to_string(root.join("src/app/home.rs")).unwrap();
         let parsed_home = syn::parse_file(&home).unwrap();
         let mut saw_non_use_item = false;
         for item in &parsed_home.items {
             if matches!(item, syn::Item::Use(_)) {
                 assert!(
                     !saw_non_use_item,
-                    "src/pages/home.rs should keep all `use` imports at the top of the file"
+                    "src/app/home.rs should keep all `use` imports at the top of the file"
                 );
             } else {
                 saw_non_use_item = true;
             }
         }
-        assert!(home.contains("const ROLE: ComponentRole = ComponentRole::PAGE;"));
         assert!(home.contains("async fn render_head("));
-        assert!(!home.contains("with_head"));
-        let layout = std::fs::read_to_string(root.join("src/layouts/root.rs")).unwrap();
-        assert!(layout.contains("const ROLE: ComponentRole = ComponentRole::LAYOUT;"));
-        assert!(layout.contains("{cx.head()}"));
-        assert!(home.contains("DataResolver::request_scope"));
-        assert!(home.contains("RouteResponse::ssr_stream_with_loader("));
+        assert!(!home.contains("const ROLE"));
+        assert!(!home.contains("fn handler"));
+        assert!(!home.contains("RouteResponse"));
+        let document = std::fs::read_to_string(root.join("src/app/document.rs")).unwrap();
+        assert!(!document.contains("const ROLE"));
+        assert!(document.contains("{cx.head()}"));
+        let state = std::fs::read_to_string(root.join("src/app/state.rs")).unwrap();
+        assert!(state.contains("impl PageState for AppState"));
+        assert!(state.contains("DataResolver::request_scope"));
         assert!(home.contains("MdRender<L> for HomePage"));
         assert!(home.contains("# {HEADLINE}"));
         assert!(!home.contains("Rust\\."));
         assert!(!home.contains("multi\\-target"));
-        let routes = std::fs::read_to_string(root.join("src/routes.rs")).unwrap();
+        let routes = std::fs::read_to_string(root.join("src/app/mod.rs")).unwrap();
         assert!(routes.contains("PublicAssets::configured()"));
-        assert!(routes.contains(".with_head(proa::HeadConfig::default())"));
+        assert!(routes.contains(r#".page("/", home::HomePage)"#));
+        assert!(routes.contains(".layout(layout::SiteLayout)"));
+        assert!(routes.contains(".document(document::SiteDocument)"));
+        assert!(!routes.contains("/index.md"));
+        for legacy in ["src/app.rs", "src/routes.rs", "src/pages", "src/layouts"] {
+            assert!(!root.join(legacy).exists(), "{legacy}");
+        }
     }
 
     #[test]
@@ -508,12 +511,31 @@ mod tests {
             );
             let report = crate::scaffold::site_check(Some(root.clone())).unwrap();
             assert!(report.errors.is_empty(), "{template}: {:?}", report.errors);
-            let routes = crate::scaffold::site_routes(Some(root)).unwrap();
+            let router = std::fs::read_to_string(root.join("src/app/mod.rs")).unwrap();
+            assert!(router.contains("PageRoutes"), "{template}");
+            assert!(router.contains(".document("), "{template}");
+            assert_eq!(
+                router.contains(".page_html("),
+                template == "minimal",
+                "{template}"
+            );
+            let routes = crate::scaffold::site_routes(Some(root.clone())).unwrap();
+            let mut seen = std::collections::HashSet::new();
+            for route in &routes {
+                assert!(
+                    seen.insert((&route.path, route.method)),
+                    "{template}: duplicate {route:?}"
+                );
+                assert!(root.join(&route.file).is_file(), "{template}: {route:?}");
+            }
+            assert!(
+                routes.iter().any(|r| r.path == "/" && r.kind == "page"),
+                "{template}"
+            );
             let markdown = routes.iter().find(|route| route.path == "/index.md");
             match template {
                 "minimal" => assert!(markdown.is_none()),
-                "origin" => assert_eq!(markdown.unwrap().file, Path::new("src/lib.rs")),
-                _ => assert_eq!(markdown.unwrap().file, Path::new("src/pages/home.rs")),
+                _ => assert_eq!(markdown.unwrap().file, Path::new("src/app/home.rs")),
             }
         }
     }
@@ -556,7 +578,7 @@ mod tests {
                 continue;
             }
             let home =
-                syn::parse_file(&std::fs::read_to_string(root.join("src/pages/home.rs")).unwrap())
+                syn::parse_file(&std::fs::read_to_string(root.join("src/app/home.rs")).unwrap())
                     .unwrap();
             let constant = home
                 .items
@@ -658,7 +680,7 @@ mod tests {
                 );
             }
             // The page each test renders exists in this variant.
-            let home = read("src/pages/home.rs");
+            let home = read("src/app/home.rs");
             if tests.join("dataloader.rs").exists() {
                 let dataloader = read("tests/dataloader.rs");
                 assert!(home.contains("{DatabaseBadge}"), "{label}");
@@ -687,9 +709,7 @@ mod tests {
             // `use app::{app, ...}` would import a module over the crate name.
             let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
             assert!(
-                main.contains(&format!(
-                    "use ::{name}::{{app, config, db, loader, routes}};"
-                )),
+                main.contains(&format!("use ::{name}::{{app, config, db, loader}};")),
                 "{main}"
             );
             for test in ["database", "dataloader", "representations"] {
@@ -707,7 +727,7 @@ mod tests {
             (
                 "app",
                 "tests/representations.rs",
-                "use ::header::{app, db, loader, routes};",
+                "use ::header::{app, db, loader};",
             ),
             ("origin", "tests/atlas/origin.rs", "use ::header as atlas;"),
         ] {
@@ -783,8 +803,10 @@ mod tests {
             new_site(value).unwrap();
             let agents = std::fs::read_to_string(root.join("AGENTS.md")).unwrap();
             for contract in [
-                "const ROLE: ComponentRole = ComponentRole::PAGE;",
-                "ComponentRole::LAYOUT",
+                "src/app/mod.rs",
+                "`.page`",
+                "`.page_html`",
+                "`.layout`",
                 "render_head",
                 // Where modules are declared, and which command runs which tests.
                 "Declare each new top-level module in `src/lib.rs`",
@@ -888,38 +910,88 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("customized");
         new_site(options(root.clone())).unwrap();
-        let home_path = root.join("src/pages/home.rs");
+        let home_path = root.join("src/app/home.rs");
         let source = std::fs::read_to_string(&home_path)
             .unwrap()
             .replace("HomePage", "IssuePage")
             .replace("/index.md", "/issues.md");
-        let issue_path = root.join("src/pages/issues.rs");
+        let issue_path = root.join("src/app/issues.rs");
         std::fs::write(&issue_path, &source).unwrap();
-        std::fs::write(
-            &home_path,
-            "pub async fn handler() -> &'static str { \"Welcome\" }\n",
-        )
-        .unwrap();
+        std::fs::remove_file(home_path).unwrap();
+        let router = root.join("src/app/mod.rs");
+        let routes = std::fs::read_to_string(&router)
+            .unwrap()
+            .replace("pub mod home;", "pub mod issues;")
+            .replace(
+                r#".page("/", home::HomePage)"#,
+                r#".page("/issues", issues::IssuePage)"#,
+            );
+        std::fs::write(&router, &routes).unwrap();
         let report = crate::scaffold::site_check(Some(root.clone())).unwrap();
         assert!(report.errors.is_empty(), "{:?}", report.errors);
 
         // Removing a capability still fails after moving the real page.
+        let state = root.join("src/app/state.rs");
         std::fs::write(
-            &issue_path,
-            source
-                .replace("DataResolver::request_scope", "DataResolver::new")
-                .replace("explicit_markdown_async_with_loader(", "other_response("),
+            &state,
+            std::fs::read_to_string(&state)
+                .unwrap()
+                .replace("DataResolver::request_scope", "DataResolver::new"),
         )
         .unwrap();
+        std::fs::write(router, routes.replace(".page(", ".page_html(")).unwrap();
         let report = crate::scaffold::site_check(Some(root)).unwrap();
         assert!(report
             .errors
             .iter()
             .any(|e| e.contains("request-scoped DataResolver")));
+        assert!(report.errors.iter().any(|e| e.contains(".page()")));
+    }
+
+    #[test]
+    fn app_checks_follow_nested_pages_and_a_renamed_document() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("sections");
+        new_site(options(root.clone())).unwrap();
+        let app = root.join("src/app");
+        std::fs::create_dir(app.join("projects")).unwrap();
+        let router = std::fs::read_to_string(app.join("mod.rs"))
+            .unwrap()
+            .replace("mod document;", "mod custom; mod projects;")
+            .replace("document::SiteDocument", "custom::SiteDocument")
+            .replace(
+                r#".page("/", home::HomePage)"#,
+                r#".merge(projects::routes()).page_html("/projects", projects::Index)"#,
+            );
+        std::fs::write(app.join("mod.rs"), router).unwrap();
+        let custom = app.join("custom.rs");
+        std::fs::rename(app.join("document.rs"), &custom).unwrap();
+        std::fs::write(
+            app.join("projects/mod.rs"),
+            r#"
+            use proa::axum::PageRoutes;
+            const HOME: &str = "/";
+            pub use super::home::HomePage as Index;
+            pub fn routes() -> axum::Router<super::AppState> {
+                axum::Router::new().page(HOME, Index)
+            }
+        "#,
+        )
+        .unwrap();
+        let report = crate::scaffold::site_check(Some(root.clone())).unwrap();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let routes = crate::scaffold::site_routes(Some(root.clone())).unwrap();
+        let project = routes
+            .iter()
+            .find(|route| route.path == "/projects")
+            .unwrap();
+        assert_eq!(project.file, Path::new("src/app/projects/mod.rs"));
+        std::fs::remove_file(custom).unwrap();
+        let report = crate::scaffold::site_check(Some(root)).unwrap();
         assert!(report
             .errors
             .iter()
-            .any(|e| e.contains("explicit_markdown(")));
+            .any(|error| error.contains("missing module `custom`")));
     }
 
     #[test]

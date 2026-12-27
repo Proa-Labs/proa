@@ -136,12 +136,12 @@ cargo proa fmt --check --verify src
 | `proa run` | Compile and run one exact Proa binary through the linked RSJS pipeline. |
 | `proa test` | Compile and execute one exact test target through the linked RSJS pipeline. |
 | `proa deploy` | `deploy railway` uploads through the Railway CLI, `deploy coolify` checks the Coolify contract, and `deploy run -- <command>` runs a deployment command, then the configured CDN invalidation. |
-| `proa generate page` | Generate a typed GET page and register it in `src/routes.rs`. |
-| `proa generate endpoint` | Generate a non-page Axum endpoint and register it in `src/routes.rs`. |
+| `proa generate page` | Generate a typed GET page and register it in `src/app/mod.rs`. |
+| `proa generate endpoint` | Generate a non-page Axum endpoint and register it in `src/app/mod.rs`. |
 | `proa generate model` | Generate an SQLx model under `src/models` plus its migration. |
 | `proa generate migration` | Generate a numbered SQLx migration pair under `migrations/`. |
 | `proa generate component` | Generate reusable render components under `src/components`. |
-| `proa generate layout` | Generate shared page layouts under `src/layouts`. |
+| `proa generate layout` | Generate shared page layouts under `src/app/`. |
 | `proa generate data` | Generate typed data modules under `src/static_data`. |
 | `proa registry list` | Print configured component registry aliases. |
 | `proa ui add` | Install a source component or block from the Proa UI registries. |
@@ -337,7 +337,7 @@ paths and module filenames. Review them before sharing.
 `fmt`, `lint`, `check`, and `chunks` can operate on explicit paths or Git-selected paths:
 
 ```bash
-proa lint src/pages/home.rs
+proa lint src/app/home.rs
 proa lint --changed --base origin/main
 proa check --staged
 proa chunks --changed --json

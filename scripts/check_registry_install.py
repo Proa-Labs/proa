@@ -74,6 +74,11 @@ def registry_metadata(project: Path, environment: dict[str, str]) -> dict:
         time.sleep(delay)
 
 
+def uses_app_router(project: Path) -> bool:
+    # --version and the default latest-stable install can predate the app router.
+    return (project / "src/app/mod.rs").is_file()
+
+
 def generate_additions(proa: Path, project: Path, environment: dict[str, str], template: str) -> None:
     # Compile generated modules in the same facade-only application as the starter.
     # Exercise both render traits, Markdown, children, recipes, and layout shapes.
@@ -85,12 +90,16 @@ def generate_additions(proa: Path, project: Path, environment: dict[str, str], t
         ["layout", "generated-section", "--section"],
         ["layout", "generated-document", "--document", "--replace-root"],
     ]
-    # ORIGIN uses its own Atlas page composition rather than src/pages routes.
-    if template != "origin":
+    app_router = uses_app_router(project)
+    # Legacy ORIGIN had no page generator integration.
+    if app_router:
+        commands.append(["page", "/generated", "--layout", "generated-section"])
+        commands.append(["endpoint", "/api/generated", "--method", "post", "--response", "json"])
+    elif template != "origin":
         commands.append(["page", "/generated"])
-        if template != "minimal":
-            commands.append(["page", "/generated-html", "--no-markdown"])
-            commands.append(["page", "/guides/{slug}", "--markdown"])
+    if template != "minimal" and (app_router or template != "origin"):
+        commands.append(["page", "/generated-html", "--no-markdown"])
+        commands.append(["page", "/guides/{slug}", "--markdown"])
     for command in commands:
         run([str(proa), "generate", *command, "--root", str(project)], project, environment)
 
@@ -127,7 +136,8 @@ def inject_first_island(project: Path) -> None:
     modules = project / "src/components/mod.rs"
     modules.write_text(modules.read_text(encoding="utf-8") + "pub mod first_island;\n", encoding="utf-8")
     island = "crate::components::first_island::FirstIsland"
-    home = project / "src/pages/home.rs"
+    app_router = uses_app_router(project)
+    home = project / ("src/app/home.rs" if app_router else "src/pages/home.rs")
     # The home page is async, so the sync island is lifted into its template.
     source, rendered = re.subn(
         r"(?m)^( +)<main>\n", lambda main: f"{main[0]}{main[1]}    {{proa::to_async({island})}}\n",
@@ -137,13 +147,16 @@ def inject_first_island(project: Path) -> None:
         r"(?m)^( +)md! \{", lambda view: f"{view[1]}proa::omit!({island});\n{view[0]}", source, count=1)
     assert rendered == 1 and omitted == 1, "the island must fit the default home page"
     source = source.replace("title: TITLE.into(),", 'title: TITLE.into(), canonical: "/".into(),', 1)
-    routes = project / "src/routes.rs"
+    routes = project / ("src/app/mod.rs" if app_router else "src/routes.rs")
     routing = routes.read_text(encoding="utf-8")
+    assert routing.count("let app = FrameworkBuilder::new()") == 1
+    # Older starters already set a default head. Install the URL policy once.
+    routing = routing.replace("\n        .with_head(proa::HeadConfig::default())", "", 1)
     routing = routing.replace("let app = FrameworkBuilder::new()", """let mount = if base_path.as_str().is_empty() { "/" } else { base_path.as_str() };
     let urls = proa::HeadUrlPolicy::new("https://site.example", mount).unwrap();
-    let app = FrameworkBuilder::new()""", 1)
-    routes.write_text(routing.replace(".with_head(proa::HeadConfig::default())",
-                                      ".with_head(proa::HeadConfig::default().with_urls(urls))", 1), encoding="utf-8")
+    let app = FrameworkBuilder::new()
+        .with_head(proa::HeadConfig::default().with_urls(urls))""", 1)
+    routes.write_text(routing, encoding="utf-8")
     home.write_text(source, encoding="utf-8")
 
 
@@ -183,12 +196,18 @@ def smoke_http(binary: Path, project: Path, environment: dict[str, str], templat
                 )
                 assert stylesheet, "the page links no hashed stylesheet"
             paths = ["/", "/healthz", "/readyz", stylesheet.group(1).decode()]
-            if template != "origin":
-                paths += ["/generated"]
+            app_router = uses_app_router(project)
+            guide_md = "/guides/a%2Fb/index.md" if app_router else "/guides/a%2Fb.md"
+            if app_router or template != "origin":
+                paths.append("/generated")
                 if template != "minimal":
-                    paths += ["/generated.md", "/generated-html", "/guides/a%2Fb", "/guides/a%2Fb.md"]
+                    paths += ["/generated.md", "/generated-html", "/guides/a%2Fb", guide_md]
             if template != "minimal":
-                paths += ["/index.md"]
+                paths.append("/index.md")
+            if app_router:
+                request = urllib.request.Request(base + "/api/generated", method="POST", data=b"")
+                with urllib.request.urlopen(request, timeout=30) as response:
+                    assert json.load(response) == {"ok": True}
             if template == "origin":
                 paths += ["/static/origin.js"]
             for path in paths:
@@ -200,8 +219,10 @@ def smoke_http(binary: Path, project: Path, environment: dict[str, str], templat
                         assert b"<html" in body and b"</html>" in body
                         if template == "app":
                             assert b"<rsjs-island" in body, "the injected island did not render"
+                    if path == "/generated" and app_router:
+                        assert b"data-section-layout" in body and b"data-page-generated" in body
                     if path == "/guides/a%2Fb":
-                        assert "</guides/a%2Fb.md>" in response.headers.get("Link", "")
+                        assert f"<{guide_md}>" in response.headers.get("Link", "")
                     if path.endswith(".js"):
                         assert "javascript" in response.headers.get("Content-Type", "")
                     if path.endswith(".md"):
@@ -266,6 +287,8 @@ def main() -> None:
     parser.add_argument("--template", action="append", choices=("minimal", "app", "marketing", "docs", "origin"),
                         help="template to verify (repeatable; default: all)")
     parser.add_argument("--work-dir", type=Path, help="keep generated projects and logs here")
+    parser.add_argument("--check-only", action="store_true",
+                        help="type-check unmodified starters against crates.io for a main snapshot")
     arguments = parser.parse_args()
     work = arguments.work_dir or Path(tempfile.mkdtemp(prefix="proa-registry-install-"))
     work = work.resolve()
@@ -292,9 +315,10 @@ def main() -> None:
         project = work / f"registry-smoke-{template}"
         run([str(proa), "new", "site", str(project), "--template", template,
              "--yes", "--no-git", "--offline"], work, environment)
-        generate_additions(proa, project, environment, template)
-        if template == "app":
-            inject_first_island(project)
+        if not arguments.check_only:
+            generate_additions(proa, project, environment, template)
+            if template == "app":
+                inject_first_island(project)
         metadata = registry_metadata(project, environment)
         proa_packages = [package for package in metadata["packages"]
                          if package["name"].startswith(("proa_", "rsjs"))
@@ -303,6 +327,9 @@ def main() -> None:
         for package in proa_packages:
             assert package["source"] == "registry+https://github.com/rust-lang/crates.io-index", package
         print(f"{template}: {len(proa_packages)} Proa dependencies resolved from crates.io", flush=True)
+        if arguments.check_only:
+            run(["cargo", "check", "--locked", "--all-targets"], project, environment)
+            continue
         application = next(package for package in metadata["packages"]
                            if Path(package["manifest_path"]).resolve() == (project / "Cargo.toml").resolve())
         if template == "app":
@@ -322,7 +349,10 @@ def main() -> None:
         smoke_http(artifact, project, environment, template)
         if template == "app":
             smoke_cdn(artifact, project, environment)
-    print("Registry install and linked-site acceptance passed", flush=True)
+    if arguments.check_only:
+        print("Generated starters compile against published crates", flush=True)
+    else:
+        print("Registry install and linked-site acceptance passed", flush=True)
 
 
 if __name__ == "__main__":

@@ -12,19 +12,29 @@ proa generate page about
 proa generate page blog/{slug}
 ```
 
-This writes `src/pages/<module>.rs` with a page component and its `handler`, adds the module to `src/pages/mod.rs`, and registers the route in `src/routes.rs`. Nested segments join into one module name: `blog/{slug}` becomes `src/pages/blog_slug.rs`. `:slug` and `*rest` segments are accepted and registered as `{slug}` and `{*rest}`.
+The first command creates `src/app/about.rs`. The second creates `src/app/blog_slug.rs`. Both declare a module and add a registration in `src/app/mod.rs` before the shared layout. On a site with Markdown enabled, those registrations look like this.
 
-When the project has Markdown representations (`proa add representation markdown`), the page also serves Markdown at `<path>.md` and through [content negotiation](/docs/framework/content-negotiation).
+```rust
+.page("/about", about::AboutPage)
+.page("/blog/{slug}", blog_slug::BlogSlugPage)
+```
+
+The router serves Markdown at `/about.md` and `/blog/hello/index.md` for the post named `hello`. Clients can also request `text/markdown` at either regular URL through [content negotiation](/docs/framework/content-negotiation). A final capture occupies the whole URL segment, so the Markdown file goes below it.
+
+If the module name is taken, the generator tries a `_page` suffix. For example, if a section already uses `src/app/shop/mod.rs`, generating `/shop` creates `src/app/shop_page.rs`. The public URL stays the same.
+
+Use `--no-markdown` for an HTML-only `.page_html` registration. A wildcard such as `files/{*rest}` must be the last part of a URL, so it requires HTML-only mode. The generator accepts `:slug` and `*rest` as shortcuts for `{slug}` and `{*rest}`.
 
 | Flag | Behavior |
 |------|----------|
+| `--layout <NAME>` | Wrap this page in an existing section layout generated under `src/app/`. |
 | `--markdown` | Require the Markdown representation; fails if the project does not have it. |
 | `--no-markdown` | Generate an HTML-only page in a Markdown-enabled project. |
 | `--root <DIR>` | Use an explicit project root. |
 | `--dry-run` | Print the plan without writing. |
 | `--json` | Print the plan or result as JSON. |
 
-The command fails if the page file already exists or the route is already registered.
+Before writing files, the generator checks the page URL, its Markdown URL and the internal routes Proa uses for layout navigation. For example, the home page reserves `/.proa-layout` even when it serves HTML alone. Keep the `proa:pages` and `proa:endpoints` markers in the router. On sites with an older `src/routes.rs`, generation continues to use `src/pages/` and the existing route specification.
 
 ## Endpoints
 
@@ -32,7 +42,7 @@ The command fails if the page file already exists or the route is already regist
 proa generate endpoint api/contact --method post --response json
 ```
 
-This writes `src/endpoints/api_contact.rs` with a `handler`, adds the module to `src/endpoints/mod.rs`, and registers `POST /api/contact` in `src/routes.rs`.
+This writes `src/endpoints/api_contact.rs` with a `handler`, adds the module to `src/endpoints/mod.rs`, and registers `POST /api/contact` in `src/app/mod.rs` with `.route`. The handler controls the response directly.
 
 | Flag | Behavior |
 |------|----------|
@@ -112,7 +122,8 @@ Names can include folders. `pricing/feature-row` becomes `src/components/pricing
 
 ```bash
 proa generate layout marketing-shell --section
-proa generate layout root-document --document
+proa generate page offers --layout marketing-shell
+proa generate layout root --document --replace-root
 ```
 
 | Flag | Behavior |
@@ -126,13 +137,16 @@ proa generate layout root-document --document
 
 `--document` and `--section` cannot be combined.
 
-A `--document` shell matches the site's head mode, which the CLI reads from
-`src/layouts/root.rs`. In a site created with managed metadata, the shell
-declares `ROLE = LAYOUT` and places the `{cx.head()}` outlet, and the Page
-rendered inside it declares `ROLE = PAGE` and sets the title in `render_head`.
-In a site from an earlier CLI, whose `RootDocument` takes a `title` field, the
-shell takes `title` and `description` fields and writes those tags itself.
-Section wrappers keep the default `COMPONENT` role. See
+The first two commands create `src/app/marketing_shell_layout.rs` and apply
+`.layout(marketing_shell_layout::MarketingShellLayout)` just to `/offers`.
+To wrap a whole section, put `.layout(...)` after the pages in that section's router.
+
+The last command creates an HTML document containing `{cx.head()}`.
+`--replace-root` moves the generator's marker. Copy any custom head tags
+and assets, then select the new shell with
+`.document(root_document::RootDocument)` in `src/app/mod.rs`.
+
+Sites with `src/layouts/root.rs` keep their existing managed or manual head convention. See
 [Layouts and Pages](/docs/framework/layouts-and-pages).
 
 ## Data Modules

@@ -15,7 +15,7 @@ import signal
 import socket
 import subprocess
 import tempfile
-import textwrap
+import shlex
 import time
 import urllib.error
 import urllib.request
@@ -31,7 +31,14 @@ def fences(section: str, language: str) -> list[str]:
     return re.findall(r"```" + language + r"\n(.*?)\n```", section, re.DOTALL)
 
 
-def apply_documented_edits(project: Path, guide: str) -> dict[str, str]:
+def home_source(project: Path) -> Path:
+    # The scheduled workflow tests the installed CLI, which can predate app/.
+    app = project / "src/app/home.rs"
+    return app if app.exists() else project / "src/pages/home.rs"
+
+
+def apply_documented_edits(project: Path, guide: str, cli: Path,
+                           environment: dict[str, str]) -> dict[str, str]:
     setup = guide.split("## 2. Create A Site\n", 1)[1].split("## 3. Run The Server", 1)[0]
     starter = project / "styles/starter.css"
     stylesheet = project / "styles/input.css"
@@ -40,7 +47,7 @@ def apply_documented_edits(project: Path, guide: str) -> dict[str, str]:
             (project / "public/styles.css").rename(starter)
         stylesheet.write_text(fences(setup, "css")[0] + "\n", encoding="utf-8")
     edit = guide.split("## 4. Edit The First Page\n", 1)[1].split("## 5. Add A Route", 1)[0]
-    home = project / "src/pages/home.rs"
+    home = home_source(project)
     source = home.read_text(encoding="utf-8")
     copy = {}
     for line in fences(edit, "rust")[0].splitlines():
@@ -51,15 +58,19 @@ def apply_documented_edits(project: Path, guide: str) -> dict[str, str]:
         copy[name] = json.loads(value)
     home.write_text(source, encoding="utf-8")
     route = guide.split("## 5. Add A Route\n", 1)[1].split("## 6.", 1)[0]
-    about, modules, routes = fences(route, "rust")
-    (project / "src/pages/about.rs").write_text(about + "\n", encoding="utf-8")
-    (project / "src/pages/mod.rs").write_text(modules + "\n", encoding="utf-8")
-    path = project / "src/routes.rs"
-    source, count = re.subn(r"(?m)^( +)let \(router, metadata\) = router_from_spec\(vec!\[.*?^\1\]\);",
-                            lambda match: textwrap.indent(routes, match[1]),
-                            path.read_text(encoding="utf-8"), count=1, flags=re.DOTALL)
-    assert count == 1, "the documented route table must match the Basic app"
-    path.write_text(source, encoding="utf-8")
+    command = shlex.split(fences(route, "bash")[0])
+    assert command == ["proa", "generate", "page", "about", "--no-markdown"]
+    run([str(cli), *command[1:]], project, environment)
+    if home.parent.name == "app":
+        about, router = fences(route, "rust")
+        generated = (home.parent / "about.rs").read_text(encoding="utf-8")
+        assert about.strip() == generated.strip(), "the guide must show the generated About page"
+        source = (home.parent / "mod.rs").read_text(encoding="utf-8")
+        assert "pub mod about;" in source
+        assert router.strip() in source.replace("\n    ", "\n"), "the documented router must match the starter"
+    else:
+        assert (home.parent / "about.rs").is_file()
+        assert '"/about"' in (project / "src/routes.rs").read_text(encoding="utf-8")
     return copy
 
 
@@ -127,7 +138,7 @@ def verify_http(binary: Path, project: Path, environment: dict[str, str],
 
 def verify_content_lint(cli: Path, project: Path, environment: dict[str, str],
                         copy: dict[str, str]) -> None:
-    home = project / "src/pages/home.rs"
+    home = home_source(project)
     original = home.read_text(encoding="utf-8")
     html, markdown = original.split("impl<L: DataLoader> MdRender<L> for HomePage", 1)
     heading = next(iter(copy))
@@ -166,7 +177,8 @@ def main() -> None:
     environment["PATH"] = str(cli.parent) + os.pathsep + environment.get("PATH", "")
     run([str(cli), "--version"], work, environment)
     run([str(cli), "new", "site", str(project), "--yes", "--no-git", "--offline"], work, environment)
-    copy = apply_documented_edits(project, (ROOT / "proa_marketing/src/docs/index.mdx").read_text(encoding="utf-8"))
+    guide = (ROOT / "proa_marketing/src/docs/index.mdx").read_text(encoding="utf-8")
+    copy = apply_documented_edits(project, guide, cli, environment)
     for command in (["fmt", "--check", "--verify", "src"], ["lint", "src", "--deny", "warnings"],
                     ["site", "check"]):
         run([str(cli), *command], project, environment)

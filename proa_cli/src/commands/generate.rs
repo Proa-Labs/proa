@@ -28,7 +28,7 @@ enum GenerateCommand {
     Model(GenerateModelArgs),
     /// Generate a reusable render component under src/components.
     Component(GenerateComponentArgs),
-    /// Generate a shared page layout under src/layouts.
+    /// Generate a shared layout under src/app or the existing src/layouts directory.
     Layout(GenerateLayoutArgs),
     /// Generate a typed data module under src/static_data.
     Data(GenerateDataArgs),
@@ -40,6 +40,7 @@ struct GeneratePageArgs {
     path: String,
     #[arg(long)]
     root: Option<PathBuf>,
+    /// Wrap this page in a generated app/ section layout.
     #[arg(long)]
     layout: Option<String>,
     #[arg(long, conflicts_with = "no_markdown")]

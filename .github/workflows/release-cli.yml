@@ -17,8 +17,8 @@ name: Release CLI
 #   checksums proa-cli-<version>-SHA256SUMS        (sha256sum --check format)
 #   layout    proa-cli-<version>-<target>/{proa[.exe],cargo-proa[.exe],README.md,LICENSE}
 #
-# Stable releases are tag-driven. In addition, every successful push to main
-# publishes a prerelease snapshot whose version is
+# Stable releases are tag-driven. Successful pushes to main build a snapshot
+# and publish it only if new sites compile with crates.io. Its version is
 # <version-core>-main.<full-commit-sha>[.<original-prerelease>]. The main
 # channel is movable, but every archive it points at remains immutable and
 # reproducible.
@@ -218,6 +218,8 @@ jobs:
     permissions:
       contents: read
     timeout-minutes: 120
+    outputs:
+      registry_check: ${{ steps.starters.outcome }}
     env:
       TARGET: x86_64-unknown-linux-gnu
     steps:
@@ -314,6 +316,18 @@ jobs:
             dist/*.sha256
           if-no-files-found: error
           retention-days: 7
+
+      # Keep the archives for testing unreleased APIs, but do not point the
+      # public installer at a CLI whose generated sites cannot build yet.
+      - name: Check new sites against published libraries
+        id: starters
+        if: needs.setup.outputs.channel == 'main'
+        timeout-minutes: 25
+        continue-on-error: true
+        run: |
+          python3 scripts/check_registry_install.py \
+            --cli "target/$TARGET/release/proa" --check-only \
+            --work-dir "$RUNNER_TEMP/main-starters"
 
   build_linux_arm64:
     name: Build Ubuntu arm64 archive
@@ -683,37 +697,37 @@ jobs:
           VERSION: ${{ needs.setup.outputs.version }}
           CHANNEL: ${{ needs.setup.outputs.channel }}
           REQUESTED_PUBLISH: ${{ needs.setup.outputs.publish }}
+          REGISTRY_CHECK: ${{ needs.build.outputs.registry_check }}
           SOURCE_SHA: ${{ needs.setup.outputs.source_sha }}
         run: |
           set -euo pipefail
 
-          publish=false
-          create=false
-          reason=dry-run
-          if [ "$REQUESTED_PUBLISH" != true ]; then
+          skip_release() {
             {
-              echo "publish=${publish}"
-              echo "create=${create}"
-              echo "reason=${reason}"
+              echo "publish=false"
+              echo "create=false"
+              echo "reason=$1"
             } >> "$GITHUB_OUTPUT"
             exit 0
+          }
+
+          if [ "$REQUESTED_PUBLISH" != true ]; then
+            skip_release dry-run
           fi
 
           # A rerun of an old successful CI workflow must never move the main
           # channel backwards. Check at publication time, after the build.
           if [ "$CHANNEL" = main ]; then
+            if [ "$REGISTRY_CHECK" != success ]; then
+              echo "::warning title=Keeping previous main CLI::Could not verify every starter against crates.io. Archives are available as workflow artifacts."
+              skip_release unverified-starters
+            fi
             current_main="$(
               gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq '.object.sha'
             )"
             if [ "$current_main" != "$SOURCE_SHA" ]; then
-              reason=stale-main
               echo "::notice title=Superseded main snapshot::${SOURCE_SHA} is no longer main (${current_main}); verified its archives but will not publish them"
-              {
-                echo "publish=${publish}"
-                echo "create=${create}"
-                echo "reason=${reason}"
-              } >> "$GITHUB_OUTPUT"
-              exit 0
+              skip_release stale-main
             fi
           fi
 
@@ -751,6 +765,7 @@ jobs:
               exit 1
             fi
             publish=true
+            create=false
             reason=reused
             echo "::notice title=Idempotent main publish::${tag} is already complete and points at ${SOURCE_SHA}"
             {
