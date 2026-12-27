@@ -144,9 +144,15 @@ pub mod __private {
     note = "async children require `html!`; when this is a loader mismatch, the child and surrounding `WebContext` must use the same loader type"
 )]
 pub trait WebRenderSync<L: DataLoader = NoLoader, B: WriteBuf = RenderBuffer> {
-    /// Head providers declare `LAYOUT` or `PAGE`. Only `PAGE` seals metadata.
+    /// Omit this for Pages registered with `.page()`, `.page_html()` or
+    /// `shell.render(page)`. For manual composition, declare `PAGE` on the
+    /// selected Page and `LAYOUT` on ancestor providers. Only `PAGE` seals metadata.
     const ROLE: crate::head_dispatch::ComponentRole =
         crate::head_dispatch::ComponentRole::COMPONENT;
+    /// An adapter that dispatches its child during the body cannot supply
+    /// that child's metadata hook to a router before the body starts.
+    #[doc(hidden)]
+    const __PROA_CAN_REGISTER: bool = true;
     /// Optional synchronous ancestor-layout or Page metadata hook. Default
     /// `NoHead` hooks are skipped. Mutate the context directly and return
     /// `impl SyncHeadOperation`; this synchronous hook cannot await.
@@ -198,18 +204,23 @@ pub trait WebRenderSync<L: DataLoader = NoLoader, B: WriteBuf = RenderBuffer> {
     note = "wrap a sync-only child with `proa::to_async(...)`; when this is a loader mismatch, the child and surrounding `WebContext` must use the same loader type"
 )]
 pub trait WebRender<L: DataLoader = NoLoader, B: WriteBuf = RenderBuffer> {
-    /// Head providers declare `LAYOUT` or `PAGE`. `COMPONENT` skips the head
-    /// method entirely; only `PAGE` seals metadata.
+    /// The Page router supplies `PAGE` or `LAYOUT` at registration. Omit
+    /// this declaration for routed components. For manual composition,
+    /// declare `PAGE` on the selected Page and `LAYOUT` on ancestor providers.
     const ROLE: crate::head_dispatch::ComponentRole =
         crate::head_dispatch::ComponentRole::COMPONENT;
+    /// See `WebRenderSync::__PROA_CAN_REGISTER`. In particular, Markdown
+    /// needs the layout's hook without rendering the layout's HTML body.
+    #[doc(hidden)]
+    const __PROA_CAN_REGISTER: bool = true;
     /// Optional ancestor-layout or Page metadata hook. Ordinary `COMPONENT`
     /// values skip this method entirely; `LAYOUT` and `PAGE` invoke it before
     /// their bodies. An inherited-only Page may keep this default.
     ///
     /// Override with `async fn render_head(...) -> Result<(), WriteError>`.
-    /// Declare `ROLE` as `LAYOUT` or `PAGE` when overriding this method: code
-    /// generation rejects an override whose role is `COMPONENT`, and
-    /// `proa lint` reports the same mistake without building.
+    /// When composing components directly, code generation rejects a head
+    /// override with the default `COMPONENT` role. Register the component
+    /// with the Page router or declare its role for that use.
     ///
     /// The future has no `Send` bound; [`crate::WebRenderSend`] is the `Send`
     /// companion. The default returns the zero-sized `NoHead` future, which
@@ -245,6 +256,7 @@ where
 {
     /// Forward the synchronous component's explicit role.
     const ROLE: crate::head_dispatch::ComponentRole = T::ROLE;
+    const __PROA_CAN_REGISTER: bool = T::__PROA_CAN_REGISTER;
     // Return the sync operation's own future: a hookless child yields the
     // zero-sized `NoHead`, so the adapter does not read as an async override.
     fn render_head(
@@ -276,6 +288,8 @@ where
     L: DataLoader,
     R: WebRender<L, B>,
 {
+    const __PROA_CAN_REGISTER: bool = false;
+
     fn render(
         self,
         cx: &mut WebContext<L, B>,
@@ -305,6 +319,8 @@ impl<L: DataLoader, B: WriteBuf> WebRender<L, B> for () {
 
 /// `Option<T>` renders `T` if `Some`, nothing if `None` - useful for optional children.
 impl<L: DataLoader, B: WriteBuf, T: WebRenderSync<L, B>> WebRenderSync<L, B> for Option<T> {
+    const __PROA_CAN_REGISTER: bool = false;
+
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         if let Some(inner) = self {
             crate::head_dispatch::sync(inner, cx)?;
@@ -314,6 +330,8 @@ impl<L: DataLoader, B: WriteBuf, T: WebRenderSync<L, B>> WebRenderSync<L, B> for
 }
 
 impl<L: DataLoader, B: WriteBuf, T: WebRender<L, B>> WebRender<L, B> for Option<T> {
+    const __PROA_CAN_REGISTER: bool = false;
+
     fn render(
         self,
         cx: &mut WebContext<L, B>,
@@ -327,6 +345,8 @@ impl<L: DataLoader, B: WriteBuf, T: WebRender<L, B>> WebRender<L, B> for Option<
     }
 }
 impl<L: DataLoader, B: WriteBuf, T: WebRender<L, B>> WebRender<L, B> for Result<T, WriteError> {
+    const __PROA_CAN_REGISTER: bool = false;
+
     fn render(
         self,
         cx: &mut WebContext<L, B>,

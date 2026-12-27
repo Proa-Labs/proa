@@ -37,7 +37,6 @@ use tower::ServiceExt as _;
 struct Leaf(&'static str);
 
 impl<L: DataLoader> WebRenderSync<L> for Leaf {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
     fn render_head(&self, cx: &mut WebContext<L>) -> impl SyncHeadOperation {
         cx.head_mut().title(self.0)
     }
@@ -61,7 +60,6 @@ macro_rules! layout {
     ($name:ident, $marker:ident) => {
         struct $name<C>(C);
         impl<L: DataLoader, C: WebRender<L>> WebRender<L> for $name<C> {
-            const ROLE: ComponentRole = ComponentRole::LAYOUT;
             async fn render_head(&self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
                 cx.head_mut()
                     .title_template(concat!("%s | ", stringify!($name)))
@@ -378,7 +376,6 @@ const CDN: HeaderName = HeaderName::from_static("cdn-cache-control");
 #[derive(Clone)]
 struct Decides(u16, HeaderName, &'static str);
 impl WebRender for Decides {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
     async fn render_head(&self, cx: &mut WebContext) -> Result<(), WriteError> {
         let response = cx.response_mut();
         response.set_status(StatusCode::from_u16(self.0).unwrap());
@@ -437,8 +434,12 @@ async fn render_head_decides_the_response_for_both_formats() {
         for accept in ["text/html", "text/markdown"] {
             let response = send(&app, path, accept).await;
             assert_eq!(response.status(), status, "{path} {accept}");
-            let mut values = response.headers().get_all(&name).iter();
-            assert!(values.any(|found| found == value), "{path} {accept}");
+            let values = response.headers().get_all(&name).iter();
+            assert_eq!(
+                values.filter(|found| *found == value).count(),
+                1,
+                "{path} {accept}"
+            );
             // A Page's own link does not replace the one to its Markdown.
             let mut links = response.headers().get_all(header::LINK).iter();
             let advertised = links.any(|link| link.to_str().unwrap().contains(".md>"));
@@ -714,6 +715,64 @@ async fn a_layout_wraps_every_page_above_it_and_none_below() {
     }
     let (_, body) = html(&app, "/a").await;
     assert!(body.find("\"outer\"").unwrap() < body.find("\"inner\"").unwrap());
+}
+
+#[tokio::test]
+async fn registration_seals_inherited_metadata_even_without_a_page_hook() {
+    #[derive(Clone)]
+    struct Buffered;
+    impl WebRenderSync for Buffered {
+        fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
+            WebRenderSync::render(
+                html_sync! {
+                    <main />
+                },
+                cx,
+            )
+        }
+    }
+    #[derive(Clone)]
+    struct Streamed;
+    impl WebRender for Streamed {
+        fn render(
+            self,
+            cx: &mut WebContext,
+        ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+            WebRender::render(
+                html! {
+                    <main />
+                },
+                cx,
+            )
+        }
+    }
+    struct Inherited<C>(C);
+    impl<C: WebRender> WebRender for Inherited<C> {
+        async fn render_head(&self, cx: &mut WebContext) -> Result<(), WriteError> {
+            cx.head_mut().title("Inherited")
+        }
+        fn render(
+            self,
+            cx: &mut WebContext,
+        ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+            self.0.render(cx)
+        }
+    }
+
+    let app = app(Router::new()
+        .page_html("/buffered", Buffered)
+        .page_html("/streamed", Streamed)
+        .layout(Inherited));
+    for path in ["/buffered", "/streamed"] {
+        let (status, body) = html(&app, path).await;
+        assert_eq!(status, 200, "{path}: {body}");
+        assert_eq!(
+            body.matches("<title>Inherited</title>").count(),
+            1,
+            "{body}"
+        );
+        assert_eq!(body.matches("<main").count(), 1, "{body}");
+    }
 }
 
 #[tokio::test]
@@ -1314,7 +1373,6 @@ impl<L: DataLoader + 'static> WebRender<L> for Slow {
 
 struct Product(Path<u32>);
 impl<L: DataLoader + 'static> WebRender<L> for Product {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
     async fn render_head(&self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let Self(Path(id)) = self;
         if *id != 42 {
@@ -1430,7 +1488,9 @@ async fn the_document_has_a_default_and_can_be_replaced() {
     }
     struct Root<C>(Theme, C);
     impl<C: WebRender> WebRender for Root<C> {
-        const ROLE: ComponentRole = ComponentRole::LAYOUT;
+        async fn render_head(&self, cx: &mut WebContext) -> Result<(), WriteError> {
+            cx.head_mut().description(self.0 .0.clone())
+        }
         fn render(
             self,
             cx: &mut WebContext,
@@ -1465,6 +1525,11 @@ async fn the_document_has_a_default_and_can_be_replaced() {
         .document(|_: Theme, child: Outlet| Root(Theme("outer".into()), child));
     let (_, body) = html(&app(routes), "/fr?dark").await;
     assert!(body.contains(r#"<html lang="fr" class="dark">"#), "{body}");
+    assert_eq!(
+        body.matches(r#"name="description" content="dark""#).count(),
+        1,
+        "{body}"
+    );
     assert_eq!(body.matches("<html").count(), 1);
     assert!(body.contains("<title>Home | Inner</title>"));
 

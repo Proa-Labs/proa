@@ -56,15 +56,7 @@ pub(super) fn lint_route_paths(
     if !usage.axum {
         return;
     }
-    let mut root = AxumUsage::default();
-    root.declarations(&file.items, None);
-    let mut calls = RouteCalls {
-        modules: vec![root.clone()],
-        usage: root,
-        routers: Default::default(),
-        found: Vec::new(),
-    };
-    calls.visit_file(file);
+    let mut calls = RouteCalls::collect(file);
     calls.found.retain(|(literal, _, _)| {
         !line_in_ranges(literal.span().start().line, ignored_ranges)
             && !express_segments(&literal.value()).is_empty()
@@ -95,6 +87,8 @@ struct AxumUsage {
     axum: bool,
     /// Some path or import goes through `proa::axum` or `proa_framework_axum`.
     proa_axum: bool,
+    page_routes: bool,
+    shell_types: HashSet<String>,
     // A false binding lets an imported custom type or function shadow an Axum name.
     router_types: std::collections::BTreeMap<String, bool>,
     spec_functions: std::collections::BTreeMap<String, bool>,
@@ -117,6 +111,8 @@ impl AxumUsage {
             }) {
                 self.router_types.extend(parent.router_types.clone());
                 self.spec_functions.extend(parent.spec_functions.clone());
+                self.page_routes |= parent.page_routes;
+                self.shell_types.extend(parent.shell_types.iter().cloned());
             }
         }
         for item in items {
@@ -126,12 +122,15 @@ impl AxumUsage {
                     self.spec_functions.insert(f.sig.ident.to_string(), false);
                 }
                 syn::Item::Type(ty) => {
+                    self.shell_types.remove(&ty.ident.to_string());
                     self.router_types.insert(ty.ident.to_string(), false);
                 }
                 syn::Item::Struct(s) => {
+                    self.shell_types.remove(&s.ident.to_string());
                     self.router_types.insert(s.ident.to_string(), false);
                 }
                 syn::Item::Enum(e) => {
+                    self.shell_types.remove(&e.ident.to_string());
                     self.router_types.insert(e.ident.to_string(), false);
                 }
                 _ => {}
@@ -167,6 +166,15 @@ impl AxumUsage {
                     || parent.is_some_and(|p| p.router_types.get(&name) == Some(&true));
                 let is_spec = (name == "router_from_spec" && through_proa_axum(prefix))
                     || parent.is_some_and(|p| p.spec_functions.get(&name) == Some(&true));
+                self.page_routes |= name == "PageRoutes"
+                    && (through_proa_axum(prefix) || parent.is_some_and(|p| p.page_routes));
+                if (name == "Shell" && through_proa_axum(prefix))
+                    || parent.is_some_and(|p| p.shell_types.contains(&name))
+                {
+                    self.shell_types.insert(alias.to_string());
+                } else {
+                    self.shell_types.remove(&alias.to_string());
+                }
                 self.router_types.insert(alias.to_string(), is_router);
                 self.spec_functions.insert(alias.to_string(), is_spec);
             }
@@ -206,13 +214,20 @@ impl<'ast> Visit<'ast> for AxumUsage {
     }
 }
 
-/// Collects `(path literal, is a nest prefix, router origin)` for every
-/// `Router` call.
+/// Only calls on a known Axum router or a typed Shell can select a Page.
+/// A method named `page` or `render` on an unrelated type does not count.
+pub(super) fn page_calls(file: &File) -> HashSet<LineColumn> {
+    RouteCalls::collect(file).pages
+}
+
+#[derive(Default)]
 struct RouteCalls {
     // `super` is relative to the enclosing module, including inside nested blocks.
     modules: Vec<AxumUsage>,
     usage: AxumUsage,
     routers: std::collections::BTreeMap<String, Origin>,
+    shells: HashSet<String>,
+    pages: HashSet<LineColumn>,
     found: Vec<(syn::LitStr, bool, Origin)>,
 }
 
@@ -229,6 +244,14 @@ fn string_literal(expr: &Expr) -> Option<&syn::LitStr> {
 }
 
 impl RouteCalls {
+    fn collect(file: &File) -> Self {
+        let mut calls = Self::default();
+        calls.usage.declarations(&file.items, None);
+        calls.modules.push(calls.usage.clone());
+        calls.visit_file(file);
+        calls
+    }
+
     fn router_type(&self, path: &[String]) -> bool {
         match path {
             [name] => self.usage.router_types.get(name) == Some(&true),
@@ -255,6 +278,15 @@ impl RouteCalls {
                         matches!(method.as_str(), "new" | "default") && self.router_type(ty)
                     })
                     .then_some(Origin::Package)
+            }
+            Expr::MethodCall(call)
+                if self.usage.page_routes
+                    && matches!(
+                        call.method.to_string().as_str(),
+                        "page" | "page_html" | "layout" | "document" | "without_layout_navigation"
+                    ) =>
+            {
+                self.router(&call.receiver)
             }
             Expr::MethodCall(call) => matches!(
                 call.method.to_string().as_str(),
@@ -293,38 +325,54 @@ impl RouteCalls {
 
     fn bind(&mut self, pattern: &syn::Pat, router: Option<Origin>) {
         if let syn::Pat::Type(typed) = pattern {
-            self.bind(&typed.pat, self.typed_router(&typed.ty));
+            self.bind_typed(&typed.pat, &typed.ty);
             return;
         }
         for name in pattern_bindings(pattern) {
             self.routers.remove(&name);
+            self.shells.remove(&name);
         }
         if let (syn::Pat::Ident(binding), Some(origin)) = (pattern, router) {
             self.routers.insert(binding.ident.to_string(), origin);
         }
     }
 
-    /// A binding annotated with the package's `Router` type.
-    fn typed_router(&self, ty: &syn::Type) -> Option<Origin> {
-        matches!(ty, syn::Type::Path(ty) if self.router_type(&path_segments(&ty.path)))
-            .then_some(Origin::Package)
+    fn bind_typed(&mut self, pattern: &syn::Pat, ty: &Type) {
+        let Type::Path(ty) = ty else {
+            self.bind(pattern, None);
+            return;
+        };
+        let path = path_segments(&ty.path);
+        self.bind(pattern, self.router_type(&path).then_some(Origin::Package));
+        let shell = match path.as_slice() {
+            [name] => self.usage.shell_types.contains(name),
+            [prefix @ .., name] => name == "Shell" && through_proa_axum(prefix),
+            _ => false,
+        };
+        if let (true, syn::Pat::Ident(binding)) = (shell, pattern) {
+            self.shells.insert(binding.ident.to_string());
+        }
     }
 
     fn scoped(&mut self, visit: impl FnOnce(&mut Self)) {
         let previous = self.routers.clone();
+        let shells = self.shells.clone();
         visit(self);
         self.routers = previous;
+        self.shells = shells;
     }
 
     fn function(&mut self, signature: &syn::Signature, body: &syn::Block) {
         let previous = std::mem::take(&mut self.routers);
+        let shells = std::mem::take(&mut self.shells);
         for input in &signature.inputs {
             if let syn::FnArg::Typed(arg) = input {
-                self.bind(&arg.pat, self.typed_router(&arg.ty));
+                self.bind_typed(&arg.pat, &arg.ty);
             }
         }
         self.visit_block(body);
         self.routers = previous;
+        self.shells = shells;
     }
 }
 
@@ -434,6 +482,18 @@ impl<'ast> Visit<'ast> for RouteCalls {
 
     fn visit_expr_method_call(&mut self, node: &'ast ExprMethodCall) {
         let method = node.method.to_string();
+        let page = match (method.as_str(), node.args.len()) {
+            ("page" | "page_html", 2) => {
+                self.usage.page_routes && self.router(&node.receiver).is_some()
+            }
+            ("render", 1) => {
+                matches!(&*node.receiver, Expr::Path(p) if p.path.get_ident().is_some_and(|id| self.shells.contains(&id.to_string())))
+            }
+            _ => false,
+        };
+        if page {
+            self.pages.insert(node.method.span().start());
+        }
         if ROUTER_METHODS.contains(&method.as_str()) && node.args.len() == 2 {
             if let (Some(origin), Some(literal)) =
                 (self.router(&node.receiver), string_literal(&node.args[0]))

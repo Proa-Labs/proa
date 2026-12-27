@@ -5,9 +5,7 @@
 //! and navigation drawer. The marketing and editorial sections share a footer.
 
 use axum::extract::OriginalUri;
-use proa_core::{
-    to_async, ClassList, ComponentRole, RenderOutcome, WebContext, WebRender, WriteError,
-};
+use proa_core::{to_async, ClassList, RenderOutcome, WebContext, WebRender, WriteError};
 use proa_framework_axum::Outlet;
 use proa_macros::html;
 
@@ -33,8 +31,6 @@ impl<C> Site<C> {
 }
 
 impl<C: WebRender> WebRender for Site<C> {
-    const ROLE: ComponentRole = ComponentRole::LAYOUT;
-
     fn render(
         self,
         cx: &mut WebContext,
@@ -73,8 +69,6 @@ pub(super) fn editorial(children: Outlet) -> Main<Outlet> {
 }
 
 impl<C: WebRender> WebRender for Main<C> {
-    const ROLE: ComponentRole = ComponentRole::LAYOUT;
-
     fn render(
         self,
         cx: &mut WebContext,

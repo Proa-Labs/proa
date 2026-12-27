@@ -41,6 +41,8 @@ where
     Buf: WriteBuf,
     L: DataLoader,
 {
+    const __PROA_CAN_REGISTER: bool = false;
+
     fn render(self, cx: &mut WebContext<L, Buf>) -> Result<(), WriteError> {
         crate::head_dispatch::sync(self.first, &mut *cx)?;
         crate::head_dispatch::sync(self.second, &mut *cx)?;

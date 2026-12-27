@@ -151,20 +151,19 @@ pub trait WebRender<L: DataLoader = NoLoader, B: WriteBuf = RenderBuffer> {
 }
 ```
 
-Ordinary components leave both defaults alone. In a managed-head document the
-selected Page sets `ROLE = ComponentRole::PAGE`, and ancestor layouts that
-implement `render_head` set `ROLE = ComponentRole::LAYOUT`. A component that
-declares `PAGE` renders only inside a managed document (`RouteResponse::with_head`
-or `FrameworkBuilder::with_head`); a plain `WebContext::new()` or a
-`.without_head()` route fails with `HeadError::ManualMode`. See
-[`docs/agent/api-reference/render-traits.md#managed-document-head`](docs/agent/api-reference/render-traits.md#managed-document-head).
+Ordinary components leave both defaults alone.
+Omit `const ROLE` on components used only through `.page()`, `.page_html()`,
+`.layout()`, `.document()` or `shell.render(page)`. The Page router supplies it.
+In hand-built managed documents, declare `ComponentRole::PAGE` even on a Page
+with no hook and `ComponentRole::LAYOUT` on ancestor metadata providers.
+Rendering a declared provider in an unmanaged document fails with
+`HeadError::ManualMode`. See
+[managed document head](docs/agent/api-reference/render-traits.md#managed-document-head).
 
 Use `WebRenderSync` by default. Use `WebRender` when the body or head hook needs
-to `.await`. Async hooks need no attributes or handwritten async blocks. Run
-`cargo proa lint <changed-paths> --deny warnings` to reject missing roles and
-explicit `COMPONENT` roles on head overrides; forwarded constants must resolve
-to `LAYOUT` or `PAGE`. `cargo build` rejects the same mistakes for sync and
-async hooks with a code-generation role assertion (E0080).
+to `.await`. Async hooks need no attributes or handwritten async blocks.
+Run `cargo proa lint <changed-paths> --deny warnings` and build the app to
+check direct render sites and both sync and async hooks.
 The `B` parameter is the advanced custom-writer escape hatch. Application
 components normally omit it and implement `WebRenderSync<L>` or `WebRender<L>`;
 that selects the default owned `RenderBuffer` and leaves only the loader

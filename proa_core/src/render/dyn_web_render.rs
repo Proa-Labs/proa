@@ -86,12 +86,16 @@ impl<L: DataLoader, B: WriteBuf> BoxedWebRenderSync<L, B> {
 }
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for BoxedWebRenderSync<L, B> {
+    const __PROA_CAN_REGISTER: bool = false;
+
     fn render(self, ctx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         self.inner.render_sync_dyn(ctx)
     }
 }
 
 impl<L: DataLoader, B: WriteBuf> WebRender<L, B> for BoxedWebRenderSync<L, B> {
+    const __PROA_CAN_REGISTER: bool = false;
+
     fn render(
         self,
         ctx: &mut WebContext<L, B>,
@@ -246,6 +250,8 @@ impl Future for BoxedRenderFuture<'_> {
 }
 
 impl<L: DataLoader, B: WriteBuf> WebRender<L, B> for BoxedWebRender<L, B> {
+    const __PROA_CAN_REGISTER: bool = false;
+
     fn render(
         self,
         ctx: &mut WebContext<L, B>,

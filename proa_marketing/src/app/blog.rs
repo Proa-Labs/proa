@@ -6,8 +6,7 @@ use std::{cmp::Reverse, sync::LazyLock};
 use axum::Router;
 use jiff::civil::Date;
 use proa_core::{
-    ComponentRole, DataLoader, MdRenderSync, StaticRaw, WebContext, WebRenderSync, WriteBuf,
-    WriteError,
+    DataLoader, MdRenderSync, StaticRaw, WebContext, WebRenderSync, WriteBuf, WriteError,
 };
 use proa_docs::{DocPage, Docs};
 use proa_framework_axum::PageRoutes;
@@ -104,8 +103,6 @@ pub(super) fn routes() -> Router {
 struct Archive;
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Archive {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
-
     fn render_head(&self, cx: &mut WebContext<L, B>) -> impl proa_core::SyncHeadOperation {
         INDEX.apply(cx)
     }

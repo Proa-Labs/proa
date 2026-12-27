@@ -8,8 +8,8 @@ pub(crate) mod media;
 
 use proa_core::shared::attr_value::AttrValue;
 use proa_core::{
-    AppUrl, ComponentRole, DataLoader, MdRenderSync, StaticRaw, TrustedMarkdown, WebContext,
-    WebRenderSync, WriteBuf, WriteError,
+    AppUrl, DataLoader, MdRenderSync, StaticRaw, TrustedMarkdown, WebContext, WebRenderSync,
+    WriteBuf, WriteError,
 };
 use proa_macros::{html_sync, md_sync, omit};
 use rsjs::signal;
@@ -2031,8 +2031,6 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for ProaUiSection {
 }
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for HomePage {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
-
     fn render_head(&self, cx: &mut WebContext<L, B>) -> impl proa_core::SyncHeadOperation {
         PageMeta {
             title: site::HOME_TITLE,

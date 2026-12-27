@@ -1,10 +1,7 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use proa::{
-    axum::route_url, html_sync, ComponentRole, SyncHeadOperation, WebContext, WebRenderSync,
-    WriteError,
-};
+use proa::{axum::route_url, html_sync, SyncHeadOperation, WebContext, WebRenderSync, WriteError};
 
 #[derive(Clone, Copy, Default)]
 pub struct Overview {
@@ -12,8 +9,6 @@ pub struct Overview {
 }
 
 impl WebRenderSync for Overview {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
-
     fn render_head(&self, cx: &mut WebContext) -> impl SyncHeadOperation {
         cx.head_mut().title("Overview")
     }

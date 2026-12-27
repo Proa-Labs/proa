@@ -3,8 +3,8 @@
 
 use crate::app::document::PageMeta;
 use proa_core::{
-    ClassList, ComponentRole, DataLoader, RenderOutcome, StaticRaw, WebContext, WebRenderSync,
-    WriteBuf, WriteError,
+    ClassList, DataLoader, RenderOutcome, StaticRaw, WebContext, WebRenderSync, WriteBuf,
+    WriteError,
 };
 use proa_macros::{html, html_sync};
 
@@ -26,8 +26,6 @@ impl<C> Directory<C> {
 }
 
 impl<C: proa_core::WebRender> proa_core::WebRender for Directory<C> {
-    const ROLE: ComponentRole = ComponentRole::LAYOUT;
-
     fn render(
         self,
         cx: &mut WebContext,
@@ -58,8 +56,6 @@ where
     B: WriteBuf,
     C: WebRenderSync<L, B>,
 {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
-
     fn render_head(&self, cx: &mut WebContext<L, B>) -> impl proa_core::SyncHeadOperation {
         self.meta.apply(cx)
     }

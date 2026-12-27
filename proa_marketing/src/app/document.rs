@@ -7,9 +7,9 @@ mod structured_data;
 
 use axum::extract::OriginalUri;
 use proa_core::{
-    raw_text_ok, ComponentRole, DataLoader, HeadConfig, HeadMedia, HeadMetadata, HeadUrlPolicy,
-    OpenGraph, RenderOutcome, StaticRaw, Twitter, TwitterCard, WebContext, WebRender,
-    WebRenderSync, WriteBuf, WriteError,
+    raw_text_ok, DataLoader, HeadConfig, HeadMedia, HeadMetadata, HeadUrlPolicy, OpenGraph,
+    RenderOutcome, StaticRaw, Twitter, TwitterCard, WebContext, WebRender, WebRenderSync, WriteBuf,
+    WriteError,
 };
 use proa_fonts::Font;
 use proa_fonts_macros::local_font;
@@ -260,8 +260,6 @@ pub(super) fn missing(children: Outlet) -> SiteDocument<Outlet> {
 }
 
 impl<C: WebRender> WebRender for SiteDocument<C> {
-    const ROLE: ComponentRole = ComponentRole::LAYOUT;
-
     fn render(
         self,
         cx: &mut WebContext,

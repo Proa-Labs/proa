@@ -169,15 +169,18 @@ pub fn find_rust_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
             continue;
         }
 
+        // Package indexing starts at an absolute Cargo root, which can
+        // itself live in a hidden worktree. Still prune ignored subtrees
+        // inside the package with is_visible_entry.
+        if in_ignored_directory(&root) && !root.join("Cargo.toml").is_file() {
+            continue;
+        }
         for entry in WalkDir::new(&root)
             .into_iter()
             .filter_entry(is_visible_entry)
         {
             let entry = entry.with_context(|| format!("failed to walk {}", root.display()))?;
-            if entry.file_type().is_file()
-                && entry.path().extension().is_some_and(|ext| ext == "rs")
-                && should_scan_path(entry.path())
-            {
+            if entry.file_type().is_file() && is_rust_source(entry.path()) {
                 files.push(entry.path().to_path_buf());
             }
         }
@@ -256,7 +259,7 @@ fn find_changed_rust_files_in(
     for name in names {
         let rel = PathBuf::from(name);
         let path = toplevel.join(&rel);
-        if path.exists() && should_scan_path(&rel) {
+        if path.exists() && !in_ignored_directory(&rel) && is_rust_source(&rel) {
             files.push(path);
         }
     }
@@ -297,11 +300,8 @@ fn is_visible_entry(entry: &DirEntry) -> bool {
     })
 }
 
-fn should_scan_path(path: &Path) -> bool {
-    if path.extension().is_none_or(|ext| ext != "rs") {
-        return false;
-    }
-    if path.components().any(|component| {
+fn in_ignored_directory(path: &Path) -> bool {
+    path.components().any(|component| {
         matches!(
             component.as_os_str().to_str(),
             Some(
@@ -315,10 +315,13 @@ fn should_scan_path(path: &Path) -> bool {
                     | "dist"
             )
         )
-    }) {
-        return false;
-    }
-    !is_generator_owned_golden(path) && !is_compile_fail_fixture(path)
+    })
+}
+
+fn is_rust_source(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "rs")
+        && !is_generator_owned_golden(path)
+        && !is_compile_fail_fixture(path)
 }
 
 fn is_generator_owned_golden(path: &Path) -> bool {
@@ -965,6 +968,24 @@ mod tests {
         let hidden = hidden_worktree.join("ignored.rs");
         let files = find_rust_files(std::slice::from_ref(&hidden)).unwrap();
         assert_eq!(files, vec![hidden]);
+    }
+
+    #[test]
+    fn a_package_inside_a_worktree_still_excludes_its_own_hidden_directories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join(".worktrees/site");
+        for dir in ["src", "target", ".codex", ".next", "node_modules", "dist"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join("lib.rs"), "").unwrap();
+        }
+        std::fs::write(root.join("Cargo.toml"), "[package]").unwrap();
+        assert!(find_rust_files(&[tmp.path().to_path_buf()])
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            find_rust_files(std::slice::from_ref(&root)).unwrap(),
+            [root.join("src/lib.rs")]
+        );
     }
 
     #[test]

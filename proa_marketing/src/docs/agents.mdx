@@ -46,7 +46,7 @@ Keep `AGENTS.md` at the project root. It describes the local project shape, rend
   an intentional per-render snapshot.
 - Keep hot render paths allocation-clean. Prefer borrowed data, static class strings, and stack-allocated class composition.
 - Do not build child HTML strings just to concatenate them into a parent.
-- In managed documents, set `const ROLE: ComponentRole = ComponentRole::PAGE` on the route page and `LAYOUT` on its ancestors. Use one head outlet. A head hook requires either role; analyzed RSJS impls stay render-only, with roles and hooks on an ordinary SSR wrapper.
+- Let `.page()`, `.page_html()`, `.layout()`, `.document()` and `shell.render(page)` supply metadata roles. Declare `ROLE` explicitly when building a managed document by hand. Use one head outlet. Keep head hooks on ordinary SSR wrappers outside analyzed RSJS impls.
 
 ## Validation
 
@@ -101,7 +101,7 @@ Use this skill when adding or changing Proa pages, components, layouts, route ha
   boundaries only when the component contract intentionally snapshots them.
 - Preserve direct parent-child rendering. Do not render children into intermediate `String`s unless a non-hot-path API explicitly requires it.
 - Keep classes static where possible. Prefer compile-time class composition and existing project tokens.
-- Managed documents need explicit PAGE/LAYOUT roles and one head outlet; put head hooks on ordinary SSR wrappers, outside analyzed RSJS impls.
+- Use one head outlet and ordinary SSR wrappers for head hooks. The Page router assigns roles. For hand-built managed documents, declare `PAGE` on the selected Page and `LAYOUT` on ancestor providers.
 - After edits, run the validation commands from `AGENTS.md`.
 
 ## Context To Fetch

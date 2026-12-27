@@ -8,9 +8,7 @@ use axum::{
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
-use proa_core::{
-    ComponentRole, DataLoader, MdRenderSync, WebContext, WebRenderSync, WriteBuf, WriteError,
-};
+use proa_core::{DataLoader, MdRenderSync, WebContext, WebRenderSync, WriteBuf, WriteError};
 use proa_framework_axum::Shell;
 use proa_macros::{html_sync, md_sync};
 
@@ -41,8 +39,6 @@ impl NotFoundPage {
 }
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for NotFoundPage {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
-
     fn render_head(&self, cx: &mut WebContext<L, B>) -> impl proa_core::SyncHeadOperation {
         cx.response_mut().set_status(StatusCode::NOT_FOUND);
         cx.response_mut()

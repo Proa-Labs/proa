@@ -17,9 +17,9 @@ use axum::routing::get;
 use axum::Router;
 use futures::future::{BoxFuture, LocalBoxFuture};
 use proa_core::{
-    managed_head::ProviderGuard, to_async, to_md_async, AppUrl, BoxedWebRender, ComponentRole,
-    DataLoader, HeadConfig, MdRender, MdRenderSync, NoLoader, RenderOutcome, RouteParam,
-    SyncHeadOperation, WebContext, WebRender, WebRenderSync, WriteBuf, WriteError,
+    managed_head::ProviderGuard, to_md_async, AppUrl, BoxedWebRender, ComponentRole, DataLoader,
+    HeadConfig, MdRender, MdRenderSync, NoLoader, RenderOutcome, RouteParam, SyncHeadOperation,
+    WebContext, WebRender, WebRenderSync, WriteBuf, WriteError,
 };
 use proa_macros::html;
 
@@ -77,10 +77,16 @@ impl PageState for () {
 
 /// Page, layout and document registration for Axum's [`Router`].
 ///
+/// Registration supplies the metadata role. Omit `const ROLE` even when
+/// implementing `render_head`. A Page seals the head after inheriting its
+/// document and layouts' metadata. Matching explicit roles still work.
+/// Pass the component itself. A box or other child container hides its
+/// metadata hook until the body renders, too late to change the response.
+///
 /// ```
 /// use axum::Router;
 /// use proa_core::{MdRenderSync, WebContext, WebRender, WebRenderSync, WriteError};
-/// use proa_framework_axum::{ComponentRole, PageRoutes, SyncHeadOperation};
+/// use proa_framework_axum::{PageRoutes, SyncHeadOperation};
 /// # use proa_core::RenderOutcome;
 /// # use std::future::Future;
 ///
@@ -88,7 +94,6 @@ impl PageState for () {
 /// struct Overview;
 ///
 /// impl WebRenderSync for Overview {
-///     const ROLE: ComponentRole = ComponentRole::PAGE;
 ///     fn render_head(&self, cx: &mut WebContext) -> impl SyncHeadOperation {
 ///         cx.head_mut().title("Overview")
 ///     }
@@ -97,7 +102,6 @@ impl PageState for () {
 /// # #[derive(Clone)]
 /// # struct Billing;
 /// # impl WebRenderSync for Billing {
-/// #     const ROLE: ComponentRole = ComponentRole::PAGE;
 /// #     fn render(self, _: &mut WebContext) -> Result<(), WriteError> { Ok(()) }
 /// # }
 /// # impl MdRenderSync for Billing {
@@ -105,7 +109,6 @@ impl PageState for () {
 /// # }
 /// # struct Workspace<C>(C);
 /// # impl<C: WebRender> WebRender for Workspace<C> {
-/// #     const ROLE: ComponentRole = ComponentRole::LAYOUT;
 /// #     fn render(self, cx: &mut WebContext) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
 /// #         self.0.render(cx)
 /// #     }
@@ -149,6 +152,22 @@ pub trait PageRoutes<S: PageState>: Sized {
         Args: FromRequestParts<S> + Send + 'static;
 
     /// Serve a Page as HTML only.
+    ///
+    /// Omit `ROLE` or keep an existing `PAGE` declaration. Registering
+    /// a component that explicitly declares `LAYOUT` is a build error.
+    ///
+    /// ```compile_fail,E0080
+    /// # use axum::Router;
+    /// # use proa_core::{ComponentRole, WebContext, WebRenderSync, WriteError};
+    /// # use proa_framework_axum::PageRoutes;
+    /// # #[derive(Clone)]
+    /// # struct Sidebar;
+    /// impl WebRenderSync for Sidebar {
+    ///     const ROLE: ComponentRole = ComponentRole::LAYOUT;
+    /// #   fn render(self, _: &mut WebContext) -> Result<(), WriteError> { Ok(()) }
+    /// }
+    /// let _: Router = Router::new().page_html("/", Sidebar);
+    /// ```
     fn page_html<F, Args, Kind>(self, path: &str, page: F) -> Self
     where
         F: PageSource<S::Loader, Args, Kind>,
@@ -172,10 +191,22 @@ pub trait PageRoutes<S: PageState>: Sized {
     /// An access check must be an extractor. Markdown leaves out the layout's
     /// HTML, so a check in its body applies only to HTML. A page cache hit skips
     /// its `render_head`.
+    /// Markdown runs the hook on the component returned by each registration.
+    /// A component nested inside `html!` only runs during HTML rendering.
+    /// Register each layout that sets headers or status with its own `.layout()`.
     ///
     /// The extractors read the state of the Page's router, so call this before
     /// `with_state`. A Page whose router has a state of another type fails with
     /// a 500.
+    ///
+    /// Return the layout component so its hook can run for Markdown. The
+    /// `Outlet` is the layout's input and cannot itself serve as the layout.
+    ///
+    /// ```compile_fail,E0080
+    /// # use axum::Router;
+    /// # use proa_framework_axum::{PageRoutes, Outlet};
+    /// let _: Router = Router::new().layout(|child: Outlet| child);
+    /// ```
     fn layout<F, Args>(self, layout: F) -> Self
     where
         F: PageLayout<S::Loader, Args>,
@@ -350,8 +381,12 @@ where
 {
     const {
         assert!(
-            <F::Component as WebRender<S::Loader>>::ROLE.is_layout(),
-            "a layout or document must declare `const ROLE: ComponentRole = ComponentRole::LAYOUT`"
+            <F::Component as WebRender<S::Loader>>::__PROA_CAN_REGISTER,
+            "return the layout or document itself, not an Outlet or child container; the router must be able to run its head hook without rendering HTML"
+        );
+        assert!(
+            !<F::Component as WebRender<S::Loader>>::ROLE.is_page(),
+            "a layout or document declares ComponentRole::PAGE; remove its ROLE or register it as a Page"
         );
     }
     let layout = Arc::new(layout);
@@ -424,7 +459,7 @@ where
     Args: Send + 'static,
 {
     fn wrap(self: Box<Self>, child: Outlet<L>) -> Outlet<L> {
-        Outlet::new(self.layout.wrap(self.args, child))
+        Outlet::new(Registered::<_, false>(self.layout.wrap(self.args, child)))
     }
 
     fn head<'a>(
@@ -454,11 +489,10 @@ type PreparedFrame<L> = (usize, Box<dyn Bound<L>>);
 ///
 /// ```
 /// # use axum::{http::StatusCode, response::IntoResponse, Router};
-/// # use proa_core::{ComponentRole, WebContext, WebRenderSync, WriteError};
+/// # use proa_core::{WebContext, WebRenderSync, WriteError};
 /// # use proa_framework_axum::Shell;
 /// # struct NotFound;
 /// # impl WebRenderSync for NotFound {
-/// #     const ROLE: ComponentRole = ComponentRole::PAGE;
 /// #     fn render(self, _: &mut WebContext) -> Result<(), WriteError> { Ok(()) }
 /// # }
 /// async fn missing(shell: Shell) -> impl IntoResponse {
@@ -559,7 +593,17 @@ async fn fill_route_params(parts: &mut Parts) {
 }
 
 impl<L: DataLoader + 'static> Shell<L> {
-    /// Render a Page inside the enclosing layouts and document.
+    /// Render a Page inside the enclosing layouts and document. This selects
+    /// the Page just like `.page_html()`, so it needs no `const ROLE`.
+    /// Pass the Page directly. An `Outlet` has already erased its head hook.
+    ///
+    /// ```compile_fail,E0080
+    /// # use axum::{Router, routing::get};
+    /// # use proa_framework_axum::{Shell, Outlet};
+    /// let _: Router = Router::new().route("/", get(|shell: Shell| async move {
+    ///     shell.render(Outlet::from_sync(()))
+    /// }));
+    /// ```
     pub fn render<P, Kind>(self, page: P) -> RouteResponse<L>
     where
         P: RenderPage<L, Kind>,
@@ -567,7 +611,7 @@ impl<L: DataLoader + 'static> Shell<L> {
         const {
             assert!(
                 P::ROLE.is_page(),
-                "a Page must declare `const ROLE: ComponentRole = ComponentRole::PAGE`"
+                "a custom RenderPage implementation must supply a Page boundary"
             );
         }
         let mut body = page.into_outlet();
@@ -700,6 +744,42 @@ impl<L: DataLoader, C: WebRender<L>> WebRender<L> for DefaultDocument<C> {
     }
 }
 
+// Supply the role before the outlet erases the type. Forward the inner hook
+// and body directly so the existing head dispatcher enters each boundary
+// once. A sync Page needs its role before the sync-to-async adapter too.
+struct Registered<C, const IS_PAGE: bool>(C);
+
+impl<L: DataLoader, C: WebRenderSync<L>> WebRenderSync<L> for Registered<C, true> {
+    const ROLE: ComponentRole = ComponentRole::PAGE;
+
+    fn render_head(&self, cx: &mut WebContext<L>) -> impl SyncHeadOperation {
+        self.0.render_head(cx)
+    }
+
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        self.0.render(cx)
+    }
+}
+
+impl<L: DataLoader, C: WebRender<L>, const IS_PAGE: bool> WebRender<L> for Registered<C, IS_PAGE> {
+    const ROLE: ComponentRole = if IS_PAGE {
+        ComponentRole::PAGE
+    } else {
+        ComponentRole::LAYOUT
+    };
+
+    fn render_head(&self, cx: &mut WebContext<L>) -> impl Future<Output = Result<(), WriteError>> {
+        self.0.render_head(cx)
+    }
+
+    fn render(
+        self,
+        cx: &mut WebContext<L>,
+    ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+        self.0.render(cx)
+    }
+}
+
 // The traits below only describe what the registration methods accept. The
 // marker types keep the sync, async, value and extractor forms from overlapping.
 #[doc(hidden)]
@@ -715,7 +795,7 @@ pub struct Extracted<R>(R);
 /// `WebRenderSync` and `WebRender` component.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be rendered as a Page",
-    note = "implement `WebRenderSync` or `WebRender` for it, with `ROLE = ComponentRole::PAGE`"
+    note = "implement `WebRenderSync` or `WebRender` for it"
 )]
 pub trait RenderPage<L: DataLoader, Kind>: Send + 'static {
     #[doc(hidden)]
@@ -729,25 +809,37 @@ pub trait RenderPage<L: DataLoader, Kind>: Send + 'static {
     fn into_outlet(self) -> Outlet<L>;
 }
 
+const fn page_role(declared: ComponentRole, can_register: bool) -> ComponentRole {
+    assert!(
+        can_register,
+        "pass the Page itself, not an Outlet or child container; the router must be able to run its head hook before its body"
+    );
+    assert!(
+        !declared.is_layout(),
+        "a Page declares ComponentRole::LAYOUT; remove its ROLE or register it as a layout"
+    );
+    ComponentRole::PAGE
+}
+
 impl<L: DataLoader, P: WebRenderSync<L> + Send + 'static> RenderPage<L, Sync_> for P {
-    const ROLE: ComponentRole = P::ROLE;
+    const ROLE: ComponentRole = page_role(P::ROLE, P::__PROA_CAN_REGISTER);
     const STREAMS: bool = false;
     async fn head(&self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         self.render_head(cx).finish()
     }
     fn into_outlet(self) -> Outlet<L> {
-        Outlet::new(to_async(self))
+        Outlet::from_sync(Registered::<_, true>(self))
     }
 }
 
 impl<L: DataLoader, P: WebRender<L> + Send + 'static> RenderPage<L, Async_> for P {
-    const ROLE: ComponentRole = P::ROLE;
+    const ROLE: ComponentRole = page_role(P::ROLE, P::__PROA_CAN_REGISTER);
     const STREAMS: bool = true;
     fn head(&self, cx: &mut WebContext<L>) -> impl Future<Output = Result<(), WriteError>> {
         self.render_head(cx)
     }
     fn into_outlet(self) -> Outlet<L> {
-        Outlet::new(self)
+        Outlet::new(Registered::<_, true>(self))
     }
 }
 
@@ -780,7 +872,7 @@ impl<L: DataLoader, P: MdRender<L> + Send + 'static> MarkdownPage<L, Async_> for
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be registered as a Page",
     label = "expected a Page component",
-    note = "a Page implements `WebRenderSync` or `WebRender` with `ROLE = ComponentRole::PAGE`",
+    note = "a Page implements `WebRenderSync` or `WebRender`",
     note = "it is a value that is `Clone`, or a tuple struct whose fields are Axum extractors"
 )]
 pub trait PageSource<L: DataLoader, Args, Kind>: Clone + Send + Sync + 'static {
@@ -828,8 +920,8 @@ extracted!(A a, B b, C c);
 extracted!(A a, B b, C c, D d);
 
 /// What `.layout()` and `.document()` accept: a function or tuple struct that
-/// takes the child, or one extractor and the child, and returns a component
-/// with `ROLE = ComponentRole::LAYOUT`.
+/// takes the child, or one extractor and the child, and returns a `WebRender`
+/// component. The router gives it the layout role.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be registered as a layout",
     label = "expected `Layout(child)` or `Layout(extractor, child)`",

@@ -1,14 +1,13 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Managed-head lifecycle mistakes that dispatch always rejects at runtime:
-//! checked head setters in a body, and metadata roles rendered inside
-//! `Suspense` or inside the selected Page.
+//! Managed-head lifecycle mistakes: checked head setters in a body, missing
+//! roles in manual composition, and metadata roles inside `Suspense` or a Page.
 //!
 //! Precision comes before recall. A rendered component is matched to a role
 //! only when its path resolves, in the module that writes it, to the module
 //! that defines the package's only type with that name, and every render impl
-//! of that type declares the same literal `PAGE` or `LAYOUT` role. A name
+//! of that type agrees on the role or the need for registration. A name
 //! bound by a function body, a glob import, the prelude, an external crate,
 //! or a re-export is never resolved.
 
@@ -81,28 +80,50 @@ const CHECKED_HEAD_SETTERS: &[&str] = &[
     "verification",
 ];
 
-fn render_trait(item_impl: &ItemImpl) -> Option<(&'static str, &'static str)> {
+fn render_trait(item_impl: &ItemImpl) -> Option<(&'static str, &'static str, &'static str)> {
     let (trait_path, _) = item_impl.trait_.as_ref()?;
-    let name = trait_path.segments.last()?.ident.to_string();
+    let name = &trait_path.segments.last()?.ident;
     RENDER_TRAITS
-        .iter()
-        .find(|(trait_name, _, _)| *trait_name == name)
-        .map(|(_, hook, body)| (*hook, *body))
+        .into_iter()
+        .find(|(trait_name, _, _)| name == *trait_name)
 }
 
-/// `render/head-mutation-in-body`: a checked setter reached through
-/// `head_mut()` inside a render body.
-pub(super) fn lint_head_mutation_in_body(
+/// A local hook can get its role from a router in another module or crate.
+/// Check it at manual render sites below. Send hooks and explicit COMPONENT
+/// declarations can still be diagnosed on the impl itself.
+pub(super) fn lint_impl(
     path: &Path,
     item_impl: &ItemImpl,
     ignored_ranges: &[RangeInclusive<usize>],
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let Some((hook, body)) = render_trait(item_impl) else {
+    let Some((_, hook, body)) = render_trait(item_impl) else {
         return;
     };
+    let role = Role::of_impl(item_impl);
     for item in &item_impl.items {
         let ImplItem::Fn(method) = item else { continue };
+        if method.sig.ident == hook && role == Role::Component {
+            let start = method.sig.ident.span().start();
+            if !line_in_ranges(start.line, ignored_ranges) {
+                let help = if hook == "render_head" {
+                    "omit `ROLE` for router registration, or set it to `proa::ComponentRole::PAGE` or `proa::ComponentRole::LAYOUT` for manual composition"
+                } else {
+                    "set `ROLE` to `proa::ComponentRole::PAGE` or `proa::ComponentRole::LAYOUT` for this Send hook"
+                };
+                diagnostics.push(
+                    Diagnostic::new(
+                        path,
+                        start.line,
+                        start.column + 1,
+                        Severity::Error,
+                        "render/head-role-required",
+                        format!("`{hook}` cannot run with `ComponentRole::COMPONENT`"),
+                    )
+                    .with_help(help),
+                );
+            }
+        }
         if method.sig.ident != body {
             continue;
         }
@@ -126,7 +147,7 @@ pub(super) fn lint_head_mutation_in_body(
                     format!("`head_mut().{setter}(..)` in `{body}` always fails: head metadata is written only in `{hook}`"),
                 )
                 .with_note(format!("`{body}` runs after the head hook has closed, so checked setters return `HeadError::OutsideHook`, or `HeadError::Closed` once the Page has sealed the head"))
-                .with_help(format!("move this call into `{hook}` on the layout or Page that owns the metadata, and declare `const ROLE: proa::ComponentRole = proa::ComponentRole::PAGE;` (or `LAYOUT` for an ancestor layout)")),
+                .with_help(format!("move this call into `{hook}` on the layout or Page that owns the metadata. For manual composition, declare `proa::ComponentRole::PAGE` or `proa::ComponentRole::LAYOUT`")),
             );
         }
     }
@@ -362,19 +383,55 @@ fn visit_template_exprs(mac: &syn::Macro, mut visit: impl FnMut(&Expr)) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Role {
     Component,
+    /// A local hook without a declaration needs a role from the router.
+    NeedsRegistration,
     Layout,
     Page,
-    /// Forwarded (`T::ROLE`) or application constant; not evaluated.
+    /// An application constant or forwarded hook requires type information.
     Unknown,
 }
 
 impl Role {
     fn of_impl(item_impl: &ItemImpl) -> Self {
-        let expr = item_impl.items.iter().find_map(|item| match item {
-            ImplItem::Const(item) if item.ident == "ROLE" => Some(&item.expr),
+        let mut role = Self::Component;
+        for item in &item_impl.items {
+            match item {
+                ImplItem::Const(item) if item.ident == "ROLE" => return Self::of_expr(&item.expr),
+                ImplItem::Fn(method) if method.sig.ident == "render_head" => {
+                    role = Self::of_hook(method);
+                }
+                _ => {}
+            }
+        }
+        role
+    }
+
+    fn of_hook(method: &syn::ImplItemFn) -> Self {
+        // A direct return can be NoHead for a particular child. An async
+        // fn always creates its own future, even when awaiting that child.
+        if method.sig.asyncness.is_some() {
+            return Self::NeedsRegistration;
+        }
+        let expr = match method.block.stmts.last() {
+            Some(syn::Stmt::Expr(Expr::Return(ret), _)) => ret.expr.as_deref(),
+            Some(syn::Stmt::Expr(expr, None)) => Some(expr),
             _ => None,
-        });
-        expr.map_or(Self::Component, Self::of_expr)
+        };
+        let may_be_absent = match expr.map(strip_expr_wrappers) {
+            Some(Expr::Path(p)) => p.path.segments.last().is_some_and(|s| s.ident == "NoHead"),
+            Some(Expr::MethodCall(call)) => call.method == "render_head" && call.args.len() == 1,
+            Some(Expr::Call(call)) => {
+                call.args.len() == 2
+                    && matches!(strip_expr_wrappers(&call.func), Expr::Path(p)
+                    if p.path.segments.last().is_some_and(|s| s.ident == "render_head"))
+            }
+            _ => false,
+        };
+        if may_be_absent {
+            Self::Unknown
+        } else {
+            Self::NeedsRegistration
+        }
     }
 
     fn of_expr(expr: &Expr) -> Self {
@@ -399,7 +456,7 @@ impl Role {
         match self {
             Self::Page => "PAGE",
             Self::Layout => "LAYOUT",
-            Self::Component | Self::Unknown => "COMPONENT",
+            Self::Component | Self::NeedsRegistration | Self::Unknown => "COMPONENT",
         }
     }
 }
@@ -522,6 +579,9 @@ struct IndexVisitor<'a> {
     module: Vec<String>,
     blocks: usize,
     index: &'a mut PackageIndex,
+    page_calls: HashSet<LineColumn>,
+    registrations: &'a mut Vec<Finding>,
+    shadow: Rc<BlockShadow>,
 }
 
 impl IndexVisitor<'_> {
@@ -562,6 +622,36 @@ fn derives_component(attr: &SynAttribute) -> bool {
 }
 
 impl<'ast> Visit<'ast> for IndexVisitor<'_> {
+    fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
+        if self.blocks == 0 && !self.page_calls.is_empty() {
+            self.shadow = Rc::new(BlockShadow::of(&[&node.sig.generics], &node.block));
+        }
+        visit::visit_item_fn(self, node);
+    }
+    fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
+        if self.blocks == 0 && !self.page_calls.is_empty() {
+            self.shadow = Rc::new(BlockShadow::of(&[&node.sig.generics], &node.block));
+        }
+        visit::visit_impl_item_fn(self, node);
+    }
+    fn visit_expr_method_call(&mut self, node: &'ast ExprMethodCall) {
+        if !self.page_calls.is_empty() && self.page_calls.contains(&node.method.span().start()) {
+            let mut components = Vec::new();
+            if let Some(arg) = node.args.last() {
+                rendered_slot(arg, &mut components);
+            }
+            for (path, span) in components {
+                self.registrations.push(Finding {
+                    site: Site::Direct,
+                    path: component_path(path),
+                    span,
+                    module: self.module.clone(),
+                    shadow: Rc::clone(&self.shadow),
+                });
+            }
+        }
+        visit::visit_expr_method_call(self, node);
+    }
     fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
         if node.content.is_some() {
             self.module.push(node.ident.to_string());
@@ -591,7 +681,7 @@ impl<'ast> Visit<'ast> for IndexVisitor<'_> {
         visit::visit_item_type(self, node);
     }
     fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
-        if let Some((_, method)) = render_trait(node) {
+        if let Some((_, _, method)) = render_trait(node) {
             if let Some(name) = type_path_last_ident(&node.self_ty) {
                 let role = Role::of_impl(node);
                 let span = node
@@ -1037,10 +1127,15 @@ fn html_slot_exprs<'a>(nodes: &'a [Node], out: &mut Vec<&'a Expr>) {
     }
 }
 
+enum Site {
+    Direct,
+    Page(String),
+    Suspense,
+    DocumentSlot(SynPath, syn::Member),
+}
+
 struct Finding {
-    /// The enclosing Page, or `None` for a `Suspense` argument.
-    page: Option<String>,
-    document_slot: Option<(SynPath, syn::Member)>,
+    site: Site,
     path: SynPath,
     span: Span,
     /// The inline module holding the usage, within its file.
@@ -1048,8 +1143,7 @@ struct Finding {
     shadow: Rc<BlockShadow>,
 }
 
-/// Collects components rendered inside `Suspense::new(..)` arguments
-/// anywhere in a file, and inside the body of a `PAGE` impl.
+/// Collect direct render sites, including Page bodies and Suspense arguments.
 struct UsageVisitor<'a> {
     page: Option<String>,
     module: &'a [String],
@@ -1060,17 +1154,17 @@ struct UsageVisitor<'a> {
 
 impl UsageVisitor<'_> {
     fn record(&mut self, expr: &Expr) {
-        if self.suspense_depth == 0 && self.page.is_none() {
-            return;
-        }
         let mut found = Vec::new();
         rendered_slot(expr, &mut found);
         for (path, span) in found {
             self.findings.push(Finding {
-                page: (self.suspense_depth == 0)
-                    .then(|| self.page.clone())
-                    .flatten(),
-                document_slot: None,
+                site: if self.suspense_depth > 0 {
+                    Site::Suspense
+                } else if let Some(page) = &self.page {
+                    Site::Page(page.clone())
+                } else {
+                    Site::Direct
+                },
                 path: component_path(path),
                 span,
                 module: self.module.to_vec(),
@@ -1084,8 +1178,7 @@ impl UsageVisitor<'_> {
         rendered_slot(expr, &mut children);
         for (path, span) in children {
             self.findings.push(Finding {
-                page: None,
-                document_slot: Some((document.clone(), member.clone())),
+                site: Site::DocumentSlot(document.clone(), member.clone()),
                 path: component_path(path),
                 span,
                 module: self.module.to_vec(),
@@ -1152,6 +1245,9 @@ impl<'ast> Visit<'ast> for UsageVisitor<'_> {
             segments.next().is_some_and(|s| SSR_CONSTRUCTORS.iter().any(|name| s.ident == name))
                 && segments.next().is_some_and(|s| s.ident == "RouteResponse")
         }) {
+            if let Some(root) = node.args.first() {
+                self.record(root);
+            }
             match node.args.first() {
                 Some(Expr::Struct(doc)) => {
                     for field in &doc.fields {
@@ -1283,20 +1379,59 @@ pub(super) fn lint_parsed(
     }
 
     let mut packages: BTreeMap<&Path, PackageIndex> = BTreeMap::new();
+    let mut registrations = Vec::new();
     for (index, prepared) in files.iter().enumerate() {
+        let mut pages = Vec::new();
+        let page_calls =
+            if prepared.source.contains("PageRoutes") || prepared.source.contains("Shell") {
+                route_paths::page_calls(prepared.file)
+            } else {
+                HashSet::new()
+            };
         IndexVisitor {
             file: index,
             module: Vec::new(),
             blocks: 0,
             index: packages.entry(&prepared.package).or_default(),
+            page_calls,
+            registrations: &mut pages,
+            shadow: Rc::default(),
         }
         .visit_file(prepared.file);
+        if !pages.is_empty() {
+            registrations.push((index, pages));
+        }
     }
 
     let resolver = Resolver {
         files: &files,
         by_path: &by_path,
     };
+    // Registration and implementation often live in different modules.
+    // Resolve both before checking any body, even in a single-file lint.
+    let mut registered: BTreeMap<usize, HashSet<String>> = BTreeMap::new();
+    for (index, pages) in registrations {
+        let file = &files[index];
+        let package = &packages[file.package.as_path()];
+        let mut scopes = BTreeMap::new();
+        module_scopes(&file.file.items, Vec::new(), &mut scopes);
+        for page in pages {
+            if line_in_ranges(page.span.start().line, &file.test_ranges) {
+                continue;
+            }
+            let Some((location, name)) = resolver
+                .resolve(index, &scopes, &page, &page.path)
+                .and_then(|(loc, n)| resolver.follow_imports(loc, n))
+            else {
+                continue;
+            };
+            if let Some((declaration, defined)) = package.declaration(&name) {
+                if location == *defined {
+                    registered.entry(declaration.file).or_default().insert(name);
+                }
+            }
+        }
+    }
     let mut diagnostics = Vec::new();
     for (index, prepared) in files.iter().enumerate() {
         if !reporting.contains(&content::absolute(prepared.path))
@@ -1310,7 +1445,12 @@ pub(super) fn lint_parsed(
         let mut scopes = BTreeMap::new();
         module_scopes(&prepared.file.items, Vec::new(), &mut scopes);
         let mut findings = Vec::new();
-        collect_usages(&prepared.file.items, &[], &mut findings);
+        collect_usages(
+            &prepared.file.items,
+            &[],
+            registered.get(&index),
+            &mut findings,
+        );
         for finding in findings {
             let start = finding.span.start();
             if line_in_ranges(start.line, &prepared.test_ranges) {
@@ -1320,7 +1460,7 @@ pub(super) fn lint_parsed(
             else {
                 continue;
             };
-            let resolved = if finding.document_slot.is_some() {
+            let resolved = if matches!(finding.site, Site::DocumentSlot(..)) {
                 resolver.follow_imports(location, name)
             } else {
                 Some((location, name))
@@ -1334,14 +1474,7 @@ pub(super) fn lint_parsed(
             if *defined != location {
                 continue;
             }
-            if let Some((doc_path, member)) = &finding.document_slot {
-                if declaration.role != Role::Component
-                    || !package.roles[&name]
-                        .iter()
-                        .all(|d| d.body == Some(BodyShape::Leaf))
-                {
-                    continue;
-                }
+            if let Site::DocumentSlot(doc_path, member) = &finding.site {
                 let Some((doc_location, doc_name)) = resolver
                     .resolve(index, &scopes, &finding, doc_path)
                     .and_then(|(loc, n)| resolver.follow_imports(loc, n))
@@ -1351,11 +1484,18 @@ pub(super) fn lint_parsed(
                 let Some((doc, defined)) = package.declaration(&doc_name) else {
                     continue;
                 };
-                if doc_location == *defined
-                    && doc.role == Role::Layout
-                    && package.roles[&doc_name]
+                if doc_location != *defined
+                    || !package.roles[&doc_name]
                         .iter()
                         .all(|d| d.body == Some(BodyShape::Document(member.clone())))
+                {
+                    continue;
+                }
+                if doc.role == Role::Layout
+                    && declaration.role == Role::Component
+                    && package.roles[&name]
+                        .iter()
+                        .all(|d| d.body == Some(BodyShape::Leaf))
                 {
                     let message = format!(
                         "`{doc_name}` renders `{name}` as its only body slot without a Page boundary"
@@ -1372,9 +1512,28 @@ pub(super) fn lint_parsed(
                         .with_help("supply a Page that declares `proa::ComponentRole::PAGE`, or wrap the component in one"),
                     );
                 }
+            }
+            if declaration.role == Role::NeedsRegistration {
+                let help = match finding.site {
+                    Site::Page(_) | Site::Suspense => "move the metadata into the enclosing Page or layout and render a body-only component here",
+                    Site::Direct | Site::DocumentSlot(..) => "inside a Page, move metadata to the Page and render a body-only child. For a hand-built document, declare `proa::ComponentRole::PAGE` on the selected Page and `proa::ComponentRole::LAYOUT` on its ancestors",
+                };
+                diagnostics.push(
+                    Diagnostic::new(
+                        display_path(prepared.path),
+                        start.line,
+                        start.column + 1,
+                        Severity::Error,
+                        "render/head-role-required",
+                        format!("`{name}` overrides `render_head` but this render site supplies no metadata role"),
+                    )
+                    .with_help(help),
+                );
                 continue;
             }
-            if !matches!(declaration.role, Role::Page | Role::Layout) {
+            if !matches!(declaration.role, Role::Page | Role::Layout)
+                || !matches!(finding.site, Site::Page(_) | Site::Suspense)
+            {
                 continue;
             }
             diagnostics.push(role_diagnostic(
@@ -1391,7 +1550,12 @@ pub(super) fn lint_parsed(
 }
 
 /// Visit every function body; a `PAGE` impl's body is a Page site.
-fn collect_usages(items: &[Item], module: &[String], findings: &mut Vec<Finding>) {
+fn collect_usages(
+    items: &[Item],
+    module: &[String],
+    registered: Option<&HashSet<String>>,
+    findings: &mut Vec<Finding>,
+) {
     let visit = |generics: &[&syn::Generics],
                  block: &Block,
                  page: Option<String>,
@@ -1408,12 +1572,17 @@ fn collect_usages(items: &[Item], module: &[String], findings: &mut Vec<Finding>
     for item in items {
         match item {
             Item::Impl(item_impl) => {
-                let page = match (render_trait(item_impl), Role::of_impl(item_impl)) {
-                    (Some((_, body)), Role::Page) => {
-                        type_path_last_ident(&item_impl.self_ty).map(|name| (name, body))
-                    }
-                    _ => None,
-                };
+                let page = render_trait(item_impl).and_then(|(render, _, body)| {
+                    let name = type_path_last_ident(&item_impl.self_ty)?;
+                    // Only Pages accept a WebRenderSync impl directly. An
+                    // async hook may instead belong to a layout or document.
+                    let role = Role::of_impl(item_impl);
+                    let selected = role == Role::Page
+                        || (role == Role::NeedsRegistration && render == "WebRenderSync")
+                        || (matches!(render, "WebRender" | "WebRenderSync")
+                            && registered.is_some_and(|pages| pages.contains(&name)));
+                    selected.then_some((name, body))
+                });
                 for impl_item in &item_impl.items {
                     let ImplItem::Fn(method) = impl_item else {
                         continue;
@@ -1434,7 +1603,7 @@ fn collect_usages(items: &[Item], module: &[String], findings: &mut Vec<Finding>
                 if let Some((_, items)) = &item_mod.content {
                     let mut child = module.to_vec();
                     child.push(item_mod.ident.to_string());
-                    collect_usages(items, &child, findings);
+                    collect_usages(items, &child, registered, findings);
                 }
             }
             Item::Fn(item_fn) => visit(&[&item_fn.sig.generics], &item_fn.block, None, findings),
@@ -1453,7 +1622,7 @@ fn role_diagnostic(
     let start = finding.span.start();
     let role = declaration.role.constant();
     let display = display_path(prepared.path);
-    let (code, message, note, help) = if let Some(page) = &finding.page {
+    let (code, message, note, help) = if let Site::Page(page) = &finding.site {
         let help = match declaration.role {
             Role::Layout => format!("layouts belong above the selected Page: render `{page}` inside `{name}`, or give `{name}` the default `COMPONENT` role if it only renders markup"),
             _ => format!("a document selects exactly one Page: render `{name}` from its own route, or extract the shared body into a `COMPONENT`"),

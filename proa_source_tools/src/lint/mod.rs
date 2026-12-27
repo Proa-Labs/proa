@@ -660,13 +660,7 @@ fn lint_render_impl_items(
     for item in items {
         match item {
             Item::Impl(item_impl) => {
-                lint_head_role(path, item_impl, ignored_ranges, diagnostics);
-                head_lifecycle::lint_head_mutation_in_body(
-                    path,
-                    item_impl,
-                    ignored_ranges,
-                    diagnostics,
-                );
+                head_lifecycle::lint_impl(path, item_impl, ignored_ranges, diagnostics);
                 lint_render_impl(
                     path,
                     item_impl,
@@ -700,74 +694,6 @@ fn lint_render_impl_items(
             }
             _ => {}
         }
-    }
-}
-
-/// Reject forgotten roles in authored source. Code generation also rejects
-/// them, but only for components that a built render path dispatches; this
-/// source check needs no build and covers impls nothing renders yet.
-fn lint_head_role(
-    path: &Path,
-    item_impl: &ItemImpl,
-    ignored_ranges: &[RangeInclusive<usize>],
-    diagnostics: &mut Vec<Diagnostic>,
-) {
-    let Some((trait_path, _)) = &item_impl.trait_ else {
-        return;
-    };
-    let Some(segment) = trait_path.segments.last() else {
-        return;
-    };
-    let hook_name = match segment.ident.to_string().as_str() {
-        "WebRender" | "WebRenderSync" => "render_head",
-        "WebRenderSend" => "render_head_send",
-        "WebRenderSendSync" => "render_head_send_sync",
-        _ => return,
-    };
-    let role = item_impl.items.iter().find_map(|item| match item {
-        ImplItem::Const(item) if item.ident == "ROLE" => Some(&item.expr),
-        _ => None,
-    });
-    let explicitly_component = role.is_some_and(explicit_component_role);
-    if role.is_some() && !explicitly_component {
-        // Forwarded roles (T::ROLE) and application constants are permitted;
-        // this lint does not evaluate arbitrary Rust constant expressions.
-        return;
-    }
-    for item in &item_impl.items {
-        let ImplItem::Fn(method) = item else { continue };
-        if method.sig.ident != hook_name {
-            continue;
-        }
-        let start = method.sig.ident.span().start();
-        if line_in_ranges(start.line, ignored_ranges) {
-            continue;
-        }
-        diagnostics.push(Diagnostic::new(
-            path,
-            start.line,
-            start.column + 1,
-            Severity::Error,
-            "render/head-role-required",
-            format!("`{hook_name}` requires an explicit layout or Page role"),
-        ).with_help("set `const ROLE: proa::ComponentRole = proa::ComponentRole::LAYOUT;` for an ancestor layout, or `proa::ComponentRole::PAGE` for the selected Page; only the Page seals metadata before its body"));
-    }
-}
-
-fn explicit_component_role(expr: &Expr) -> bool {
-    match expr {
-        Expr::Path(expr) => expr
-            .path
-            .segments
-            .last()
-            .is_some_and(|seg| seg.ident == "COMPONENT"),
-        Expr::Paren(expr) => explicit_component_role(&expr.expr),
-        Expr::Group(expr) => explicit_component_role(&expr.expr),
-        Expr::Block(expr) => match expr.block.stmts.as_slice() {
-            [syn::Stmt::Expr(expr, None)] => explicit_component_role(expr),
-            _ => false,
-        },
-        _ => false,
     }
 }
 

@@ -48,14 +48,12 @@ Import `Home`, `SiteLayout` and `NotFoundPage` from their modules. Set the actua
 
 ```rust filename="src/app/not_found.rs" check="not_found"
 use axum::http::StatusCode;
-use proa::{ComponentRole, DataLoader, SyncHeadOperation, WebContext, WebRenderSync, WriteError};
+use proa::{DataLoader, SyncHeadOperation, WebContext, WebRenderSync, WriteError};
 use proa::html_sync;
 
 pub struct NotFoundPage;
 
 impl<L: DataLoader> WebRenderSync<L> for NotFoundPage {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
-
     fn render_head(&self, cx: &mut WebContext<L>) -> impl SyncHeadOperation {
         if !cx.response_mut().set_status(StatusCode::NOT_FOUND) {
             return Err(WriteError::render("response headers already committed"));

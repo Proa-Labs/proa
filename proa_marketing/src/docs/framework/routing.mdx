@@ -46,15 +46,11 @@ For a fixed Page, pass a cloneable value such as `Catalog`. When the Page needs 
 
 ```rust filename="src/app/product.rs" check="shop/product"
 use axum::extract::Path;
-use proa::{
-    html_sync, ComponentRole, SyncHeadOperation, WebContext, WebRenderSync, WriteError,
-};
+use proa::{html_sync, SyncHeadOperation, WebContext, WebRenderSync, WriteError};
 
 pub struct ProductPage(pub Path<u64>);
 
 impl WebRenderSync for ProductPage {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
-
     fn render_head(&self, cx: &mut WebContext) -> impl SyncHeadOperation {
         let Self(Path(id)) = self;
         cx.head_mut().title(format!("Product {id}"))

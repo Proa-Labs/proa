@@ -741,12 +741,12 @@ Keep charset, viewport, fonts, and other manual tags in the document's `html!` o
 
 ## When mutations are allowed
 
-Set metadata in `render_head` or in `HeadConfig::with_defaults`. A Page declares `ROLE = PAGE` and seals metadata before its body. An ancestor that supplies metadata declares `ROLE = LAYOUT`. Ordinary `COMPONENT` values skip head invocation.
+Set metadata in `render_head` or in `HeadConfig::with_defaults`. The [Page router](/docs/framework/layouts-and-pages#how-the-router-assigns-roles) gives `.document()` and `.layout()` the layout role. The Page selected by `.page()`, `.page_html()` or `shell.render(page)` seals the head before its body starts. Ordinary children skip head invocation.
 
 These mutations also work in synchronous hooks returning `impl SyncHeadOperation` on `WebRenderSync`. Send components use `render_head_send` (or `render_head_send_sync` for synchronous rendering); an async Send hook must produce a Send future.
 
 Page bodies, Suspense children, captures, and loading/error fallbacks cannot mutate metadata. A late mutation returns an error and invalidates the managed document, even if its `Result` is ignored. Invalid field values fail atomically and may be handled within a hook.
 
-Each managed document needs one Page and one head outlet. Raw `child.render(cx)` calls render only the body; use template composition or framework render helpers for lifecycle dispatch. Run `cargo proa lint <changed-paths> --deny warnings` to catch async head overrides with missing roles or an explicit `COMPONENT` role. Synchronous hooks also retain a code-generation role assertion.
+Each managed document needs one Page and one head outlet. When building a document by hand, [declare roles on the render implementations](/docs/framework/layouts-and-pages#roles-are-explicit) and compose them through a template or framework helper. Calling `child.render(cx)` directly runs only the body. Use `cargo proa lint <changed-paths> --deny warnings` and build the app to check both sync and async hooks.
 
 [Metadata and OG images](/docs/framework/metadata) · [Data loading](/docs/framework/data-loading) · [Headers and CSP](/docs/framework/security-headers)

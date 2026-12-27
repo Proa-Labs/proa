@@ -1,9 +1,7 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use proa_core::{
-    to_async, ClassList, ComponentRole, RenderOutcome, WebContext, WebRender, WriteError,
-};
+use proa_core::{to_async, ClassList, RenderOutcome, WebContext, WebRender, WriteError};
 use proa_docs::Docs;
 use proa_macros::html;
 
@@ -20,8 +18,6 @@ pub(crate) struct DocsLayout<C = ()> {
 }
 
 impl<C: WebRender> WebRender for DocsLayout<C> {
-    const ROLE: ComponentRole = ComponentRole::LAYOUT;
-
     fn render(
         self,
         cx: &mut WebContext,

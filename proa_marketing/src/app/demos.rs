@@ -19,8 +19,7 @@ use axum::{
     Router,
 };
 use proa_core::{
-    ComponentRole, DataLoader, RenderOutcome, StaticRaw, WebContext, WebRenderSync, WriteBuf,
-    WriteError,
+    DataLoader, RenderOutcome, StaticRaw, WebContext, WebRenderSync, WriteBuf, WriteError,
 };
 use proa_framework_axum::{PageRoutes, Shell};
 use proa_macros::{html, html_sync};
@@ -104,8 +103,6 @@ impl<C> DemoDocument<C> {
 }
 
 impl<C: proa_core::WebRender> proa_core::WebRender for DemoDocument<C> {
-    const ROLE: ComponentRole = ComponentRole::LAYOUT;
-
     async fn render_head(&self, cx: &mut WebContext) -> Result<(), WriteError> {
         // Override the framework's DENY default only within the demo document.
         cx.response_mut().insert_header(
@@ -222,8 +219,6 @@ fn gallery_input_id(index: usize) -> &'static str {
 struct QuantityStepperDemo;
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for QuantityStepperDemo {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
-
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         html_sync! {
             <div class="demo-pdp">
@@ -272,8 +267,6 @@ struct CartReceipt {
 }
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for CartReceipt {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
-
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         html_sync! {
             <div class="demo-receipt">

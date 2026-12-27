@@ -4,7 +4,7 @@
 use crate::data::{routes, site};
 
 use super::document::PageMeta;
-use proa_core::{ComponentRole, DataLoader, WebContext, WebRenderSync, WriteBuf, WriteError};
+use proa_core::{DataLoader, WebContext, WebRenderSync, WriteBuf, WriteError};
 use proa_macros::html_sync;
 
 pub(super) const PRIVACY: LegalPage = LegalPage {
@@ -226,8 +226,6 @@ const TERMS_SECTIONS: &[LegalSection] = &[
 ];
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for LegalPage {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
-
     fn render_head(&self, cx: &mut WebContext<L, B>) -> impl proa_core::SyncHeadOperation {
         self.meta.apply(cx)
     }

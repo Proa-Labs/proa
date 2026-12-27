@@ -521,11 +521,15 @@ async fn render_head(&self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
 
 Keep `render(self, cx)` for the body. No attribute, separate head trait, or
 handwritten async block is needed. Ordinary components inherit `ROLE = COMPONENT`
-and skip head invocation entirely. Ancestor layouts declare `LAYOUT`; the selected
-Page declares `PAGE`. Layouts and Pages invoke the hook, including the no-op default
-when omitted. Only the Page seals metadata before its body.
+and skip head invocation entirely. The Page router supplies `PAGE` to
+`.page()`, `.page_html()` and `shell.render(page)` and `LAYOUT` to `.layout()`
+and `.document()`. Omit `const ROLE` on components used only through those
+methods. Only the selected Page seals metadata before its body, even when
+it inherits all fields.
 
-An overridden hook whose role is missing or an explicit `COMPONENT` fails code
+In a hand-built managed document, declare `PAGE` on the selected Page and
+`LAYOUT` on ancestor providers. An overridden hook dispatched directly
+with the default or an explicit `COMPONENT` role fails code
 generation with `E0080: render_head requires an explicit role`, on every surface
 (sync, async, Send, `to_async`, `to_send`). The default async hook returns the
 zero-sized `NoHead` future, and every `async fn` future has a non-zero size, so
@@ -536,8 +540,10 @@ does not instantiate it. A forwarding wrapper with `const ROLE = T::ROLE` should
 return the inner future directly (`self.0.render_head(cx)`) rather than awaiting it
 in a new `async` block, so a hookless inner component stays hookless.
 
-Run `cargo proa lint <paths> --deny warnings` as well: `render/head-role-required`
-reports the same mistake without a build, including impls nothing renders yet.
+Run `cargo proa lint <paths> --deny warnings` as well. `render/head-role-required`
+checks explicit `COMPONENT` overrides and unmarked Send hooks on their impls.
+For local hooks without a declaration, it flags direct render sites it can
+resolve. A component can get its role from a router in another crate.
 Forwarded/application role constants are accepted without evaluation; ensure they
 resolve to `LAYOUT` or `PAGE`. Three more lint errors catch placements that
 dispatch always rejects:
@@ -554,7 +560,8 @@ to the module defining the package's only type of that name, whose render impls
 declare a literal `LAYOUT` or `PAGE`. Names from glob imports, re-exports,
 external crates, or function-local items stay quiet. The editor reports them too.
 Legacy setters (`set_title`, `push_meta`, ...) remain valid in manual documents.
-A Page using only inherited metadata still needs its role and a managed route test.
+Test inherited-only Pages through the managed route. In a hand-built document,
+these Pages also need an explicit role.
 A component declaring `LAYOUT` or `PAGE` renders only in a managed document,
 including when it inherits the default hook. Layouts belong above the selected
 Page; dispatch rejects them after sealing or inside Suspense/captures/fallbacks.
