@@ -746,9 +746,16 @@ fn hardened_serve_dir(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     )
-    .layer(ServeDir::new(source_dir))
+    .layer(ServeDir::new(source_dir)) // proa-perf-ok: the host supplies this directory at runtime
 }
 
+/// Serve a trusted directory supplied by the host. Deploy its contents
+/// separately from the public assets bundled by `proa build`.
+/// Relative paths resolve from the process's working directory.
+///
+/// Pair `standalone_static_router("dist")` with
+/// [`FrameworkBuilder::with_static_service`] to serve `dist/app.css` at
+/// `/static/app.css`.
 pub fn standalone_static_router(dir: &str) -> Router {
     // See `hardened_serve_dir` for the symlink and MIME-sniffing notes.
     // Axum 0.8 panics on `nest_service("/", ..)`; a fallback serves every path.

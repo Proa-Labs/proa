@@ -213,6 +213,13 @@ let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await?;
 proa_framework_axum::serve(listener, app, Duration::from_secs(30)).await?;
 ```
 
+Here, `/static/app.css` reads `dist/app.css` at runtime. Deploy the trusted
+`dist` directory with the server. The path is relative to the process's
+working directory, so use an absolute path if that directory can change.
+
+To bundle the stylesheet with `proa build`, put it in `public/` and link to
+it with `cx.url("public/app.css")`. This requires no separate directory mount.
+
 Proa uses Axum 0.8. Use `/{id}` for a capture and `/{*path}` for a catch-all
 when registering routes on an `axum::Router`. Proa's declarative `Route`
 also accepts the earlier `/:id` and `/*path` spellings.
