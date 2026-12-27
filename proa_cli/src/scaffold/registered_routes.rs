@@ -147,6 +147,8 @@ struct RouteVisitor {
     found: RegisteredRoutes,
     spec_parent: String,
     locals: Vec<LocalRouter>,
+    // An assignment to a binding from before a branch or loop may not run.
+    conditional_locals: usize,
 }
 
 fn string_argument(expr: &syn::Expr) -> Option<String> {
@@ -307,6 +309,11 @@ fn mount(parent: &str, child: &str) -> String {
 }
 
 impl RouteVisitor {
+    fn local_index(&self, path: &syn::ExprPath) -> Option<usize> {
+        let name = path.path.get_ident()?;
+        self.locals.iter().rposition(|local| local.name == *name)
+    }
+
     // Collect just this expression, with access to routers bound in the same scope.
     fn collect(&mut self, expr: &syn::Expr) -> RegisteredRoutes {
         let outer = std::mem::take(&mut self.found);
@@ -453,9 +460,18 @@ impl<'ast> Visit<'ast> for RouteVisitor {
             syn::Pat::Type(typed) => typed.pat.as_ref(),
             pat => pat,
         };
-        if let (syn::Pat::Ident(binding), Some(init)) = (pat, &local.init) {
-            if binding.subpat.is_none() && init.diverge.is_none() {
-                let registrations = self.collect(&init.expr);
+        if let syn::Pat::Ident(binding) = pat {
+            if binding.subpat.is_none()
+                && local
+                    .init
+                    .as_ref()
+                    .is_none_or(|init| init.diverge.is_none())
+            {
+                let registrations = local
+                    .init
+                    .as_ref()
+                    .map(|init| self.collect(&init.expr))
+                    .unwrap_or_default();
                 self.locals.push(LocalRouter {
                     name: binding.ident.clone(),
                     registrations,
@@ -467,28 +483,50 @@ impl<'ast> Visit<'ast> for RouteVisitor {
         visit::visit_local(self, local);
     }
 
-    fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
-        if let Some(name) = path.path.get_ident() {
-            if let Some(local) = self
-                .locals
-                .iter_mut()
-                .rev()
-                .find(|local| local.name == *name)
-            {
-                local.used = true;
-                self.found
-                    .paths
-                    .extend(local.registrations.paths.iter().cloned());
-                self.found
-                    .routes
-                    .extend(local.registrations.routes.iter().cloned());
+    fn visit_expr_assign(&mut self, assignment: &'ast syn::ExprAssign) {
+        if let syn::Expr::Path(path) = assignment.left.as_ref() {
+            if let Some(index) = self.local_index(path) {
+                // Resolve the RHS against the old binding first, as in
+                // `blog = blog.page("/new", New)`. The assignment itself
+                // does not register anything at the root.
+                let next = self.collect(&assignment.right);
+                let local = &mut self.locals[index];
+                if index < self.conditional_locals {
+                    local.registrations.paths.extend(next.paths);
+                    local.registrations.routes.extend(next.routes);
+                } else {
+                    local.registrations = next;
+                }
+                local.used = false;
+                return;
             }
+        }
+        visit::visit_expr_assign(self, assignment);
+    }
+
+    fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
+        if let Some(index) = self.local_index(path) {
+            let local = &mut self.locals[index];
+            local.used = true;
+            self.found
+                .paths
+                .extend(local.registrations.paths.iter().cloned());
+            self.found
+                .routes
+                .extend(local.registrations.routes.iter().cloned());
         }
     }
 
     fn visit_expr(&mut self, expr: &'ast syn::Expr) {
         if let Some(spec) = RouteSpec::from_expr(expr) {
             self.visit_spec(spec);
+        } else if matches!(
+            expr,
+            syn::Expr::If(_) | syn::Expr::Match(_) | syn::Expr::ForLoop(_) | syn::Expr::While(_)
+        ) {
+            let outer = std::mem::replace(&mut self.conditional_locals, self.locals.len());
+            visit::visit_expr(self, expr);
+            self.conditional_locals = outer;
         } else {
             visit::visit_expr(self, expr);
         }
@@ -613,6 +651,48 @@ mod tests {
                 ensure_routes_unregistered(source, path, None).is_err(),
                 "{path}"
             );
+        }
+    }
+
+    #[test]
+    fn assignments_update_the_innermost_binding_and_keep_only_possible_mounts() {
+        let source = r#"
+            fn router() {
+                let mut blog = Router::new().page_html("/one", One);
+                let saved = Router::new().nest("/saved", blog.clone());
+                blog = blog.page("/two", Two);
+                let admin = {
+                    let mut blog: Router;
+                    blog = Router::new().page_html("/retired", Old);
+                    blog = Router::new().page_html("/new", New);
+                    if preview() {
+                        blog = Router::new().page_html("/preview", Preview);
+                    }
+                    blog
+                };
+                saved.nest("/blog", blog).nest("/admin", admin)
+            }
+        "#;
+        let routes = app_routes(source).unwrap();
+        assert_eq!(
+            routes.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
+            [
+                "/admin/new",
+                "/admin/preview",
+                "/blog/one",
+                "/blog/two",
+                "/blog/two.md",
+                "/saved/one"
+            ]
+        );
+        for path in ["/blog/two", "/blog/two.md", "/blog/two/.proa-layout"] {
+            assert!(
+                ensure_routes_unregistered(source, path, None).is_err(),
+                "{path}"
+            );
+        }
+        for path in ["/one", "/two", "/saved/two", "/admin/retired"] {
+            ensure_page_unregistered(source, path, true).unwrap();
         }
     }
 

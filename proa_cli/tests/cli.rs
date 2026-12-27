@@ -682,6 +682,29 @@ fn route_reports_deduplicate_after_resolving_unknown_handler_files() {
 }
 
 #[test]
+fn reassigned_router_reserves_only_the_mounted_page_before_writing_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = new_minimal_site(temp.path());
+    let router = root.join("src/app/mod.rs");
+    let source = fs::read_to_string(&router).unwrap().replace(
+        "let router = Router::new()",
+        r#"let mut blog = Router::new().page_html("/one", home::HomePage);
+    blog = blog.page_html("/two", home::HomePage);
+    let router = Router::new().nest("/blog", blog)"#,
+    );
+    fs::write(&router, &source).unwrap();
+    let result = proa(&["generate", "page", "blog/two", "--no-markdown"], &root);
+    assert!(
+        !result.status.success(),
+        "a duplicate GET route would break startup"
+    );
+    assert!(stderr(&result).contains("already registered: /blog/two"));
+    assert_eq!(fs::read_to_string(&router).unwrap(), source);
+    assert!(!root.join("src/app/blog_two.rs").exists());
+    generate(&["generate", "page", "two", "--no-markdown"], &root);
+}
+
+#[test]
 fn generators_leave_navigation_routes_to_the_page_router() {
     let temp = tempfile::tempdir().unwrap();
     let root = new_minimal_site(temp.path());
