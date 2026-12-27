@@ -38,6 +38,16 @@ function signature(range) {
     for (const node of fragment.querySelectorAll('link[rel="modulepreload"], script[type="module"][src], script#__proa')) {
       if (!node.closest('[data-proa-once]') && (boot.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)) node.remove();
     }
+    // A CDN can append a module and a newline to full HTML only. Ignore
+    // HTML whitespace left after the bootstrap at the very end of the
+    // body. A footer, nonbreaking space or other content still counts.
+    let tail = fragment.lastChild;
+    while (tail?.nodeType === Node.TEXT_NODE && !/[^\t\n\f\r ]/.test(tail.data)) {
+      tail = tail.previousSibling;
+    }
+    if (tail === boot) {
+      while (boot.nextSibling) boot.nextSibling.remove();
+    }
   }
   for (const item of fragment.querySelectorAll('[data-proa-static], noscript')) item.replaceChildren();
   for (const link of fragment.querySelectorAll('a[href]')) {
