@@ -10,6 +10,7 @@
   --site-header-height: 4.5rem;
   --site-width: 87.5rem;
   --site-gutter: 1rem;
+  --site-panel-inset: clamp(1rem, 4vw, 3.5rem);
   --site-inset: max(var(--site-gutter), calc((100% - var(--site-width)) / 2 + var(--site-gutter)));
   --font-system-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
   --font-sans: var(--font-system-sans);
@@ -675,7 +676,7 @@ rsjs-island {
 .site-footer-panel {
   border-radius: clamp(1.25rem, 3vw, 2rem);
   background: var(--docs-bg-2);
-  padding: clamp(1.5rem, 4vw, 3rem) clamp(1rem, 4vw, 3.5rem) clamp(1.25rem, 2vw, 1.75rem);
+  padding: clamp(1.5rem, 4vw, 3rem) var(--site-panel-inset) clamp(1.25rem, 2vw, 1.75rem);
 }
 
 .site-footer [data-footer-socials] a:hover {
@@ -2786,7 +2787,7 @@ rsjs-island {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 1.75rem;
-  padding: clamp(2.25rem, 3.5vw, 3.5rem) clamp(1.5rem, 5vw, 5rem);
+  padding: clamp(2.25rem, 3.5vw, 3.5rem) var(--site-panel-inset);
   background: var(--editorial-wash);
   border-radius: var(--editorial-radius);
 }
@@ -2921,7 +2922,7 @@ rsjs-island {
 /* With large text, stack the portrait and links before names split mid-word. */
 @container team (max-width: 17rem) {
   .editorial-cover {
-    padding: 1.25rem 0.75rem;
+    padding-block: 1.25rem;
   }
 
   .team-member {

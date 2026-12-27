@@ -134,10 +134,14 @@ try {
   await mobile.keyboard.press("Escape");
   await mobile.locator("#docs-mobile-navigation").waitFor({ state: "hidden" });
 
+  await page.goto(`${base}/team`);
+  await assertCoverAlignment(page);
+
   // At large text sizes the profile links and navigation still need to fit
   // the screen, even on a narrow phone.
   await mobile.setViewportSize({ width: 320, height: 720 });
   await mobile.goto(`${base}/team`);
+  await assertCoverAlignment(mobile);
   const profileLinks = mobile.locator("[data-team-member] a");
   const heights = await profileLinks.evaluateAll(links => links.map(link => link.getBoundingClientRect().height));
   assert.ok(heights.length > 0 && heights.every(height => height >= 44), "Team links need full tap targets");
@@ -156,13 +160,17 @@ try {
   assert.ok(team.fits, "The team page should fit the viewport at twice the normal text size");
   assert.ok(team.menuVisible, "The mobile menu button should remain in reach");
   assert.ok(team.footerFits, "Footer links should fit within their columns");
+  await assertCoverAlignment(mobile);
   await header.locator('[popovertarget="site-mobile-navigation"]').tap();
   await drawer.waitFor({ state: "visible" });
   await mobile.close();
 
+  await page.goto(`${base}/brand`);
+  await assertCoverAlignment(page);
+
   // On a short screen the focused background picker must stay beside its label.
   await page.setViewportSize({ width: 390, height: 275 });
-  await page.goto(`${base}/brand`);
+  await assertCoverAlignment(page);
   await page.locator('[download="proa-logos.zip"]').focus();
   await page.keyboard.press("Tab");
   await page.keyboard.press("ArrowRight");
@@ -179,4 +187,12 @@ try {
   console.log("Navigation, docs search, embedded checkout, ESPN panels, Airbnb booking controls, team links, and brand downloads passed the browser smoke test.");
 } finally {
   await browser.close();
+}
+
+async function assertCoverAlignment(page) {
+  const title = await page.locator(".editorial-cover h1").boundingBox();
+  const tagline = await page.locator(".site-footer-brand + p").boundingBox();
+  assert.ok(title && tagline, "The page title and footer tagline should be visible");
+  assert.ok(Math.abs(title.x - tagline.x) < 0.5,
+    `${page.url()} at ${page.viewportSize().width}px has a title at ${title.x}px and a footer tagline at ${tagline.x}px`);
 }
