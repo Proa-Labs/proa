@@ -234,10 +234,12 @@ function init() {
         setActive(hits.length - 1, true);
         break;
       case 'Enter': {
-        const hit = hits[active >= 0 ? active : 0];
+        // Activate the same anchor as a pointer click. A scripted change
+        // of location intentionally requests a new document.
+        const hit = document.getElementById(`search-hit-${active >= 0 ? active : 0}`);
         if (!hit) return;
         event.preventDefault();
-        window.location.assign(hit.href);
+        hit.click();
         break;
       }
       default:

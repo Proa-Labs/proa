@@ -1,7 +1,7 @@
 ---
 title: Linking and navigating
-description: Navigate between Proa pages with anchors, optional prefetching, and Turbo Drive.
-keywords: [cx.url, "cx.url()", base_path, BasePath, AppUrl, link, navigation]
+description: Keep shared layouts mounted across Page visits with ordinary links, and choose when to reload the whole document.
+keywords: [cx.url, "cx.url()", base_path, BasePath, AppUrl, link, navigation, "persistent layouts", "data-proa-reload", "proa:render"]
 ---
 
 Use an anchor tag.
@@ -15,7 +15,9 @@ html_sync! {
 }
 ```
 
-There is no `<Link>` component or client router to configure. Proa pages are server-rendered HTML, so normal document navigation is the baseline. Prefetching and Turbo Drive are optional enhancements to those same anchors; neither changes your routes.
+## Why there is no Link component
+
+Every link has a real URL. It works before JavaScript loads, in a new tab and when a crawler follows it. If both Pages share a [layout](/docs/framework/page-router#share-navigation-with-a-layout), Proa can keep that part of the screen in place.
 
 ## Resolving URLs with `cx.url` under a path prefix
 
@@ -45,58 +47,129 @@ This also works in streamed components. In an Axum handler, use
 application-root redirect. See [URL prefix deployments](/docs/framework/deployment#serving-behind-a-url-path-prefix)
 for startup configuration and island asset serving.
 
-## Why there is no Link component
+## Persistent layouts
 
-Client-side routing avoids a full document reload, but it does not eliminate network requests for server data. Proa keeps routing and rendering on the server, where a route can return useful HTML immediately.
+Imagine scrolling down a long list of projects, opening a folder and selecting a file. A full page load builds a fresh sidebar. You lose the open folder and have to scroll back to the file. Put the sidebar in a layout and the file in its child `Outlet`. Proa can then change the file while keeping the sidebar you are using.
 
-A framework-specific link and router add a JavaScript bundle, a scroll and focus restoration model to get right, and a second source of truth for what page you are on.
+```rust filename="src/app/workspace/mod.rs"
+Router::new()
+    .page_html("/", Overview::default())
+    .page("/billing", Billing::new)
+    .layout(Workspace::new)
+```
 
-A plain anchor has none of that, and it works before JavaScript loads, with JavaScript disabled, and in a crawler.
+In [Desk](https://github.com/Proa-Labs/proa/tree/main/examples/desk), `Workspace` renders the account name and sidebar around its child. The overview links to billing with a regular anchor.
 
-| You want | Do this |
+```rust filename="src/app/workspace/overview.rs"
+let billing = route_url(cx, "/w/{org}/billing")?;
+html_sync! {
+    <a href={billing}>"Billing"</a>
+}
+```
+
+`FrameworkBuilder` includes the navigation module on Pages with a layout. In a browser with Navigation API support, following the link requests the destination from the same server. Extractors and access checks still run. The browser compares the layouts in the two server responses, starting at the outside. It replaces the contents of the deepest matching outlet and updates the title and page metadata.
+
+| Where you go | What stays mounted |
 |---|---|
-| Navigate to another page | `<a href="/path">` |
-| Prefetch a likely next page | `<link rel="prefetch" href="/path">` |
-| Add SPA-like page transitions | Add Turbo Drive; keep the same anchors and routes |
-| Restore scroll on back/forward navigation | Browser history restoration, or the navigation library's restoration policy |
-| Show progress on a slow page | Stream it. See [Streaming SSR](/docs/core/streaming-ssr) |
-| Update the URL without navigating | RSJS history helpers, below |
-| Preserve state across a navigation | Reconsider, that state probably belongs in the URL |
+| Overview to Billing for the same account | The workspace and its sidebar |
+| From one settings tab to another inside a nested Settings layout | Both Workspace and Settings |
+| From Settings to Billing | Workspace. The Settings layout leaves with the tab |
+| To another account with a different name in the sidebar | The changed workspace is rendered afresh |
 
-> **Good to know**: Prefetching and Turbo can make the transition feel faster, but they do not make slow server work disappear. Stream a slow section so the destination can return its shell immediately.
+The comparison uses the original layout markup, so edits to a form, an open menu and local RSJS signals in a shared layout survive. When the outlet is in a scrollable pane, a new Page starts at the top. Back and Forward restore that pane’s offset. A link to a heading still scrolls to the heading.
+
+Use `aria-current="page"` or `data-active` on links to update the selected item. Keep the rest of each shared layout stable. Put content that should change on every visit inside the outlet. When two accounts can look identical, include an account identifier on the layout, such as `<section data-workspace={account.id}>`, to keep their local state separate.
+
+RSJS disposes islands in the outgoing content and starts the new islands. A visit that needs a different document, a per-Page browser policy, a new seed table or a deferred island loader can require a full reload. Direct visits and browsers without navigation support still receive complete HTML. Layout visits wait for the rendered response. For a Page that needs to [stream its shell immediately](/docs/core/streaming-ssr), use a document visit.
+
+### How a visit works
+
+The browser checks whether a new path belongs to a Page. It sends `HEAD /_proa/visit` with the path in `X-Proa-Path`. That check can start when you focus a link or press down on it. It uses the route table without calling the destination handler. The browser remembers recent answers for this document. It waits until you follow the link to request the Page. A link to an ordinary endpoint takes the normal browser path, so a download or an invitation handler runs only once.
+
+For a Page, the browser requests the destination with `X-Proa-Client: layout`. The server still renders the Page for this request. The response is private and may omit parts the browser already has. [Configure a CDN](/docs/framework/page-caching#caching-static-pages) to bypass these requests, preserve `Server-Timing: proa-layout` on eligible HTML responses and forward the `X-Proa-*` headers. If the module cannot see the server signal or the browser lacks the necessary APIs, the links work as document visits.
+
+`FrameworkBuilder` installs this support. Merge your routers before calling `.with_dynamic_routes(...)` on one builder. Combining two finished applications at the same URL prefix creates overlapping framework routes. If you mount Proa by hand, call `context.wrap(routes)` once on the combined router, where `context` is your `RouteContextLayer`. Installing only `.layer(context)` leaves links as document visits. Reserve `/_proa/visit`, `/_proa/navigation.*.js` and the internal child paths `.proa-layout` and `.proa-layout-catchall`.
+
+## Choosing a full document visit
+
+Mark a link with `data-proa-reload` to go straight to the browser's normal navigation. This also avoids a second request when you know the destination will redirect or serve a file. A script can use `location.assign(url)` to start a fresh document, for example after signing in.
+
+```rust
+html_sync! {
+    <a href={cx.url("/reports/export")} data-proa-reload>"Export report"</a>
+}
+```
+
+Call `.without_layout_navigation()` after registering a group of Pages to leave out the navigation module and outlet markers for that group. Their HTML layouts, RSJS islands and Markdown still work. Use this when another library owns navigation or when a proxy or middleware outside the built router applies different browser policies to different Pages. A browser installs a new document policy only on a full visit.
+
+```rust
+Router::new()
+    .page_html("/", Reports::default())
+    .layout(Workspace::new)
+    .without_layout_navigation()
+```
+
+## Integrating an existing script
+
+A script that finds buttons once on page load would miss buttons on the next Page. Proa uses document visits when it finds such scripts. If a script can run once for the life of the document, mark it with `data-proa-once`. Use the attribute on `<head>` only when all its scripts can stay live.
+
+```html
+<script src="/reading-tools.js" defer data-proa-once></script>
+```
+
+If a script in the head adds a class before the navigation module starts, declare which classes belong to the browser. For example, `<html lang="en" data-proa-local-class="dark">` lets a saved dark theme survive visits. List multiple classes with spaces. Other changes to the root element, such as a different language or a class for a new section, cause a full document visit.
+
+`proa:before-render` fires on `document` before the outlet changes. Its `detail` includes the destination `url`, the parsed `document` and the source link when available. Calling `preventDefault()` requests a normal document visit. `proa:render` fires after the new content and head metadata are in place. Use it to reconnect an article observer. RSJS islands already have their own lifecycle.
+
+A layout can keep a menu open even when it covers the new content. Close a navigation drawer or modal in `proa:before-render` so the new heading can receive focus. An expandable section in a sidebar can stay open.
+
+**Forms with unsaved changes** need special care. A layout visit stays in the same document, so the browser skips `beforeunload`. To keep an existing `beforeunload` guard, use `.without_layout_navigation()` on those Pages or call `event.preventDefault()` in `proa:before-render` while the form is dirty. That requests a document visit where the browser can run the guard.
 
 ## Prefetching a likely next page
 
 For a high-confidence next destination, add a document prefetch hint to the current page's `<head>`:
 
-```rust filename="src/app/layout.rs" {4}
-html_sync! {
-    <html lang="en">
-        <head>
-            <link rel="prefetch" href="/checkout" />
-        </head>
-        <body>{content}</body>
-    </html>
+```rust filename="src/app/document.rs"
+html! {
+    <head>
+        {cx.head()}
+        <link rel="prefetch" href={cx.url("/checkout")} />
+    </head>
 }
 ```
 
-This is a low-priority browser hint, not a Proa-specific navigation system. The browser may ignore it, and cache headers on the response affect whether the prefetched document can be reused. Use it for a small number of likely, same-site destinations rather than every link. A prefetch is a real `GET` request, so `GET` routes must remain safe and free of side effects.
+The browser may ignore this hint. It can reuse the HTML for a document visit if the cache policy allows it. A layout visit needs a different response and still asks the server for it. Prefetch sparingly. It sends a real `GET`, so the route must be safe to call before the user follows the link.
 
 ## Keeping the docs sidebar in place
 
 Open [Transactional email](/docs/guides/transactional-email), scroll the sidebar a little, then select [Subscription billing with Stripe](/docs/guides/billing). The article and its outline change. The sidebar stays where you left it, and the highlight moves to the new guide.
 
-The [Page router](/docs/framework/page-router#share-navigation-with-a-layout) composes the layout on the server. Keeping a particular element mounted across visits takes a browser enhancement too. For this site, `proa_marketing/public/docs.js` uses the browser's Navigation API for links listed in the current sidebar. It requests the same URL as the anchor.
+The docs use the same `.layout()` behavior as Desk. After the path check, the framework requests the URL from the link. The layout identifier below is an example. Proa generates it.
 
 ```http
 GET /docs/guides/billing HTTP/1.1
 Accept: text/html
-X-Proa-Client: docs-article
+X-Proa-Client: layout
+X-Proa-Layout: 1.2
+X-Proa-Static: /docs
 ```
 
-`X-Proa-Client` asks Proa for JSON containing the rendered HTML and title. The value `docs-article` is specific to this site's docs layout. It tells the server to skip rendering the desktop and mobile sidebars. The reader updates the article, outline and page metadata while the header, search and theme controls stay mounted.
+Most apps can send the entire layout. This site saves bandwidth by skipping two large menus on visits within the same section. Each menu has `data-proa-static` set to the section path. The browser reports which keys it has, and the server can send just the wrapper for a menu with a matching key.
 
-The browser handles scrolling to a heading and restoring your place on Back and Forward. Direct visits, links to a different docs section and browsers without this enhancement use normal document navigation. If the server returns an error or the layout changes between deployments, the reader loads the destination as a full page. If you stop a Back or Forward request before it receives a response, the current article stays open.
+```rust
+let held = proa::axum::retains_layout_content(cx.request(), section_path);
+html_sync! {
+    <div data-proa-static={section_path}>
+        {if !held {
+            html_sync! { <nav>{menu}</nav> }
+        }}
+    </div>
+}
+```
+
+Proa ignores the contents of these wrappers when comparing the layouts. Changing sections brings back a fresh menu while keeping the shared header and search box. The site's reading tools update the active link after each visit. Use a different key whenever the contents change. Keep keys short and use letters, digits, dots, slashes, underscores or hyphens. A key is a browser hint. Always run authorization checks and keep personal information outside these regions.
+
+The browser handles scrolling to a heading and restoring your place on Back and Forward. If the server returns an error or the layout changes between deployments, the reader loads the destination as a full page. If you stop a Back or Forward request before it receives a response, the current article stays open.
 
 ## SPA-like navigation with Turbo Drive
 
@@ -112,7 +185,7 @@ pnpm add @hotwired/turbo
 import "@hotwired/turbo";
 ```
 
-Bundle that entry module with your application's JavaScript and load it from the document `<head>`. Importing Turbo starts Drive; Proa routes and anchor markup do not need to change.
+Bundle that entry module with your application's JavaScript and load it from the document `<head>`. If a section uses `.layout()`, call `.without_layout_navigation()` on that router so Turbo owns its visits.
 
 Turbo 8 prefetches eligible links shortly after hover by default. You can preload a particularly important destination when the page loads, disable hover prefetch for an expensive destination, or opt a link out of Turbo entirely:
 
@@ -149,7 +222,7 @@ let sort_ascending = event_handler(|_: rsjs::MouseEvent<rsjs::elem::Button>| {
 
 Use `push_state` when the change is a place the user might want to return to, and `replace_state` when it is a correction to where they already are.
 
-None of these fetch anything. They update the address bar; the page keeps whatever the server already rendered. To reflect new data, refetch it with a [query](/docs/rsjs/queries-mutations).
+`push_state` and `replace_state` change the URL without fetching a Page. To reflect new data, refetch it with a [query](/docs/rsjs/queries-mutations). Back and Forward can return to one of those entries in the same Page or visit a different Page.
 
 ## Linking to another origin
 

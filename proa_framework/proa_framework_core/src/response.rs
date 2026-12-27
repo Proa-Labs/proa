@@ -783,19 +783,40 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
     }
 }
 
+/// Whether this request asks for the layout-navigation representation.
+/// This header is a rendering hint only. Always run the same access checks.
+pub fn is_layout_navigation(request: &RequestContext) -> bool {
+    request
+        .headers()
+        .get("x-proa-client")
+        .is_some_and(|value| value == "layout")
+}
+
+#[derive(Default)]
+struct ClientHtml {
+    document: String,
+    assets: Option<String>,
+}
+
 fn encode_client_payload(
-    html: String,
+    html: ClientHtml,
     page_title: Option<String>,
     decisions: ResponseContext,
 ) -> FrameworkResponse {
-    let mut payload = serde_json::json!({
-        "html": html,
-    });
-
-    if let Some(title) = page_title {
-        payload["title"] = serde_json::json!(title);
+    #[derive(serde::Serialize)]
+    struct Payload {
+        html: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        assets: Option<String>,
     }
 
+    let payload = Payload {
+        html: html.document,
+        title: page_title,
+        assets: html.assets,
+    };
     match serde_json::to_vec(&payload) {
         Ok(bytes) => {
             let mut response = FrameworkResponse::json(Bytes::from(bytes));
@@ -1501,7 +1522,7 @@ where
 fn render_sync_component_to_html(
     component: Box<dyn DynWebRenderSync<NoLoader, RenderBuffer> + Send>,
     request: &FrameworkRequestContext,
-) -> Result<(String, Option<Option<String>>, ResponseContext), FrameworkError> {
+) -> Result<(ClientHtml, Option<Option<String>>, ResponseContext), FrameworkError> {
     let (rsjs_artifacts, shared_seed_table_json, buffer, title, decisions) = {
         let mut ctx = Ctx::new();
         install_request_context(&mut ctx, request);
@@ -1530,25 +1551,7 @@ fn render_sync_component_to_html(
             decisions,
         )
     };
-    let mut buffer = buffer;
-    let query_seed_table_json = rsjs_artifacts.query_seed_table_json();
-    append_rsjs_query_seed_fragment_if_needed(
-        &mut buffer,
-        query_seed_table_json.as_deref(),
-        request.csp_nonce.as_ref(),
-    )?;
-    append_rsjs_shared_state_seed_fragment_if_needed(
-        &mut buffer,
-        shared_seed_table_json.as_deref(),
-        request.csp_nonce.as_ref(),
-    )?;
-    append_rsjs_runtime_plan_for_request(
-        &mut buffer,
-        rsjs_artifacts.rendered_islands(),
-        request.csp_nonce.as_ref(),
-        &request.request,
-    )?;
-    let html = String::from_utf8(buffer).map_err(|error| error.utf8_error())?;
+    let html = finish_client_html(buffer, rsjs_artifacts, shared_seed_table_json, request)?;
     Ok((html, title, decisions))
 }
 
@@ -1557,7 +1560,7 @@ async fn render_async_component_to_html<L: DataLoader + 'static>(
     request: &FrameworkRequestContext,
     loader: Arc<L>,
     render_mode: RenderMode,
-) -> Result<(String, Option<Option<String>>, ResponseContext), FrameworkError> {
+) -> Result<(ClientHtml, Option<Option<String>>, ResponseContext), FrameworkError> {
     let (rsjs_artifacts, shared_seed_table_json, buffer, title, decisions) = {
         let mut ctx =
             WebContext::<L, RenderBuffer>::with_loader_buffer(RenderBuffer::new(), loader);
@@ -1588,25 +1591,7 @@ async fn render_async_component_to_html<L: DataLoader + 'static>(
             decisions,
         )
     };
-    let mut buffer = buffer;
-    let query_seed_table_json = rsjs_artifacts.query_seed_table_json();
-    append_rsjs_query_seed_fragment_if_needed(
-        &mut buffer,
-        query_seed_table_json.as_deref(),
-        request.csp_nonce.as_ref(),
-    )?;
-    append_rsjs_shared_state_seed_fragment_if_needed(
-        &mut buffer,
-        shared_seed_table_json.as_deref(),
-        request.csp_nonce.as_ref(),
-    )?;
-    append_rsjs_runtime_plan_for_request(
-        &mut buffer,
-        rsjs_artifacts.rendered_islands(),
-        request.csp_nonce.as_ref(),
-        &request.request,
-    )?;
-    let html = String::from_utf8(buffer).map_err(|error| error.utf8_error())?;
+    let html = finish_client_html(buffer, rsjs_artifacts, shared_seed_table_json, request)?;
     Ok((html, title, decisions))
 }
 
@@ -1615,7 +1600,7 @@ async fn render_send_component_to_html<L: DataLoader + 'static>(
     request: &FrameworkRequestContext,
     loader: Arc<L>,
     render_mode: RenderMode,
-) -> Result<(String, Option<Option<String>>, ResponseContext), FrameworkError> {
+) -> Result<(ClientHtml, Option<Option<String>>, ResponseContext), FrameworkError> {
     let (rsjs_artifacts, buffer, title, decisions) = {
         let mut ctx =
             SendWebContext::<L, RenderBuffer>::with_loader_buffer(RenderBuffer::new(), loader);
@@ -1641,27 +1626,37 @@ async fn render_send_component_to_html<L: DataLoader + 'static>(
             decisions,
         )
     };
-    let mut buffer = buffer;
-    let query_seed_table_json = rsjs_artifacts.query_seed_table_json();
     let shared_seed_table_json = rsjs_artifacts.shared_state_seed_table_json();
-    append_rsjs_query_seed_fragment_if_needed(
-        &mut buffer,
-        query_seed_table_json.as_deref(),
-        request.csp_nonce.as_ref(),
-    )?;
-    append_rsjs_shared_state_seed_fragment_if_needed(
-        &mut buffer,
-        shared_seed_table_json.as_deref(),
-        request.csp_nonce.as_ref(),
-    )?;
+    let html = finish_client_html(buffer, rsjs_artifacts, shared_seed_table_json, request)?;
+    Ok((html, title, decisions))
+}
+
+fn finish_client_html(
+    mut document: Vec<u8>,
+    artifacts: proa_core::RsjsRenderArtifacts,
+    shared_seeds: Option<String>,
+    request: &FrameworkRequestContext,
+) -> Result<ClientHtml, FrameworkError> {
+    // A layout visit may activate only the linked plan produced here, never
+    // script tags found in application HTML. Older clients still receive the
+    // complete document with the same appended tags.
+    let mut assets = is_layout_navigation(&request.request).then(Vec::new);
+    let tail = assets.as_mut().unwrap_or(&mut document);
+    let nonce = request.csp_nonce.as_ref();
+    let query_seeds = artifacts.query_seed_table_json();
+    append_rsjs_query_seed_fragment_if_needed(tail, query_seeds.as_deref(), nonce)?;
+    append_rsjs_shared_state_seed_fragment_if_needed(tail, shared_seeds.as_deref(), nonce)?;
     append_rsjs_runtime_plan_for_request(
-        &mut buffer,
-        rsjs_artifacts.rendered_islands(),
-        request.csp_nonce.as_ref(),
+        tail,
+        artifacts.rendered_islands(),
+        nonce,
         &request.request,
     )?;
-    let html = String::from_utf8(buffer).map_err(|error| error.utf8_error())?;
-    Ok((html, title, decisions))
+    let utf8 = |bytes| String::from_utf8(bytes).map_err(|error| error.utf8_error());
+    Ok(ClientHtml {
+        document: utf8(document)?,
+        assets: assets.map(utf8).transpose()?,
+    })
 }
 
 fn framework_error_response(err: FrameworkError) -> FrameworkResponse {
@@ -2691,7 +2686,7 @@ mod tests {
         ] {
             let mut decisions = ResponseContext::new();
             assert!(decisions.insert_header(name.clone(), HeaderValue::from_static(value)));
-            let response = encode_client_payload(String::new(), None, decisions);
+            let response = encode_client_payload(ClientHtml::default(), None, decisions);
             assert_eq!(response.headers[header::CACHE_CONTROL], "private, no-store");
             assert_eq!(response.headers[name], value);
         }

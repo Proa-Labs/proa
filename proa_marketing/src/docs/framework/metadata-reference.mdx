@@ -3,7 +3,7 @@ title: Metadata reference
 description: See each head mutation and the HTML it generates.
 ---
 
-Use `cx.head_mut()` inside a layout or Page's `render_head` hook. Each example below puts the mutation directly above its generated HTML. See [Metadata and OG images](/docs/framework/metadata) to set up a document.
+A [Page router](/docs/framework/page-router) runs the custom document’s head hook, then each layout’s hook from the outside in, then the selected Page’s hook. Use `cx.head_mut()` inside `render_head`. The default document already renders the result. A custom `.document(...)` needs one `{cx.head()}` outlet. Each example below puts the mutation directly above its generated HTML. See [Metadata and OG images](/docs/framework/metadata) to set up a document.
 
 Examples are independent: they use a fresh managed document, `https://shop.example` as the public origin, `/` as the mount, and no default fields or CSP nonce unless stated otherwise. Output shows only the generated tags, with line breaks added for readability. Charset, viewport, and other manual tags remain in your document template.
 
@@ -667,7 +667,7 @@ Dynamic segment composition is intended to preserve the direct-buffer approach, 
 
 Configure metadata URL resolution once at application startup, then pass the resulting `HeadConfig` to [FrameworkBuilder](/docs/framework/configuration) with `with_head(...)`. The builder makes this policy available to the rendered routes' `cx.head_mut()` setters. Creating the configuration alone does not install it.
 
-In this example, `routes` is your application's Axum `Router`. Both the framework and metadata policy use the same `/shop` mount:
+Here `app::routes()` returns your Axum router. Use the same `/shop` mount for the framework and its metadata policy.
 
 ```rust filename="App configuration"
 use proa::{HeadConfig, HeadUrlPolicy};
@@ -680,7 +680,7 @@ let head = HeadConfig::default()
 let app = FrameworkBuilder::new()
     .with_base_path(BasePath::new(mount)?)
     .with_head(head)
-    .with_dynamic_routes(routes)
+    .with_dynamic_routes(app::routes())
     .try_build()?;
 ```
 
@@ -700,7 +700,7 @@ Currently, this mount is configured separately from `FrameworkBuilder::with_base
 
 ### External resource origins
 
-This is also application startup configuration for [FrameworkBuilder](/docs/framework/configuration). Stylesheets and modules registered through `cx.head_mut()` must come from the public origin or an allowed resource origin. Allow a CDN origin in the policy, then install it with `with_head(...)` before serving your routes. `routes` is your application's existing Axum router:
+This is also application startup configuration for [FrameworkBuilder](/docs/framework/configuration). Stylesheets and modules registered through `cx.head_mut()` must come from the public origin or an allowed resource origin. Allow a CDN origin in the policy, then install it with `with_head(...)` before serving your routes. This uses the same `app::routes()` function as the Page router guide.
 
 ```rust filename="App configuration"
 use proa::{HeadConfig, HeadUrlPolicy};
@@ -712,7 +712,7 @@ let head = HeadConfig::default().with_urls(urls);
 
 let app = FrameworkBuilder::new()
     .with_head(head)
-    .with_dynamic_routes(routes)
+    .with_dynamic_routes(app::routes())
     .try_build()?;
 ```
 

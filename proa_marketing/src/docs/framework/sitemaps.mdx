@@ -205,14 +205,15 @@ pub async fn generate_sitemaps(db: &Database) -> anyhow::Result<Vec<SitemapFile>
 
 Declare `pub mod sitemap;` in `src/lib.rs`, beside the `db` module it reads, and import it by crate name (`my_app` here). Await the generator when configuring the builder:
 
-```rust filename="src/main.rs" {10}
+```rust filename="src/main.rs" {11}
+mod app;
 use my_app::sitemap;
 
 use proa::axum::{FrameworkBuilder, RobotsTxt};
 
 // Inside async main, before binding the listener:
 let app = FrameworkBuilder::new()
-    .with_dynamic_routes_and_metadata(routes, metadata)
+    .with_dynamic_routes(app::routes())
     .with_base_path(base_path)
     .with_public_origin(&origin)?
     .with_sitemaps(sitemap::generate_sitemaps(&db).await?)
@@ -272,25 +273,21 @@ Incoming routes stay unprefixed behind a [prefix-stripping proxy](/docs/framewor
 
 ## Run an application
 
-Configure discovery endpoints and start the HTTP server in `src/main.rs`. Route definitions are abbreviated below; replace the comment in `vec![]` with your application routes.
+Start with your [Page router](/docs/framework/page-router) in `src/app/mod.rs`. Suppose it serves `/` and `/pricing`. List the public URLs explicitly so that private routes, Markdown aliases and API handlers stay out of the sitemap.
 
-```rust filename="src/main.rs" {19-22}
+```rust filename="src/main.rs"
+mod app;
+
 use std::time::Duration;
-
-use proa::axum::{
-    BasePath, FrameworkBuilder, RobotsTxt, SitemapUrl,
-    router_from_spec, serve,
-};
+use proa::axum::{serve, BasePath, FrameworkBuilder, RobotsTxt, SitemapUrl};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let base_path = BasePath::new(&std::env::var("PROA_BASE_PATH").unwrap_or_default())?;
     let origin = std::env::var("PUBLIC_BASE_URL")?;
 
-    let (routes, metadata) = router_from_spec(vec![/* your application routes */]);
-
     let app = FrameworkBuilder::new()
-        .with_dynamic_routes_and_metadata(routes, metadata)
+        .with_dynamic_routes(app::routes())
         .with_base_path(base_path)
         .with_public_origin(&origin)?
         .with_sitemap([

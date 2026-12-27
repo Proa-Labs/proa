@@ -1,7 +1,7 @@
 ---
 title: Page router
 description: Register Pages on an Axum router, share a layout across a section, and serve HTML and Markdown from one component.
-keywords: [PageRoutes, "src/app", ".page()", ".page_html()", ".layout()", ".document()", Outlet, PageState, Shell, route_url, "app router"]
+keywords: [PageRoutes, "src/app", ".page()", ".page_html()", ".layout()", ".document()", Outlet, PageState, Shell, route_url, "app router", "persistent layouts", without_layout_navigation]
 ---
 
 Suppose a project has a web page and a Markdown version. If you add a navigation bar, every project page should pick it up. If you restrict access, the same rule needs to protect both versions. With `PageRoutes`, you register the project once and put the shared behavior on the router that owns it.
@@ -156,6 +156,8 @@ impl<C: WebRender> WebRender for Projects<C> {
         html! {
             <nav data-projects aria-label="Projects">
                 <a href={cx.url("/")}>"All projects"</a>
+                <a href={cx.url("/projects/atlas")}>"Atlas"</a>
+                <a href={cx.url("/projects/orbit")}>"Orbit"</a>
             </nav>
             {self.0}
         }
@@ -166,7 +168,11 @@ impl<C: WebRender> WebRender for Projects<C> {
 
 The router supplies an `Outlet` as the child. It can contain a synchronous or streaming Page, so a router layout implements `WebRender`. In this example the layout supplies a title template, the Page supplies `atlas`, and the resulting browser title is `atlas | Projects`.
 
-`.layout()` shares rendering on the server. To keep a sidebar in place when following a link, the browser also needs to keep the existing element mounted. See [how this site preserves the docs sidebar](/docs/framework/linking#keeping-the-docs-sidebar-in-place).
+Open Atlas and select Orbit. In a browser that supports the Navigation API, the same `<nav>` stays on screen while the project and title change. The browser replaces the content inside `Projects` at `{self.0}`. All projects goes to `/`, which sits outside this layout and loads a new document.
+
+With `FrameworkBuilder`, `.layout()` supplies this behavior automatically. If you assemble a custom Axum stack, apply `context.wrap(routes)` once to the combined Page router, where `context` is your `RouteContextLayer`. This also serves the versioned navigation module. A plain `routes.layer(context)` keeps ordinary document visits.
+
+Every visit goes through the server. When the account, permissions or other visible layout data changes, Proa replaces the affected layout too. See [persistent layouts](/docs/framework/linking#persistent-layouts) for nested sections, island state and how to force a full reload.
 
 ## Choose the document
 
@@ -260,9 +266,10 @@ For stateful routers, implement `PageState` to choose a loader for each request.
 3. Register the section layout after its Pages. Place document-wide markup in `.document`. Keep POST actions, JSON APIs, redirects, and files on `.route`.
 4. For a custom handler that returns a Page, extract `proa::axum::Shell` and call `shell.render(page).buffered().await`. This lets a form response or a 404 use the same layouts as the rest of the section. For a missing page, set `cx.response_mut().set_status(StatusCode::NOT_FOUND)` in `render_head`. Rendering a component called `NotFound` alone still returns 200.
 5. Verify the old URLs, redirects, status codes, canonical links, Markdown bodies and `Cache-Control` headers. Test access checks against the explicit Markdown URL too.
+6. Try an ordinary link, a deep link and Back. Check that page-specific scripts still work and that a form with unsaved changes still warns before leaving. See [Integrating an existing script](/docs/framework/linking#integrating-an-existing-script).
 
 By default, `RouteContextLayer` sets `Cache-Control: private, no-store` on framework documents without a cache policy. If a page is public, you can choose a policy in its head hook or with a response layer inside `RouteContextLayer`. Keep existing private policies, including the one for Markdown selected by a reading client's user agent.
 
 The [Proa website](https://github.com/Proa-Labs/proa/tree/main/proa_marketing/src/app) uses this structure for its marketing pages, blog and documentation. The blog archive is a nested index, so existing links to `/blog/index.md` continue to work.
 
-`proa new site` still generates [route specifications](/docs/framework/routing) in `src/routes.rs`. You can combine that router with `PageRoutes` using Axum's `.merge` or `.nest`. The generators and `proa site routes` understand the starter's registration markers. Declare hand-written Page routes in Rust and test the running router to verify them.
+`proa new site` still generates [route specifications](/docs/framework/routing#route-specifications) in `src/routes.rs`. You can combine that router with `PageRoutes` using Axum's `.merge` or `.nest`. The generators and `proa site routes` understand the starter's registration markers. Declare hand-written Page routes in Rust and test the running router to verify them.

@@ -18,6 +18,7 @@ test("article videos autoplay once on entry and leave manual playback to the rea
   });
   const document = Object.assign(new EventTarget(), {
     readyState: "complete",
+    getElementById: () => null,
     querySelector: () => null,
     querySelectorAll: selector => selector === 'video[data-autoplay="visible"]' ? [video] : [],
   });
@@ -29,7 +30,7 @@ test("article videos autoplay once on entry and leave manual playback to the rea
     unobserve(target) { observed.delete(target); }
     disconnect() { observed.clear(); }
   }
-  const window = { IntersectionObserver, matchMedia: () => motion };
+  const window = Object.assign(new EventTarget(), { IntersectionObserver, matchMedia: () => motion });
   vm.runInNewContext(script, { document, window, IntersectionObserver });
 
   function allowMotion(allowed) {
@@ -54,5 +55,15 @@ test("article videos autoplay once on entry and leave manual playback to the rea
   assert.equal(video.paused, false);
   video.pause();
   allowMotion(true);
+  assert.equal(observed.size, 0);
+
+  // Page replacement must stop autoplay and release the old observer.
+  document.dispatchEvent(new Event("proa:before-render"));
+  document.dispatchEvent(new CustomEvent("proa:render", { detail: {} }));
+  assert.ok(observed.has(video));
+  intersect(0.75);
+  assert.equal(video.paused, false);
+  document.dispatchEvent(new Event("proa:before-render"));
+  assert.equal(video.paused, true);
   assert.equal(observed.size, 0);
 });

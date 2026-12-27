@@ -29,8 +29,8 @@ impl<C: WebRender> WebRender for DocsLayout<C> {
         RenderOutcome::pending(async move {
             let active_path = self.uri.path();
             let root = self.docs.active_nav_root(active_path);
-            // Only the docs reader opts into retaining both copies of the sidebar.
-            // Other Proa clients still receive the entire rendered document.
+            // Readers from the preceding deployment still ask for articles
+            // without either sidebar wrapper. New readers compare both wrappers.
             let article_only = cx
                 .request()
                 .headers()
@@ -38,6 +38,7 @@ impl<C: WebRender> WebRender for DocsLayout<C> {
                 .is_some_and(|value| value == "docs-article");
             let sidebar = DocsSidebar {
                 docs: self.docs,
+                root: root.href,
                 items: root.items,
                 active_path,
             };

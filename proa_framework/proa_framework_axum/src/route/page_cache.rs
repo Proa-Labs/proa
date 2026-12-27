@@ -726,6 +726,8 @@ where
 
 pub(super) fn bypass_request(request: &Request<Body>) -> bool {
     !matches!(*request.method(), Method::GET | Method::HEAD)
+        // The JSON can omit regions held by one particular open document.
+        || super::navigation::requested(request.headers())
         || !request.body().is_end_stream()
         || request.extensions().get::<proa_core::CspNonce>().is_some()
         || [

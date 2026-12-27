@@ -36,6 +36,18 @@ try {
   assert.equal(await article.locator("[data-docs-copy-markdown]").getAttribute("data-docs-markdown-src"), `${guide}.md`);
   assert.equal(await article.locator(`a[href="${guide}.md"]`).count(), 1);
 
+  // A second click on the same heading does not fire hashchange.
+  let heading;
+  for (let i = 0; i < 2; i++) {
+    await page.locator("[data-search-open]:visible").first().click();
+    await page.locator("#search-input").fill("streaming");
+    const result = page.locator('[data-search-hit][href*="#"]').first();
+    heading ??= await result.getAttribute("href");
+    await page.locator(`[data-search-hit][href="${heading}"]`).first().click();
+    await page.waitForURL(new URL(heading, base).href);
+    await page.locator("#search-modal").waitFor({ state: "hidden" });
+  }
+
   // A standalone page load cannot catch a document that refuses to be framed.
   // Submit inside the tutorial so both the demo and the receipt are covered.
   await page.goto(`${base}/docs/guides/tutorial`, { waitUntil: "networkidle" });
@@ -137,6 +149,15 @@ try {
   await assertDocsNavigation(page, mobile);
   assert.equal(await isDark(), !wasDark);
 
+  // The brand kit and blog share the editorial layout. Following a link
+  // inside its persistent drawer must uncover the destination.
+  await mobile.goto(`${base}/brand`);
+  await header.locator('[popovertarget="site-mobile-navigation"]').tap();
+  await drawer.locator('a[href="/blog"]').tap();
+  await mobile.waitForURL("**/blog");
+  await drawer.waitFor({ state: "hidden" });
+  await mobile.locator('[data-site-main] h1').first().waitFor({ state: "visible" });
+
   await page.goto(`${base}/team`);
   await assertCoverAlignment(page);
 
@@ -203,6 +224,7 @@ async function assertDocsNavigation(page, mobile) {
   // Back needs to recognize a shared URL even though its query is absent
   // from the sidebar's canonical link.
   await page.goto(base + email + "?ref=docs");
+  assert.equal(await page.locator("script[data-proa-navigation]").count(), 1);
   const rail = page.locator("main .docs-sidebar-content");
   const link = rail.locator(`a[href="${billing}"]`);
   await link.scrollIntoViewIfNeeded();
@@ -226,7 +248,10 @@ async function assertDocsNavigation(page, mobile) {
     assert.equal(await page.title(), await page.locator("article h1").first().textContent());
     assert.equal(await page.locator("[data-article-outline]").count(), outlines);
   }
+  const visit = page.waitForResponse(response => new URL(response.url()).pathname === billing &&
+    response.request().headers()["x-proa-client"] === "layout");
   await link.click();
+  assert.equal((await visit).headers()["x-proa-navigation"], "1");
   await check(billing, 0, 2);
   await page.goBack();
   await check(email, 420, 0);
@@ -329,6 +354,22 @@ async function assertDocsNavigation(page, mobile) {
     window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
   }, billing);
   await article(page, billing).waitFor();
+
+  // Another set of guides needs a new menu. The parent layout owns
+  // the site header and search island, which survive the section change.
+  const site = await page.evaluateHandle(() => ({
+    header: document.querySelector("[data-site-header]"),
+    search: document.querySelector("#search-modal"),
+    previous: document.querySelector("main .docs-sidebar-content"),
+  }));
+  const menu = page.locator('main [data-component="docs-section-menu"]');
+  await menu.locator("summary").click();
+  await menu.locator('a[href="/docs/cli"]').click();
+  await page.locator('main[data-docs-root="/docs/cli"] .docs-sidebar-content').waitFor();
+  assert.ok(await site.evaluate(({ header, search, previous }) =>
+    header.isConnected && search.isConnected && !previous.isConnected
+  ), "A section switch must replace the docs menu and keep the parent layout");
+  await site.dispose();
 
   const drawer = mobile.locator("#docs-mobile-navigation");
   await mobile.locator('[data-site-header] [popovertarget="docs-mobile-navigation"]').tap();

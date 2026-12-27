@@ -64,7 +64,7 @@ Disallow: /
 
 `group_agents` emits consecutive `User-agent` lines sharing the rules that follow. `group` starts an independent group. Named bots use their matching rules; the wildcard group is a fallback rather than an inherited set of rules.
 
-Use a product token such as `Googlebot`, not a full HTTP User-Agent header or versioned name. Proa follows [RFC 9309 §2.2.1](https://www.rfc-editor.org/rfc/rfc9309.html#section-2.2.1): tokens are `*` or ASCII letters, underscores, and hyphens. Google tolerates some malformed names; Proa rejects them when constructing groups.
+Use a product token such as `Googlebot`, not a full HTTP User-Agent header or versioned name. Proa follows [RFC 9309, section 2.2.1](https://www.rfc-editor.org/rfc/rfc9309.html#section-2.2.1): tokens are `*` or ASCII letters, underscores, and hyphens. Google tolerates some malformed names; Proa rejects them when constructing groups.
 
 Calling a rule or per-group option before starting a group creates a wildcard group. A group with no allow/disallow rules renders an empty `Disallow:` so it does not merge into the next group.
 
@@ -123,16 +123,17 @@ pub async fn generate_robots(db: &Database) -> anyhow::Result<RobotsTxt> {
 }
 ```
 
-Declare `pub mod robots;` and `pub mod sitemap;` in `src/lib.rs`, beside the `db` module they read, and import them by crate name (`my_app` here). Await the result when configuring the same builder as the [sitemap generator](/docs/framework/sitemaps#async-generation-from-application-data):
+Declare `pub mod robots;` and `pub mod sitemap;` in `src/lib.rs`, beside the `db` module they read, and import them by crate name (`my_app` here). With your [Page router](/docs/framework/page-router) in `src/app/mod.rs`, await the result on the same builder as the [sitemap generator](/docs/framework/sitemaps#async-generation-from-application-data):
 
-```rust filename="src/main.rs" {11}
+```rust filename="src/main.rs" {12}
+mod app;
 use my_app::{robots, sitemap};
 
 use proa::axum::FrameworkBuilder;
 
 // Inside async main, before binding the listener:
 let app = FrameworkBuilder::new()
-    .with_dynamic_routes_and_metadata(routes, metadata)
+    .with_dynamic_routes(app::routes())
     .with_base_path(base_path)
     .with_public_origin(&origin)?
     .with_sitemaps(sitemap::generate_sitemaps(&db).await?)
@@ -161,7 +162,7 @@ Incoming Proa routes stay unprefixed. For a [prefix-stripping proxy](/docs/frame
 
 Root-relative robots rules supplied to `with_robots` are application-local paths: pass `/admin`, not `/apps/demo/admin`. The builder's base path replaces any base path already set on the document, so rules are never prefixed twice. Application-wide rules such as `/` or `/*` also cover the bare mount URL and its query variants, so `disallow("/")` blocks `/apps/demo`, `/apps/demo?query`, and everything under `/apps/demo/`. The exact-root rule `/$` covers only the bare mount and slash root, without query variants. Literal `*` and `$` characters in the mount prefix are percent-escaped so they cannot become robots pattern operators. Empty rules and wildcard-leading patterns such as `*.pdf$` remain unchanged; those patterns match public paths directly. To scope a wildcard to the mount, use a root-relative rule such as `/*.pdf$`.
 
-Wildcard-leading rules follow the example in [RFC 9309 §5.1](https://www.rfc-editor.org/rfc/rfc9309.html#section-5.1), despite the slash-leading grammar in §2.2. Prefer `/*.pdf$` for Google's [documented path syntax](https://developers.google.com/crawling/docs/robots-txt/robots-txt-spec#syntax). Whitespace, `#` and control characters are rejected in rule fields.
+Wildcard-leading rules follow the example in [RFC 9309, section 5.1](https://www.rfc-editor.org/rfc/rfc9309.html#section-5.1), despite the slash-leading grammar in section 2.2. Prefer `/*.pdf$` for Google's [documented path syntax](https://developers.google.com/crawling/docs/robots-txt/robots-txt-spec#syntax). Whitespace, `#` and control characters are rejected in rule fields.
 
 Show the mount behavior with a concrete configuration:
 
@@ -190,7 +191,7 @@ Sitemap: https://example.com/apps/demo/sitemap.xml
 
 The sitemap link includes `/apps/demo`; robots.txt itself must still be publicly available at `https://example.com/robots.txt`.
 
-Explicit `sitemap` links may point to another origin. They reject fragments, malformed percent escapes, controls, and raw characters excluded from URL syntax. Use `%23` for a literal hash in a URL: an unescaped `#` starts a robots comment ([RFC 9309 §2.2.3](https://www.rfc-editor.org/rfc/rfc9309.html#section-2.2.3)).
+Explicit `sitemap` links may point to another origin. They reject fragments, malformed percent escapes, controls, and raw characters excluded from URL syntax. Use `%23` for a literal hash in a URL: an unescaped `#` starts a robots comment ([RFC 9309, section 2.2.3](https://www.rfc-editor.org/rfc/rfc9309.html#section-2.2.3)).
 
 ## Document size
 

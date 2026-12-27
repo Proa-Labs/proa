@@ -1,63 +1,56 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 590" width="960" height="590" role="img" aria-labelledby="title description">
-  <title id="title">Source files and nested layouts around a selected Page</title>
-  <desc id="description">The editor file tree contains routes.rs, root.rs and shop.rs layout components, and a content.rs Page. routes.rs maps the URL to a handler. The handler composes RootDocument around ShopLayout around the selected ContentPage. Layout hooks contribute defaults; the Page seals metadata; ordinary body components skip head hooks.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 504 402" width="756" height="603" role="img" aria-labelledby="title desc">
+  <title id="title">The shop sidebar stays open as the Page changes</title>
+  <desc id="desc">SiteDocument wraps both views. In ShopLayout the Delivery section stays open. Selecting Product 42 replaces Catalog at /shop with ProductPage at /shop/products/42 in the same outlet.</desc>
   <style>
-.canvas {fill:#faf8f4}.panel {fill:#fffdf9;stroke:#dcd5cb;stroke-width:1.4}.ink {fill:#302c27}.muted {fill:#80776d}.line {stroke:#bdb3a6;stroke-width:1.5;fill:none}.layout {fill:#f5eee2;stroke:#b69a72;stroke-width:1.6}.page {fill:#fff0e5;stroke:#d6804d;stroke-width:1.8}.component {fill:#eef3ed;stroke:#8aab8c;stroke-width:1.4}.tag {font:600 11px ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:1px}.h {font:600 19px ui-sans-serif,system-ui,sans-serif}.body {font:14px ui-sans-serif,system-ui,sans-serif}.mono {font:13px ui-monospace,SFMono-Regular,Menlo,monospace}.small {font:12px ui-sans-serif,system-ui,sans-serif}.arrow-head {fill:#a99b8b}
-@media(prefers-color-scheme:dark){.canvas{fill:#202020}.panel{fill:#272624;stroke:#5d574f}.ink{fill:#ece6dc}.muted{fill:#c0b7aa}.layout{fill:#383024;stroke:#b69a72}.page{fill:#442e23;stroke:#e29663}.component{fill:#26382b;stroke:#8aab8c}.line{stroke:#8c8172}}
-</style>
-  <defs>
-    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M0 0 10 5 0 10Z" class="arrow-head" />
-    </marker>
-  </defs>
-  <rect x="0" y="0" width="960" height="590" rx="18" class="canvas" />
-  <text x="28" y="39" class="h ink">Compose layouts around the selected Page</text>
-  <rect x="28" y="65" width="335" height="360" rx="12" class="panel" />
-  <text x="48" y="95" class="tag muted">EXPLORER · src</text>
-  <path d="M28 112H363" class="line" />
-  <path d="M49 133h9l4 4v12h-13z M58 133v5h4" class="line" />
-  <text x="72" y="145" class="mono ink">routes.rs</text>
-  <text x="49" y="183" class="mono muted">⌄</text>
-  <path d="M66 173h9l3 3h12v13h-24z" class="line" />
-  <text x="99" y="183" class="mono ink">layouts</text>
-  <path d="M82 208h9l4 4v12h-13z M91 208v5h4" class="line" />
-  <text x="105" y="220" class="mono ink">root.rs</text>
-  <rect x="232" y="201" width="106" height="25" rx="7" class="layout" />
-  <text x="285.0" y="218" class="tag ink" text-anchor="middle">LAYOUT</text>
-  <path d="M82 246h9l4 4v12h-13z M91 246v5h4" class="line" />
-  <text x="105" y="258" class="mono ink">shop.rs</text>
-  <rect x="232" y="239" width="106" height="25" rx="7" class="layout" />
-  <text x="285.0" y="256" class="tag ink" text-anchor="middle">LAYOUT</text>
-  <text x="49" y="299" class="mono muted">⌄</text>
-  <path d="M66 289h9l3 3h12v13h-24z" class="line" />
-  <text x="99" y="299" class="mono ink">pages</text>
-  <path d="M82 325h9l4 4v12h-13z M91 325v5h4" class="line" />
-  <text x="105" y="337" class="mono ink">content.rs</text>
-  <rect x="232" y="318" width="106" height="25" rx="7" class="page" />
-  <text x="285.0" y="335" class="tag ink" text-anchor="middle">PAGE</text>
-  <text x="48" y="383" class="small muted">routes.rs maps the URL to a handler</text>
-  <text x="48" y="405" class="small ink">RootDocument → ShopLayout → ContentPage</text>
-  <rect x="389" y="65" width="543" height="360" rx="12" class="layout" />
-  <text x="410" y="98" class="h ink">RootDocument</text>
-  <text x="410" y="127" class="small muted">Shared header · ROLE = LAYOUT</text>
-  <rect x="410" y="149" width="501" height="254" rx="12" class="layout" />
-  <text x="432" y="182" class="h ink">ShopLayout</text>
-  <text x="432" y="211" class="small muted">Shop navigation · ROLE = LAYOUT</text>
-  <rect x="432" y="233" width="458" height="149" rx="12" class="page" />
-  <text x="453" y="273" class="h ink">ContentPage</text>
-  <rect x="790" y="254" width="77" height="25" rx="7" class="page" />
-  <text x="828.5" y="271" class="tag ink" text-anchor="middle">PAGE</text>
-  <text x="453" y="328" class="body ink">The selected page’s content</text>
-  <rect x="28" y="450" width="288" height="86" rx="12" class="layout" />
-  <text x="47" y="479" class="tag ink">LAYOUT → LAYOUT</text>
-  <text x="47" y="508" class="small muted">Contribute defaults; keep head open</text>
-  <path d="M325 494H350" class="line" marker-end="url(#arrow)" />
-  <rect x="361" y="450" width="264" height="86" rx="12" class="page" />
-  <text x="380" y="479" class="tag ink">PAGE</text>
-  <text x="380" y="508" class="small muted">Override values; seal metadata</text>
-  <path d="M634 494H659" class="line" marker-end="url(#arrow)" />
-  <rect x="670" y="450" width="262" height="86" rx="12" class="component" />
-  <text x="689" y="479" class="tag ink">COMPONENT</text>
-  <text x="689" y="508" class="small muted">Render body; skip head hooks</text>
-  <text x="28" y="566" class="small muted">Filenames organize the source. The handler explicitly composes one selected Page and its layouts.</text>
+    svg { --bg:#f6f6f6; --paper:#fff; --ink:#0d0d0d; --muted:#5d5d5d; --line:#dedede; --mark:#9a9a9a }
+    @media (prefers-color-scheme:dark) {
+      svg { --bg:#1c1c1c; --paper:#272727; --ink:#f6f6f6; --muted:#c2c2c2; --line:#454545; --mark:#878787 }
+    }
+    text { fill:var(--ink); font:16px Geist,-apple-system,system-ui,sans-serif }
+    .code { font-family:"Geist Mono","SFMono-Regular",Menlo,Consolas,"Liberation Mono",monospace }
+    .bold { font-weight:600 }
+    .small { font-size:15px }
+    .big { font-size:20px; font-weight:600; letter-spacing:-.4px }
+    .canvas { fill:var(--bg) }
+    .card { fill:var(--paper); stroke:var(--line) }
+    .muted { fill:var(--muted) }
+    .ink { fill:var(--ink) }
+    .inverse { fill:var(--paper) }
+    .line { stroke:var(--line); fill:none }
+    .stroke { fill:none; stroke:var(--ink); stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round }
+    .link { text-decoration:underline }
+    @media (min-width:620px) {
+      text { font-size:14px }
+      .code.small { font-size:13px }
+      .big { font-size:18px }
+    }
+    @media (max-width:420px) {
+      text:not(.code):not(.big) { font-size:18px }
+      .code.small { font-size:17px }
+    }
+  </style>
+  <rect x="0" y="0" width="504" height="402" rx="12" class="canvas"/>
+  <text x="24" y="37" class="code bold">SiteDocument</text>
+  <text x="480" y="37" class="code small muted" text-anchor="end">&lt;head&gt; + &lt;body&gt;</text>
+  <rect x="20" y="59" width="464" height="323" rx="10" class="card"/>
+  <path d="M208 59V382M20 118H484" class="line"/>
+  <text x="38" y="94" class="code bold">ShopLayout</text>
+  <text x="228" y="94" class="code bold">Outlet</text>
+  <text x="38" y="157" class="link">All products</text>
+  <path d="M39 182l4 4 4-4" class="stroke"/>
+  <text x="56" y="188" class="bold">Delivery</text>
+  <text x="38" y="217" class="muted">Orders ship</text>
+  <text x="38" y="238" class="muted">every weekday.</text>
+  <text x="38" y="351" class="muted">Stays open</text>
+  <path d="M37 265V315m-4-5 4 5 4-5" class="stroke"/>
+  <text x="228" y="150" class="code small muted">/shop</text>
+  <text x="228" y="181" class="big">Catalog</text>
+  <text x="228" y="208" class="link">Product 42</text>
+  <g transform="translate(228 246)">
+    <path d="M6-10V11m-5-5 5 5 5-5" class="stroke"/>
+    <text x="22" y="7" class="muted">Follow the link</text>
+  </g>
+  <rect x="223" y="281" width="246" height="86" rx="7" class="ink"/>
+  <text x="238" y="311" class="code small inverse">/shop/products/42</text>
+  <text x="238" y="345" class="big inverse">Product 42</text>
 </svg>

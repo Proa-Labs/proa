@@ -1,168 +1,67 @@
 ---
 title: Routing
 sidebar_title: Routing
-description: Choose a Page route, Axum handler, or route specification and read request parameters.
-keywords: [PageRoutes, "src/app", routes.rs, router_from_spec, "Route::endpoint", "proa:route-specs", "file-based routing", "filesystem routing", "src/pages", "path parameters"]
+description: Register Pages in src/app, share a URL prefix, and read a path parameter with Axum or WebContext.
+keywords: [PageRoutes, "src/app", ".page()", ".page_html()", ".nest()", routes.rs, router_from_spec, "Route::endpoint", "proa:route-specs", "file-based routing", "filesystem routing", "src/pages", "path parameters"]
 ---
 
-Register each URL in Rust. The router decides which code runs for a request. The directory layout helps you find that code.
-
-| What you need | What to register |
-| --- | --- |
-| A Page with HTML and Markdown | `.page("/guide", Guide)` |
-| An HTML-only Page | `.page_html("/", Home)` |
-| An API, a form submission, or a redirect | [An Axum handler](/docs/framework/route-handlers) with `.route(...)` |
-| The starter's route list and per-route metadata | `Route::endpoint` and `router_from_spec` |
-
-## Register Pages directly
-
-Import `proa::axum::PageRoutes` to attach Pages and a shared layout to an Axum router. The layout covers the Pages registered above it. Here `/guide` and `/guide.md` come from one component.
+A visitor opens `/shop/products/42`. Which Rust component runs? Start in `src/app/mod.rs` and follow the path from the outer router to the Page.
 
 ```rust filename="src/app/mod.rs"
 use axum::Router;
 use proa::axum::PageRoutes;
 
 pub fn routes() -> Router {
-    Router::new()
-        .page_html("/", Home)
-        .page("/guide", Guide)
-        .layout(Site)
+    let shop = Router::new()
+        .page("/", Catalog)
+        .page_html("/products/{id}", ProductPage)
+        .layout(ShopLayout);
+
+    Router::new().nest("/shop", shop)
 }
 ```
 
-Follow the [Page router guide](/docs/framework/page-router) for a complete `src/app/` project, request extractors, a custom document, and migration steps. You can merge a Page router into an existing Axum router.
+`.nest("/shop", shop)` takes care of the first part of the URL. The remaining `/products/42` matches `/products/{id}`. Axum gives `42` to `ProductPage` and Proa puts the Page inside `ShopLayout`.
 
-## Routes in a generated site
+![The request for /shop/products/42 goes through the /shop router. The product route captures 42 and selects ProductPage.](public/images/docs/nested-layouts.svg)
 
-```rust filename="src/routes.rs"
-use axum::routing::get;
-use proa::axum::{router_from_spec, Route};
+## Register Pages directly
 
-let (router, metadata) = router_from_spec(vec![
-    // proa:route-specs:start
-    Route::endpoint("/", get(pages::home::handler)),
-    Route::endpoint("/issues/{id}", get(pages::issue::handler)),
-    // proa:route-specs:end
-]);
-```
+Import `proa::axum::PageRoutes` in the module that builds the router. Pick the method according to what the URL should return.
 
-A site from `proa new site` registers its pages in this block; the starter ships the `/` line. `Route::endpoint(path, handler)` pairs a URL pattern with an Axum method router, and `router_from_spec` turns the list into an ordinary Axum `Router` plus the route metadata that `FrameworkBuilder::with_dynamic_routes_and_metadata` takes. Nothing scans `src/pages/`.
+| In the shop | What the visitor gets |
+| --- | --- |
+| `.page("/", Catalog)` | HTML at `/shop` and [Markdown](/docs/framework/content-negotiation) at `/shop/index.md` |
+| `.page_html("/products/{id}", ProductPage)` | HTML at URLs such as `/shop/products/42` |
+| `.layout(ShopLayout)` | A shared wrapper around both Pages above it |
+| `.route("/cart", post(add_item))` | An ordinary [Axum handler](/docs/framework/route-handlers) for a form submission |
 
-The two `proa:route-specs` lines are ordinary comments. `proa generate page` and `proa generate endpoint` insert their `Route::endpoint(...)` line directly above the `:end` comment, and that is their only job: the compiler and the running server ignore them. Add, reorder, and remove the lines between them by hand. If the `:end` comment is missing, the generators stop with `generated ownership marker ... is missing` and change nothing. The `proa:explicit-routes` pair lower in the same file marks where `proa generate page` adds the `.route("/about.md", ...)` line for an explicit Markdown URL.
+`.nest()` groups URLs. `.layout()` groups what people see. Use either one on its own or combine them. A `.route()` handler still controls its own response.
+
+For a complete runnable app, follow [Page router](/docs/framework/page-router). To build this shop, save the product file below and continue with [Layouts and Pages](/docs/framework/layouts-and-pages). Use a checkout containing `PageRoutes` for both examples. The published `proa` 0.4.5 predates this API.
 
 ## Give a new page a URL
 
-The generator does every step:
+For a fixed Page, pass a cloneable value such as `Catalog`. When the Page needs request data, pass a constructor. Here the tuple struct takes Axum's `Path<u64>` extractor. The heading and the browser title use the same decoded ID.
 
-```bash
-proa generate page about
-```
-
-By hand, a new file under `src/pages/` needs three edits, and a fourth for a Markdown URL:
-
-1. Declare the module in `src/pages/mod.rs`: `pub mod about;`.
-2. Write the Page component and its `handler` function in `src/pages/about.rs`. The Page declares `const ROLE: ComponentRole = ComponentRole::PAGE`.
-3. Register the route in `src/routes.rs`, between the `proa:route-specs` comments: `Route::endpoint("/about", get(pages::about::handler)),`.
-4. Optional: register the explicit Markdown URL between the `proa:explicit-routes` comments: `.route("/about.md", get(pages::about::markdown))`.
-
-[Add A Route](/docs#5-add-a-route) in the Quickstart has the complete code for steps 1 to 3, and [Content negotiation](/docs/framework/content-negotiation) covers the Markdown handler. Run `proa site routes` to inspect the starter registrations. Hand-written `.page(...)` calls are outside that listing. See [proa generate](/docs/cli/generators#pages) for the generator's flags.
-
-## Path syntax
-
-Paths use Axum 0.8 syntax: `{id}` captures one segment and `{*rest}` captures the rest of the path. The colon form from Axum 0.7 no longer captures:
-
-| You write | What happens |
-| --- | --- |
-| `.route("/issues/{id}", get(issue))` | Captures `id`. |
-| `.route("/issues/:id", get(issue))` | Panics while the router is built, before the server accepts a request: ``Path segments must not start with `:`. For capture groups, use `{capture}`.`` |
-| `Route::endpoint("/issues/:id", get(issue))` | Registered as `/issues/{id}`. Route specifications still accept `:id` and `*rest` written for earlier versions; write braces in new code. |
-
-## Register a route
-
-`router_from_spec` builds on plain Axum, and a plain Axum `Router` works too. This route sends `/shop/products/42` to the `product` handler:
-
-```rust filename="Routes"
-use axum::{routing::get, Router};
-
-let routes = Router::new()
-    .route("/shop/products/{id}", get(product));
-```
-
-The handler composes the document, shared shop layout, and selected Page:
-
-```rust filename="Product handler"
-use proa::axum::RouteResponse;
-use crate::{layouts::{RootDocument, ShopLayout}, pages::ProductPage};
-
-async fn product() -> RouteResponse {
-    RouteResponse::ssr(RootDocument {
-        children: ShopLayout {
-            children: ProductPage,
-        },
-    })
-}
-```
-
-![The file tree and explicitly composed layouts lead to one selected Page.](public/images/docs/nested-layouts.svg)
-
-`RootDocument` and `ShopLayout` declare `const ROLE: ComponentRole = ComponentRole::LAYOUT`; `ProductPage` declares `PAGE`. See [Layouts and Pages](/docs/framework/layouts-and-pages) for their full implementations and document markup.
-
-### Install the router
-
-Pass the router to `FrameworkBuilder`. Enable managed metadata with `with_head`:
-
-```rust filename="App configuration"
-use proa::{HeadConfig, HeadUrlPolicy};
-use proa::axum::FrameworkBuilder;
-
-let head = HeadConfig::default()
-    .with_urls(HeadUrlPolicy::new("https://acme.example", "/")?);
-
-let app = FrameworkBuilder::new()
-    .with_head(head)
-    .with_dynamic_routes(routes)
-    .try_build()?;
-```
-
-Use your configured public origin in place of `https://acme.example`. The framework makes Axum's matched path parameters available through `cx` before head and body rendering.
-
-## Read route parameters from cx
-
-A `{name}` segment captures a path value, and `{*name}` captures the rest of the path:
-
-| Route | Request | Read through cx |
-| --- | --- | --- |
-| `/shop/products/{id}` | `/shop/products/42` | `cx.param("id")` → `Some("42")` |
-| `/blog/{slug}` | `/blog/red-shoes` | `cx.param("slug")` → `Some("red-shoes")` |
-
-These are URL patterns, registered explicitly; Rust filenames organize the source code.
-
-Here is the `ProductPage` used above. It reads the same `id` in its head and body:
-
-```rust check="product" filename="src/pages/product.rs"
+```rust filename="src/app/product.rs" check="shop/product"
+use axum::extract::Path;
 use proa::{
-    ComponentRole, DataLoader, SyncHeadOperation, WebContext, WebRenderSync,
-    WriteError,
+    html_sync, ComponentRole, SyncHeadOperation, WebContext, WebRenderSync, WriteError,
 };
-use proa::html_sync;
 
-pub struct ProductPage;
+pub struct ProductPage(pub Path<u64>);
 
-impl<L: DataLoader> WebRenderSync<L> for ProductPage {
+impl WebRenderSync for ProductPage {
     const ROLE: ComponentRole = ComponentRole::PAGE;
 
-    fn render_head(&self, cx: &mut WebContext<L>) -> impl SyncHeadOperation {
-        let id = cx.param("id")
-            .ok_or_else(|| WriteError::render("missing product id"))?;
-        let title = format!("Product {id}");
-        cx.head_mut().title(title)
+    fn render_head(&self, cx: &mut WebContext) -> impl SyncHeadOperation {
+        let Self(Path(id)) = self;
+        cx.head_mut().title(format!("Product {id}"))
     }
 
-    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let params = cx.route_params().cloned().unwrap_or_default();
-        let id = params.get("id")
-            .ok_or_else(|| WriteError::render("missing product id"))?;
-
+    fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
+        let Self(Path(id)) = self;
         html_sync! {
             <main data-product-page>
                 <h1>"Product "{id}</h1>
@@ -173,63 +72,100 @@ impl<L: DataLoader> WebRenderSync<L> for ProductPage {
 }
 ```
 
-`cx.param(name)` returns `Option<&str>`. `cx.route_params()` exposes the shared collection. Clone that handle before rendering when the template needs to borrow a parameter while writing through `cx`; this does not copy parameter strings.
+`/shop/products/42` displays **Product 42**. Try `/shop/products/blue`. The path pattern matches, but Axum rejects `blue` as an invalid number before the Page runs. A numeric ID for a missing product is a different case. Return a [404](/docs/framework/errors#rendering-a-404-page) after looking up the product.
 
-For `/shop/products/42`, `ShopLayout`'s `title_template("%s | Shop")` formats the Page's dynamic title:
+## Path syntax
 
-```html filename="Selected output"
-<title>Product 42 | Shop</title>
-<main data-product-page><h1>Product 42</h1></main>
+| Pattern | Example | Value |
+| --- | --- | --- |
+| `/products/{id}` | `/products/42` | `id` is `42` |
+| `/blog/{slug}` | `/blog/red-shoes` | `slug` is `red-shoes` |
+| `/files/{*rest}` | `/files/images/boat.svg` | `rest` is `images/boat.svg` |
+
+Use braces with Axum 0.8. A pattern such as `/products/:id` panics when an ordinary Axum router is built. Older [route specifications](#route-specifications) accept colon syntax for compatibility.
+
+## Read route parameters from cx
+
+A nested component can also read matched values from `WebContext`. In a head hook, `cx.param("id")` returns an `Option<&str>`. In the body, clone the shared parameter handle so you can borrow the ID while the template writes to `cx`.
+
+```rust filename="Inside a render method"
+let params = cx.route_params().cloned().unwrap_or_default();
+let id = params.get("id").ok_or_else(|| WriteError::render("missing product id"))?;
+html_sync! { <span>{id}</span> }.render(cx)
 ```
 
-The title goes in the document head and `<main>` in its body. Title templates work the same for `{id}` and `{slug}`: the Page supplies its title, often from a loader, and the nearest ancestor template formats it. A slug is not automatically turned into a display title. See [Load metadata from data](/docs/framework/metadata#load-metadata-from-data) for an async example.
+Cloning the handle shares the strings. For a link back to the current product, `route_url(cx, "/shop/products/{id}")?` fills and escapes the capture and applies the deployment prefix. See [Linking and navigating](/docs/framework/linking).
 
 ### Query strings
 
-Path captures and query strings are separate:
+For `/shop/products/42?currency=usd`, the capture is still `42`. To read the request location directly, use these accessors.
 
-```rust filename="Inside a render method or head hook"
+```rust
 let path = cx.request_location().map(|location| location.path());
 let query = cx.request_location().and_then(|location| location.query());
 ```
 
-For `/shop/products/42?currency=usd`, these return `Some("/shop/products/42")` and `Some("currency=usd")`. `query()` returns the raw query string. Use a query parser or Axum's typed `Query` extractor for decoded fields.
+`query` is `Some("currency=usd")`. Use Axum's `Query<T>` extractor in a Page constructor to decode fields into a Rust type.
 
 ## Add and nest routes
 
-Chain `.route(...)` calls to add Pages. Use Axum's `.nest(...)` to share a URL prefix:
+Put the shop's router in its own module as it grows. Another section can use a different layout. Call `.layout()` after registering the Pages it should cover.
 
-```rust filename="More routes"
-let shop = Router::new()
-    .route("/", get(shop_index))
-    .route("/products/{id}", get(product));
-
-let routes = Router::new()
-    .route("/about", get(about))
-    .nest("/shop", shop);
+```rust filename="src/app/mod.rs"
+pub fn routes() -> Router {
+    Router::new()
+        .page_html("/", Home)
+        .nest("/shop", shop::routes())
+        .nest("/account", account::routes())
+        .layout(Site)
+        .page_html("/sign-in", SignIn)
+}
 ```
 
-This registers `/about`, `/shop`, and `/shop/products/{id}`; Axum maps the nested `/` route to the prefix itself. Each handler explicitly composes its layout and Page. URL nesting does not add HTML wrappers.
+Home, the shop and the account section get `Site`. Sign-in is registered afterward and stands alone. Axum mounts a nested `/` at the prefix itself, so `/shop` and `/shop/` can have different behavior.
+
+### Register a route
+
+Declare `mod app;` in `src/main.rs`. Pass the router containing the registered Pages to the builder when you start the server.
+
+```rust filename="src/main.rs"
+mod app;
+use proa::axum::FrameworkBuilder;
+
+// In main, before binding the listener.
+
+let site = FrameworkBuilder::new()
+    .with_dynamic_routes(app::routes())
+    .try_build()?;
+```
+
+Registered Pages get a document and managed head by default. Use `.document(...)` for custom HTML and `.with_head(...)` for site-wide [metadata defaults](/docs/framework/metadata).
+
+## Routes in a generated site
+
+`proa new site` currently creates `src/routes.rs`. If your app has that file, you can keep the generated routes while you [move one section at a time](/docs/framework/page-router#migrate-one-section-at-a-time). Creating a file under either `src/pages/` or `src/app/` does not publish a URL.
 
 ### Route specifications
 
-`Route::endpoint` is the form the starter uses, shown at the top of this page. Use it when you also need route modes, static-path declarations, page-cache policy, or route-specification metadata. A single specification also produces an Axum router you can merge with the rest of the app:
+```rust filename="src/routes.rs"
+use axum::routing::get;
+use proa::axum::{router_from_spec, Route};
 
-```rust filename="Route specification"
-use proa::axum::{Route, RouteMode};
-
-let routes = Router::new().merge(
-    Route::endpoint("/shop/products/{id}", get(product))
-        .with_route_mode(RouteMode::Server)
-        .into_router(),
-);
+let (starter, metadata) = router_from_spec(vec![
+    // proa:route-specs:start
+    Route::endpoint("/", get(pages::home::handler)),
+    // proa:route-specs:end
+]);
 ```
 
-`Server`, `Static`, and `ClientBrowser` describe routes to tooling; they do not set component roles or compose layouts. The older `Route::layout` and `Route::page` APIs describe route metadata independently of `render_head`. See [metadata migration](/docs/framework/metadata#existing-metadata-code) when updating those documents.
+`router_from_spec` produces a router and a metadata table. To keep its policies, pass both to `FrameworkBuilder::with_dynamic_routes_and_metadata`. For instance, `.with_dynamic_routes_and_metadata(starter.merge(app::routes()), metadata)` adds the shop if `app::routes()` only mounts `/shop`. Register each URL only once. If both routers have a home page, choose which one owns `/` before merging them.
+
+The generator uses the `proa:route-specs` comments to insert endpoints and the `proa:explicit-routes` comments to insert Markdown URLs. Keep those markers when using [`proa generate page`](/docs/cli/generators#pages). `proa site routes` reads the starter registrations. Test hand-written Page routes against the running app.
+
+Route specifications are useful for route modes, static paths and existing cache policies. `Route::layout` and `Route::page` in a specification describe [route metadata](/docs/framework/metadata#existing-metadata-code). Use `.layout()` on the router for shared HTML.
 
 ## Next steps
 
-- [Layouts and Pages](/docs/framework/layouts-and-pages): document markup, component roles, and nesting.
-- [Metadata and OG images](/docs/framework/metadata): dynamic titles, defaults, and social images.
-- [Route handlers](/docs/framework/route-handlers): JSON, forms, and non-page endpoints.
-- [Linking and navigating](/docs/framework/linking): public URLs and mount prefixes.
+- [Page router](/docs/framework/page-router) builds a runnable project from scratch.
+- [Layouts and Pages](/docs/framework/layouts-and-pages) finishes the shop and shows what stays mounted.
+- [Route handlers](/docs/framework/route-handlers) adds JSON endpoints, forms and webhooks.

@@ -1,25 +1,23 @@
 ---
 title: Route handlers
-description: Build JSON, form, and webhook endpoints with Route::endpoint.
+description: Register JSON, form, and webhook handlers alongside Pages in one Axum router.
 ---
 
-A route handler is an Axum handler. Use one for APIs, form submissions, and other HTTP responses. For a GET that just renders a Page, the [Page router](/docs/framework/page-router) can register the component directly.
+A search screen and its results endpoint do different jobs. The screen needs a document, a layout and a title. The endpoint returns JSON. Register them side by side in `src/app/mod.rs`.
 
-```rust filename="src/routes/mod.rs"
+```rust filename="src/app/mod.rs"
 use axum::{routing::{get, post}, Router};
-use proa::axum::{router_from_spec, Route};
+use proa::axum::PageRoutes;
 
-let (router, metadata) = router_from_spec(vec![
-    Route::endpoint("/api/search", get(search).post(search_post)),
-    Route::endpoint("/contact", post(submit_contact)),
-    Route::endpoint("/healthz", get(healthz)),
-]);
-let router = Router::new().route("/", get(home_page)).merge(router);
+let routes: Router = Router::new()
+    .page_html("/search", SearchPage)
+    .route("/contact", post(submit_contact))
+    .layout(SiteLayout)
+    .route("/api/search", get(search).post(search_post))
+    .route("/healthz", get(healthz));
 ```
 
-Pass `router` and `metadata` to `FrameworkBuilder::with_dynamic_routes_and_metadata(...)`.
-
-This page covers [registering an endpoint](#registering-an-endpoint), [returning JSON](#returning-json), [handling forms](#handling-forms), [sharing application state](#sharing-application-state), and [the security defaults](#what-do-endpoints-inherit-from-the-framework) every endpoint inherits.
+Pass `routes` to `FrameworkBuilder::with_dynamic_routes`. The [Page router](/docs/framework/page-router) renders `SearchPage` inside `SiteLayout`. Both methods on `/api/search` go straight to their handlers.
 
 ## Registering an endpoint
 
@@ -31,17 +29,15 @@ Use route handlers for:
 - health checks, [robots.txt](/docs/framework/robots), [sitemaps](/docs/framework/sitemaps), and downloads
 - redirects and canonical URL handlers
 
-Use ordinary Axum `.route(...)` calls for handlers. Use `Route::endpoint` when you also need Proa route specifications, such as page-cache policy. Document layouts and metadata belong to the rendered components' `ROLE` and `render_head`, independently of route registration.
+Put access checks for API requests in the handler's extractors or in middleware covering those routes. A layout extractor runs for its Pages, including their Markdown URLs. It does not protect a neighboring JSON handler.
 
-`Route::endpoint` accepts an Axum `MethodRouter`, so compose methods exactly as you would in Axum. The example above registers `GET` and `POST` on `/api/search` with `get(search).post(search_post)`.
-
-What each of those handlers returns is plain Axum, starting with JSON.
+If your project already uses [route specifications](/docs/framework/routing#route-specifications), `Route::endpoint` accepts the same Axum method routers. Keep it for policies attached to those specifications.
 
 ## Returning JSON
 
 Use `Json<T>` for ordinary JSON responses:
 
-```rust filename="src/routes/search.rs"
+```rust filename="src/app/search.rs"
 use axum::{extract::Query, Json};
 use serde::{Deserialize, Serialize};
 
@@ -67,7 +63,7 @@ pub async fn search(Query(query): Query<SearchQuery>) -> Json<SearchResponse> {
 
 If you need custom headers, return a tuple or `Response`:
 
-```rust filename="src/routes/search.rs"
+```rust filename="src/app/search.rs"
 use axum::{http::header, response::IntoResponse, Json};
 
 pub async fn search() -> impl IntoResponse {
@@ -88,7 +84,7 @@ helpers return a `Response` you can serve from an ordinary route.
 
 Use Axum extractors for path and query data:
 
-```rust filename="src/routes/product.rs"
+```rust filename="src/app/product.rs"
 use axum::{
     extract::Path,
     http::StatusCode,
@@ -107,18 +103,23 @@ pub async fn product(Path(id): Path<String>) -> Response {
 
 Register the path with Axum-style parameters:
 
-```rust filename="src/routes/mod.rs"
-Route::endpoint("/api/products/{id}", get(product));
+```rust filename="src/app/mod.rs"
+let routes = routes.route("/api/products/{id}", get(product));
 ```
 
 Form posts use the same extractor pattern with a different body type.
 
 ## Handling forms
 
-Use native HTML forms in the page and `Form<T>` in the endpoint:
+Use `Form<T>` to read a native HTML form. If validation fails, return the form with its errors and a `422` status. The route above registers `/contact` before `.layout(SiteLayout)`, so a handler that extracts `Shell` can render the form in the same layout as the other Pages.
 
-```rust filename="src/routes/contact.rs"
-use axum::{extract::Form, response::Redirect};
+```rust filename="src/app/contact.rs"
+use axum::{
+    extract::Form,
+    http::StatusCode,
+    response::{IntoResponse, Redirect, Response},
+};
+use proa::axum::Shell;
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -127,23 +128,13 @@ pub struct ContactForm {
     message: String,
 }
 
-pub async fn submit_contact(Form(form): Form<ContactForm>) -> Redirect {
-    validate_contact(&form).expect("return a validation response in real code");
-    save_contact(form).await;
-
-    Redirect::to("/contact/thanks")
-}
-```
-
-For validation failures, return `Response` and render a Proa page with the invalid field state:
-
-```rust filename="src/routes/contact.rs"
-use axum::response::{IntoResponse, Response};
-use proa::axum::RouteResponse;
-
-pub async fn submit_contact(Form(form): Form<ContactForm>) -> Response {
+pub async fn submit_contact(
+    shell: Shell,
+    Form(form): Form<ContactForm>,
+) -> Response {
     if let Err(errors) = validate_contact(&form) {
-        return RouteResponse::ssr(ContactPage { form, errors }).into_response();
+        let page = ContactPage { form, errors };
+        return (StatusCode::UNPROCESSABLE_ENTITY, shell.render(page)).into_response();
     }
 
     save_contact(form).await;
@@ -151,55 +142,50 @@ pub async fn submit_contact(Form(form): Form<ContactForm>) -> Response {
 }
 ```
 
-See [Forms and actions](/docs/guides/forms-actions) for the full form workflow.
+`ContactPage` declares `ComponentRole::PAGE`. Keep `Form` last because it consumes the body. On success, the redirect takes the visitor to a URL they can refresh without submitting the form again.
 
-Handlers that touch a database need one more thing: a way to reach it.
+See [Forms and actions](/docs/guides/forms-actions) for the full form workflow.
 
 ## Sharing application state
 
-`FrameworkBuilder` is not generic over typed Axum state. Use `Extension<Arc<T>>` for app-wide services when building with the framework builder:
+Build a typed router with `State<T>`, then supply the state with `.with_state(...)` before handing the router to `FrameworkBuilder`. Here the endpoint reads a shared database pool.
 
-```rust filename="src/app.rs"
-use std::sync::Arc;
-
+```rust filename="src/app/api.rs"
 use axum::{
-    extract::{Extension, Path},
+    extract::{Path, State},
     http::StatusCode,
-    response::{IntoResponse, Response},
+    routing::get,
+    Json, Router,
 };
-use proa::axum::RouteResponse;
-use tower::ServiceBuilder;
 
 #[derive(Clone)]
 pub struct AppState {
-    db: DbPool,
+    pub db: DbPool,
 }
 
-pub async fn product(
-    Extension(state): Extension<Arc<AppState>>,
+async fn product(
+    State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Response {
-    match state.db.product_by_id(&id).await {
-        Some(product) => RouteResponse::ssr(ProductPage { product }).into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
-    }
+) -> Result<Json<Product>, StatusCode> {
+    state.db.product_by_id(&id).await
+        .map(Json)
+        .ok_or(StatusCode::NOT_FOUND)
 }
 
-let app = FrameworkBuilder::new()
-    .with_dynamic_routes_and_metadata(router, metadata)
-    .try_build()?
-    .layer(ServiceBuilder::new().layer(Extension(Arc::new(AppState { db }))));
+pub fn routes(state: AppState) -> Router {
+    Router::new()
+        .route("/api/products/{id}", get(product))
+        .with_state(state)
+}
 ```
 
-Keep request-specific values in extractors or `WebContext` locals, not in shared state.
-
-Webhook handlers break the extractor habit deliberately, because a parsed body loses its signature.
+This assumes the lookup returns `Option<Product>`. Merge the result with `app::routes().merge(api::routes(state))`. For Pages that need the same state, implement [`PageState`](/docs/framework/page-router#load-data-and-check-access) and apply their layouts before `.with_state(...)`. Keep request-specific values in extractors or `WebContext` locals.
 
 ## Handling raw bodies and webhooks
 
 Use bytes for signed webhook bodies so signature verification checks the exact payload:
 
-```rust filename="src/routes/webhook.rs"
+```rust filename="src/app/webhook.rs"
 use axum::{
     body::Bytes,
     http::{HeaderMap, StatusCode},
@@ -217,18 +203,16 @@ pub async fn webhook(headers: HeaderMap, body: Bytes) -> StatusCode {
 
 The framework builder applies a 1 MiB default request-body limit. Raise it for a specific endpoint with an Axum layer when the route legitimately needs larger bodies:
 
-```rust filename="src/routes/mod.rs"
+```rust filename="src/app/mod.rs"
 use axum::{extract::DefaultBodyLimit, routing::post};
 
-Route::endpoint(
+let routes = routes.route(
     "/webhooks/payment",
     post(webhook).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
 );
 ```
 
 Prefer narrow per-route limits over raising the global framework limit.
-
-That body limit is one of four defaults every endpoint inherits.
 
 ## What do endpoints inherit from the framework?
 
@@ -255,17 +239,16 @@ use axum::{
     http::{Request, StatusCode},
     routing::get,
 };
-use proa::axum::{router_from_spec, FrameworkBuildError, FrameworkBuilder, Route};
+use axum::Router;
+use proa::axum::{FrameworkBuildError, FrameworkBuilder};
 use tower::ServiceExt;
 
 #[tokio::test]
 async fn health_check_returns_ok() -> Result<(), FrameworkBuildError> {
-    let (router, metadata) = router_from_spec(vec![
-        Route::endpoint("/healthz", get(healthz)),
-    ]);
+    let router = Router::new().route("/healthz", get(healthz));
 
     let app = FrameworkBuilder::new()
-        .with_dynamic_routes_and_metadata(router, metadata)
+        .with_dynamic_routes(router)
         .try_build()?;
 
     let response = app
@@ -285,7 +268,7 @@ async fn health_check_returns_ok() -> Result<(), FrameworkBuildError> {
 
 Before shipping:
 
-- Use `Route::endpoint` for API, form, webhook, health, and static text handlers.
+- Use `.route()` for API, form, webhook, health and static text handlers.
 - Declare `ROLE = PAGE` and use `render_head` for a managed document's selected Page. A handler can extract `Shell` and return `shell.render(page)` to use the registered layouts.
 - Return `Json<T>`, tuples, `Redirect`, `StatusCode`, or `Response` directly from Axum handlers.
 - Keep server mutations in handlers or service-layer functions.
@@ -296,8 +279,8 @@ Before shipping:
 
 ## Next steps
 
-- [Routes and layouts](/docs/framework/routing)
-  - Define route trees, layouts, and static paths.
+- [Routing](/docs/framework/routing)
+  - Group Pages and handlers by URL prefix.
 - [Route responses](/docs/framework/responses)
   - Return synchronous, buffered async, or streaming SSR with islands.
 - [Status, redirects, and errors](/docs/framework/errors)

@@ -1,0 +1,272 @@
+// Copyright Proa Labs, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { linkedTest } from './linked.mjs';
+
+const navigation = readFileSync(new URL(
+    '../../proa_framework/proa_framework_axum/src/route/navigation.js', import.meta.url,
+), 'utf8');
+
+linkedTest('layout-navigation', async ({ page }) => {
+    // Use the real linked HTML, owner modules and runtime. Only the HTTP
+    // transport is simulated. The Axum tests cover the server representation.
+    const [counter, toggle] = await page.locator('rsjs-island').evaluateAll(roots => roots.map(root => ({
+        html: root.outerHTML + root.nextElementSibling.outerHTML,
+        module: `<script type="module" src="/${root.dataset.rsjsIslandRoot}.js"></script>`,
+    })));
+    const documents = [], visits = [], checks = [];
+    let payload = response => response;
+    await page.route('**/navigation.js', route => route.fulfill({ body: navigation, contentType: 'text/javascript' }));
+    await page.route('**/_proa/visit', route => {
+        const request = route.request();
+        assert.equal(request.method(), 'HEAD');
+        const path = request.headers()['x-proa-path'];
+        checks.push(path);
+        return route.fulfill({ status: 204, headers: path === '/page/invite' ? {} : { 'x-proa-navigation': '1' } });
+    });
+    await page.route('**/page/*', route => {
+        const request = route.request();
+        const slug = new URL(request.url()).pathname.split('/').pop();
+        const client = request.headers()['x-proa-client'] === 'layout';
+        const account = slug === 'other' ? 'beta' : 'alpha';
+        const inner = slug === 'settings' ? 3 : 2;
+        const island = slug === 'billing' ? toggle : counter;
+        const links = ['home', 'billing', 'settings', 'other', 'reload', 'invite'].map(name =>
+            `<a href="/page/${name}"${name === slug ? ' aria-current="page"' : ''}` +
+            `${name === 'reload' ? ' data-proa-reload' : ''}>${name}</a>`,
+        ).join('');
+        const assets = '<script type="module" src="/rsjs-runtime.js"></script>' + counter.module +
+            (island === counter ? '' : island.module);
+        const html = `<!doctype html><html data-proa-local-class="dark"><head><title>${slug}</title>` +
+            '<script data-proa-once>document.documentElement.classList.add("dark")</script>' +
+            '<noscript><link rel="stylesheet" href="/no-js.css" /></noscript></head><body>' +
+            `<nav data-account="${account}">${links}${counter.html}<input aria-label="Draft"></nav>` +
+            `<template><template>menu for ${account}</template></template>` +
+            `<!--proa:outlet:1--><aside>${counter.html}</aside>` +
+            `<main style="height:200px;overflow:auto"><!--proa:outlet:${inner}-->` +
+            `<h1>${slug}</h1>${island.html}<noscript><i>Fallback</i></noscript>` +
+            '<div style="height:1000px"></div><!--/proa:outlet--></main><!--/proa:outlet-->' +
+            `<script type="module" src="/_proa/navigation.js" data-proa-navigation="0"></script>` +
+            `${client ? '' : assets}</body></html>`;
+        if (client) {
+            visits.push(slug);
+            return route.fulfill({ json: payload({ html, assets }), headers: { 'x-proa-navigation': '1' } });
+        }
+        documents.push(slug);
+        return route.fulfill({ body: html, contentType: 'text/html',
+            headers: slug === 'invite' ? {} : { 'server-timing': 'proa-layout' } });
+    });
+
+    const click = slug => page.getByRole('link', { name: slug, exact: true }).click();
+    const visible = slug => page.getByRole('heading', { name: slug }).waitFor();
+    const leaf = 'main > rsjs-island';
+    const paneTop = () => page.locator('main').evaluate(node => node.scrollTop);
+    const count = async (parent, value) => {
+        const button = page.locator(parent + ' button');
+        await button.click();
+        assert.equal(await button.textContent(), value);
+    };
+    await page.goto('http://localhost/page/home');
+    await count('nav', '1');
+    await count('aside', '1');
+    await count(leaf, '1');
+    await page.locator('input').fill('in progress');
+    await page.evaluate(() => {
+        document.querySelector('main').scrollTop = 425;
+        window.shell = document.querySelector('nav');
+        window.section = document.querySelector('aside');
+        const symbol = Symbol.for('rsjs.page-runtime');
+        const runtime = window[symbol];
+        window.disposals = 0;
+        window[symbol] = {
+            ...runtime,
+            disposeSubtree(node) {
+                const removed = runtime.disposeSubtree(node);
+                if (node.matches('rsjs-island')) window.disposals += removed;
+                return removed;
+            },
+        };
+    });
+    // Keyboard focus checks only the route table. Activation reuses that
+    // answer without calling the Page early or repeating the check.
+    const checking = page.waitForRequest('**/_proa/visit');
+    await page.getByRole('link', { name: 'billing' }).focus();
+    await checking;
+    assert.deepEqual(visits, []);
+    await click('billing');
+    await visible('billing');
+    assert.deepEqual(checks, ['/page/billing']);
+    assert.ok(await page.evaluate(() => document.documentElement.classList.contains('dark')));
+    assert.equal(await paneTop(), 0);
+    assert.equal(await page.title(), 'billing');
+    assert.equal(await page.evaluate(() => window.disposals), 1);
+    assert.equal(await page.locator('noscript i').count(), 0);
+    assert.equal(await page.evaluate(() => document.activeElement.tagName), 'H1');
+    assert.equal(await page.locator('[aria-current]').textContent(), 'billing');
+    assert.equal(await page.locator('input').inputValue(), 'in progress');
+    assert.ok(await page.evaluate(() => shell === document.querySelector('nav') && section === document.querySelector('aside')));
+    await count('nav', '2');
+    await count('aside', '2');
+    await count(leaf, 'true'); // Module absent from the first document.
+    await page.locator('main').evaluate(node => node.scrollTop = 240);
+
+    await page.goBack();
+    await visible('home');
+    assert.equal(await paneTop(), 425);
+    await count(leaf, '1'); // Remount an already imported owner.
+    await page.goForward();
+    await visible('billing');
+    assert.equal(await paneTop(), 240);
+    await count(leaf, 'true');
+    await click('settings');
+    await visible('settings');
+    assert.ok(await page.evaluate(() => shell === document.querySelector('nav') && !section.isConnected));
+    await count('nav', '3');
+    await count('aside', '1');
+    assert.deepEqual(documents, ['home']);
+
+    // An island owns these URL changes. Back must leave the Page alive.
+    await count(leaf, '1');
+    await page.evaluate(() => {
+        history.pushState({}, '', '?tab=one');
+        history.pushState({}, '', '?tab=two');
+        history.replaceState({}, '', '?tab=three');
+    });
+    const before = visits.length;
+    await page.goBack();
+    await page.waitForFunction(() => !navigation.transition);
+    assert.equal(new URL(page.url()).search, '?tab=one');
+    assert.equal(visits.length, before);
+    await count(leaf, '2');
+
+    // Same registration, different workspace. Never retain account data.
+    await click('other');
+    await visible('other');
+    assert.equal(await page.locator('nav').getAttribute('data-account'), 'beta');
+    assert.equal(await page.locator('input').inputValue(), '');
+    await click('reload');
+    await visible('reload');
+    assert.deepEqual(documents, ['home', 'other', 'reload']);
+    assert.ok(!visits.includes('reload'));
+    assert.ok(!checks.includes('/page/reload'));
+
+    async function duringVisit(slug, interrupt) {
+        const path = '/page/' + slug;
+        let release;
+        const blocked = new Promise(resolve => { release = resolve; });
+        await page.route('**' + path, async route => {
+            await blocked;
+            await route.abort('aborted');
+        }, { times: 1 });
+        try {
+            const pending = page.waitForRequest(r => r.url().endsWith(path) && r.resourceType() === 'fetch');
+            await page.evaluate(path => document.querySelector(`a[href="${path}"]`).click(), path);
+            await pending;
+            await interrupt();
+        } finally {
+            release();
+        }
+    }
+
+    // A delayed filter update must not swallow a link click in precommit.
+    const replace = () => page.evaluate(() => history.replaceState({}, '', '?tab=one'));
+    await duringVisit('settings', replace);
+    await visible('settings');
+
+    // WebKit and older browser versions commit before the fetch arrives.
+    await page.evaluate(() => {
+        const intercept = NavigateEvent.prototype.intercept;
+        NavigateEvent.prototype.intercept = function ({ precommitHandler, ...options }) {
+            intercept.call(this, options);
+        };
+    });
+    // A native 204 leaves the old document in place under its own URL.
+    // Firefox can discard a no-content navigation without a response event.
+    await page.route('**/export', route => route.fulfill({ status: 204 }));
+    await duringVisit('billing', async () => {
+        const exported = page.waitForRequest('**/export');
+        await page.evaluate(() => {
+            const link = document.createElement('a');
+            link.href = '/export';
+            link.dataset.proaReload = '';
+            document.body.append(link);
+            link.click();
+        });
+        assert.equal((await exported).resourceType(), 'document');
+        await page.waitForFunction(() => !navigation.transition);
+    });
+    assert.equal(new URL(page.url()).pathname, '/page/settings');
+    await visible('settings');
+    await duringVisit('home', async () => {
+        // Closing a native dialog submits a form without leaving this tab.
+        await page.evaluate(() => {
+            const dialog = document.createElement('dialog');
+            dialog.innerHTML = '<form method="dialog"><button>Close</button></form>';
+            document.body.append(dialog);
+            dialog.showModal();
+            dialog.querySelector('button').click();
+            dialog.remove();
+        });
+        assert.equal(new URL(page.url()).pathname, '/page/home');
+        await replace();
+    });
+    await visible('home');
+    assert.equal(new URL(page.url()).search, '?tab=one');
+
+    // Each incompatible response must produce a real document visit.
+    // Leave the full HTML route alone so the browser can recover normally.
+    for (const [slug, change] of [
+        ['billing', ({ assets }) => ({ assets })],
+        ['home', ({ html, assets }) => ({ html: html.replace('</h1>', '</h1><script data-proa-once>run()</script>'), assets })],
+        ['billing', ({ html, assets }) => ({ html, assets: assets + '<script>run()</script>' })],
+        ['home', ({ html, assets }) => ({ html: html.replace('</body>', '<footer>Changed</footer></body>'), assets })],
+        ['billing', ({ html, assets }) => ({ html: html.replace('menu for alpha', 'menu for beta'), assets })],
+        ['home', ({ html, assets }) => ({ html: html.replace('<html ', '<html class="editor" '), assets })],
+    ]) {
+        const before = [visits.length, documents.length];
+        payload = change;
+        await click(slug);
+        await visible(slug);
+        await page.waitForLoadState('load');
+        assert.deepEqual(visits.slice(before[0]), [slug]);
+        assert.deepEqual(documents.slice(before[1]), [slug]);
+    }
+
+    // A link to an endpoint outside the Page router must run just once.
+    // A document without the server signal cannot start a layout visit.
+    const prior = visits.length;
+    await click('invite');
+    await visible('invite');
+    await click('home');
+    await visible('home');
+    assert.deepEqual(visits.slice(prior), []);
+    assert.deepEqual(documents.slice(-2), ['invite', 'home']);
+
+    // A sign-in script may deliberately start a fresh document.
+    await page.evaluate(() => location.assign('/page/billing'));
+    await visible('billing');
+    assert.equal(documents.at(-1), 'billing');
+    assert.deepEqual(visits.slice(prior), []);
+
+    // Reload clears the path cache. If the check fails on Back, keep the
+    // visible entry and its state, then let the next Back try again.
+    payload = response => response;
+    await click('settings');
+    await visible('settings');
+    await Promise.all([page.waitForEvent('load'), page.evaluate(() => location.reload())]);
+    await page.locator('input').fill('keep this');
+    const checkpoint = documents.length;
+    await page.route('**/_proa/visit', route => route.abort('aborted'), { times: 1 });
+    await Promise.all([
+        page.waitForEvent('requestfailed', req => req.url().endsWith('/_proa/visit')),
+        page.evaluate(() => history.back()),
+    ]);
+    await page.waitForFunction(() => !navigation.transition && location.pathname === '/page/settings');
+    assert.equal(await page.locator('input').inputValue(), 'keep this');
+    await page.goBack();
+    await visible('billing');
+    assert.equal(await page.locator('input').inputValue(), 'keep this');
+    assert.equal(documents.length, checkpoint);
+});

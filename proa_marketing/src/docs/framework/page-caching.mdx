@@ -1,58 +1,84 @@
 ---
 title: Page caching
-description: Cache pages at the edge and refresh them after deployment.
-keywords: [ETag, Cache-Control, "cache control"]
+description: Cache public Pages in the app or at the CDN, keep private visits fresh and refresh stored HTML after deployment.
+keywords: [PageCacheLayer, PageCache, ETag, Cache-Control, "cache control", ISR]
 ---
 
-By default, Proa renders pages on every request; it does not enable page caching, and [an uncached page is sent with `no-store`](#what-an-uncached-page-sends). Use your CDN for [static pages](#caching-static-pages) and [ISR](#enabling-isr), and configure [RSJS bundles](#caching-rsjs-bundles) separately.
+A product catalog might look the same for every visitor. An account page depends on who is signed in. Start with Proa's [default of `private, no-store`](#what-an-uncached-page-sends) and opt in just the public routes.
+
+There are two places to save a copy. Pick one per route.
+
+| Where the copy lives | What to use | What a hit skips |
+| --- | --- | --- |
+| In each running Proa server | `PageCacheLayer` on an Axum router | Running the Page and rendering HTML again |
+| At a CDN near your visitors | `PageCache` on a route specification | The trip back to your server |
 
 ## Caching static pages
 
-Add a cache policy to a public route. `PageCache::new()` requires no provider credentials, application identity, or environment variables:
+### Cache a Page in the app
 
-```rust filename="src/pages/promo.rs" highlight={10}
-use axum::routing::get;
-use proa::axum::{PageCache, Route, RouteResponse};
-use crate::pages::PromoPage;
+Take the shop from [Layouts and Pages](/docs/framework/layouts-and-pages). Add the cache to the public router before you merge it with any private routes. This example caches just the catalog and leaves the product details live.
 
-pub fn route() -> Route<()> {
-    Route::endpoint(
-        "/promo/summer",
-        get(promo_page),
-    ).with_page_cache(PageCache::new())
-}
+```rust filename="src/app/mod.rs"
+use axum::Router;
+use proa::axum::{PageCacheLayer, PageRoutes};
 
-async fn promo_page() -> RouteResponse {
-    RouteResponse::ssr(PromoPage)
+pub fn routes() -> std::io::Result<Router> {
+    let cache = PageCacheLayer::for_current_build()?;
+    let shop = Router::new()
+        .page("/", Catalog)
+        .layer(cache)
+        .page_html("/products/{id}", ProductPage)
+        .layout(ShopLayout);
+
+    Ok(Router::new()
+        .nest("/shop", shop)
+        .document(SiteDocument))
 }
 ```
 
-Add the page's route to your router:
+Keep the shop's module declarations and component imports. Pass `app::routes()?` to `FrameworkBuilder::with_dynamic_routes` at startup. Like `.layout()`, `.layer(cache)` covers the routes above it. A copy lives in that process until eviction, refresh or restart. Browsers can revalidate a stored response using its ETag. To refresh it hourly, add `.revalidate(std::time::Duration::from_secs(3600))` to the cache.
 
-```rust filename="src/routes.rs"
-use axum::Router;
-use crate::pages::promo;
+A hit skips the Page's extractors as well as its render code. Run access checks outside the cache. Proa declines storage when the layout needs an extractor, but keep personalized routes out of the cached group in the first place.
+
+### Cache public HTML at a CDN
+
+If you already use a CDN, attach `.with_page_cache(PageCache::new())` to a [route specification](/docs/framework/routing#route-specifications). This API sets response headers. Your CDN stores the HTML. Without a CDN, the request reaches Proa every time.
+
+Here a custom promotional endpoint renders the catalog inside the same shop layout. `Shell` provides the surrounding layouts and document to the handler.
+
+```rust filename="src/app/mod.rs"
+use axum::{response::IntoResponse, routing::get, Router};
+use proa::axum::{PageCache, PageRoutes, Route, Shell};
+
+async fn summer(shell: Shell) -> impl IntoResponse {
+    shell.render(Catalog)
+}
 
 pub fn routes() -> Router {
-    Router::new().merge(promo::route().into_router())
+    Route::endpoint("/promo/summer", get(summer))
+        .with_page_cache(PageCache::new())
+        .into_router()
+        .layout(ShopLayout)
+        .document(SiteDocument)
 }
 ```
 
-Pass the returned router to `FrameworkBuilder::with_dynamic_routes`.
-
-This configures response headers, not an in-process cache. Without a CDN, requests still reach Proa and render the page.
+Merge this public router with the rest of the shop to keep links to products working. The custom endpoint serves HTML. Use `.page()` on the catalog route for its automatic Markdown representation.
 
 Configure your CDN to use those headers:
 
 | Setting | Configuration |
 | --- | --- |
 | Public pages | Cache public HTML responses. Exclude account and personalized routes. |
-| Private requests | Bypass caching for requests containing `Cookie`, `Authorization`, or `Range`. |
+| Bypass | Skip `Cookie`, `Authorization`, `Range` and `X-Proa-Client` requests. Exclude `/_proa/visit`. |
 | Cache lifetime | Respect origin cache-control headers. Never force caching of `private` or `no-store` responses. |
 | Cache key | Preserve the hostname, path, and query string. Honor `Vary` for `Accept`, `Accept-Encoding`, `Accept-Language`, and `X-Proa-Client`, or include them in the cache key. |
 | Unsupported variants | Bypass caching when the response varies on headers your CDN cannot distinguish. |
 
-Proa also excludes private requests, non-HTML responses, cookies, and per-request CSP nonces from caching, and sends them with `private, no-store`. **The CDN's bypass rules are still required:** cached requests never reach Proa's checks.
+A [layout visit](/docs/framework/linking#persistent-layouts) can skip a menu the browser already has. That response would be incomplete for another visitor. Both caches bypass `X-Proa-Client: layout` requests. The match check at `/_proa/visit` also uses `private, no-store`.
+
+Proa excludes private requests, non-HTML responses, responses that set cookies and per-request CSP nonces from CDN caching. Configure bypass rules at the CDN too. A cache hit there never reaches Proa's checks.
 
 On a route with a cache policy, a request the CDN may store renders an `ssr_stream` document in order. It still streams, and its complete body is the same HTML as a buffered render, without Suspense fallbacks or swap scripts, so the CDN stores the complete page. Requests that bypass the cache, such as those with a `Cookie`, keep the route's render mode. A stream that fails partway ends the connection early, and a CDN does not store an incomplete response.
 
@@ -62,30 +88,23 @@ The first request without a cached copy reaches Proa. The CDN stores the rendere
 
 The policy uses a one-year TTL. To keep pages until your next deployment, your deployment must invalidate the CDN cache. Eviction or TTL expiry can trigger an earlier render.
 
-![Visitors receive cached HTML from the CDN; misses reach Proa, and deployment invalidation removes old cached responses.](public/images/docs/page-cache-flow.svg)
+![A CDN hit serves saved public HTML. A miss fetches and stores fresh HTML from Proa. A private layout visit goes straight to Proa without storing a copy.](public/images/docs/page-cache-flow.svg)
 
 For content that changes between deployments, add ISR to the route.
 
 ## Enabling ISR
 
-Let's say you want to re-render the page and cache it on an interval, like every hour or every day. Add `.revalidate(...)`:
+To refresh the promotion hourly, change the policy on the same endpoint.
 
-```rust filename="src/pages/promo.rs" highlight={11}
+```rust filename="src/app/mod.rs"
 use std::time::Duration;
-use axum::routing::get;
-use proa::axum::{PageCache, Route, RouteResponse};
-use crate::pages::PromoPage;
 
-pub fn route() -> Route<()> {
-    Route::endpoint(
-        "/promo/summer",
-        get(promo_page),
-    ).with_page_cache(PageCache::new().revalidate(Duration::from_secs(3600)))
-}
-
-async fn promo_page() -> RouteResponse {
-    RouteResponse::ssr(PromoPage)
-}
+let policy = PageCache::new().revalidate(Duration::from_secs(3600));
+let promo: Router = Route::endpoint("/promo/summer", get(summer))
+    .with_page_cache(policy)
+    .into_router()
+    .layout(ShopLayout)
+    .document(SiteDocument);
 ```
 
 Use `86400` seconds for daily refreshes.
@@ -111,7 +130,7 @@ For Cloudflare, proxy your hostname and create a Cache Rule for your public HTML
 | Setting | Configuration |
 | --- | --- |
 | Cache eligibility | Mark public HTML routes **Eligible for cache**. |
-| Request bypass | Bypass requests containing `Cookie`, `Authorization`, or `Range`. Exclude personalized routes. |
+| Request bypass | Bypass `Cookie`, `Authorization`, `Range` and `X-Proa-Client` requests. Exclude personalized routes and `/_proa/visit`. |
 | Edge and browser TTLs | Respect origin cache-control headers. |
 | Stale-while-revalidate | Enable serving stale HTML during revalidation. |
 | [Vary](https://developers.cloudflare.com/cache/concepts/vary/) | Use `passthrough` for `Accept`, `Accept-Encoding`, `Accept-Language`, and `X-Proa-Client`. Bypass unsupported variation headers. |
@@ -207,7 +226,7 @@ Page invalidation is separate from JavaScript bundle versioning. When managed pu
 
 ## What an uncached page sends
 
-A `RouteResponse` document or Markdown representation without a cache policy is sent with `Cache-Control: private, no-store`, so neither a browser's heuristic freshness nor a CDN default stores dynamic output. Proa uses `no-store` rather than `no-cache` because a dynamic page has no validator to revalidate against and may be personalized.
+Without a cache policy, `.page()` and `.page_html()` send `Cache-Control: private, no-store`. This also applies to Markdown and to documents rendered with `RouteResponse`. A browser or CDN should fetch a fresh response on each visit.
 
 Proa adds this default in `RouteContextLayer`, which `FrameworkBuilder` installs around your routes, and never replaces a policy that reaches it. A `Cache-Control`, `Expires`, or CDN cache header from your handler, your page, a `render_head` hook, or middleware on the router you pass to `with_dynamic_routes` is kept. Await buffered responses in their handlers so that middleware sees the page's own policy; see [Route responses](/docs/framework/responses#async-ssr). Middleware layered on the built router runs after the default is in place, so a layer that only adds `Cache-Control` when it is missing, such as `SetResponseHeaderLayer::if_not_present`, changes nothing there. Add that layer to your dynamic router instead, or replace the header with `SetResponseHeaderLayer::overriding`. A `PageCacheLayer` on the built router is the exception: the framework leaves the default off the requests that cache may store, and the cache sets its own policy on every response.
 

@@ -269,8 +269,10 @@ impl<C: WebRender> WebRender for SiteDocument<C> {
         RenderOutcome::pending(async move {
             html! {
                 <!DOCTYPE html>
-                <html lang="en" data-site-document class={self.class}>
-                    <head>
+                <html lang="en" data-site-document data-proa-local-class="dark" class={self.class}>
+                    // These scripts manage document-wide services. The reading
+                    // tools listen for outlet changes on proa:render.
+                    <head data-proa-once>
                         {proa_core::to_async(PageHead {
                             style: self.style,
                             path: self.uri.path(),

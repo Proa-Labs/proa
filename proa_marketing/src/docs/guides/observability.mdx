@@ -60,7 +60,7 @@ Add `sentry::integrations::tower::NewSentryLayer::<axum::http::Request<axum::bod
 
 The generated `TraceLayer::new_for_http()` records the full request URI, query string included, so values such as OAuth callback codes would reach the collector. Record the matched route template instead, falling back to the path for static files:
 
-```rust filename="src/routes.rs"
+```rust filename="src/main.rs"
 use axum::{extract::MatchedPath, http::Request};
 use tower_http::trace::TraceLayer;
 
@@ -73,4 +73,15 @@ let trace = TraceLayer::new_for_http().make_span_with(|request: &Request<_>| {
 });
 ```
 
-Pass `trace` to `app.layer(...)` in place of `TraceLayer::new_for_http()`. Add the response status and request ID as fields, and keep authorization headers, cookies, and request bodies out of spans. Exercise a controlled application error in staging and confirm one Sentry event and a completed request span at the collector. [Sentry for Axum](https://docs.sentry.io/platforms/rust/guides/axum/) · [OpenTelemetry exporters](https://opentelemetry.io/docs/languages/rust/exporters/)
+Apply this layer to the built router. A [Page router](/docs/framework/page-router) can trace Pages and JSON handlers together.
+
+```rust filename="src/main.rs"
+let app = proa::axum::FrameworkBuilder::new()
+    .with_dynamic_routes(app::routes())
+    .try_build()?
+    .layer(trace);
+```
+
+If a generated site already installs `TraceLayer::new_for_http()` in `src/routes.rs`, replace that layer to avoid duplicate spans. On a [layout visit](/docs/framework/linking#persistent-layouts), the `HEAD /_proa/visit` check and the Page's `GET` are separate requests. Count visits using the Page request.
+
+Add the response status and request ID as fields, and keep authorization headers, cookies, and request bodies out of spans. Exercise a controlled application error in staging and confirm one Sentry event and a completed request span at the collector. [Sentry for Axum](https://docs.sentry.io/platforms/rust/guides/axum/) · [OpenTelemetry exporters](https://opentelemetry.io/docs/languages/rust/exporters/)
