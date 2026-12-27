@@ -43,6 +43,10 @@ runs:
       run: |
         "$ACTIONLINT" -ignore SC2029
 
+    - name: Require GitHub-hosted runners
+      shell: bash
+      run: ruby scripts/check_workflow_runners.rb
+
     - name: Test CLI binary distribution contract
       shell: bash
       run: |

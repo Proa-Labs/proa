@@ -210,6 +210,12 @@ try {
     await page.setViewportSize({ width, height: 844 });
     await assertCoverAlignment(page);
   }
+  // Overlay scrollbars leave the full viewport available. Also exercise the
+  // content width of a 320px window with a 15px reserved scrollbar gutter.
+  if (await page.evaluate(() => document.body.clientWidth === window.innerWidth)) {
+    await page.setViewportSize({ width: 305, height: 844 });
+    await assertCoverAlignment(page);
+  }
 
   assert.deepEqual(errors, [], "packaged RSJS assets must hydrate without runtime errors");
   console.log("Persistent docs navigation, search, embedded checkout, ESPN panels, Airbnb booking controls, team links, and brand downloads passed the browser smoke test.");

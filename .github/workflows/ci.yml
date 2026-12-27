@@ -32,39 +32,43 @@ jobs:
     concurrency:
       group: release-image-main
       cancel-in-progress: true
-    # This workflow reference is the one permitted on the trusted runner
-    # group. PR code never gets its Cloud Build identity or production cache.
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    runs-on: ${{ vars.CI_RELEASE_RUNNER || vars.CI_RUNNER }}
-    timeout-minutes: 65
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
     outputs:
-      image: ${{ steps.build.outputs.image }}
+      image: ${{ steps.publish.outputs.image }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
-      - name: Install Google Cloud CLI
-        uses: google-github-actions/setup-gcloud@01af06c41d9aa0790d6fdc8f0b982b768ca4d102
-        with:
-          project_id: airy-cycle-504821-k9
-      - name: Install pinned registry copy tool
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          directory="$RUNNER_TEMP/proa-crane"
-          mkdir -p "$directory"
-          archive="$directory/crane.tar.gz"
-          gh release download v0.22.1 --repo google/go-containerregistry \
-            --pattern go-containerregistry_Linux_x86_64.tar.gz --output "$archive"
-          echo "0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0  $archive" | sha256sum --check --status
-          tar -xzf "$archive" -C "$directory" crane
-          echo "$directory" >> "$GITHUB_PATH"
-      - name: Compile and verify the release image
-        id: build
+      - id: verify
+        uses: ./.github/actions/marketing-image
+      - name: Publish the verified image to private GHCR
+        id: publish
         env:
           GHCR_PUSH_TOKEN: ${{ github.token }}
           GHCR_USERNAME: ${{ github.actor }}
-        run: python3 deploy/marketing/release.py build
+          VERIFIED_IMAGE_ID: ${{ steps.verify.outputs.image-id }}
+        run: python3 deploy/marketing/release.py publish
+
+  verify-release-image:
+    name: Rehearse release image
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.image != 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - id: verify
+        uses: ./.github/actions/marketing-image
+      - name: Check publishing against a disposable local registry
+        env:
+          VERIFIED_IMAGE_ID: ${{ steps.verify.outputs.image-id }}
+        run: bash deploy/marketing/rehearse-publish.sh
 
   deploy-release:
     name: Deploy verified image to Railway
@@ -72,8 +76,13 @@ jobs:
       group: railway-production
       cancel-in-progress: false
     needs: [ci, release-image]
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    runs-on: ${{ vars.CI_RUNNER }}
+    # The rehearsal is a skipped ancestor on main. Check the two direct
+    # dependencies explicitly so a skipped PR-only job cannot block deployment.
+    if: >-
+      !cancelled() &&
+      needs.ci.result == 'success' && needs.release-image.result == 'success' &&
+      github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -194,12 +203,13 @@ jobs:
       pull-requests: read
     outputs:
       linked: ${{ steps.classify.outputs.linked }}
+      image: ${{ steps.classify.outputs.image }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
 
-      - name: Decide whether the linked acceptance suite applies
+      - name: Select linked acceptance and release image checks
         id: classify
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -231,8 +241,6 @@ jobs:
 
       - name: Run Rust validation
         uses: ./.github/actions/rust-ci
-        with:
-          cache-backend: gha
 
   windows-cross-check:
     name: Windows build-engine cross-check
@@ -313,6 +321,7 @@ jobs:
       - linked-acceptance
       - deployment-tests
       - marketing-tests
+      - verify-release-image
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -326,6 +335,8 @@ jobs:
           LINKED_ACCEPTANCE_SKIPPABLE: ${{ needs.changes.outputs.linked == 'false' }}
           DEPLOYMENT_RESULT: ${{ needs.deployment-tests.result }}
           MARKETING_RESULT: ${{ needs.marketing-tests.result }}
+          IMAGE_RESULT: ${{ needs.verify-release-image.result }}
+          IMAGE_SKIPPABLE: ${{ github.event_name != 'pull_request' || needs.changes.outputs.image == 'false' }}
         run: |
           # A skipped linked suite passes only when the changed-paths job
           # decided the pull request did not need it; any other skip or
@@ -334,7 +345,11 @@ jobs:
             echo "linked acceptance skipped: the pull request changes only documentation, marketing, or deployment content"
             LINKED_ACCEPTANCE_RESULT=success
           fi
+          if [[ "$IMAGE_RESULT" == "skipped" && "$IMAGE_SKIPPABLE" == "true" ]]; then
+            IMAGE_RESULT=success
+          fi
           for result in \
+            "$IMAGE_RESULT" \
             "$WORKFLOW_LINT_RESULT" \
             "$CHANGES_RESULT" \
             "$RUST_RESULT" \

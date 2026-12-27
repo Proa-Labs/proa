@@ -24,9 +24,7 @@ jobs:
       fail-fast: false
       matrix:
         suite: [cli, lifecycle, pipeline]
-    # An optional label supports an ephemeral Windows pool. PR code must never
-    # run on a persistent runner with credentials or production access.
-    runs-on: ${{ vars.WINDOWS_CI_RUNNER || 'windows-latest' }}
+    runs-on: windows-latest
     timeout-minutes: 45
     defaults:
       run:
