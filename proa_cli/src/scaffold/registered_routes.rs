@@ -3,7 +3,10 @@
 
 //! Find statically registered paths in the Rust source of a scaffolded router.
 
-use std::{collections::HashSet, path::PathBuf};
+use std::{
+    collections::{BTreeSet, HashSet},
+    path::PathBuf,
+};
 
 use anyhow::{bail, Context, Result};
 use syn::visit::{self, Visit};
@@ -51,7 +54,7 @@ fn navigation_path(path: &str) -> String {
 
 fn registrations(source: &str) -> Result<RegisteredRoutes> {
     let file = syn::parse_file(source).context("parse the site router")?;
-    let mut registrations = RegisteredRoutes::default();
+    let mut registrations = RouteVisitor::default();
     // Only inspect the starter's routing function. A helper is free to use
     // "/new" under a mount point such as "/blog", or to build a test router.
     // Without resolving calls we cannot treat its routes as top-level URLs.
@@ -73,11 +76,11 @@ fn registrations(source: &str) -> Result<RegisteredRoutes> {
     } else {
         registrations.visit_file(&file);
     }
-    Ok(registrations)
+    Ok(registrations.found)
 }
 
 pub(super) fn app_routes(source: &str) -> Result<Vec<RouteInfo>> {
-    let mut routes = registrations(source)?.routes;
+    let mut routes: Vec<_> = registrations(source)?.routes.into_iter().collect();
     // Inspect the page first even if the outermost call registers a form
     // submission at the same URL. Only the page carries Markdown metadata.
     routes.sort_by(|left, right| {
@@ -128,8 +131,22 @@ pub(crate) fn ensure_page_unregistered(source: &str, path: &str, markdown: bool)
 #[derive(Default)]
 struct RegisteredRoutes {
     paths: HashSet<String>,
+    // Both arms of a conditional can reuse a binding. Keep each distinct
+    // handler once, including different methods or source files at one URL.
+    routes: BTreeSet<RouteInfo>,
+}
+
+struct LocalRouter {
+    name: syn::Ident,
+    registrations: RegisteredRoutes,
+    used: bool,
+}
+
+#[derive(Default)]
+struct RouteVisitor {
+    found: RegisteredRoutes,
     spec_parent: String,
-    routes: Vec<RouteInfo>,
+    locals: Vec<LocalRouter>,
 }
 
 fn string_argument(expr: &syn::Expr) -> Option<String> {
@@ -289,7 +306,14 @@ fn mount(parent: &str, child: &str) -> String {
     }
 }
 
-impl RegisteredRoutes {
+impl RouteVisitor {
+    // Collect just this expression, with access to routers bound in the same scope.
+    fn collect(&mut self, expr: &syn::Expr) -> RegisteredRoutes {
+        let outer = std::mem::take(&mut self.found);
+        self.visit_expr(expr);
+        std::mem::replace(&mut self.found, outer)
+    }
+
     /// A relative spec inherits its layout's path; a leading slash starts at the root.
     fn visit_spec(&mut self, spec: RouteSpec<'_>) {
         let mut path = if spec.path.starts_with('/') {
@@ -305,7 +329,7 @@ impl RegisteredRoutes {
             path.push('/');
         }
         if spec.has_endpoint {
-            self.paths.insert(canonical_route(&path));
+            self.found.paths.insert(canonical_route(&path));
         }
         if let Some(children) = spec.children {
             let parent = std::mem::replace(&mut self.spec_parent, path);
@@ -314,29 +338,70 @@ impl RegisteredRoutes {
         }
     }
 
+    fn visit_mount(&mut self, method: &str, path: Option<String>, service: &syn::Expr) {
+        // Consume a local router even if the prefix is computed. Its
+        // relative paths must never appear as top-level registrations.
+        let nested = self.collect(service);
+        let Some(path) = path else {
+            return;
+        };
+        if method != "nest" {
+            let canonical = canonical_route(&path);
+            self.found.paths.insert(canonical.clone());
+            if method == "route_service" {
+                // Axum forwards a single path to this service.
+                return;
+            }
+            let prefix = canonical.trim_end_matches('/');
+            self.found.paths.insert(format!("{prefix}/"));
+            self.found.paths.insert(format!("{prefix}/{{*tail}}"));
+        }
+        for child in nested.paths {
+            self.found
+                .paths
+                .insert(canonical_route(&mount(&path, &child)));
+        }
+        for mut route in nested.routes {
+            route.path = mount(&path, &route.path);
+            if let Some(alias) = route.representations.strip_prefix("html · md:") {
+                route.representations = format!("html · md:{}", mount(&path, alias));
+            }
+            self.found.routes.insert(route);
+        }
+    }
+
     fn visit_axum_route<'a>(
         &mut self,
         method: &syn::Ident,
         mut args: impl Iterator<Item = &'a syn::Expr>,
     ) -> bool {
-        let Some(path) = args.next().and_then(string_argument) else {
+        let path = args.next().and_then(string_argument);
+        let method = method.to_string();
+        if matches!(method.as_str(), "nest" | "nest_service" | "route_service") {
+            let Some(service) = args.next() else {
+                return false;
+            };
+            self.visit_mount(&method, path, service);
+            return true;
+        }
+        let Some(path) = path else {
             return false;
         };
-        match method.to_string().as_str() {
+        match method.as_str() {
             "page" | "page_html" if path.starts_with('/') => {
                 let Some(component) = args.next() else {
                     return false;
                 };
                 let file = source_file(component, "app");
-                self.paths.insert(path.clone());
+                self.found.paths.insert(path.clone());
                 // Reserve the internal route without exposing it in `site routes`.
-                self.paths.insert(navigation_path(&path));
+                self.found.paths.insert(navigation_path(&path));
                 let mut representations = String::from("html");
                 if method == "page" {
                     let alias = markdown_path(&path);
-                    self.paths.insert(alias.clone());
+                    self.found.paths.insert(alias.clone());
                     representations = format!("html · md:{alias}");
-                    self.routes.push(RouteInfo {
+                    self.found.routes.insert(RouteInfo {
                         method: "GET",
                         path: alias,
                         kind: "representation",
@@ -344,7 +409,7 @@ impl RegisteredRoutes {
                         file: file.clone(),
                     });
                 }
-                self.routes.push(RouteInfo {
+                self.found.routes.insert(RouteInfo {
                     method: "GET",
                     path,
                     kind: "page",
@@ -352,42 +417,16 @@ impl RegisteredRoutes {
                     file,
                 });
             }
-            "route" | "route_service" | "nest_service" => {
-                let canonical = canonical_route(&path);
-                if method == "nest_service" {
-                    // Axum mounts both the index and a catch-all for the suffix.
-                    let prefix = canonical.trim_end_matches('/');
-                    self.paths.insert(format!("{prefix}/"));
-                    self.paths.insert(format!("{prefix}/{{*tail}}"));
+            "route" => {
+                self.found.paths.insert(canonical_route(&path));
+                let mut handlers = Vec::new();
+                if let Some(handler) = args.next() {
+                    endpoints(&path, handler, &mut handlers);
                 }
-                self.paths.insert(canonical);
-                if method == "route" {
-                    let before = self.routes.len();
-                    if let Some(handler) = args.next() {
-                        endpoints(&path, handler, &mut self.routes);
-                    }
-                    if self.routes.len() == before {
-                        self.routes
-                            .push(endpoint_info(&path, "?", APP_ROUTER.into()));
-                    }
+                if handlers.is_empty() {
+                    handlers.push(endpoint_info(&path, "?", APP_ROUTER.into()));
                 }
-            }
-            "nest" => {
-                let Some(router) = args.next() else {
-                    return false;
-                };
-                let mut nested = Self::default();
-                nested.visit_expr(router);
-                for child in nested.paths {
-                    self.paths.insert(canonical_route(&mount(&path, &child)));
-                }
-                for mut route in nested.routes {
-                    route.path = mount(&path, &route.path);
-                    if let Some(alias) = route.representations.strip_prefix("html · md:") {
-                        route.representations = format!("html · md:{}", mount(&path, alias));
-                    }
-                    self.routes.push(route);
-                }
+                self.found.routes.extend(handlers);
             }
             _ => return false,
         }
@@ -395,7 +434,58 @@ impl RegisteredRoutes {
     }
 }
 
-impl<'ast> Visit<'ast> for RegisteredRoutes {
+impl<'ast> Visit<'ast> for RouteVisitor {
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        let start = self.locals.len();
+        visit::visit_block(self, block);
+        // A starter may finish constructing its router in a let binding.
+        // Report it here only if it wasn't already used at a mount point.
+        for local in self.locals.drain(start..) {
+            if !local.used {
+                self.found.paths.extend(local.registrations.paths);
+                self.found.routes.extend(local.registrations.routes);
+            }
+        }
+    }
+
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        let pat = match &local.pat {
+            syn::Pat::Type(typed) => typed.pat.as_ref(),
+            pat => pat,
+        };
+        if let (syn::Pat::Ident(binding), Some(init)) = (pat, &local.init) {
+            if binding.subpat.is_none() && init.diverge.is_none() {
+                let registrations = self.collect(&init.expr);
+                self.locals.push(LocalRouter {
+                    name: binding.ident.clone(),
+                    registrations,
+                    used: false,
+                });
+                return;
+            }
+        }
+        visit::visit_local(self, local);
+    }
+
+    fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
+        if let Some(name) = path.path.get_ident() {
+            if let Some(local) = self
+                .locals
+                .iter_mut()
+                .rev()
+                .find(|local| local.name == *name)
+            {
+                local.used = true;
+                self.found
+                    .paths
+                    .extend(local.registrations.paths.iter().cloned());
+                self.found
+                    .routes
+                    .extend(local.registrations.routes.iter().cloned());
+            }
+        }
+    }
+
     fn visit_expr(&mut self, expr: &'ast syn::Expr) {
         if let Some(spec) = RouteSpec::from_expr(expr) {
             self.visit_spec(spec);
@@ -482,6 +572,115 @@ mod tests {
             "html · md:/articles/{slug}/index.md"
         );
         assert_eq!(routes[7].file, PathBuf::from("src/endpoints/submit.rs"));
+    }
+
+    #[test]
+    fn named_routers_are_only_reported_at_their_mounts() {
+        let source = r#"
+            fn router() {
+                let blog: Router = Router::new().page("/new", blog::New);
+                let api = Router::new().route("/status", get(endpoints::status::get));
+                let site = Router::new()
+                    .page_html("/", home::Home)
+                    // proa:pages:end
+                    .nest("/blog", blog.clone())
+                    .nest("/archive", blog);
+                Router::nest(site, "/api", api)
+            }
+        "#;
+        let routes = app_routes(source).unwrap();
+        assert_eq!(
+            routes.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
+            [
+                "/",
+                "/api/status",
+                "/archive/new",
+                "/archive/new.md",
+                "/blog/new",
+                "/blog/new.md"
+            ]
+        );
+        assert_eq!(routes[4].representations, "html · md:/blog/new.md");
+        ensure_page_unregistered(source, "/new", true).unwrap();
+        ensure_routes_unregistered(source, "/status", None).unwrap();
+        for path in [
+            "/api/status",
+            "/blog/new",
+            "/archive/new.md",
+            "/blog/new/.proa-layout",
+        ] {
+            assert!(
+                ensure_routes_unregistered(source, path, None).is_err(),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn service_and_computed_mounts_do_not_claim_top_level_paths() {
+        let source = r#"
+            fn router() {
+                let api = Router::new().route("/status", get(endpoints::status::get));
+                let file = Router::new().route("/data", get(data));
+                let tenant = Router::new().page("/settings", Settings);
+                Router::new()
+                    .page_html("/", Home)
+                    .nest_service("/api", api)
+                    .route_service("/file", file)
+                    .nest(PREFIX, tenant)
+            }
+        "#;
+        let routes = app_routes(source).unwrap();
+        assert_eq!(
+            routes.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
+            ["/", "/api/status"]
+        );
+        for occupied in ["/file", "/api", "/api/status", "/api/{path}"] {
+            assert!(ensure_routes_unregistered(source, occupied, None).is_err());
+        }
+        for available in ["/status", "/data", "/settings", "/settings.md"] {
+            ensure_routes_unregistered(source, available, None).unwrap();
+        }
+    }
+
+    #[test]
+    fn conditional_bindings_list_distinct_handlers_once() {
+        let source = r#"
+            fn router() {
+                let site = Router::new()
+                    .route("/send", post(endpoints::submit::send).put(endpoints::update::send));
+                if configured() {
+                    site.route("/send", get(endpoints::published::form))
+                } else {
+                    site.route("/send", get(endpoints::local::form))
+                }
+            }
+        "#;
+        let routes = app_routes(source).unwrap();
+        assert_eq!(
+            routes.iter().map(|r| r.method).collect::<Vec<_>>(),
+            ["GET", "GET", "POST", "PUT"]
+        );
+        assert_ne!(routes[0].file, routes[1].file);
+    }
+
+    #[test]
+    fn nested_bindings_follow_their_lexical_scope() {
+        let source = r#"
+            fn router() {
+                let child = Router::new().page_html("/one", One);
+                let area = {
+                    let child = Router::new().page_html("/two", Two);
+                    Router::new().nest("/inside", child)
+                };
+                Router::new().nest("/outside", child).nest("/area", area)
+            }
+        "#;
+        let routes = app_routes(source).unwrap();
+        assert_eq!(
+            routes.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
+            ["/area/inside/two", "/outside/one"]
+        );
     }
 
     #[test]

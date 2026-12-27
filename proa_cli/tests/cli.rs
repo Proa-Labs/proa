@@ -647,6 +647,41 @@ fn section_layout_and_page_can_share_a_name_without_overwriting_modules() {
 }
 
 #[test]
+fn route_reports_deduplicate_after_resolving_unknown_handler_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = new_minimal_site(temp.path());
+    let router = root.join("src/app/mod.rs");
+    fs::write(
+        &router,
+        r#"
+        fn router() {
+            let site = Router::new().page_html("/", Home);
+            if configured() {
+                site.route("/send", get(crate::handlers::live::form))
+            } else {
+                site.route("/send", get(crate::handlers::local::form))
+            }
+        }
+    "#,
+    )
+    .unwrap();
+    let listed = proa(&["site", "routes", "--json"], &root);
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    let routes: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    let send: Vec<_> = routes
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|route| route["path"] == "/send")
+        .collect();
+    assert_eq!(send.len(), 1);
+    assert_eq!(
+        Path::new(send[0]["file"].as_str().unwrap()),
+        Path::new("src/app/mod.rs")
+    );
+}
+
+#[test]
 fn generators_leave_navigation_routes_to_the_page_router() {
     let temp = tempfile::tempdir().unwrap();
     let root = new_minimal_site(temp.path());

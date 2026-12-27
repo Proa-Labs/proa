@@ -520,7 +520,12 @@ mod tests {
                 "{template}"
             );
             let routes = crate::scaffold::site_routes(Some(root.clone())).unwrap();
+            let mut seen = std::collections::HashSet::new();
             for route in &routes {
+                assert!(
+                    seen.insert((&route.path, route.method)),
+                    "{template}: duplicate {route:?}"
+                );
                 assert!(root.join(&route.file).is_file(), "{template}: {route:?}");
             }
             assert!(

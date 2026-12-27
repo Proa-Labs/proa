@@ -12,7 +12,7 @@ import tomllib
 import unittest
 from unittest.mock import call, patch
 
-from check_registry_install import registry_environment, registry_metadata
+from check_registry_install import generate_additions, main, registry_environment, registry_metadata
 
 
 class RegistryEnvironmentTests(unittest.TestCase):
@@ -28,6 +28,52 @@ class RegistryEnvironmentTests(unittest.TestCase):
     def test_explicit_toolchain_is_preserved(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, RUSTUP_TOOLCHAIN="nightly"):
             self.assertEqual(registry_environment(Path(directory))["RUSTUP_TOOLCHAIN"], "nightly")
+
+
+class SnapshotStarterTests(unittest.TestCase):
+    def test_check_only_compiles_all_unmodified_starters_from_the_registry(self):
+        package = {"name": "proa", "source": "registry+https://github.com/rust-lang/crates.io-index"}
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("sys.argv", ["check_registry_install.py", "--cli", "proa",
+                               "--work-dir", directory, "--check-only"]),
+            patch("check_registry_install.registry_metadata", return_value={"packages": [package]}),
+            patch("check_registry_install.run") as run,
+            patch("check_registry_install.generate_additions") as additions,
+            patch("check_registry_install.inject_first_island") as island,
+            redirect_stdout(io.StringIO()),
+        ):
+            main()
+        additions.assert_not_called()
+        island.assert_not_called()
+        projects = [args[1].name for args, _ in run.call_args_list
+                    if args[0] == ["cargo", "check", "--locked", "--all-targets"]]
+        self.assertCountEqual(projects, [f"registry-smoke-{name}" for name in
+                                         ("minimal", "app", "marketing", "docs", "origin")])
+
+
+class GeneratedProjectTests(unittest.TestCase):
+    def test_acceptance_uses_the_selected_cli_router(self):
+        with tempfile.TemporaryDirectory() as directory, patch("check_registry_install.run") as run:
+            project = Path(directory)
+
+            def commands(template):
+                run.reset_mock()
+                generate_additions(Path("proa"), project, {}, template)
+                return [args[0][2:-2] for args, _ in run.call_args_list
+                        if args[0][2] in ("page", "endpoint")]
+
+            # Older ORIGIN used a custom router. The other old starters
+            # have page generation but no app layout or endpoint mounting.
+            self.assertEqual(commands("origin"), [])
+            self.assertEqual(commands("minimal"), [["page", "/generated"]])
+
+            (project / "src/app").mkdir(parents=True)
+            (project / "src/app/mod.rs").touch()
+            additions = commands("origin")
+            self.assertIn(["page", "/generated", "--layout", "generated-section"], additions)
+            self.assertIn(["endpoint", "/api/generated", "--method", "post", "--response", "json"],
+                          additions)
 
 
 class RegistryMetadataTests(unittest.TestCase):

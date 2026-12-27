@@ -90,7 +90,7 @@ pub struct SiteCheckReport {
     pub warnings: Vec<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct RouteInfo {
     pub method: &'static str,
     pub path: String,
@@ -734,6 +734,10 @@ pub fn site_routes(root: Option<PathBuf>) -> Result<Vec<RouteInfo>> {
                     };
                 }
             }
+            // Different handler expressions may both resolve to the router
+            // file. Report each resulting row once, preserving GET-first order.
+            let mut seen = std::collections::BTreeSet::new();
+            routes.retain(|route| seen.insert(route.clone()));
             return Ok(routes);
         }
         let (router_file, home_file, health_file) = if site_routes_in_library(&root) {
