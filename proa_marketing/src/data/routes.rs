@@ -22,6 +22,8 @@ pub const RSJS_DOCS: &str = concatcp!(DOCS, "/rsjs");
 pub const RSJS_INDEX: &str = concatcp!(RSJS_DOCS, "/llms.txt");
 pub const TEAM: &str = "/team";
 pub const TEAM_MARKDOWN: &str = concatcp!(TEAM, ".md");
+pub const BRAND: &str = "/brand";
+pub const BRAND_MARKDOWN: &str = concatcp!(BRAND, ".md");
 pub const CONTACT: &str = "/contact";
 pub const CONTACT_MARKDOWN: &str = concatcp!(CONTACT, ".md");
 pub const PRIVACY: &str = "/privacy";
@@ -74,5 +76,6 @@ pub const STATIC_ROUTES: &[&str] = &[
     PRIVACY,
     TERMS,
     TEAM,
+    BRAND,
     CONTACT,
 ];

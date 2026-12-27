@@ -22,6 +22,7 @@ new binary assets and captured-fixture-shaped files to match a row here.
 | `assets/logo.svg` | Proa-authored | Repository logo |
 | `assets/discord/proa-icon-white.png` | Generated from the Proa favicon with an opaque white background | Discord community icon |
 | `proa_marketing/public/favicon.svg` | Proa-authored | Proa site identity |
+| `proa_marketing/public/brand/*` | Proa favicon geometry, the editorial palette's Ink (`#0D0D0D`), and the site header's Geist SemiBold lettering converted to outlines. `scripts/export-brand-kit.mjs` exports the white variants, transparent PNGs and ZIP from the two primary SVGs. | Downloadable logos on the brand kit page |
 | `proa_marketing/public/favicon.ico` | Generated from the Proa-authored favicon | Browser icon |
 | `proa_marketing/public/apple-touch-icon.png` | Rendered from the Proa-authored favicon with an opaque background in commit `ab6e5cd` | iOS home-screen icon |
 | `proa_marketing/public/og.jpg` | Compressed from the supplied Proa site artwork | Social preview |
@@ -29,6 +30,8 @@ new binary assets and captured-fixture-shaped files to match a row here.
 | `proa_marketing/public/fonts/geist*.woff2` | Byte-identical copies of those source fonts, named by `proa_fonts_build` and recorded in `proa_marketing/proa-fonts.lock` | Self-hosted reading fonts |
 | `proa_marketing/public/images/team/andrew-hariri.jpg` | Andrew Hariri's public GitHub profile portrait, downloaded from `https://avatars.githubusercontent.com/u/31301117?v=4&s=512` for his requested team profile | Proa founder portrait |
 | `proa_marketing/public/images/blog/*.svg` | Proa-authored | Explanatory diagrams |
+| `proa_marketing/public/blog/proa-0-5/*.png` | Six figures and two video posters from the Proa 0.5 engineering post in commit `ee868017f` | Article illustrations and previews |
+| `proa_marketing/public/blog/proa-0-5/videos/*.mp4` | Proa quickstart and page metadata recordings from `ee868017f`, moved without modification in `fc7c7ae9d` | Embedded demos in the Proa 0.5 post |
 | `assets/benchmarks/*.svg` | Derived from Proa Labs' Apache-2.0 framework-benchmarks captures; exact revision and derivation in [Benchmark charts](#benchmark-charts) | Dated README performance figures |
 | `proa_marketing/public/images/benchmarks/*.svg` | Byte-identical copies of the corresponding README figures, with the same [provenance](#benchmark-charts) | Shared website HTML, Markdown, and chart metadata |
 | `proa_marketing/public/images/synthetic/*.svg` | Proa-authored geometric illustrations | Demo, benchmark, and marketing fixture imagery |

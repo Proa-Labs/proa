@@ -22,7 +22,7 @@ use crate::{
         docs::{ArticleOutline, DocsArticleActions},
     },
     data::{routes, site},
-    layout::{render_managed_blog_page, PageMeta},
+    layout::{render_editorial_page, PageMeta},
     utils::{
         document::{render_markdown, Url},
         http::accepts_markdown,
@@ -100,7 +100,7 @@ pub async fn handler(headers: HeaderMap) -> Response {
     if accepts_markdown(&headers) {
         return archive_markdown();
     }
-    let mut response = render_managed_blog_page(INDEX.path, BlogPage { post: None });
+    let mut response = render_editorial_page(INDEX.path, BlogPage { post: None });
     response
         .headers_mut()
         .insert(header::VARY, HeaderValue::from_static("Accept"));
@@ -130,7 +130,7 @@ pub async fn path_handler(headers: HeaderMap, Path(path): Path<String>) -> Respo
             .iter()
             .find(|post| post.page.slug == page.slug)
             .expect("compiled blog post");
-        render_managed_blog_page(page.route_path, BlogPage { post: Some(post) })
+        render_editorial_page(page.route_path, BlogPage { post: Some(post) })
     })
 }
 
