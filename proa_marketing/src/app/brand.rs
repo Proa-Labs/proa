@@ -150,11 +150,11 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for BrandKit {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         html_sync! {
             <article data-component="brand-kit" class="brand-kit">
-                <header class="brand-cover">
+                <header class="editorial-cover">
                     <div>
-                        <p class="brand-label">"Press & media"</p>
+                        <p class="editorial-label">"Press & media"</p>
                         <h1>{TITLE}</h1>
-                        <p class="brand-intro">{INTRO}</p>
+                        <p class="editorial-intro">{INTRO}</p>
                     </div>
                     <a class="brand-archive" href={cx.url(ARCHIVE)} download={filename(ARCHIVE)}>
                         {DownloadIcon}
@@ -166,7 +166,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for BrandKit {
                 {PALETTE}
                 <section class="brand-split" aria-labelledby="brand-type">
                     <div>
-                        <p class="brand-label">"03 · Foundations"</p>
+                        <p class="editorial-label">"03 · Foundations"</p>
                         <h2 id="brand-type">{TYPOGRAPHY}</h2>
                         <a class="brand-link" href={FONT_URL}>
                             {FONT_LINK}
@@ -187,7 +187,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for BrandKit {
                 </section>
                 <section class="brand-split" aria-labelledby="brand-about">
                     <div>
-                        <p class="brand-label">"04 · For the press"</p>
+                        <p class="editorial-label">"04 · For the press"</p>
                         <h2 id="brand-about">{ABOUT}</h2>
                     </div>
                     <div class="brand-about">
@@ -243,7 +243,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Downloads {
                 <fieldset class="brand-chooser">
                     <legend class="sr-only">"Choose a background for the logos"</legend>
                     <div>
-                        <p class="brand-label">"01 · Downloads"</p>
+                        <p class="editorial-label">"01 · Downloads"</p>
                         <h2 id="brand-logos">{LOGOS}</h2>
                     </div>
                     <label for="brand-light">
@@ -313,7 +313,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Palette {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         html_sync! {
             <section aria-labelledby="brand-colors" data-component="brand-palette">
-                <p class="brand-label">"02 · Foundations"</p>
+                <p class="editorial-label">"02 · Foundations"</p>
                 <h2 id="brand-colors">{COLORS}</h2>
                 <p class="brand-color-note">{COLOR_NOTE}</p>
                 <ul class="brand-swatches">

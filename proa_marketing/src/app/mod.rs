@@ -41,7 +41,6 @@ pub(crate) fn routes() -> Router {
     let marketing = Router::new()
         .page(routes::HOME, home::HomePage)
         .route_layer(middleware::from_fn(home_discovery))
-        .page(routes::TEAM, team::TEAM)
         .layer(public_cache(DISCOVERY_MARKDOWN))
         .page(routes::CONTACT, info::CONTACT)
         .page_html(routes::PRIVACY, legal::PRIVACY)
@@ -51,6 +50,7 @@ pub(crate) fn routes() -> Router {
         .document(Style::Marketing.document());
 
     let editorial = Router::new()
+        .page(routes::TEAM, team::TEAM)
         .page(routes::BRAND, brand::BrandKit)
         .layer(public_cache(DISCOVERY_MARKDOWN))
         .nest(routes::BLOG, blog::routes())

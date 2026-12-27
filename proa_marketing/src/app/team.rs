@@ -1,19 +1,24 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+use const_format::concatcp;
 use proa_core::{
     ClassList, ComponentRole, DataLoader, HeadMetadata, MdRenderSync, WebContext, WebRenderSync,
     WriteBuf, WriteError,
 };
-use proa_macros::{html_sync, md_sync};
+use proa_macros::{html_sync, md_sync, omit};
 
 use crate::{
+    components::icons::ExternalLinkIcon,
     data::{routes, site},
     utils::document::Url,
 };
 
 const TITLE: &str = "Meet the team";
 const INTRO: &str = "The people behind Proa.";
+
+const HARIRI_WEBSITE: &str = "hariri.dev";
+const HARIRI_GITHUB: &str = "hariria";
 
 const MEMBERS: &[TeamMember] = &[TeamMember {
     name: "Andrew Hariri",
@@ -22,9 +27,24 @@ const MEMBERS: &[TeamMember] = &[TeamMember {
     portrait: "public/images/team/andrew-hariri.jpg",
     class: None,
     links: &[
-        TeamLink::Website("https://hariri.dev/"),
-        TeamLink::GitHub("https://github.com/hariria"),
-        TeamLink::X(site::SOCIAL_URL),
+        TeamLink {
+            class: None,
+            label: "Website",
+            destination: HARIRI_WEBSITE,
+            href: concatcp!("https://", HARIRI_WEBSITE, "/"),
+        },
+        TeamLink {
+            class: None,
+            label: "GitHub",
+            destination: concatcp!("@", HARIRI_GITHUB),
+            href: concatcp!(site::GITHUB_ORIGIN, "/", HARIRI_GITHUB),
+        },
+        TeamLink {
+            class: None,
+            label: "X",
+            destination: site::SOCIAL_HANDLE,
+            href: site::SOCIAL_URL,
+        },
     ],
 }];
 
@@ -56,26 +76,11 @@ struct TeamMember {
 }
 
 #[derive(Clone, Copy)]
-enum TeamLink {
-    Website(&'static str),
-    GitHub(&'static str),
-    X(&'static str),
-}
-
-impl TeamLink {
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Website(_) => "Website",
-            Self::GitHub(_) => "GitHub",
-            Self::X(_) => "X",
-        }
-    }
-
-    const fn href(self) -> &'static str {
-        match self {
-            Self::Website(href) | Self::GitHub(href) | Self::X(href) => href,
-        }
-    }
+struct TeamLink {
+    class: Option<&'static str>,
+    label: &'static str,
+    destination: &'static str,
+    href: &'static str,
 }
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for TeamPage {
@@ -83,8 +88,8 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for TeamPage {
 
     fn render_head(&self, cx: &mut WebContext<L, B>) -> impl proa_core::SyncHeadOperation {
         cx.head_mut().metadata(HeadMetadata {
-            title: const_format::concatcp!("Team: ", site::ORGANIZATION_NAME).into(),
-            description: const_format::concatcp!(
+            title: concatcp!("Team: ", site::ORGANIZATION_NAME).into(),
+            description: concatcp!(
                 "Meet the people behind Proa and ",
                 site::ORGANIZATION_NAME,
                 "."
@@ -96,19 +101,16 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for TeamPage {
     }
 
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
-        let classes = ClassList::<2>::new()
-            .add("mx-auto max-w-[1400px] px-4 py-16 sm:px-6 sm:py-24 lg:px-8")
-            .add_opt(self.class);
+        let classes = ClassList::<2>::new().add("team-page").add_opt(self.class);
         html_sync! {
-            <article
-                data-team-page
-                data-component="team-page"
-                class={classes}
-            >
-                <h1 class="text-4xl font-semibold tracking-tight sm:text-5xl">{TITLE}</h1>
-                <p class="mt-6 max-w-2xl text-lg leading-8 text-zinc-600 dark:text-zinc-300">
-                    {INTRO}
-                </p>
+            <article data-team-page data-component="team-page" class={classes}>
+                <header class="editorial-cover">
+                    <div>
+                        <p class="editorial-label">{site::ORGANIZATION_NAME}</p>
+                        <h1>{TITLE}</h1>
+                        <p class="editorial-intro">{INTRO}</p>
+                    </div>
+                </header>
                 {for &member in self.members {
                     member
                 }}
@@ -120,51 +122,20 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for TeamPage {
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for TeamMember {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
-        let classes = ClassList::<2>::new()
-            .add("mt-8 grid gap-8 sm:grid-cols-[200px_1fr] sm:gap-12")
-            .add_opt(self.class);
+        let classes = ClassList::<2>::new().add("team-member").add_opt(self.class);
         html_sync! {
-            <div data-team-member data-component="team-member" class={classes}>
-                <img
-                    src={cx.url(self.portrait)}
-                    alt={self.name}
-                    width="460"
-                    height="460"
-                    class="aspect-square w-48 rounded-2xl object-cover sm:w-full"
-                />
+            <section data-team-member data-component="team-member" class={classes}>
+                <img src={cx.url(self.portrait)} alt={self.name} width="460" height="460" />
                 <div>
-                    <h2 class="text-2xl font-semibold tracking-tight">{self.name}</h2>
-                    <p class="mt-2 text-base font-medium">{self.role}", "{self.organization}</p>
-                    <ul class="mt-6 flex flex-wrap gap-6 text-sm font-medium">
-                        {for link in self.links {
-                            html_sync! {
-                                <li>
-                                    <a href={link.href()} rel="me noreferrer noopener" target="_blank" class="inline-flex items-center gap-2 underline decoration-black/20 underline-offset-4 transition-colors hover:text-brand dark:decoration-white/30">
-                                        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" class="size-4 shrink-0">
-                                            {match *link {
-                                                TeamLink::GitHub(_) => html_sync! {
-                                                    <path fill="currentColor" d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12" />
-                                                },
-                                                TeamLink::X(_) => html_sync! {
-                                                    <path fill="currentColor" d="M14.234 10.162 22.977 0h-2.072l-7.591 8.824L7.251 0H.258l9.168 13.343L.258 24H2.33l8.016-9.318L16.749 24h6.993zm-2.837 3.299-.929-1.329L3.076 1.56h3.182l5.965 8.532.929 1.329 7.754 11.09h-3.182z" />
-                                                },
-                                                TeamLink::Website(_) => html_sync! {
-                                                    <g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-                                                        <circle cx="12" cy="12" r="9" />
-                                                        <ellipse cx="12" cy="12" rx="4" ry="9" />
-                                                        <path d="M3 12h18" />
-                                                    </g>
-                                                },
-                                            }}
-                                        </svg>
-                                        {link.label()}
-                                    </a>
-                                </li>
-                            }
-                        }}
-                    </ul>
+                    <h2>{self.name}</h2>
+                    <p>{self.role}", "{self.organization}</p>
                 </div>
-            </div>
+                <ul>
+                    {for &link in self.links {
+                        link
+                    }}
+                </ul>
+            </section>
         }
         .render(cx)
     }
@@ -172,6 +143,10 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for TeamMember {
 
 impl<L: DataLoader, B: WriteBuf> MdRenderSync<L, B> for TeamPage {
     fn render_md(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+        omit!(
+            &site::ORGANIZATION_NAME,
+            "The organization appears in each profile"
+        );
         md_sync! { r###"
             # {TITLE}
 
@@ -195,11 +170,64 @@ impl<L: DataLoader, B: WriteBuf> MdRenderSync<L, B> for TeamMember {
 
             ![{self.name}]({cx.url(self.portrait)})
 
-            {for link in self.links {
-                md_sync! { "- [{link.label()}]({Url(link.href())})\n" }
+            {for &link in self.links {
+                link
             }}
             "###
         }
         .render_md(cx)
+    }
+}
+
+impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for TeamLink {
+    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+        const ICON_SIZE: u8 = 15;
+        html_sync! {
+            <li data-team-link class={self.class}>
+                <a href={self.href} rel="me noreferrer noopener" target="_blank">
+                    {self.label}
+                    " "
+                    <span>{self.destination}</span>
+                    {ExternalLinkIcon::new(ICON_SIZE)}
+                </a>
+            </li>
+        }
+        .render(cx)
+    }
+}
+
+impl<L: DataLoader, B: WriteBuf> MdRenderSync<L, B> for TeamLink {
+    fn render_md(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+        omit!(
+            self.destination,
+            "The Markdown link already contains the full address"
+        );
+        omit!(ExternalLinkIcon, "Decorative external-link icon");
+        md_sync! { "- [{self.label}]({Url(self.href)})\n" }.render_md(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profiles_share_link_targets_and_only_show_short_handles_in_html() {
+        let link = TeamLink {
+            label: "Work & writing",
+            destination: "@someone",
+            href: "https://example.org/someone",
+            class: Some("profile-link"),
+        };
+        let html = proa_core::render_to_string(link);
+        let markdown = crate::utils::document::render_markdown(link);
+        assert!(html.contains(r#"class="profile-link""#));
+        assert!(html.contains(r#"href="https://example.org/someone""#));
+        assert!(html.contains(r#"rel="me noreferrer noopener""#));
+        assert!(html.contains("Work &amp; writing <span>@someone</span>"));
+        assert_eq!(
+            markdown.trim(),
+            r"- [Work \& writing](https://example.org/someone)"
+        );
     }
 }

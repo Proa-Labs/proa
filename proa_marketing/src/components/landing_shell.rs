@@ -436,7 +436,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for SiteFooter {
                             </div>
                             <nav
                                 aria-label="Footer navigation"
-                                class="grid grid-cols-2 gap-6 text-sm sm:gap-x-12 lg:gap-x-16"
+                                class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,6rem),1fr))] gap-6 text-sm sm:gap-x-12 md:grid-cols-2 lg:gap-x-16"
                             >
                                 {EXPLORE_LINKS}
                                 {RESOURCE_LINKS}

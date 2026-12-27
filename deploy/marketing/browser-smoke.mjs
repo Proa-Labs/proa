@@ -133,6 +133,31 @@ try {
   await mobile.locator('#docs-mobile-navigation [data-component="docs-sidebar"]').waitFor({ state: "visible" });
   await mobile.keyboard.press("Escape");
   await mobile.locator("#docs-mobile-navigation").waitFor({ state: "hidden" });
+
+  // At large text sizes the profile links and navigation still need to fit
+  // the screen, even on a narrow phone.
+  await mobile.setViewportSize({ width: 320, height: 720 });
+  await mobile.goto(`${base}/team`);
+  const profileLinks = mobile.locator("[data-team-member] a");
+  const heights = await profileLinks.evaluateAll(links => links.map(link => link.getBoundingClientRect().height));
+  assert.ok(heights.length > 0 && heights.every(height => height >= 44), "Team links need full tap targets");
+  const team = await mobile.evaluate(async () => {
+    const root = document.documentElement;
+    root.style.fontSize = "200%";
+    await document.fonts.ready;
+    const menu = document.querySelector('[popovertarget="site-mobile-navigation"]').getBoundingClientRect();
+    const groups = [...document.querySelectorAll("[data-footer-links]")];
+    return {
+      fits: root.scrollWidth <= root.clientWidth,
+      menuVisible: menu.width >= 44 && menu.height >= 44 && menu.left >= 0 && menu.right <= root.clientWidth,
+      footerFits: groups.length > 0 && groups.every(group => group.scrollWidth <= group.clientWidth),
+    };
+  });
+  assert.ok(team.fits, "The team page should fit the viewport at twice the normal text size");
+  assert.ok(team.menuVisible, "The mobile menu button should remain in reach");
+  assert.ok(team.footerFits, "Footer links should fit within their columns");
+  await header.locator('[popovertarget="site-mobile-navigation"]').tap();
+  await drawer.waitFor({ state: "visible" });
   await mobile.close();
 
   // On a short screen the focused background picker must stay beside its label.
@@ -151,7 +176,7 @@ try {
   assert.ok(downloads.every(file => file.includes("-on-dark.")));
 
   assert.deepEqual(errors, [], "packaged RSJS assets must hydrate without runtime errors");
-  console.log("Navigation, docs search, embedded checkout, ESPN panels, Airbnb booking controls, and brand downloads passed the browser smoke test.");
+  console.log("Navigation, docs search, embedded checkout, ESPN panels, Airbnb booking controls, team links, and brand downloads passed the browser smoke test.");
 } finally {
   await browser.close();
 }

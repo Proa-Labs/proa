@@ -836,13 +836,18 @@ rsjs-island {
     gap: 0.25rem;
   }
 
+  /* Leave room for the wordmark and both controls when text is enlarged. */
+  .site-header-brand svg {
+    max-width: max(36px, 12vw);
+  }
+
   .site-header-menu {
     display: inline-flex;
   }
 
   .site-header-actions :is(.search-trigger, .site-header-menu) {
-    width: 2.75rem;
-    height: 2.75rem;
+    width: clamp(44px, 2.75rem, 14vw);
+    height: clamp(44px, 2.75rem, 14vw);
     justify-content: center;
     padding: 0;
     border-color: transparent;
@@ -2754,8 +2759,9 @@ rsjs-island {
   }
 }
 
-/* Shared cover gradient for the blog and brand kit. */
+/* Shared covers for the blog, brand kit and team. */
 .editorial-shell {
+  --editorial-radius: clamp(1.25rem, 2.25vw, 2rem);
   --editorial-wash: radial-gradient(ellipse at 15% 20%, #ffd9b8, transparent 55%),
     radial-gradient(ellipse at 85% 10%, #d9d4ff, transparent 50%),
     radial-gradient(ellipse at 70% 90%, #ffb59a, transparent 55%),
@@ -2769,13 +2775,12 @@ rsjs-island {
     radial-gradient(ellipse at 20% 100%, #263e52, transparent 60%), #25222a;
 }
 
-.brand-kit {
-  --brand-gap: clamp(1rem, 2vw, 1.75rem);
-  --brand-radius: clamp(1.25rem, 2.25vw, 2rem);
+.brand-kit,
+.team-page {
   padding-block: clamp(1rem, 2vw, 2rem) 1rem;
 }
 
-.brand-cover {
+.editorial-cover {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2783,22 +2788,23 @@ rsjs-island {
   gap: 1.75rem;
   padding: clamp(2.25rem, 3.5vw, 3.5rem) clamp(1.5rem, 5vw, 5rem);
   background: var(--editorial-wash);
-  border-radius: var(--brand-radius);
+  border-radius: var(--editorial-radius);
 }
 
-.brand-kit h1,
-.brand-kit h2 {
+.editorial-cover h1,
+.brand-kit h2,
+.team-member h2 {
   font-weight: 500;
   line-height: 1.05;
   letter-spacing: -0.045em;
 }
 
-.brand-kit h1 {
+.editorial-cover h1 {
   margin-block: 0.875rem 1rem;
   font-size: clamp(2.375rem, 1.625rem + 4.25vw, 4.25rem);
 }
 
-.brand-intro {
+.editorial-intro {
   max-width: 32rem;
   color: var(--docs-fg-dim);
   font-size: clamp(1rem, 1.5vw, 1.25rem);
@@ -2806,18 +2812,146 @@ rsjs-island {
   text-wrap: balance;
 }
 
-.brand-label {
+.editorial-label {
   margin-bottom: 0.5rem;
   color: var(--docs-fg-muted);
   font: 0.75rem/1.5 var(--font-mono);
 }
 
-.brand-cover .brand-label {
+.editorial-cover .editorial-label {
   color: var(--docs-fg-dim);
 }
 
-.brand-kit h2 {
+.brand-kit h2,
+.team-member h2 {
   font-size: clamp(2rem, 3vw, 2.625rem);
+}
+
+.brand-kit section {
+  margin-top: clamp(3rem, 5.5vw, 5rem);
+}
+
+.editorial-cover + section {
+  margin-top: clamp(2.75rem, 4.25vw, 4rem);
+}
+
+.team-page {
+  container: team / inline-size;
+}
+
+.team-member {
+  display: grid;
+  grid-template-columns: 20% minmax(0, 1fr) 42%;
+  align-items: center;
+  gap: clamp(1.5rem, 4vw, 4rem);
+  overflow-wrap: anywhere;
+}
+
+.team-member + .team-member {
+  margin-top: clamp(2rem, 4vw, 4rem);
+}
+
+.team-member img {
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: var(--editorial-radius);
+}
+
+.team-member p {
+  margin-top: 0.75rem;
+  color: var(--docs-fg-muted);
+  font-size: clamp(1rem, 1.35vw, 1.125rem);
+}
+
+.team-member ul {
+  border-block-end: 1px solid var(--docs-line);
+}
+
+.team-member li {
+  border-block-start: 1px solid var(--docs-line);
+}
+
+.team-member a {
+  display: flex;
+  align-items: center;
+  gap: 0.875rem;
+  padding-block: clamp(1rem, 1.5vw, 1.5rem);
+  font-weight: 500;
+}
+
+.team-member a span {
+  margin-left: auto;
+  color: var(--docs-fg-muted);
+  font: 0.875rem/1.5 var(--font-mono);
+}
+
+.team-member a:hover span {
+  color: var(--docs-fg);
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+}
+
+@media (max-width: 52rem) {
+  .team-member {
+    grid-template-columns: min(28%, 10rem) minmax(0, 1fr);
+    gap: 1.5rem clamp(1rem, 4vw, 2rem);
+  }
+
+  .team-member h2 {
+    font-size: clamp(1.5rem, 5.5vw, 2.25rem);
+  }
+
+  .team-member p {
+    margin-top: 0.5rem;
+    font-size: 0.9375rem;
+  }
+
+  .team-member ul {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 22rem) {
+  .team-page h1 {
+    font-size: 2.125rem;
+  }
+}
+
+/* With large text, stack the portrait and links before names split mid-word. */
+@container team (max-width: 17rem) {
+  .editorial-cover {
+    padding: 1.25rem 0.75rem;
+  }
+
+  .team-member {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
+  }
+
+  .team-member img {
+    width: min(6rem, 50%);
+    border-radius: 0.75rem;
+  }
+
+  .team-member a {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.25rem;
+  }
+
+  .team-member a span {
+    grid-column: 1 / -1;
+    margin: 0;
+  }
+
+  .team-member a svg {
+    grid-area: 1 / 2;
+  }
+}
+
+.brand-kit {
+  --brand-gap: clamp(1rem, 2vw, 1.75rem);
 }
 
 .brand-kit h3,
@@ -2825,14 +2959,6 @@ rsjs-island {
   font-size: 1.0625rem;
   font-weight: 500;
   letter-spacing: -0.02em;
-}
-
-.brand-kit section {
-  margin-top: clamp(3rem, 5.5vw, 5rem);
-}
-
-.brand-cover + section {
-  margin-top: clamp(2.75rem, 4.25vw, 4rem);
 }
 
 .brand-archive,
@@ -2945,7 +3071,7 @@ rsjs-island {
   display: grid;
   place-items: center;
   height: clamp(12rem, 17.5vw, 16rem);
-  border-radius: var(--brand-radius);
+  border-radius: var(--editorial-radius);
   background: #f6f6f6;
 }
 

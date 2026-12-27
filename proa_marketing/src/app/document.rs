@@ -72,7 +72,7 @@ pub(super) fn head_config() -> HeadConfig {
         .expect("valid shared marketing metadata")
 }
 
-/// Editorial pages use the marketing navigation and the same reading tools as the docs.
+/// Editorial pages use the marketing navigation and the same typography as the docs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Style {
     Marketing,
@@ -193,7 +193,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for SiteMetadata<'_> {
 /// Shared assets for the site header and the optional article reading tools.
 struct PageHead<'a> {
     path: &'a str,
-    article_tools: bool,
+    style: Style,
 }
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for PageHead<'_> {
@@ -208,14 +208,17 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for PageHead<'_> {
             <link rel="stylesheet" href={cx.url(STYLESHEET_PATH)} />
             <script type="module" src={cx.url("public/search.mjs")}></script>
             {SITE_SANS.head(cx)?}
-            {if self.article_tools {
+            {if self.style != Style::Marketing {
                 READING_MONO.head(cx)?;
-                WebRenderSync::render(
-                    html_sync! {
-                        <script src={cx.url("public/docs.js")} defer></script>
-                    },
-                    cx,
-                )?;
+                // Team profiles have no code blocks, copy buttons or article navigation.
+                if self.path != routes::TEAM {
+                    WebRenderSync::render(
+                        html_sync! {
+                            <script src={cx.url("public/docs.js")} defer></script>
+                        },
+                        cx,
+                    )?;
+                }
             }}
             // Must stay a blocking inline script in `<head>`: it decides the
             // theme before first paint, so a deferred module (an rsjs island)
@@ -269,7 +272,7 @@ impl<C: WebRender> WebRender for SiteDocument<C> {
                 <html lang="en" data-site-document class={self.class}>
                     <head>
                         {proa_core::to_async(PageHead {
-                            article_tools: self.style != Style::Marketing,
+                            style: self.style,
                             path: self.uri.path(),
                         })}
                     </head>
@@ -304,10 +307,12 @@ mod tests {
         );
 
         let app = crate::app::routes();
-        for (path, article_tools) in [
-            (routes::HOME, false),
-            (routes::DOCS, true),
-            (routes::BRAND, true),
+        for (path, mono, article_tools) in [
+            (routes::HOME, false, false),
+            (routes::DOCS, true, true),
+            (routes::BLOG, true, true),
+            (routes::BRAND, true, true),
+            (routes::TEAM, true, false),
         ] {
             let response = app
                 .clone()
@@ -317,7 +322,16 @@ mod tests {
             assert!(response.status().is_success(), "{path}");
             let bytes = to_bytes(response.into_body(), 2_000_000).await.unwrap();
             let html = std::str::from_utf8(&bytes).unwrap();
-            for (font, expected) in [(&SITE_SANS, true), (&READING_MONO, article_tools)] {
+            assert_eq!(
+                html.matches(&format!(
+                    r#"<script src="{}" defer"#,
+                    static_assets::get().url("docs.js").unwrap()
+                ))
+                .count(),
+                usize::from(article_tools),
+                "{path}"
+            );
+            for (font, expected) in [(&SITE_SANS, true), (&READING_MONO, mono)] {
                 let face = &font.faces()[0];
                 let name = face.url.rsplit('/').next().unwrap();
                 assert_eq!(
