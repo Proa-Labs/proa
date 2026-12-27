@@ -69,15 +69,22 @@ struct Org {
 // `Workspace::new` and `Billing::new` take this extractor. A rejection here is the
 // response for both. A real application also checks that the viewer may see it.
 impl FromRequestParts<Site> for Account {
-    type Rejection = StatusCode;
+    // A document visit should show the rejection. Some browsers replace an
+    // empty 404 with a generic network error.
+    type Rejection = (StatusCode, &'static str);
 
-    async fn from_request_parts(parts: &mut Parts, site: &Site) -> Result<Self, StatusCode> {
+    async fn from_request_parts(parts: &mut Parts, site: &Site) -> Result<Self, Self::Rejection> {
         // The layout and the Page both ask: look the account up once per request.
         if let Some(account) = parts.extensions.get::<Self>() {
             return Ok(account.clone());
         }
-        let Path(Org { org }) = parts.extract().await.map_err(|_| StatusCode::BAD_REQUEST)?;
-        let account = site.find(&org).ok_or(StatusCode::NOT_FOUND)?;
+        let Path(Org { org }) = parts
+            .extract()
+            .await
+            .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid workspace path"))?;
+        let account = site
+            .find(&org)
+            .ok_or((StatusCode::NOT_FOUND, "Workspace not found"))?;
         parts.extensions.insert(account.clone());
         Ok(account)
     }

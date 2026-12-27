@@ -1,243 +1,123 @@
 ---
 title: Layouts and Pages
-description: Create role-marked Pages, compose shared layouts, and connect them to routes.
+description: Build a shop with .page(), .page_html(), .layout() and .document(). See what stays in place when a visitor follows a link.
+keywords: [PageRoutes, "src/app", ".layout()", ".document()", Outlet, ComponentRole, PAGE, LAYOUT, "nested layouts", "persistent layouts", Shell]
 ---
 
-A **Page** is the selected content for a document. A **layout** wraps Pages with shared UI and metadata defaults. The [Page router](/docs/framework/page-router) can compose them for a whole section.
+Open a shop's product list, expand the delivery information and choose a product. The product details should replace the list. The delivery information should stay open.
 
-```rust filename="src/app/mod.rs"
+Put the shop sidebar in a **layout** and the changing content in a **Page**. A **document** supplies the outer HTML, including the head and body. Here is the entire route tree for the shop.
+
+```rust filename="src/app/mod.rs" check="shop/mod"
+mod catalog;
+mod document;
+mod layout;
+mod product;
+
 use axum::Router;
 use proa::axum::PageRoutes;
+use catalog::Catalog;
+use document::SiteDocument;
+use layout::ShopLayout;
+use product::ProductPage;
 
-let pages: Router = Router::new()
-    .page_html("/about", About)
-    .page("/guide", Guide)
-    .layout(Navigation)
-    .document(SiteDocument);
-```
+pub fn routes() -> Router {
+    let shop = Router::new()
+        .page("/", Catalog)
+        .page_html("/products/{id}", ProductPage)
+        .layout(ShopLayout);
 
-The router provides a managed head and a minimal document by default. Router layouts use `WebRender` to accept a child that may stream. `.document` supplies the outer HTML, while `.layout` wraps the content inside the body. See the [complete example](/docs/framework/page-router#share-navigation-with-a-layout) to implement both.
-
-## Compose a document in a handler
-
-In a generated project or a custom handler, you can also compose the document directly. The following sections walk through that approach.
-
-```rust filename="src/routes.rs"
-use proa::axum::RouteResponse;
-use crate::{layouts::RootDocument, pages::ContentPage};
-
-async fn about() -> RouteResponse {
-    RouteResponse::ssr(RootDocument {
-        children: ContentPage {
-            title: "About",
-            message: "Meet the people behind Acme.",
-        },
-    })
+    Router::new()
+        .nest("/shop", shop)
+        .document(SiteDocument)
 }
 ```
 
-For this explicit `RouteResponse::ssr` handler, enable the managed head with `FrameworkBuilder::with_head`, as [Connect Pages to routes](#connect-pages-to-routes) shows. Without it, the response is a 500.
+![SiteDocument owns the head and body. ShopLayout keeps its sidebar while the outlet changes from Catalog at /shop to ProductPage at /shop/products/42.](public/images/docs/nested-layouts-content.svg)
 
-Both are ordinary render components; declare their intent with `const ROLE` on the render-trait implementation.
-
-| Component | Role | Metadata lifecycle |
-| --- | --- | --- |
-| Shared layout | `ComponentRole::LAYOUT` | Contribute defaults; render the child with metadata still open. |
-| Selected Page | `ComponentRole::PAGE` | Finalize metadata before rendering its own body. |
-| Ordinary body component | `ComponentRole::COMPONENT` (default) | Skip head invocation entirely. |
-
-![Source files and two nested LAYOUT components around one selected PAGE.](public/images/docs/nested-layouts-content.svg)
-
-In this example the router selects a handler that composes the layout and Page. Rust filenames organize the code; URLs are registered explicitly. See [Routing](/docs/framework/routing) for route patterns and request parameters.
+To run this example, use the [manifest](/docs/framework/page-router#organize-the-app) and [main.rs](/docs/framework/page-router#start-the-server) from the Page router guide. Replace its `src/app/` folder with the four files on this page and [product.rs](/docs/framework/routing#give-a-new-page-a-url) from Routing. The documentation tests compile this exact combination.
 
 ## Create a Page
 
-Declare `PAGE` even when a Page inherits all of its metadata. This example accepts its content through props and uses the same title in the head and body:
+The catalog owns the contents of `<main>`. It also supplies the title and a Markdown representation for readers that request it. Keep the product path in one place and call `cx.url(PRODUCT)` in both views. If the app is mounted at `/apps/demo`, both links then point to `/apps/demo/shop/products/42`.
 
-![A Rust Page component is selected by a registered route and renders the page's main content.](public/images/docs/page-and-route.svg)
-
-```rust filename="src/pages/content.rs"
+```rust filename="src/app/catalog.rs" check="shop/catalog"
 use proa::{
-    ComponentRole, DataLoader, SyncHeadOperation, WebContext, WebRenderSync,
-    WriteError,
+    html_sync, md_sync, ComponentRole, MdRenderSync, SyncHeadOperation,
+    WebContext, WebRenderSync, WriteError,
 };
-use proa::html_sync;
 
-pub struct ContentPage {
-    pub title: &'static str,
-    pub message: &'static str,
-}
+const PRODUCT: &str = "/shop/products/42";
 
-impl<L: DataLoader> WebRenderSync<L> for ContentPage {
+#[derive(Clone, Copy)]
+pub struct Catalog;
+
+impl WebRenderSync for Catalog {
     const ROLE: ComponentRole = ComponentRole::PAGE;
 
-    fn render_head(&self, cx: &mut WebContext<L>) -> impl SyncHeadOperation {
-        cx.head_mut().title(self.title)
+    fn render_head(&self, cx: &mut WebContext) -> impl SyncHeadOperation {
+        cx.head_mut().title("Catalog")
     }
 
-    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+    fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
         html_sync! {
-            <main data-content-page>
-                <h1>{self.title}</h1>
-                <p>{self.message}</p>
+            <main data-catalog>
+                <h1>"Catalog"</h1>
+                <a href={cx.url(PRODUCT)}>"Product 42"</a>
             </main>
         }
         .render(cx)
     }
 }
-```
 
-The Page renders inside a managed document, configured below. Its `render_head` completes before its `render` body starts. A Page with no hook still declares `PAGE` and seals inherited metadata.
+impl MdRenderSync for Catalog {
+    fn render_md(self, cx: &mut WebContext) -> Result<(), WriteError> {
+        md_sync! { r###"
+            # Catalog
 
-These first examples use `WebRenderSync` and `html_sync!` because they do not await data. [Async Pages and layouts](#async-pages-and-layouts) use the same roles.
-
-## Create a root layout
-
-A root layout owns the document's `<html>`, `<head>`, and `<body>`. Put `{cx.head()}` at the position where generated metadata belongs, then render the child through the template.
-
-![RootDocument declares LAYOUT, owns the document and head outlet, and wraps a ContentPage declaring PAGE.](public/images/docs/layout-and-page.svg)
-
-```rust filename="src/layouts/root.rs"
-use proa::{
-    ComponentRole, DataLoader, SyncHeadOperation, WebContext, WebRenderSync,
-    WriteError,
-};
-use proa::html_sync;
-
-pub struct RootDocument<C> {
-    pub children: C,
-}
-
-impl<L, C> WebRenderSync<L> for RootDocument<C>
-where
-    L: DataLoader,
-    C: WebRenderSync<L>,
-{
-    const ROLE: ComponentRole = ComponentRole::LAYOUT;
-
-    fn render_head(&self, cx: &mut WebContext<L>) -> impl SyncHeadOperation {
-        cx.head_mut().title("Acme")?;
-        cx.head_mut().title_template("%s | Acme")?;
-        cx.head_mut().description("News and products from Acme.")?;
-        Ok(())
-    }
-
-    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        html_sync! {
-            <!DOCTYPE html>
-            <html lang="en" data-root-document>
-                <head>
-                    <meta charset="utf-8" />
-                    <meta name="viewport" content="width=device-width, initial-scale=1" />
-                    {cx.head()}
-                </head>
-                <body>
-                    <header>
-                        <a href={cx.url("/")}>"Acme"</a>
-                    </header>
-                    {self.children}
-                </body>
-            </html>
+            [Product 42]({cx.url(PRODUCT)})
+            "###
         }
-        .render(cx)
+        .render_md(cx)
     }
 }
 ```
 
-The layout supplies a default title and description. Its title template applies to descendant titles. The selected Page can override the description or any other field it writes. Charset and viewport are manual tags in the template.
+Use `.page()` for this component. A Page with only an HTML renderer, like `ProductPage`, uses `.page_html()`. Both declare `ComponentRole::PAGE` even if they inherit every metadata field.
 
-Use template composition for children. A raw `self.children.render(cx)` call invokes only the child's body and skips lifecycle dispatch.
+![The same Catalog component serves /shop as HTML and /shop/index.md as Markdown. Only the HTML view includes the sidebar.](public/images/docs/page-and-route.svg)
 
-## Connect Pages to routes
+## Share a layout
 
-Re-export the components from your `pages` and `layouts` modules. Each handler chooses the tree it renders. The same Page component can serve different routes with different props:
+The router passes `ShopLayout` an `Outlet`. Think of it as the spot where the selected Page goes. In this tuple struct, `{self.0}` puts that child immediately after the sidebar.
 
-```rust filename="src/routes.rs"
-use axum::{routing::get, Router};
-use proa::{HeadConfig, HeadUrlPolicy};
-use proa::axum::{FrameworkBuilder, RouteResponse};
-use crate::{layouts::RootDocument, pages::ContentPage};
+```rust filename="src/app/layout.rs" check="shop/layout"
+use proa::{html, ComponentRole, RenderOutcome, WebContext, WebRender, WriteError};
+use std::future::Future;
 
-async fn home() -> RouteResponse {
-    RouteResponse::ssr(RootDocument {
-        children: ContentPage {
-            title: "Home",
-            message: "Welcome to Acme.",
-        },
-    })
-}
+pub struct ShopLayout<C>(pub C);
 
-async fn about() -> RouteResponse {
-    RouteResponse::ssr(RootDocument {
-        children: ContentPage {
-            title: "About",
-            message: "Meet the people behind Acme.",
-        },
-    })
-}
-
-pub fn router() -> Result<Router, Box<dyn std::error::Error>> {
-    let routes = Router::new()
-        .route("/", get(home))
-        .route("/about", get(about));
-    let head = HeadConfig::default()
-        .with_urls(HeadUrlPolicy::new("https://acme.example", "/")?);
-
-    Ok(FrameworkBuilder::new()
-        .with_head(head)
-        .with_dynamic_routes(routes)
-        .try_build()?)
-}
-```
-
-Use your configured public origin in place of `https://acme.example`. `FrameworkBuilder::with_head` enables managed metadata for rendered routes.
-
-A request to `/about` selects the `about` handler, composes `RootDocument → ContentPage`, and produces this head:
-
-```html filename="Generated head for /about"
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>About | Acme</title>
-<meta name="description" content="News and products from Acme.">
-```
-
-There is one document, one head outlet, and one selected Page. Components declaring `LAYOUT` or `PAGE` require managed rendering, even without a head hook. They cannot render through a plain `WebContext::new()` or a `.without_head()` response.
-
-## Nest layouts
-
-A layout can render another layout as its child. This shop layout adds shared navigation and supplies a nearer title template:
-
-```rust filename="src/layouts/shop.rs"
-use proa::{
-    ComponentRole, DataLoader, SyncHeadOperation, WebContext, WebRenderSync,
-    WriteError,
-};
-use proa::html_sync;
-
-pub struct ShopLayout<C> {
-    pub children: C,
-}
-
-impl<L, C> WebRenderSync<L> for ShopLayout<C>
-where
-    L: DataLoader,
-    C: WebRenderSync<L>,
-{
+impl<C: WebRender> WebRender for ShopLayout<C> {
     const ROLE: ComponentRole = ComponentRole::LAYOUT;
 
-    fn render_head(&self, cx: &mut WebContext<L>) -> impl SyncHeadOperation {
-        cx.head_mut().title_template("%s | Shop")?;
-        cx.head_mut().description("Explore the Acme shop.")?;
-        Ok(())
+    async fn render_head(&self, cx: &mut WebContext) -> Result<(), WriteError> {
+        cx.head_mut().title_template("%s | Shop")
     }
 
-    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        html_sync! {
+    fn render(
+        self,
+        cx: &mut WebContext,
+    ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+        html! {
             <section data-shop-layout>
-                <nav aria-label="Shop">
-                    <a href={cx.url("/shop")}>"Products"</a>
-                </nav>
-                {self.children}
+                <aside aria-label="Shop">
+                    <a href={cx.url("/shop")}>"All products"</a>
+                    <details>
+                        <summary>"Delivery"</summary>
+                        <p>"Orders ship every weekday."</p>
+                    </details>
+                </aside>
+                {self.0}
             </section>
         }
         .render(cx)
@@ -245,72 +125,96 @@ where
 }
 ```
 
-Compose the nesting in a handler. Re-export `ShopLayout` from your `layouts` module first:
+A single `WebRender` layout accepts both synchronous and streaming Pages. Use `html!` so Proa runs the child's rendering lifecycle. Render the outlet exactly once.
 
-```rust filename="Shop handler"
-use crate::layouts::ShopLayout;
+## Create a root layout
 
-async fn shop() -> RouteResponse {
-    RouteResponse::ssr(RootDocument {
-        children: ShopLayout {
-            children: ContentPage {
-                title: "Products",
-                message: "Find your next everyday essential.",
-            },
-        },
-    })
+For navigation shared across the whole site, apply `.layout(SiteLayout)` to the outer router after its `.nest(...)` calls. If all you need is a standard HTML document, you can stop there. Proa already provides one.
+
+Use `.document(SiteDocument)` to own the HTML tags, language, fonts or global styles. Put `{cx.head()}` once inside `<head>` and the child once inside `<body>`.
+
+```rust filename="src/app/document.rs" check="shop/document"
+use proa::{html, ComponentRole, RenderOutcome, WebContext, WebRender, WriteError};
+use std::future::Future;
+
+pub struct SiteDocument<C>(pub C);
+
+impl<C: WebRender> WebRender for SiteDocument<C> {
+    const ROLE: ComponentRole = ComponentRole::LAYOUT;
+
+    fn render(
+        self,
+        cx: &mut WebContext,
+    ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+        html! {
+            <!DOCTYPE html>
+            <html lang="en">
+                <head>
+                    <meta charset="utf-8" />
+                    <meta name="viewport" content="width=device-width, initial-scale=1" />
+                    {cx.head()}
+                </head>
+                <body>{self.0}</body>
+            </html>
+        }
+        .render(cx)
+    }
 }
 ```
 
-Register it with `.route("/shop", get(shop))`. The explicitly composed tree is `RootDocument → ShopLayout → ContentPage`:
+![The Page supplies Product 42. ShopLayout applies the title template, and SiteDocument writes Product 42 | Shop into the head.](public/images/docs/layout-and-page.svg)
 
+## Connect Pages to routes
 
-```html filename="Generated title and description"
-<title>Products | Shop</title>
-<meta name="description" content="Explore the Acme shop.">
+Run `cargo run` and open `http://127.0.0.1:3000/shop`. Expand **Delivery**, follow **Product 42**, then press Back. In a [supported browser](/docs/framework/linking#persistent-layouts), the title and main content change while Delivery stays open. Refresh the tab to see a fresh document.
+
+| Request | What to look for |
+| --- | --- |
+| `GET /shop` | The sidebar and catalog. The tab reads **Catalog &#124; Shop** |
+| `GET /shop/products/42` | The same sidebar with a product. The tab reads **Product 42 &#124; Shop** |
+| `GET /shop/index.md` | A Markdown heading and product link, without the sidebar |
+| `GET /shop/products/42/index.md` | No Markdown route, because the product is HTML-only |
+
+## Nest layouts
+
+Read the calls from the Page outwards. A layout wraps Pages already registered on that router, including nested routers. For example, to keep a site header while moving between the shop and support, register the shared site layout last.
+
+```rust filename="src/app/mod.rs"
+Router::new()
+    .nest("/shop", shop)
+    .page_html("/support", Support)
+    .layout(SiteLayout)
+    .document(SiteDocument)
 ```
 
-The nearest ancestor template applies once: the title uses `Shop`. The Page seals metadata after its hook; the layouts remain ancestors around its body. Ordinary cards, buttons, and islands inside the Page keep the default `COMPONENT` role.
+Moving from the catalog to a product keeps both layouts. Going to Support keeps `SiteLayout` and removes `ShopLayout`. Layouts stack, but only the closest document runs. A different document causes a full page load.
 
-These examples render the composed tree on each server request. Keep interactive behavior in RSJS islands inside the selected Page.
+When the sidebar depends on an account, take an extractor before the outlet, as in [Desk's workspace layout](https://github.com/Proa-Labs/proa/tree/main/examples/desk/src/app/workspace). Use `data-workspace={account.id}` on the wrapper so switching accounts replaces the sidebar even when the names match.
 
 ## Async Pages and layouts
 
-When a head or body needs to await data, implement `WebRender<L>` and use `html!` for asynchronous child composition. An async head hook returns `Result` directly:
+Use `WebRender` and `html!` when a Page needs to await a loader or stream part of the body. Register it the same way. See [Load metadata from data](/docs/framework/metadata#load-metadata-from-data) and [Streaming SSR](/docs/core/streaming-ssr).
 
-```rust filename="Inside a Page's WebRender<L> implementation"
-const ROLE: ComponentRole = ComponentRole::PAGE;
-
-async fn render_head(&self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-    let key = LoadKey::named(
-        "product",
-        cx.param("id").ok_or_else(|| WriteError::render("missing product id"))?,
-    );
-    let product = cx.load_typed::<Product>(key).await?;
-    cx.head_mut().title(product.name.clone())?;
-    Ok(())
-}
-```
-
-Use a `WebRender` layout around an async Page, keeping `ROLE = LAYOUT` on that implementation. A sync-only child inside an async tree uses `to_async(child)`. Return `RouteResponse::ssr(document)` for either tree. A sync-only root renders in one buffer. A `WebRender` root streams and can send `Suspense` fallbacks with the shell.
-
-The [metadata guide](/docs/framework/metadata) covers async document templates, request-scoped loader reuse, and social images. [Routing](/docs/framework/routing#read-route-parameters-from-cx) shows how the route above supplies `cx.param("id")`.
+Put access checks in [extractors](/docs/framework/page-router#load-data-and-check-access). A request for Markdown runs the extractors and head hooks, then skips the layout's HTML body. A check inside the sidebar's `render` method would miss that request.
 
 ## Roles are explicit
 
-Declaring `PAGE` or `LAYOUT` controls metadata lifecycle; it does not register a URL or wrap another component automatically. A Page still needs `PAGE` when it has no head hook. A layout above it uses `LAYOUT`. There must be exactly one selected Page in each managed document.
+| Component | Role | Responsibility |
+| --- | --- | --- |
+| Selected Page | `PAGE` | The one Page for this request, including inherited-only Pages |
+| Layout or custom document | `LAYOUT` | Shared markup and metadata above the Page |
+| Ordinary child | `COMPONENT` by default | Body content inside a Page |
 
-These rules apply equally to sync, async, Send, `to_async`, and `to_send` rendering. A `LAYOUT` must be above the selected Page; it is rejected after metadata seals or inside Suspense, captures, and fallbacks, even when its hook is the default no-op. A visual wrapper used inside a Page or in a manual document keeps the default `COMPONENT` role.
+Set the role on the render implementation the router uses. Only Pages and ancestor layouts can supply `render_head`. Keep them outside `Suspense` and body-only fragments. Use `proa lint src/app --deny warnings` to check head hooks and `proa check` to catch a missing Page boundary.
 
-A head override with a missing role or an explicit `COMPONENT` role fails `cargo build` with `render_head requires an explicit role`, for sync and async hooks alike (`cargo check` does not instantiate the assertion). Run `cargo proa lint <changed-paths> --deny warnings` too: it reports the same mistake without a build, and also flags `cx.head_mut()` setters inside `render`, and layouts or Pages rendered inside `Suspense` or inside another Page.
+## Compose a document in a handler
 
-`proa check` also reports `render/head-page-missing` when a managed layout forwards its only body slot directly to a component with no Page boundary and a static body. It follows named imports and re-exports. For dynamically selected children, test the rendered route and its status.
+Existing handlers can still return `RouteResponse::ssr(...)` and build the component tree themselves. If you need a custom status or fallback inside a Page router, extract `Shell` and call `shell.render(page)` to reuse the registered layouts. See [Rendering a 404 page](/docs/framework/errors#rendering-a-404-page).
 
-Proa also has a route-metadata `Layout` trait and `Route::layout` constructor. They describe metadata in a route specification; they do not compose the rendered HTML or replace these component roles. [Route specifications](/docs/framework/routing#route-specifications) explains when to use them.
+`Route::layout` in a [route specification](/docs/framework/routing#route-specifications) describes metadata. Use the router's `.layout()` method to compose the HTML shown here.
 
 ## Next steps
 
-- [Routing](/docs/framework/routing): URL patterns, nesting, and request parameters.
-- [Metadata and OG images](/docs/framework/metadata): head mutations and generated HTML.
-- [HTML rendering](/docs/core/html-rendering): synchronous and async composition.
-- [Linking and navigating](/docs/framework/linking): public URLs and mount prefixes.
+- [Linking and navigating](/docs/framework/linking) explains how to keep state, scroll to headings and opt out of a layout visit.
+- [Metadata](/docs/framework/metadata) adds descriptions and social previews to the product Page.
+- [Page caching](/docs/framework/page-caching) shows how to cache the catalog while keeping product details fresh.

@@ -1,41 +1,59 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400" role="img" aria-labelledby="title desc">
-  <title id="title">Pages cached at the edge</title>
-  <desc id="desc">Visitors request HTML from the CDN. Fresh entries skip Proa. A cache miss reaches Proa for rendering. After rollout, deployment invalidates the CDN cache.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 504 344" width="756" height="516" role="img" aria-labelledby="title desc">
+  <title id="title">Which requests reach the server?</title>
+  <desc id="desc">On a hit, the CDN replies with stored public HTML and Proa does no work. On a miss, the CDN gets fresh HTML from Proa and stores a copy. Layout visits go to Proa without reading or writing a cached copy.</desc>
   <style>
-    svg { --bg:#f8fafc; --panel:#fff; --fg:#17243a; --muted:#52647a; --line:#718096; --accent:#087f8c; }
-    @media (prefers-color-scheme:dark) { svg { --bg:#111923; --panel:#192735; --fg:#e6edf5; --muted:#afbdcc; --line:#8296aa; --accent:#52c9c0; } }
-    .panel { fill:var(--panel); stroke:var(--line); stroke-width:1.5; }
-    .label { fill:var(--fg); font:600 16px sans-serif; text-anchor:middle; }
-    .detail { fill:var(--muted); font:13px sans-serif; text-anchor:middle; }
-    .arrow { fill:none; stroke:var(--line); stroke-width:1.5; marker-end:url(#arrow); }
-    .purge { fill:none; stroke:var(--accent); stroke-width:1.5; stroke-dasharray:5 4; marker-end:url(#purge); }
+    svg { --bg:#f6f6f6; --paper:#fff; --ink:#0d0d0d; --muted:#5d5d5d; --line:#dedede; --mark:#9a9a9a }
+    @media (prefers-color-scheme:dark) {
+      svg { --bg:#1c1c1c; --paper:#272727; --ink:#f6f6f6; --muted:#c2c2c2; --line:#454545; --mark:#878787 }
+    }
+    text { fill:var(--ink); font:16px Geist,-apple-system,system-ui,sans-serif }
+    .bold { font-weight:600 }
+    .canvas { fill:var(--bg) }
+    .muted { fill:var(--muted) }
+    .ink { fill:var(--ink) }
+    .line { stroke:var(--line); fill:none }
+    .dot { fill:var(--paper); stroke:var(--mark); stroke-width:1.5 }
+    .guide { stroke:var(--line); stroke-dasharray:3 4; fill:none }
+    .route { stroke:var(--ink); stroke-width:2; fill:none; stroke-linecap:round; stroke-linejoin:round }
+    @media (min-width:620px) {
+      text { font-size:14px }
+      .code.small { font-size:13px }
+      .big { font-size:18px }
+    }
+    @media (max-width:420px) {
+      text:not(.code):not(.big) { font-size:18px }
+      .code.small { font-size:17px }
+    }
   </style>
-  <defs>
-    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="var(--line)"/></marker>
-    <marker id="purge" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="var(--accent)"/></marker>
-  </defs>
-  <rect width="640" height="400" rx="16" fill="var(--bg)"/>
-  <text x="320" y="34" class="label">Pages cached at the edge</text>
-  <rect x="24" y="70" width="152" height="66" rx="10" class="panel"/>
-  <text x="100" y="98" class="label">Visitor</text>
-  <text x="100" y="119" class="detail">Requests the page</text>
-  <path d="M176 103H241" class="arrow"/>
-  <rect x="244" y="70" width="152" height="66" rx="10" class="panel"/>
-  <text x="320" y="98" class="label">CDN</text>
-  <text x="320" y="119" class="detail">Fresh cached HTML?</text>
-  <path d="M396 103H461" class="arrow"/>
-  <text x="430" y="89" class="detail">Yes</text>
-  <rect x="464" y="70" width="152" height="66" rx="10" class="panel"/>
-  <text x="540" y="98" class="label">Serve HTML</text>
-  <text x="540" y="119" class="detail">No origin request</text>
-  <path d="M320 136V203" class="arrow"/>
-  <text x="370" y="173" class="detail">Miss / refresh</text>
-  <rect x="244" y="206" width="152" height="66" rx="10" class="panel"/>
-  <text x="320" y="234" class="label">Proa renders</text>
-  <text x="320" y="255" class="detail">CDN stores the HTML</text>
-  <path d="M396 239H424V145H387" class="arrow"/>
-  <rect x="24" y="314" width="592" height="58" rx="10" class="panel"/>
-  <text x="320" y="339" class="label">New deployment completes</text>
-  <text x="320" y="359" class="detail">Deployment invalidates the CDN cache</text>
-  <path d="M100 314V175H259V139" class="purge"/>
+  <rect x="0" y="0" width="504" height="344" rx="12" class="canvas"/>
+  <text x="146" y="40" class="bold" text-anchor="middle">Visitor</text>
+  <text x="293" y="40" class="bold" text-anchor="middle">CDN</text>
+  <text x="440" y="40" class="bold" text-anchor="middle">Proa</text>
+  <path d="M24 58H480M24 146H480M24 234H480" class="line"/>
+  <path d="M146 58v46m0 48v40m0 48v38M293 58v46m0 48v40M440 58v46m0 48v40m0 48v38" class="guide"/>
+  <g transform="translate(0 89)">
+    <text x="24" y="6" class="bold">Hit</text>
+    <path d="M146 0H283" class="route"/>
+    <circle cx="146" cy="0" r="5.5" class="dot"/>
+    <circle cx="293" cy="0" r="9" class="ink"/>
+    <path d="M268 -5l5 5-5 5" class="route"/>
+    <text x="24" y="38" class="muted">The CDN serves its saved HTML.</text>
+  </g>
+  <g transform="translate(0 177)">
+    <text x="24" y="6" class="bold">Miss</text>
+    <path d="M146 0H430" class="route"/>
+    <circle cx="146" cy="0" r="5.5" class="dot"/>
+    <circle cx="293" cy="0" r="5.5" class="dot"/>
+    <circle cx="440" cy="0" r="9" class="ink"/>
+    <path d="M415 -5l5 5-5 5" class="route"/>
+    <text x="24" y="38" class="muted">The CDN stores fresh HTML from Proa.</text>
+  </g>
+  <g transform="translate(0 265)">
+    <text x="24" y="6" class="bold">Bypass</text>
+    <path d="M146 0H430" class="route"/>
+    <circle cx="146" cy="0" r="5.5" class="dot"/>
+    <circle cx="440" cy="0" r="9" class="ink"/>
+    <path d="M415 -5l5 5-5 5" class="route"/>
+    <text x="24" y="38" class="muted">A layout visit skips the cache.</text>
+  </g>
 </svg>

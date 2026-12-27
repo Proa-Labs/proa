@@ -717,6 +717,434 @@ async fn a_layout_wraps_every_page_above_it_and_none_below() {
 }
 
 #[tokio::test]
+async fn only_registered_layouts_advertise_matching_outlets() {
+    let section = || {
+        Router::new()
+            .page("/", Leaf("Index"))
+            .page_html("/details", Leaf("Details"))
+            .layout(Inner)
+    };
+    let app = app(Router::new()
+        .nest("/first", section())
+        .nest("/second", section())
+        .nest("/full", section().without_layout_navigation())
+        .layout(Outer)
+        .page_html("/plain", Leaf("Plain")));
+    let keys = |body: &str| {
+        body.split("<!--proa:outlet:")
+            .skip(1)
+            .map(|part| part.split_once("-->").unwrap().0.parse::<usize>().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let first = text(send(&app, "/first", "text/html").await).await;
+    assert_eq!(first.matches("<!--/proa:outlet-->").count(), 2);
+    assert_eq!(first.matches("data-proa-navigation=").count(), 1);
+    let outer_inner = keys(&first);
+    assert_eq!(outer_inner.len(), 2);
+    assert_ne!(outer_inner[0], outer_inner[1]);
+
+    let request = Request::get("/first/details")
+        .header("X-Proa-Client", "layout")
+        .header("X-Proa-Layout", format!("0.{}", outer_inner[0]))
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.headers()["x-proa-navigation"], "1");
+    assert_eq!(
+        response.headers()[header::CACHE_CONTROL],
+        "private, no-store"
+    );
+    let payload: serde_json::Value = serde_json::from_str(&text(response).await).unwrap();
+    assert_eq!(keys(payload["html"].as_str().unwrap()), outer_inner);
+    assert_eq!(payload["assets"], "");
+
+    // A second call to the same constructor is a different layout.
+    let second = keys(&html(&app, "/second").await.1);
+    assert_eq!(second[0], outer_inner[0]);
+    assert_ne!(second[1], outer_inner[1]);
+    for path in ["/full", "/plain", "/first/index.md"] {
+        let response = send(&app, path, "text/html").await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert!(!response.headers().contains_key("x-proa-navigation"));
+        let body = text(response).await;
+        assert!(keys(&body).is_empty());
+        assert!(!body.contains("data-proa-navigation"));
+        if path == "/full" {
+            assert_eq!(body.matches("<section ").count(), 2);
+        }
+    }
+}
+
+#[tokio::test]
+async fn layout_payloads_are_private_even_when_the_document_is_cached() {
+    let page = |headers: HeaderMap| {
+        Leaf(if headers.contains_key("x-proa-static") {
+            "Held"
+        } else {
+            "Full"
+        })
+    };
+    let routes = || Router::new().page_html("/", page).layout(Outer);
+    let cache = || PageCacheLayer::new("test");
+    for router in [app(routes().layer(cache())), app(routes()).layer(cache())] {
+        for held in [false, true, false] {
+            let mut request = Request::get("/").header("x-proa-client", "layout");
+            if held {
+                request = request.header("x-proa-static", "menu");
+            }
+            let response = router
+                .clone()
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.headers()["x-proa-page-cache"], "BYPASS");
+            assert_eq!(
+                response.headers()[header::CACHE_CONTROL],
+                "private, no-store"
+            );
+            let payload: serde_json::Value = serde_json::from_str(&text(response).await).unwrap();
+            assert_eq!(
+                payload["title"],
+                if held { "Held | Outer" } else { "Full | Outer" }
+            );
+        }
+        let _ = html(&router, "/").await;
+        let hit = send(&router, "/", "text/html").await;
+        assert_eq!(hit.headers()["x-proa-page-cache"], "HIT");
+        assert_eq!(hit.headers()["server-timing"], "proa-layout");
+        assert_eq!(hit.headers()["x-proa-navigation"], "1");
+    }
+}
+
+#[tokio::test]
+async fn a_different_or_disabled_layout_does_not_start_the_page() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let page = {
+        let calls = calls.clone();
+        move |_: HeaderMap| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Leaf("Report")
+        }
+    };
+    let routes = Router::new()
+        .page_html("/off", page.clone())
+        .without_layout_navigation()
+        .page_html("/other", page.clone())
+        .layout(Inner)
+        .page_html("/plain", page);
+    let app = app(routes);
+    for path in ["/off", "/other", "/plain"] {
+        let request = Request::get(path)
+            .header("x-proa-client", "layout")
+            .header("x-proa-layout", "0.0")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_ACCEPTABLE, "{path}");
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn page_policies_require_a_document_visit_in_both_directions() {
+    let app = app(Router::new()
+        .page_html(
+            "/checkout",
+            Decides(200, header::CONTENT_SECURITY_POLICY, "default-src 'self'"),
+        )
+        .layout(Outer));
+    for client in [false, true] {
+        let mut request = Request::get("/checkout");
+        if client {
+            request = request.header("x-proa-client", "layout");
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            response.headers()[header::CONTENT_SECURITY_POLICY],
+            "default-src 'self'"
+        );
+        assert!(!response.headers().contains_key("x-proa-navigation"));
+        assert!(!text(response).await.contains("data-proa-navigation"));
+    }
+}
+
+#[tokio::test]
+async fn a_route_layer_can_require_document_visits_after_rendering() {
+    use tower_http::set_header::SetResponseHeaderLayer;
+    let app = app(Router::new()
+        .page_html("/checkout", Leaf("Checkout"))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'self'"),
+        ))
+        .merge(Router::new().page_html("/trial", Leaf("Trial")).layer(
+            SetResponseHeaderLayer::overriding(
+                header::CONTENT_SECURITY_POLICY_REPORT_ONLY,
+                HeaderValue::from_static("default-src 'self'"),
+            ),
+        ))
+        .page_html("/", Leaf("Home"))
+        .layout(Outer));
+    let home = send(&app, "/", "text/html").await;
+    assert_eq!(home.headers()["server-timing"], "proa-layout");
+    let trial = send(&app, "/trial", "text/html").await;
+    assert!(trial
+        .headers()
+        .contains_key(header::CONTENT_SECURITY_POLICY_REPORT_ONLY));
+    assert!(!trial.headers().contains_key("server-timing"));
+    for client in [false, true] {
+        let mut request = Request::get("/checkout");
+        if client {
+            request = request.header("x-proa-client", "layout");
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_SECURITY_POLICY],
+            "default-src 'self'"
+        );
+        assert!(!response.headers().contains_key("x-proa-navigation"));
+        assert!(!response.headers().contains_key("server-timing"));
+    }
+}
+
+#[tokio::test]
+async fn checking_a_link_never_dispatches_the_linked_handler() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = {
+        let calls = calls.clone();
+        move || async move {
+            calls.fetch_add(1, Ordering::Relaxed);
+            StatusCode::NO_CONTENT
+        }
+    };
+    let routes = Router::new()
+        .page_html("/", Leaf("Home"))
+        .page_html("/projects/{id}", Leaf("Project"))
+        .route("/projects/new", get(count.clone()))
+        .page_html("/guides/{*rest}", Leaf("Guide"))
+        .layout(Outer);
+    let router = app(routes).route("/invite", get(count));
+    for (path, eligible) in [
+        ("/", true),
+        ("/projects/one", true),
+        ("/projects/new", false),
+        ("/guides/one/two", true),
+        ("/invite", false),
+        ("/unknown", false),
+        ("https://example.com/", false),
+    ] {
+        let request = Request::head("/_proa/visit")
+            .header("x-proa-path", path)
+            .body(Body::empty())
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT, "{path}");
+        assert_eq!(
+            response.headers().contains_key("x-proa-navigation"),
+            eligible,
+            "{path}"
+        );
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        send(&router, "/invite?token=once", "text/html")
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn an_opaque_service_gets_document_navigation() {
+    let pages = || Router::new().page_html("/", Leaf("Home")).layout(Outer);
+    for (router, path) in [
+        (
+            app(Router::new().nest_service("/nested", pages())),
+            "/nested",
+        ),
+        (app(Router::new().fallback_service(pages())), "/"),
+    ] {
+        let response = send(&router, path, "text/html").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(!response.headers().contains_key("server-timing"));
+        assert!(!text(response).await.contains("data-proa-navigation"));
+    }
+}
+
+#[tokio::test]
+async fn layout_requests_follow_nested_mounts_and_catch_all_pages() {
+    let area = Router::new()
+        .page_html("/", Leaf("Overview"))
+        .page_html("/billing", Leaf("Billing"))
+        .page_html("/files/{*path}", Leaf("Files"))
+        .layout(Inner);
+    let app = Router::new().nest("/base", app(Router::new().nest("/w/{org}", area)));
+    for path in [
+        "/base/w/a%26b",
+        "/base/w/acme/billing",
+        "/base/w/acme/files/test/a.txt",
+    ] {
+        let request = Request::get(path)
+            .header("x-proa-client", "layout")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(response.headers()["x-proa-navigation"], "1");
+    }
+}
+
+#[tokio::test]
+async fn a_layout_request_does_not_run_the_wrong_get_handler() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let handler = {
+        let calls = calls.clone();
+        move || async move {
+            calls.fetch_add(1, Ordering::Relaxed);
+            StatusCode::NO_CONTENT
+        }
+    };
+    let routes = Router::new()
+        .page_html("/{slug}", Leaf("Dynamic"))
+        .route("/invite", get(handler.clone()))
+        .route("/download/{id}", any(handler.clone()))
+        .route("/team/{id}/{file}", get(handler.clone()))
+        .route_service(
+            "/files",
+            tower::service_fn({
+                let handler = handler.clone();
+                move |_: Request<Body>| {
+                    let run = handler.clone();
+                    async move { Ok::<_, std::convert::Infallible>(run().await.into_response()) }
+                }
+            }),
+        )
+        .fallback(handler)
+        .layout(Outer);
+    let app = app(Router::new().nest("/app", routes));
+    let visit = async |path: &str| {
+        let request = Request::get(path)
+            .header("x-proa-client", "layout")
+            .body(Body::empty())
+            .unwrap();
+        app.clone().oneshot(request).await.unwrap()
+    };
+    assert_eq!(visit("/app/billing").await.status(), StatusCode::OK);
+    for path in [
+        "/app/invite?token=once",
+        "/app/download/file",
+        "/app/files",
+        "/app/team/7",
+    ] {
+        let response = visit(path).await;
+        assert_eq!(response.status(), StatusCode::NOT_ACCEPTABLE, "{path}");
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
+        assert_eq!(calls.load(Ordering::Relaxed), 0, "{path}");
+        assert_eq!(
+            send(&app, path, "text/html").await.status(),
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(calls.swap(0, Ordering::Relaxed), 1, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn navigation_module_respects_mount_nonce_and_http_method() {
+    let router = || {
+        FrameworkBuilder::new()
+            .with_strict_csp()
+            .with_base_path(BasePath::new("/prefix").unwrap())
+            .with_dynamic_routes(Router::new().page_html("/", Leaf("Index")).layout(Inner))
+            .build()
+    };
+    for (app, mount) in [
+        (router(), ""),
+        (Router::new().nest("/prefix", router()), "/prefix"),
+    ] {
+        let response = send(
+            &app,
+            if mount.is_empty() { "/" } else { mount },
+            "text/html",
+        )
+        .await;
+        let policy = response.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let body = text(response).await;
+        let script = body
+            .split_once("<script ")
+            .unwrap()
+            .1
+            .split_once('>')
+            .unwrap()
+            .0;
+        let attribute = |name| {
+            script
+                .split_once(name)
+                .unwrap()
+                .1
+                .split_once('"')
+                .unwrap()
+                .0
+        };
+        let src = attribute("src=\"");
+        assert!(src.starts_with("/prefix/_proa/navigation."), "{src}");
+        assert!(policy.contains(&format!("'nonce-{}'", attribute("nonce=\""))));
+        let local = if mount.is_empty() {
+            src.strip_prefix("/prefix").unwrap()
+        } else {
+            src
+        };
+        let asset = send(&app, local, "*/*").await;
+        assert_eq!(asset.status(), StatusCode::OK, "{local}");
+        assert_eq!(
+            asset.headers()[header::CONTENT_TYPE],
+            "text/javascript; charset=utf-8"
+        );
+        assert_eq!(
+            asset.headers()[header::CACHE_CONTROL],
+            "public, max-age=31536000, immutable"
+        );
+        let bytes = text(asset).await;
+        assert_eq!(bytes, include_str!("../src/route/navigation.js"));
+        let head = app
+            .clone()
+            .oneshot(Request::head(local).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            head.headers()[header::CONTENT_LENGTH],
+            bytes.len().to_string()
+        );
+        assert!(text(head).await.is_empty());
+        assert_eq!(html(&app, &format!("{local}.old")).await.0, 404);
+        let post = app
+            .oneshot(Request::post(local).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert!(!post.status().is_success());
+    }
+}
+
+#[tokio::test]
 async fn a_layout_that_refuses_a_request_refuses_every_representation() {
     #[derive(Clone, Default)]
     struct Calls(Arc<Mutex<Vec<&'static str>>>);
@@ -788,6 +1216,16 @@ async fn a_layout_that_refuses_a_request_refuses_every_representation() {
         let order = calls.0.lock().unwrap().clone();
         (response.status().as_u16(), order, text(response).await)
     };
+    let calls = Calls::default();
+    let request = Request::get("/area")
+        .header("X-Proa-Client", "layout")
+        .extension(calls.clone())
+        .body(Body::empty())
+        .unwrap();
+    let denied = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert!(!denied.headers().contains_key("x-proa-navigation"));
+    assert_eq!(*calls.0.lock().unwrap(), ["tenant", "member"]);
     for (path, accept) in [
         ("/area", "text/html"),
         ("/area", "text/markdown"),

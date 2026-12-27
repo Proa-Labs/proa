@@ -68,13 +68,17 @@ pub(crate) fn routes() -> Router {
     let context =
         RouteContextLayer::new(Default::default()).with_public_assets(static_assets::get().clone());
 
+    // Dispatch aliases through the same Page stack as a canonical URL. The
+    // outer catch-all is not itself a Page and must not supply its route.
+    let site = context.clone().with_head(document::head_config());
+    let pages = site.clone().wrap(pages);
     collection::other_paths(pages.clone())
         .fallback(not_found::handler)
         .layout(layout::marketing)
         .layout(layout::missing)
         .document(document::missing)
+        .layer(site)
         .merge(pages)
-        .layer(context.clone().with_head(document::head_config()))
         .merge(demos::routes().layer(context))
         .route("/showcase", get(showcase::handler))
 }

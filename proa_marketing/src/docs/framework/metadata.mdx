@@ -5,7 +5,18 @@ description: Add page titles, descriptions, canonical URLs, and social images wi
 keywords: [cx.head_mut, og_image, "og:image", HeadMedia, OpenGraph, metadata]
 ---
 
-Set page metadata in `render_head`. Proa turns your `cx.head_mut()` calls into tags at the `{cx.head()}` outlet in your document.
+When a shopper opens a product, the browser tab should name the product and a shared link should show its image. Set these values in the Page's `render_head` hook. A shared layout can supply defaults for every product.
+
+```rust filename="src/app/mod.rs"
+use axum::Router;
+use proa::axum::PageRoutes;
+
+let routes: Router = Router::new()
+    .page_html("/products/{id}", ProductPage)
+    .layout(ShopLayout);
+```
+
+`.page_html()` and `.page()` enable the managed head automatically. The [default document](/docs/framework/page-router#choose-the-document) already includes the `{cx.head()}` outlet.
 
 This guide covers setup, request-loaded metadata, layout defaults, and sharing images. For individual setters and their generated HTML, see the [metadata reference](/docs/framework/metadata-reference).
 
@@ -40,38 +51,28 @@ For a struct with several fields, use [`cx.head_mut().metadata(HeadMetadata { ..
 
 ### Enable managed metadata
 
-Configure a trusted public origin before rendering the document:
+For a title and a description the default head is sufficient. To resolve relative canonical links, social images, stylesheets and modules, configure your trusted public origin. Use the actual production or staging origin in place of `https://shop.example`.
 
-```rust filename="Route configuration"
+```rust filename="src/main.rs"
 use proa::{HeadConfig, HeadUrlPolicy};
-use proa::axum::RouteResponse;
+use proa::axum::FrameworkBuilder;
 
 let head = HeadConfig::default()
     .with_urls(HeadUrlPolicy::new("https://shop.example", "/")?);
 
-RouteResponse::ssr_stream(document).with_head(head)
-```
-
-Use your configured production or staging origin in place of `https://shop.example`. Proa does not infer it from request headers. The origin resolves canonical, social-image, stylesheet, and module URLs.
-
-To enable metadata for every rendered route, pass the same configuration to the framework builder:
-
-```rust filename="App configuration"
-use proa::axum::FrameworkBuilder;
-
-let app = FrameworkBuilder::new()
+let site = FrameworkBuilder::new()
     .with_head(head)
-    .with_dynamic_routes(router)
+    .with_dynamic_routes(app::routes())
     .try_build()?;
 ```
 
-Use `.without_head()` on a response that keeps a manual document. Components declaring `ROLE = LAYOUT` or `ROLE = PAGE` must render inside a managed document, even without a head hook. Layouts precede the selected Page and cannot render after sealing or inside Suspense/captures/fallbacks. Use the default `COMPONENT` role for body-only wrappers or manual rendering.
+Proa takes the origin from configuration. Keep it independent of request headers. If you already return a `RouteResponse` from a custom handler, `.with_head(head)` can also configure that response.
 
 ### Place the head outlet
 
-Place `{cx.head()}` where the generated tags belong in your layout's document template:
+If you register `.document(SiteDocument)`, place `{cx.head()}` once in its `<head>`. Here `{self.0}` is the outlet supplied to the [document constructor](/docs/framework/layouts-and-pages#create-a-root-layout).
 
-```rust filename="Document layout"
+```rust filename="src/app/document.rs"
 html! {
     <!DOCTYPE html>
     <html lang="en">
@@ -80,7 +81,7 @@ html! {
             <meta name="viewport" content="width=device-width, initial-scale=1" />
             {cx.head()}
         </head>
-        <body>{self.page}</body>
+        <body>{self.0}</body>
     </html>
 }
 .render(cx)
@@ -169,7 +170,7 @@ A Page that only inherits metadata can omit its hook, but it still declares `ROL
 
 ### Configure app-wide defaults
 
-Use `with_defaults` for values shared by your routes, then install the configuration using `with_head(...)` on [FrameworkBuilder](/docs/framework/configuration). Here, `routes` is your application's existing Axum router:
+Use `with_defaults` for values shared by your routes, then install the configuration using `with_head(...)` on [FrameworkBuilder](/docs/framework/configuration). Here `app::routes()` returns the router from `src/app/mod.rs`.
 
 ```rust filename="App configuration"
 use proa::{HeadConfig, HeadUrlPolicy};
@@ -185,7 +186,7 @@ let head = HeadConfig::default()
 
 let app = FrameworkBuilder::new()
     .with_head(head)
-    .with_dynamic_routes(routes)
+    .with_dynamic_routes(app::routes())
     .try_build()?;
 ```
 
@@ -248,7 +249,7 @@ Preparation has a sampled 1 MiB budget and a 30-second streaming deadline. `Head
 
 `Metadata`, `CascadeValue`, route-spec layouts, and `render_metadata_head` remain available for manual documents. They do not automatically feed the managed head. Move their values into defaults or hooks and replace their emitter with `{cx.head()}`.
 
-The previous `cx.head()` inspection getter is `cx.head_state()`. Managed documents use the checked setters on `cx.head_mut()`; legacy void setters are for manual mode. Existing client-navigation payloads keep their JSON format and resolved title; this API does not add client-side head reconciliation.
+The previous `cx.head()` inspection getter is `cx.head_state()`. Managed documents use the checked setters on `cx.head_mut()`; legacy void setters are for manual mode. On a [persistent layout visit](/docs/framework/linking#persistent-layouts), Proa updates the title, description, canonical link, social tags and structured data from the new render. A different stylesheet or executable script can require a new document. Other client-navigation payloads keep their existing format.
 
 ## Next steps
 

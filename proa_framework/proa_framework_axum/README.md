@@ -187,6 +187,23 @@ Router::new()
   middleware.
 - An access check must be an extractor. Markdown leaves out a layout's HTML, and
   a page cache hit skips its `render_head`.
+- With `FrameworkBuilder`, ordinary links between Pages share the deepest
+  matching layout in browsers with Navigation API support. An open menu,
+  sidebar scroll position and RSJS islands in that layout stay mounted.
+  The server still handles each request. A change to the workspace shown by
+  the layout replaces that workspace. Use `data-proa-reload` on an anchor or
+  `.without_layout_navigation()` after a group of Pages to use document visits.
+  A scripted `location.assign(url)` still starts a document visit. If you rely
+  on `beforeunload` to guard unsaved changes, use `.without_layout_navigation()`
+  for those Pages. A Back or Forward visit can commit before the outlet changes.
+  Merge routers before passing them to a single `FrameworkBuilder`.
+  If you apply `RouteContextLayer` yourself, `context.wrap(routes)` installs the
+  layer and serves the navigation module. Call it once on the combined router.
+  Merge the Page routers before wrapping them. Proa reserves `/_proa/visit`,
+  a versioned `/_proa/navigation.*.js` route and the `.proa-layout` and
+  `.proa-layout-catchall` child paths for internal route matching.
+  See [persistent layouts](../../proa_marketing/src/docs/framework/linking.mdx#persistent-layouts)
+  for script lifecycles and a large navigation menu example.
 - Pages get a default HTML document and a managed head. Replace the document
   with `.document(...)`.
 - A router with its own state implements `PageState` to name its data loader.

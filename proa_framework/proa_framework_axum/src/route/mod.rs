@@ -13,6 +13,7 @@ mod context;
 mod layout;
 mod local_executor;
 mod metadata;
+mod navigation;
 mod page_cache;
 mod pages;
 mod representation;
@@ -31,6 +32,7 @@ pub use metadata::{
     Metadata, MetadataRef, OpenGraph, OpenGraphImage, OpenGraphMedia, ResolvedMetadata,
     ResolvedOpenGraphImage, ResolvedOpenGraphMedia, TitleOnly,
 };
+pub use navigation::retains_layout_content;
 pub use page_cache::{PageCacheLayer, PageCacheService};
 pub use pages::{
     route_url, MarkdownPage, Outlet, PageLayout, PageRoutes, PageSource, PageState, RenderPage,

@@ -13,13 +13,12 @@ import re
 import subprocess
 import tempfile
 import tomllib
+import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "proa_marketing/src/docs"
-FENCE = re.compile(r'^```(rust|toml) (?=[^\n]*\bcheck="(\w+(?:/\w+)*)")[^\n]*\n(.*?)^```[ \t]*$', re.M | re.S)
-
-
 CODE = re.compile(r'^```(\w+)([^\n]*)\n(.*?)^```[ \t]*$', re.M | re.S)
+CHECK = re.compile(r'\bcheck="(\w+(?:/\w+)*)"')
 
 
 def check_corpus(project, env):
@@ -63,10 +62,17 @@ def check_corpus(project, env):
                 hooks[name] = ["use proa::*;\nfn render_head(cx: &mut WebContext) -> Result<(), WriteError> {\n"
                                + body + "\nOk(())\n}\n"]
             count += 1
-    for name in ("nested-layouts.svg", "nested-layouts-content.svg", "page-and-route.svg"):
-        diagram = (ROOT / "proa_marketing/public/images/docs" / name).read_text()
-        if ">app.rs<" in diagram or ">routes.rs<" not in diagram:
-            raise ValueError(f"{name} must show the starter route module")
+    # A reader should get a description both in Markdown and when opening
+    # a routing diagram directly.
+    for topic in ("routing", "layouts-and-pages", "page-caching"):
+        page = DOCS / "framework" / f"{topic}.mdx"
+        for alt, name in re.findall(r"!\[([^\]]*)\]\((public/images/docs/[^)]+\.svg)\)", page.read_text()):
+            if not alt.strip():
+                raise ValueError(f"{page}: {name} needs alt text")
+            diagram = ET.parse(ROOT / "proa_marketing" / name)
+            for tag in ("title", "desc"):
+                if not diagram.findtext(f"{{*}}{tag}", "").strip():
+                    raise ValueError(f"{name} needs an accessible {tag}")
     print(f"Checking Rust syntax in {count} documented fences", flush=True)
     subprocess.run(["cargo", "test", "--quiet"], cwd=project, env=env, check=True)
     subprocess.run(["cargo", "run", "--quiet", "--", snippets, project], cwd=project, env=env, check=True)
@@ -109,18 +115,17 @@ def check(project, group, modules, dependencies, cli, env, config_imports=""):
     subprocess.run(command, cwd=project, env=env, check=True)
 
 
-def check_page_router(project, files, env):
+def check_page_router(project, files, pages, env):
     # Use the guide's own manifest and module tree. target/<temp>/ has the
     # same depth as examples/projects/, so its relative path works verbatim.
-    expected = {"Cargo.toml", "src/main.rs", "src/app/mod.rs", "src/app/project.rs",
-                "src/app/layout.rs", "src/app/document.rs"}
+    expected = {"Cargo.toml", "src/main.rs", "src/app/mod.rs", *pages}
     if files.keys() != expected:
         raise ValueError(f"Page router guide has unexpected or missing files: {sorted(expected ^ files.keys())}")
     for name, body in files.items():
         path = project / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(body)
-    print("Compiling the Page router guide and its manifest", flush=True)
+    print(f"Compiling the Page router example with {', '.join(sorted(pages))}", flush=True)
     subprocess.run(["cargo", "check"], cwd=project, env=env, check=True)
 
 
@@ -129,25 +134,33 @@ def main():
     parser.add_argument("--cli", type=Path, required=True)
     args = parser.parse_args()
     router_files = {}
+    walkthroughs = {"shop": {}, "formats": {}}
     groups = {name: defaultdict(list) for name in ("doc-islands", "doc-framework")}
     for page in sorted(DOCS.rglob("*.mdx")):
-        for language, name, body in FENCE.findall(page.read_text()):
-            if page == DOCS / "framework/page-router.mdx":
+        for language, attrs, body in CODE.findall(page.read_text()):
+            if not (checked := CHECK.search(attrs)):
+                continue
+            name = checked[1]
+            group, _, module = name.partition("/")
+            if group in walkthroughs or page == DOCS / "framework/page-router.mdx":
+                files = walkthroughs.get(group, router_files)
                 if language == "toml" and name == "manifest":
                     filename = "Cargo.toml"
                 elif language == "rust":
-                    filename = f"src/{name}.rs"
+                    filename = f"src/app/{module}.rs" if group in walkthroughs else f"src/{name}.rs"
                 else:
                     raise ValueError(f"{page}: unexpected example {name}")
-                if filename in router_files:
+                if f'filename="{filename}"' not in attrs:
+                    raise ValueError(f"{page}: {name} should print the checked path {filename}")
+                if filename in files:
                     raise ValueError(f"{page}: duplicate example {filename}")
-                router_files[filename] = body
+                files[filename] = body
                 continue
             if name.startswith("service/"):
                 continue  # Each service guide compiles with its own documented dependencies.
             if language != "rust":
                 raise ValueError(f"{page}: {name} must be a Rust example")
-            if page.stem in {"routing", "content-negotiation"} or name == "live_server":
+            if page.stem == "errors" or name == "live_server":
                 groups["doc-framework"][name].append(body)
             else:
                 groups["doc-islands"][name].append(body)
@@ -161,7 +174,7 @@ def main():
 
     # Renaming a fence must not silently remove the regression from CI.
     for group, expected in [("doc-islands", {"workbench", "shipping", "components/stock_tile", "cart", "queue", "search_preview", "live_count", "live_receipt"}),
-                            ("doc-framework", {"product", "live_server"})]:
+                            ("doc-framework", {"live_server", "not_found"})]:
         if missing := expected.difference(groups[group]):
             raise ValueError(f"{group} missing checked examples: {sorted(missing)}")
 
@@ -187,7 +200,19 @@ def main():
         project = Path(tmp)
         env["CARGO_TARGET_DIR"] = str(Path(env.get("CARGO_TARGET_DIR", project / "target")).resolve())
         hooks, config_imports = check_corpus(project / "syntax", env)
-        check_page_router(project, router_files, env)
+        shared = {"src/app/layout.rs", "src/app/document.rs"}
+        check_page_router(project, router_files, shared | {"src/app/project.rs"}, env)
+        # Each walkthrough reuses the guide's manifest and main.rs. Compile
+        # it in a fresh tree so no modules from the previous example leak in.
+        for group, expected in [
+            ("shop", shared | {"src/app/catalog.rs", "src/app/product.rs"}),
+            ("formats", {"src/app/guide.rs", "src/app/issue.rs"}),
+        ]:
+            with tempfile.TemporaryDirectory(dir=scratch, prefix=f"proa-doc-{group}-") as root:
+                files = walkthroughs[group]
+                for name in ("Cargo.toml", "src/main.rs"):
+                    files[name] = router_files[name]
+                check_page_router(Path(root), files, expected, env)
         groups["doc-framework"].update(hooks)
         check(project / "framework", "doc-framework", groups["doc-framework"], framework_deps, args.cli.resolve(), env)
         # This linked workspace has a fresh path each run. Remove its

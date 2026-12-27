@@ -139,17 +139,24 @@ async fn page_negotiation_distinguishes_readers_crawlers_and_explicit_requests()
 }
 
 #[tokio::test]
-async fn only_the_docs_reader_can_omit_the_desktop_and_mobile_navigation() {
+async fn layout_visits_reuse_only_the_contents_of_both_sidebar_wrappers() {
     let app = crate::app();
     let page = docs::docs().page_for_path("/docs/guides/billing").unwrap();
-    for (client, sidebars) in [("true", 2), ("docs-article", 0)] {
+    for (client, held, wrappers, menus) in [
+        ("true", "/docs", 2, 2),
+        ("docs-article", "/docs", 0, 0),
+        ("layout", "/docs/cli", 2, 2),
+        ("layout", "/docs", 2, 0),
+    ] {
         let request = Request::get(page.route_path)
             .header(header::ACCEPT, "text/html")
             .header("x-proa-client", client)
+            .header("x-proa-static", held)
             .body(Body::empty())
             .unwrap();
         let response = app.clone().oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-proa-navigation"], "1");
         assert_eq!(
             response.headers()[header::CONTENT_TYPE],
             "application/json; charset=utf-8"
@@ -173,9 +180,24 @@ async fn only_the_docs_reader_can_omit_the_desktop_and_mobile_navigation() {
         )));
         assert_eq!(
             html.matches(r#"data-component="docs-sidebar""#).count(),
-            sidebars
+            wrappers
         );
-        assert_eq!(html.matches(r#"aria-current="page""#).count(), sidebars);
+        assert_eq!(html.matches("data-proa-static").count(), wrappers);
+        assert_eq!(html.matches(r#"aria-current="page""#).count(), menus);
+        assert_eq!(
+            html.matches(r#"class="docs-sidebar-content""#).count(),
+            menus
+        );
+        if client == "layout" {
+            let assets = payload["assets"].as_str().unwrap();
+            assert!(assets.contains("rsjs-runtime"));
+            assert!(!html.contains("rsjs-runtime"));
+            assert!(!assets.contains("data-proa-navigation"));
+            assert!(html.contains("data-proa-navigation"));
+        } else {
+            assert!(payload.get("assets").is_none());
+            assert!(html.contains("rsjs-runtime"));
+        }
     }
 }
 
@@ -234,7 +256,7 @@ async fn section_classes_extend_the_defaults_on_the_correct_elements() {
             .next()
             .unwrap();
         let classes = root
-            .split_once("class=\"")
+            .split_once(" class=\"")
             .unwrap()
             .1
             .split('"')

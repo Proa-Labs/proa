@@ -40,6 +40,7 @@ async fn every_route_has_its_status_title_layout_and_one_account_lookup() {
         ("/w/acme/billing", markdown, 200, 1, "# Billing for Acme"),
         ("/w/acme/billing.md", html, 200, 1, "Current plan Pro"),
         ("/w/missing", html, 404, 1, ""),
+        ("/w/missing/billing", html, 404, 1, ""),
         ("/w/missing/billing.md", html, 404, 1, ""),
         ("/w/acme/unknown", html, 404, 0, ""),
     ] {
@@ -53,7 +54,15 @@ async fn every_route_has_its_status_title_layout_and_one_account_lookup() {
         assert_eq!(response.status().as_u16(), status, "{path} {accept}");
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let body = String::from_utf8(body.to_vec()).unwrap();
-        assert!(body.contains(expected), "{path} {accept}: {body}");
+        if status == 404 && lookups == 1 {
+            assert!(
+                !body.is_empty(),
+                "missing workspace should display a message"
+            );
+            assert!(!body.contains("data-workspace"), "{path} {accept}: {body}");
+        } else if !expected.is_empty() {
+            assert!(body.contains(expected), "{path} {accept}: {body}");
+        }
         assert_eq!(site.reads() - before, lookups, "{path} {accept}");
     }
 }

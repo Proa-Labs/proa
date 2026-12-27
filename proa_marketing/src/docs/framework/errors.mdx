@@ -3,41 +3,51 @@ title: Status, redirects, and errors
 description: Set status codes, return redirects, and render error pages.
 ---
 
-A Proa route is an Axum handler: return an Axum response to decide early, or `RouteResponse` to let the Proa finalizer render a page. This page covers [status in the handler](#setting-status-in-the-handler), [rendered 404 pages](#rendering-a-404-page), [redirects](#redirecting), and [framework errors](#handling-framework-errors).
+A missing product should return HTTP 404, even when the visitor sees a full page with your header and navigation. In a [Page router](/docs/framework/page-router), decide which case you have.
 
-For component-level recovery and fallback UI, see [Error handling](/docs/guides/error-handling).
+| Situation | Where to handle it |
+| --- | --- |
+| No route matches the URL | Use `.fallback(...)` with [`Shell`](#rendering-a-404-page) |
+| A Page exists but its record is missing | Set the status in `render_head` before the body starts |
+| A form, API or redirect needs a specific response | Return an Axum response from `.route(...)` |
+| An optional panel fails to render | Put an [error boundary](/docs/guides/error-handling) around that panel |
 
 ## Setting status in the handler
 
-Return ordinary Axum responses when the handler can decide before rendering:
+An endpoint can return an error without rendering a document. This JSON handler sends a bare 404 for a missing product.
 
-```rust filename="src/routes/product.rs"
-use axum::{
-    extract::Path,
-    http::StatusCode,
-    response::{IntoResponse, Response},
-};
-use proa::axum::RouteResponse;
+```rust filename="src/app/api.rs"
+use axum::{extract::Path, http::StatusCode, Json};
 
-pub async fn product(Path(id): Path<String>) -> Response {
-    let Some(product) = load_product(&id).await else {
-        return (StatusCode::NOT_FOUND, "Not found").into_response();
-    };
-
-    RouteResponse::ssr(ProductPage { product }).into_response()
+pub async fn product(Path(id): Path<u64>) -> Result<Json<Product>, StatusCode> {
+    load_product(id).await.map(Json).ok_or(StatusCode::NOT_FOUND)
 }
 ```
 
-This keeps missing records, auth failures, and validation failures out of the render tree when they do not need a full page shell.
-
-Some error states do need that shell, and those become real pages.
-
 ## Rendering a 404 page
 
-Render a full Proa document when the error state needs the site's layout, metadata, or island bootstrap. For a managed document, declare the selected Page and set its status in the head hook:
+Register the fallback **before** the layout it should use. The `Shell` extractor collects the layouts and document for this request. Give it a Page to fill the outlet.
 
-```rust filename="src/pages/not_found.rs"
-use http::StatusCode;
+```rust filename="src/app/mod.rs"
+use axum::{response::IntoResponse, Router};
+use proa::axum::{PageRoutes, Shell};
+
+async fn missing(shell: Shell) -> impl IntoResponse {
+    shell.render(NotFoundPage)
+}
+
+pub fn routes() -> Router {
+    Router::new()
+        .page_html("/", Home)
+        .fallback(missing)
+        .layout(SiteLayout)
+}
+```
+
+Import `Home`, `SiteLayout` and `NotFoundPage` from their modules. Set the actual status in the Page's head hook. Without that step a Page named `NotFoundPage` can still send 200.
+
+```rust filename="src/app/not_found.rs" check="not_found"
+use axum::http::StatusCode;
 use proa::{ComponentRole, DataLoader, SyncHeadOperation, WebContext, WebRenderSync, WriteError};
 use proa::html_sync;
 
@@ -65,21 +75,19 @@ impl<L: DataLoader> WebRenderSync<L> for NotFoundPage {
 }
 ```
 
-Compose it inside the `RootDocument` from [Layouts and Pages](/docs/framework/layouts-and-pages), then return `RouteResponse::ssr(RootDocument { children: NotFoundPage })`. Enable managed metadata with `FrameworkBuilder::with_head(...)` or the response's `with_head(...)`. This hook works for buffered and streamed documents; the status is decided before the Page body starts.
-
-The same response context also stages headers and cookies.
+Use `curl -i http://127.0.0.1:3000/missing` to verify both the 404 status and the shared layout. A fallback covers unmatched URLs. For a matched Page with a missing record, use the same `set_status` call in that Page’s head hook.
 
 ## Setting headers during render
 
 Components stage response metadata through `cx.response_mut()`:
 
-```rust filename="src/pages/not_found.rs"
-use http::{header, HeaderValue, StatusCode};
+```rust filename="Inside render_head"
+use axum::http::{header, HeaderValue, StatusCode};
 
 cx.response_mut().set_status(StatusCode::CREATED);
 cx.response_mut().insert_header(
     header::CACHE_CONTROL,
-    HeaderValue::from_static("public, max-age=60"),
+    HeaderValue::from_static("private, no-store"),
 );
 cx.response_mut().append_set_cookie(HeaderValue::from_static("theme=dark; Path=/; SameSite=Lax"));
 ```
@@ -90,19 +98,7 @@ Late mutations are exactly what streaming makes possible, so streamed routes nee
 
 ## Setting status on a streamed route
 
-Set status and headers in the handler when the decision is already known:
-
-```rust filename="src/pages/dashboard.rs"
-use axum::http::{header, StatusCode};
-
-(
-    StatusCode::OK,
-    [(header::CACHE_CONTROL, "private, no-store")],
-    RouteResponse::ssr_stream(DashboardPage),
-)
-```
-
-For managed documents, layout and Page `render_head` hooks can also stage status, headers, and cookies before publication. Put data-dependent HTTP decisions there, before the selected Page body starts. Once the Page metadata is sealed and the head outlet is available, Proa publishes those decisions; `can_mutate_headers()` becomes `false` and later mutations are refused.
+A `WebRender` Page registered with `.page_html()` or `.page()` can stream. Use `render_head` to make data-dependent decisions about status, headers and cookies. Once the selected Page seals metadata and the document has reached `{cx.head()}`, Proa can send the headers. After that, `can_mutate_headers()` returns `false`.
 
 Manual streaming documents commit their response head before root rendering, so make their HTTP decisions in the handler. Buffered sync and async routes can stage response metadata until finalization. See [Metadata and streaming](/docs/framework/metadata#metadata-and-streaming).
 
@@ -112,7 +108,7 @@ Redirects avoid the problem entirely: they never enter the render tree.
 
 Use Axum redirects for moved routes, auth gates, and canonical URLs:
 
-```rust filename="src/routes/legacy.rs"
+```rust filename="src/app/legacy.rs"
 use axum::response::Redirect;
 
 pub async fn old_docs_path() -> Redirect {
@@ -122,7 +118,7 @@ pub async fn old_docs_path() -> Redirect {
 
 `Redirect` sends its argument as the `Location` header unchanged. When the app runs under a [URL path prefix](/docs/framework/deployment#serving-behind-a-url-path-prefix), `Redirect::permanent("/docs/framework")` still sends `Location: /docs/framework`, which leaves the mount. Build the target with `proa::axum::app_url`, which adds the configured base path:
 
-```rust filename="src/routes/legacy.rs"
+```rust filename="src/app/legacy.rs"
 use axum::response::Redirect;
 use proa::axum::app_url;
 
@@ -135,20 +131,20 @@ Mounted at `/tracker`, this sends `Location: /tracker/issues`. At the origin roo
 
 When a handler may either redirect or render, return `Response`:
 
-```rust filename="src/routes/account.rs"
+```rust filename="src/app/account.rs"
 use axum::response::{IntoResponse, Redirect, Response};
-use proa::axum::RouteResponse;
+use proa::axum::Shell;
 
-pub async fn account() -> Response {
+pub async fn account(shell: Shell) -> Response {
     if !is_signed_in().await {
         return Redirect::to("/login").into_response();
     }
 
-    RouteResponse::ssr(AccountPage).into_response()
+    shell.render(AccountPage).into_response()
 }
 ```
 
-Your own error types can carry the same decision, once you give them a status code.
+Register this mixed response with `.route("/account", get(account))` before its layout. For a protected `.page()`, put the access check in an extractor so the Markdown URL runs it too.
 
 ## Mapping application errors
 

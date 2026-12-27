@@ -46,6 +46,7 @@ pub struct RouteContext {
     local_stream_executor: Option<LocalStreamExecutor>,
     /// A page cache may store this request's document.
     may_store: bool,
+    pub(super) navigation_route: Option<MatchedPath>,
 }
 
 #[derive(Clone)]
@@ -184,6 +185,7 @@ impl RouteContext {
             head: None,
             local_stream_executor: None,
             may_store: false,
+            navigation_route: None,
         }
     }
 
@@ -478,6 +480,7 @@ pub struct RouteContextLayer {
     public_assets: Option<crate::PublicAssets>,
     framework_assets: Option<proa_core::FrameworkAssets>,
     head: Option<proa_core::HeadConfig>,
+    layout_navigation: bool,
 }
 
 impl RouteContextLayer {
@@ -492,7 +495,18 @@ impl RouteContextLayer {
             public_assets: None,
             framework_assets: None,
             head: None,
+            layout_navigation: false,
         }
+    }
+
+    /// Apply this layer and serve the browser module for shared layouts.
+    ///
+    /// [`FrameworkBuilder`](crate::FrameworkBuilder) does this automatically.
+    /// For a custom Axum stack, call this once on the combined Page router.
+    /// A plain `.layer(context)` still works for server-only rendering.
+    pub fn wrap(mut self, router: axum::Router) -> axum::Router {
+        self.layout_navigation = true;
+        super::navigation::install(router.layer(self))
     }
 
     /// Enable managed head rendering for the document responses in this layer.
@@ -542,6 +556,7 @@ impl<S> Layer<S> for RouteContextLayer {
             public_assets: self.public_assets.clone(),
             framework_assets: self.framework_assets.clone(),
             head: self.head.clone(),
+            layout_navigation: self.layout_navigation,
         }
     }
 }
@@ -555,6 +570,7 @@ pub struct RouteContextService<S> {
     public_assets: Option<crate::PublicAssets>,
     framework_assets: Option<proa_core::FrameworkAssets>,
     head: Option<proa_core::HeadConfig>,
+    layout_navigation: bool,
 }
 
 impl<S> Service<axum::http::Request<Body>> for RouteContextService<S>
@@ -589,6 +605,11 @@ where
 
         let mut context = RouteContext::new(self.computed_metadata.clone());
         context.may_store = outer_cache;
+        // A service mounted with nest_service or fallback_service has its
+        // own matcher. This router cannot vouch for Pages inside it.
+        if self.layout_navigation {
+            context.navigation_route = req.extensions().get::<MatchedPath>().cloned();
+        }
         context.head = self.head.clone();
         context.set_is_client_request(is_client_request);
         context.set_current_request_parts(current_method, current_headers, current_uri);

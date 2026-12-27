@@ -4,12 +4,13 @@ description: Return expected errors from handlers and recover from server render
 keywords: [ErrorBoundary, error boundary, error boundaries, WriteError]
 ---
 
-Handle expected failures in your handler or component. Use `ErrorBoundary` when a section can fail during server rendering and the rest of the page can still be useful.
+Use the [Page router](/docs/framework/page-router) to handle a missing page and a missing record separately. Use `ErrorBoundary` when a section can fail during server rendering and the rest of the page can still be useful.
 
 ## Handle expected errors
 
 - **Invalid form input.** Return field errors and re-render the form with the submitted values. See [Re-rendering field errors](/docs/guides/forms-actions#re-rendering-field-errors).
-- **Missing resource.** Return `404 Not Found` from the handler. Use a [rendered 404 page](/docs/framework/errors#rendering-a-404-page) when the response needs the site layout.
+- **Unknown URL.** Register `.fallback(missing)` before `.layout(SiteLayout)`. A [rendered 404 page](/docs/framework/errors#rendering-a-404-page) uses `Shell` to keep the site's navigation.
+- **Missing record.** A matched product URL can name a deleted product. Set `StatusCode::NOT_FOUND` in the Page's `render_head` hook, then render a helpful message. An API handler can return a bare 404.
 
 ## Recover from render failures
 

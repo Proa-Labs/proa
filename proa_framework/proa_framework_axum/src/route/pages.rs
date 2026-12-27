@@ -9,7 +9,7 @@ use std::future::{ready, Future};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use axum::extract::{FromRequestParts, OriginalUri, RawPathParams, Request};
+use axum::extract::{FromRequestParts, MatchedPath, OriginalUri, RawPathParams, Request};
 use axum::http::{request::Parts, StatusCode};
 use axum::middleware::map_request;
 use axum::response::{IntoResponse, Response};
@@ -25,6 +25,7 @@ use proa_macros::html;
 
 use super::cdn_cache::MayStore;
 use super::context::ROUTE_CONTEXT;
+use super::navigation;
 use super::page_cache::downstream_policy;
 use super::representation::{
     advertise_markdown, asks_for_markdown, encode_segment, markdown_page,
@@ -155,6 +156,13 @@ pub trait PageRoutes<S: PageState>: Sized {
 
     /// Put a layout around every Page above this call, nested routers included.
     ///
+    /// On supported browsers an ordinary link between Pages keeps the common
+    /// layouts mounted. Proa replaces the contents of the deepest matching
+    /// `Outlet`. The server still renders every visit, including the layout.
+    /// Changed layout markup, a different document or an unsupported response
+    /// ends reuse at that boundary. Set `data-proa-reload` on a link to force
+    /// a document visit, or use [`without_layout_navigation`](Self::without_layout_navigation).
+    ///
     /// `layout` takes the child, or one extractor and the child. Use a tuple for
     /// several extractors. They run for the Markdown representation too, so a
     /// layout that refuses a request refuses it in every format, and no page
@@ -172,6 +180,11 @@ pub trait PageRoutes<S: PageState>: Sized {
     where
         F: PageLayout<S::Loader, Args>,
         Args: FromRequestParts<S> + Send + 'static;
+
+    /// Keep the Pages registered so far server-only. They render the same
+    /// layouts without outlet markers or a navigation module. This does not
+    /// disable RSJS islands or change Markdown.
+    fn without_layout_navigation(self) -> Self;
 
     /// Replace the default HTML document for every Page above this call.
     ///
@@ -219,7 +232,9 @@ impl<S: PageState> PageRoutes<S> for Router<S> {
         let markdown = get(move |shell: Shell<S::Loader>, args: Args| async move {
             shell.respond_markdown(alias.build(args), false).await
         });
-        self.route(path, canonical).route(&markdown_path, markdown)
+        navigation::register(self, path)
+            .route(path, canonical)
+            .route(&markdown_path, markdown)
     }
 
     fn page_html<F, Args, Kind>(self, path: &str, page: F) -> Self
@@ -227,7 +242,7 @@ impl<S: PageState> PageRoutes<S> for Router<S> {
         F: PageSource<S::Loader, Args, Kind>,
         Args: FromRequestParts<S> + Send + 'static,
     {
-        self.route(
+        navigation::register(self, path).route(
             path,
             get(move |shell: Shell<S::Loader>, args: Args| async move {
                 shell.respond(page.build(args)).await
@@ -241,6 +256,10 @@ impl<S: PageState> PageRoutes<S> for Router<S> {
         Args: FromRequestParts<S> + Send + 'static,
     {
         with_frame(self, Slot::Layout, layout)
+    }
+
+    fn without_layout_navigation(self) -> Self {
+        self.layer(axum::Extension(navigation::Disabled))
     }
 
     fn document<F, Args>(self, document: F) -> Self
@@ -314,6 +333,7 @@ enum Slot {
 #[derive(Clone)]
 struct ErasedFrame {
     slot: Slot,
+    key: usize,
     layout: &'static str,
     reads_request: bool,
     frame: Arc<AnyState>,
@@ -356,6 +376,7 @@ where
     };
     let erased = ErasedFrame {
         slot,
+        key: navigation::registration(),
         layout: type_name::<F>(),
         reads_request: F::without_request().is_none(),
         frame: Arc::new(frame),
@@ -423,6 +444,8 @@ where
     }
 }
 
+type PreparedFrame<L> = (usize, Box<dyn Bound<L>>);
+
 /// The layouts around the matched route, for a handler that needs its own status.
 ///
 /// Registered Pages use it implicitly. In a custom handler or `.fallback(...)`,
@@ -444,9 +467,10 @@ where
 /// # let _: Router = Router::new().fallback(missing);
 /// ```
 pub struct Shell<L: DataLoader = NoLoader> {
-    layouts: Vec<Box<dyn Bound<L>>>,
-    document: Option<Box<dyn Bound<L>>>,
+    layouts: Vec<PreparedFrame<L>>,
+    document: Option<PreparedFrame<L>>,
     loader: Arc<L>,
+    navigation: bool,
 }
 
 impl<S, L> FromRequestParts<S> for Shell<L>
@@ -461,6 +485,33 @@ where
         let Frames(mut frames) = parts.extensions.get().cloned().unwrap_or_default();
         // The closest document replaces the others, which then must not run.
         let closest = frames.iter().rposition(|f| f.slot == Slot::Document);
+        let document_key = closest.map_or(0, |index| frames[index].key);
+        let outer = frames.iter().find(|f| f.slot == Slot::Layout);
+        let navigation = outer.is_some()
+            && parts.extensions.get::<navigation::Disabled>().is_none()
+            && ROUTE_CONTEXT
+                .try_with(|cx| {
+                    cx.borrow().navigation_route.as_ref().is_some_and(|route| {
+                        parts
+                            .extensions
+                            .get::<MatchedPath>()
+                            .is_some_and(|current| current.as_str() == route.as_str())
+                    })
+                })
+                .unwrap_or(false);
+        // Reject an incompatible client visit before either the layout or
+        // the Page can fetch data. A document visit runs every extractor.
+        if navigation::requested(&parts.headers)
+            && (!navigation
+                || !navigation::matches_shell(
+                    &parts.headers,
+                    document_key,
+                    outer.map_or(0, |frame| frame.key),
+                ))
+        {
+            refuse_storage(parts);
+            return Err(navigation::document_visit());
+        }
         let mut index = 0..;
         frames.retain(|f| index.next() == closest || f.slot == Slot::Layout);
 
@@ -474,13 +525,14 @@ where
             let Some(typed) = frame.frame.downcast_ref::<Frame<L>>() else {
                 return Err(mismatch(frame.layout, "data loader", type_name::<L>()));
             };
-            let bound = (typed.prepare)(parts, state).await?;
+            let bound = (frame.key, (typed.prepare)(parts, state).await?);
             match frame.slot {
                 Slot::Layout => layouts.push(bound),
                 Slot::Document => document = Some(bound),
             }
         }
         Ok(Self {
+            navigation,
             layouts,
             document,
             loader: state.loader(parts),
@@ -518,13 +570,19 @@ impl<L: DataLoader + 'static> Shell<L> {
                 "a Page must declare `const ROLE: ComponentRole = ComponentRole::PAGE`"
             );
         }
-        let body = self
-            .layouts
-            .into_iter()
-            .rev()
-            .fold(page.into_outlet(), |child, layout| layout.wrap(child));
+        let mut body = page.into_outlet();
+        for (key, layout) in self.layouts.into_iter().rev() {
+            if self.navigation {
+                body = navigation::outlet(key, body);
+            }
+            body = layout.wrap(body);
+        }
+        if self.navigation {
+            let document = self.document.as_ref().map_or(0, |(key, _)| *key);
+            body = navigation::with_runtime(document, body);
+        }
         let document = match self.document {
-            Some(document) => document.wrap(body),
+            Some((_, document)) => document.wrap(body),
             None => Outlet::new(DefaultDocument(body)),
         };
         RouteResponse::ssr_stream_with_loader(document, self.loader).with_head(head_config())
@@ -534,12 +592,23 @@ impl<L: DataLoader + 'static> Shell<L> {
     where
         P: RenderPage<L, Kind>,
     {
+        let navigation = self.navigation;
         let response = self.render(page);
-        if P::STREAMS {
+        let mut response = if P::STREAMS {
             response.await
         } else {
             response.buffered().await
+        };
+        if navigation
+            && response.status() == StatusCode::OK
+            && !navigation::document_policy(response.headers())
+        {
+            response.headers_mut().insert(
+                "x-proa-navigation",
+                axum::http::HeaderValue::from_static("1"),
+            );
         }
+        response
     }
 
     async fn respond_markdown<P, Kind, Md>(self, page: P, canonical: bool) -> Response
@@ -550,7 +619,12 @@ impl<L: DataLoader + 'static> Shell<L> {
     {
         let page = MarkdownDocument {
             head: head_config(),
-            around: self.document.into_iter().chain(self.layouts).collect(),
+            around: self
+                .document
+                .into_iter()
+                .chain(self.layouts)
+                .map(|(_, frame)| frame)
+                .collect(),
             page,
             kinds: PhantomData,
         };
