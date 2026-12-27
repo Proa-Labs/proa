@@ -1,19 +1,46 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-pub fn app_state(has_database: bool) -> String {
+pub fn app_state(has_database: bool) -> &'static str {
     if has_database {
         r#"use std::sync::Arc;
+
+use axum::http::request::Parts;
+use proa::{axum::PageState, DataResolver};
+
+use crate::loader::AppLoader;
 
 #[derive(Clone)]
 pub struct AppState {
     pub db: sqlx::SqlitePool,
-    pub loader: Arc<crate::loader::AppLoader>,
+    pub loader: Arc<AppLoader>,
+}
+
+impl PageState for AppState {
+    type Loader = DataResolver<AppLoader>;
+
+    fn loader(&self, _: &Parts) -> Arc<Self::Loader> {
+        DataResolver::request_scope(self.loader.clone())
+    }
 }
 "#
-        .to_string()
     } else {
-        "#[derive(Clone, Default)]\npub struct AppState;\n".to_string()
+        r#"use std::sync::Arc;
+
+use axum::http::request::Parts;
+use proa::{axum::PageState, NoLoader};
+
+#[derive(Clone, Default)]
+pub struct AppState;
+
+impl PageState for AppState {
+    type Loader = NoLoader;
+
+    fn loader(&self, _: &Parts) -> Arc<NoLoader> {
+        Arc::default()
+    }
+}
+"#
     }
 }
 
@@ -191,24 +218,20 @@ mod tests {
 "#
 }
 
-pub fn root_layout() -> &'static str {
+pub fn document_rs() -> &'static str {
     r#"// proa:document-root
 use std::future::Future;
 
-use proa::{ComponentRole, DataLoader, RenderOutcome, WebContext, WebRender, WriteError};
+use proa::{DataLoader, RenderOutcome, WebContext, WebRender, WriteError};
 use proa::html;
 
-pub struct RootDocument<C> {
-    pub content: C,
-}
+pub struct SiteDocument<C>(pub C);
 
-impl<L, C> WebRender<L> for RootDocument<C>
+impl<L, C> WebRender<L> for SiteDocument<C>
 where
     L: DataLoader,
     C: WebRender<L> + Send + 'static,
 {
-    const ROLE: ComponentRole = ComponentRole::LAYOUT;
-
     fn render(
         self,
         cx: &mut WebContext<L>,
@@ -232,13 +255,41 @@ where
                         <link rel="icon" href={favicon}>
                         <link rel="stylesheet" href={stylesheet}>
                     </head>
-                    <body>{self.content}</body>
+                    <body>{self.0}</body>
                 </html>
             }
             .render(cx)
             .resolve()
             .await
         })
+    }
+}
+"#
+}
+
+pub fn layout_rs() -> &'static str {
+    r#"use std::future::Future;
+
+use proa::{html, DataLoader, RenderOutcome, WebContext, WebRender, WriteError};
+
+pub(super) const WORDMARK: &str = "PROA";
+pub(super) const SUBTITLE: &str = "COMPILED APPLICATION STARTER";
+
+pub struct SiteLayout<C>(pub C);
+
+impl<L: DataLoader, C: WebRender<L>> WebRender<L> for SiteLayout<C> {
+    fn render(
+        self,
+        cx: &mut WebContext<L>,
+    ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+        html! {
+            <header data-site-header class="topbar">
+                <a class="wordmark" href={cx.url("/")}>{WORDMARK}</a>
+                <span>{SUBTITLE}</span>
+            </header>
+            {self.0}
+        }
+        .render(cx)
     }
 }
 "#
@@ -337,37 +388,17 @@ pub fn home_rs(
     blank: bool,
     title: &str,
 ) -> String {
-    // Only the guided page renders components that await the database. A
-    // blank page with a database keeps the loader-aware handler and lifts a
-    // sync page into it.
+    // Only the guided page renders components that await the database.
     let async_page = has_database && !blank;
     let mut imports = Vec::new();
     if async_page {
         imports.push("use std::future::Future;");
         imports.push("");
     }
-    imports.push(match (has_database, markdown) {
-        (true, true) => "use axum::{extract::State, http::HeaderMap, response::IntoResponse};",
-        (true, false) => "use axum::{extract::State, response::IntoResponse};",
-        (false, true) => "use axum::{http::HeaderMap, response::IntoResponse};",
-        (false, false) => "use axum::response::IntoResponse;",
-    });
-    imports.push(if markdown {
-        if has_database {
-            "use proa::axum::{explicit_markdown_async_with_loader, negotiate_async_with_loader, MarkdownAlternate, RouteResponse};"
-        } else {
-            "use proa::axum::{explicit_markdown, negotiate, MarkdownAlternate, RouteResponse};"
-        }
-    } else {
-        "use proa::axum::RouteResponse;"
-    });
-    if has_database {
-        imports.push("use proa::stream::DataResolver;");
-    }
     imports.push(match (async_page, blank) {
-        (true, _) => "use proa::{html, ComponentRole, DataLoader, HeadMetadata, RenderOutcome, WebContext, WebRender, WriteError};",
-        (false, true) => "use proa::{html_sync, ComponentRole, DataLoader, SyncHeadOperation, WebContext, WebRenderSync, WriteError};",
-        (false, false) => "use proa::{html_sync, ComponentRole, DataLoader, HeadMetadata, SyncHeadOperation, WebContext, WebRenderSync, WriteError};",
+        (true, _) => "use proa::{html, DataLoader, HeadMetadata, RenderOutcome, WebContext, WebRender, WriteError};",
+        (false, true) => "use proa::{html_sync, DataLoader, SyncHeadOperation, WebContext, WebRenderSync, WriteError};",
+        (false, false) => "use proa::{html_sync, DataLoader, HeadMetadata, SyncHeadOperation, WebContext, WebRenderSync, WriteError};",
     });
     if markdown {
         if async_page {
@@ -376,11 +407,8 @@ pub fn home_rs(
             imports.push("use proa::{md_sync, MdRenderSync, WriteBuf};");
         }
     }
-    imports.push("");
-    if has_database {
-        imports.push("use crate::{app::AppState, error::AppError, layouts::RootDocument};");
-    } else {
-        imports.push("use crate::{error::AppError, layouts::RootDocument};");
+    if !blank && markdown {
+        imports.push("use super::layout::{SUBTITLE, WORDMARK};");
     }
     if !blank {
         match (has_database, has_ui) {
@@ -400,8 +428,6 @@ pub fn home_rs(
         constants.push("const READY_HEADING: &str = \"Ready.\";");
     } else {
         constants.extend([
-            "const WORDMARK: &str = \"PROA\";",
-            "const SUBTITLE: &str = \"COMPILED APPLICATION STARTER\";",
             "const KICKER: &str = \"THE SERVER ALREADY DID THE WORK\";",
             "const HEADLINE: &str = \"Build the page in Rust. Ship only what moves.\";",
             "const LEDE: &str = \"Typed SSR, request-local data loading, semantic Markdown, and source-owned components in one production-shaped application.\";",
@@ -485,10 +511,6 @@ pub fn home_rs(
         };
         r#"__HTML_MACRO__! {
             <main>
-                <header class="topbar">
-                    <a class="wordmark" href={cx.url("/")}>{WORDMARK}</a>
-                    <span>{SUBTITLE}</span>
-                </header>
                 <section class="hero">
                     <p class="kicker">{KICKER}</p>
                     <h1>{HEADLINE}</h1>
@@ -543,8 +565,6 @@ pub fn home_rs(
     };
     let render_impl = if async_page {
         r#"impl<L: DataLoader> WebRender<L> for HomePage {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
-
     async fn render_head(&self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         __HEAD__
     }
@@ -558,8 +578,6 @@ pub fn home_rs(
 }"#
     } else {
         r#"impl<L: DataLoader> WebRenderSync<L> for HomePage {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
-
     fn render_head(&self, cx: &mut WebContext<L>) -> impl SyncHeadOperation {
         __HEAD__
     }
@@ -569,58 +587,6 @@ pub fn home_rs(
     }
 }"#
     };
-
-    let args = match (has_database, markdown) {
-        (true, true) => "State(state): State<AppState>, headers: HeaderMap",
-        (true, false) => "State(state): State<AppState>",
-        (false, true) => "headers: HeaderMap",
-        (false, false) => "",
-    };
-    // The loader-aware responses take async values.
-    let (page, markdown_page) = if async_page {
-        ("HomePage", "HomePage")
-    } else {
-        ("proa::to_async(HomePage)", "proa::to_md_async(HomePage)")
-    };
-    // A site generated by a main-snapshot CLI resolves released framework crates.
-    // These explicit streaming constructors also work on Proa 0.4.3.
-    let html_response = if has_database {
-        r#"let resolver = DataResolver::request_scope(state.loader.clone());
-    let html = RouteResponse::ssr_stream_with_loader(RootDocument { content: __PAGE__ }, resolver.clone());"#
-    } else {
-        r#"let html = RouteResponse::ssr_stream(RootDocument { content: proa::to_async(HomePage) });"#
-    };
-    let response = if markdown {
-        if has_database {
-            r#"Ok(negotiate_async_with_loader(&headers, html, __MARKDOWN_PAGE__, resolver, MarkdownAlternate::new("/index.md")))"#
-        } else {
-            r#"Ok(negotiate(&headers, html, HomePage, MarkdownAlternate::new("/index.md"))?)"#
-        }
-    } else {
-        "Ok(html)"
-    };
-    let md_handler = if markdown {
-        if has_database {
-            r#"
-pub async fn markdown(State(state): State<AppState>) -> Result<impl IntoResponse, AppError> {
-    let resolver = DataResolver::request_scope(state.loader.clone());
-    Ok(explicit_markdown_async_with_loader(__MARKDOWN_PAGE__, resolver))
-}
-"#
-        } else {
-            r#"
-pub async fn markdown() -> Result<impl IntoResponse, AppError> {
-    Ok(explicit_markdown(HomePage)?)
-}
-"#
-        }
-    } else {
-        ""
-    };
-
-    let html_response = html_response.replace("__PAGE__", page);
-    let response = response.replace("__MARKDOWN_PAGE__", markdown_page);
-    let md_handler = md_handler.replace("__MARKDOWN_PAGE__", markdown_page);
 
     // One formatting pass: the constants carry the user's title, and a later
     // placeholder replacement would rewrite any placeholder name it contains.
@@ -640,12 +606,7 @@ pub struct HomePage;
 
 {render_impl}
 {markdown_impl}
-
-pub async fn handler({args}) -> Result<impl IntoResponse, AppError> {{
-    {html_response}
-    {response}
-}}
-{md_handler}"#
+"#
     )
 }
 
@@ -751,46 +712,51 @@ __LINES__
         .replace("__LINES__", &indented)
 }
 
-pub fn routes_rs(markdown: bool) -> String {
-    let md_route = if markdown {
-        ".route(\"/index.md\", get(pages::home::markdown))"
+pub fn router_rs(markdown: bool, blank: bool) -> String {
+    let page = if markdown { "page" } else { "page_html" };
+    let (layout_module, layout) = if blank {
+        ("", "")
     } else {
-        ""
+        ("mod layout;\n", "        .layout(layout::SiteLayout)\n")
     };
-    r#"use axum::{routing::get, Router};
-use proa::axum::{router_from_spec, FrameworkBuildError, FrameworkBuilder, Route};
+    r#"mod document;
+pub mod home;
+__LAYOUT_MODULE__mod state;
+
+use axum::{routing::get, Router};
+use proa::axum::{FrameworkBuildError, FrameworkBuilder, PageRoutes};
 use tower_http::trace::TraceLayer;
 
-use crate::{app::AppState, endpoints, pages, static_assets};
+use crate::{endpoints, static_assets};
+pub use state::AppState;
 
 pub fn router(state: AppState, base_path: proa::BasePath) -> Result<Router, FrameworkBuildError> {
-    let (router, metadata) = router_from_spec(vec![
-        // proa:route-specs:start
-        Route::endpoint("/", get(pages::home::handler)),
-        // proa:route-specs:end
-    ]);
-    let router = router
+    let router = Router::new()
+        // proa:pages:start
+        .__PAGE__("/", home::HomePage)
+        // proa:pages:end
+__LAYOUT__        .document(document::SiteDocument)
+        // proa:endpoints:start
         .route("/healthz", get(endpoints::health::live))
         .route("/readyz", get(endpoints::health::ready))
-        // proa:explicit-routes:start
-        __MARKDOWN_ROUTE__
-        // proa:explicit-routes:end
+        // proa:endpoints:end
         .with_state(state);
     let router = if !proa::axum::PublicAssets::configured() {
-        // Fallback when running bare `cargo test` without `proa` publishing `public/`.
+        // Bare `cargo test` serves the source files without a published catalog.
         router.nest_service("/static", static_assets::service(base_path.clone()))
     } else {
         router
     };
     let app = FrameworkBuilder::new()
         .with_base_path(base_path)
-        .with_head(proa::HeadConfig::default())
-        .with_dynamic_routes_and_metadata(router, metadata)
+        .with_dynamic_routes(router)
         .try_build()?;
     Ok(app.layer(TraceLayer::new_for_http()))
 }
 "#
-    .replace("__MARKDOWN_ROUTE__", md_route)
+    .replace("__PAGE__", page)
+    .replace("__LAYOUT_MODULE__", layout_module)
+    .replace("__LAYOUT__", layout)
 }
 
 pub fn health_rs(has_database: bool) -> String {
@@ -855,17 +821,14 @@ pub mod components;
 pub mod config;
 {db}pub mod endpoints;
 pub mod error;
-pub mod layouts;
-{loader}pub mod pages;
-pub mod routes;
-pub mod static_assets;
+{loader}pub mod static_assets;
 "#
     )
 }
 
 /// How `src/main.rs` names the site's library crate.
 ///
-/// A site called `app` or `routes` imports its own module of that name, and
+/// A site called `app` or `config` imports its own module of that name, and
 /// the import would then shadow the crate. Such a site names the crate from
 /// the root of the crate namespace instead. Targets under `tests/` import
 /// more names, so they always name the crate from the root.
@@ -895,9 +858,9 @@ pub fn library_path(crate_ident: &str) -> String {
 /// name` builds its binary under a different crate name.
 pub fn main_rs(crate_ident: &str, has_database: bool) -> String {
     let modules = if has_database {
-        "app, config, db, loader, routes"
+        "app, config, db, loader"
     } else {
-        "app, config, routes"
+        "app, config"
     };
     let state = if has_database {
         r#"    let db = db::connect(&config.database_url).await?;
@@ -918,7 +881,7 @@ use __LIBRARY__::{__MODULES__};
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt().with_env_filter(EnvFilter::from_default_env()).init();
     let config = config::Config::from_env()?;
-__STATE__    let app = routes::router(state, config.base_path)?;
+__STATE__    let app = app::router(state, config.base_path)?;
     let listener = TcpListener::bind(config.address).await?;
     tracing::info!(target: "__CRATE__", address = %listener.local_addr()?, "Proa site listening");
     let _ = proa::axum::serve(listener, app, Duration::from_secs(30)).await?;

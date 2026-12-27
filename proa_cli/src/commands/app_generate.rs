@@ -13,10 +13,15 @@ use std::{
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 
-use crate::{config, scaffold::rust_string_literal, util::resolve_config_root};
-
-mod registered_routes;
-use registered_routes::ensure_routes_unregistered;
+use crate::{
+    config,
+    scaffold::{
+        self,
+        registered_routes::{canonical_route, ensure_routes_unregistered, markdown_path},
+        rust_string_literal, APP_ROUTER,
+    },
+    util::resolve_config_root,
+};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -98,7 +103,7 @@ pub fn migration(
 pub fn page(
     raw_path: String,
     root: Option<PathBuf>,
-    _layout: Option<String>,
+    layout: Option<String>,
     force_markdown: bool,
     no_markdown: bool,
     dry_run: bool,
@@ -110,6 +115,13 @@ pub fn page(
     let markdown = force_markdown || (!no_markdown && configured_markdown);
     if force_markdown && !configured_markdown {
         bail!("Markdown is not installed for this project; run `proa add representation markdown` first");
+    }
+    if scaffold::uses_app_directory(&root) {
+        let files = app_page(&root, &route, markdown, layout.as_deref())?;
+        return finish_generated(&root, "generate.page", files, dry_run, json);
+    }
+    if layout.is_some() {
+        bail!("--layout requires a Page router in {APP_ROUTER}");
     }
     let module_path = root.join("src/pages").join(format!("{}.rs", route.module));
     if module_path.exists() {
@@ -130,7 +142,7 @@ pub fn page(
     add_route_spec(
         &mut routes,
         &format!(
-            "        Route::endpoint({}, get(pages::{}::{handler})),",
+            "Route::endpoint({}, get(pages::{}::{handler})),",
             rust_string_literal(&route.canonical),
             route.module
         ),
@@ -139,7 +151,7 @@ pub fn page(
         add_explicit_route(
             &mut routes,
             &format!(
-                "        .route({}, get(pages::{}::markdown))",
+                ".route({}, get(pages::{}::markdown))",
                 rust_string_literal(alias),
                 route.module
             ),
@@ -178,23 +190,33 @@ pub fn endpoint(
     }
     let mut modules = fs::read_to_string(root.join("src/endpoints/mod.rs"))?;
     add_module(&mut modules, &route.module);
-    let routes_path = root.join("src/routes.rs");
-    let mut routes = fs::read_to_string(&routes_path)?;
-    let registration = format!(
-        "        Route::endpoint({}, axum::routing::{}(endpoints::{}::handler)),",
+    let app = scaffold::uses_app_directory(&root);
+    let router = if app { APP_ROUTER } else { "src/routes.rs" };
+    let mut routes = fs::read_to_string(root.join(router))?;
+    ensure_routes_unregistered(&routes, &route.canonical, None)?;
+    let args = format!(
+        "{}, axum::routing::{}(endpoints::{}::handler)",
         rust_string_literal(&route.canonical),
         method,
         route.module
     );
-    ensure_routes_unregistered(&routes, &route.canonical, None)?;
-    add_route_spec(&mut routes, &registration)?;
+    if app {
+        insert_before_marker(
+            &mut routes,
+            "// proa:endpoints:end",
+            &format!(".route({args})"),
+        )?;
+        syn::parse_file(&routes).context("check the updated app router")?;
+    } else {
+        add_route_spec(&mut routes, &format!("Route::endpoint({args}),"))?;
+    }
     let files = vec![
         (
             PathBuf::from(format!("src/endpoints/{}.rs", route.module)),
-            endpoint_source(response),
+            scaffold::format_generated_rust(&module_path, &endpoint_source(response))?,
         ),
         (PathBuf::from("src/endpoints/mod.rs"), modules),
-        (PathBuf::from("src/routes.rs"), routes),
+        (PathBuf::from(router), routes),
     ];
 
     finish_generated(&root, "generate.endpoint", files, dry_run, json)
@@ -263,7 +285,7 @@ fn route_name(raw: &str) -> Result<RouteName> {
     {
         bail!("route path must contain safe, nonempty segments");
     }
-    // The path reaches routes.rs and the page's Markdown template. Characters
+    // The path reaches the router and the page's Markdown template. Characters
     // outside a URL path, such as `"`, `\`, `#`, and spaces, never match a request.
     if let Some(character) = trimmed.chars().find(|&character| {
         !character.is_ascii_alphanumeric() && !"/-._~!$&'()*+,;=:@%{}".contains(character)
@@ -281,7 +303,10 @@ fn route_name(raw: &str) -> Result<RouteName> {
             .unwrap_or(part);
         module_parts.push(snake_name(name)?);
     }
-    let module = module_parts.join("_");
+    let mut module = module_parts.join("_");
+    if syn::parse_str::<syn::Ident>(&module).is_err() {
+        module.insert_str(0, "route_");
+    }
     Ok(RouteName {
         markdown_alias: format!("{canonical}.md"),
         rust_type: format!("{}Page", rust_type_name(&module)),
@@ -289,22 +314,6 @@ fn route_name(raw: &str) -> Result<RouteName> {
         canonical,
         module,
     })
-}
-
-/// Spell `/:id` and `/*path` captures as `/{id}` and `/{*path}`.
-fn canonical_route(path: &str) -> String {
-    path.split('/')
-        .map(|segment| {
-            if let Some(name) = segment.strip_prefix(':') {
-                format!("{{{name}}}")
-            } else if let Some(name) = segment.strip_prefix('*') {
-                format!("{{*{name}}}")
-            } else {
-                segment.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("/")
 }
 
 fn human_title(name: &str) -> String {
@@ -336,7 +345,7 @@ fn rust_type_name(name: &str) -> String {
 
 fn add_module(source: &mut String, module: &str) {
     let declaration = format!("pub mod {module};");
-    if !source.lines().any(|line| line.trim() == declaration) {
+    if !scaffold::declares_module(source, module) {
         if !source.ends_with('\n') {
             source.push('\n');
         }
@@ -346,19 +355,139 @@ fn add_module(source: &mut String, module: &str) {
 }
 
 fn add_route_spec(source: &mut String, line: &str) -> Result<()> {
-    insert_before_marker(source, "        // proa:route-specs:end", line)
+    insert_before_marker(source, "// proa:route-specs:end", line)
 }
 
 fn add_explicit_route(source: &mut String, line: &str) -> Result<()> {
-    insert_before_marker(source, "        // proa:explicit-routes:end", line)
+    insert_before_marker(source, "// proa:explicit-routes:end", line)
 }
 
-fn insert_before_marker(source: &mut String, marker: &str, line: &str) -> Result<()> {
-    let offset = source.find(marker).with_context(|| {
+fn insert_before_marker(source: &mut String, marker: &str, registration: &str) -> Result<()> {
+    let mut offset = 0;
+    let mut insertion = None;
+    for line in source.split_inclusive('\n') {
+        if line.trim() == marker {
+            if insertion.is_some() {
+                bail!("generated ownership marker `{marker}` occurs more than once");
+            }
+            let indent = &line[..line.len() - line.trim_start().len()];
+            let newline = if line.ends_with("\r\n") { "\r\n" } else { "\n" };
+            let mut text = String::new();
+            for part in registration.lines() {
+                text.push_str(indent);
+                text.push_str(part);
+                text.push_str(newline);
+            }
+            insertion = Some((offset, text));
+        }
+        offset += line.len();
+    }
+    let (offset, text) = insertion.with_context(|| {
         format!("generated ownership marker `{marker}` is missing; no arbitrary Rust was changed")
     })?;
-    source.insert_str(offset, &format!("{line}\n"));
+    source.insert_str(offset, &text);
     Ok(())
+}
+
+fn app_page(
+    root: &Path,
+    route: &RouteName,
+    markdown: bool,
+    layout: Option<&str>,
+) -> Result<Vec<(PathBuf, String)>> {
+    let mut router = fs::read_to_string(root.join(APP_ROUTER))?;
+    let alias = markdown.then(|| markdown_path(&route.canonical));
+    if markdown && route.canonical.contains("{*") {
+        bail!("a wildcard cannot be followed by /index.md; use --no-markdown for this page");
+    }
+    ensure_routes_unregistered(&router, &route.canonical, alias.as_deref())?;
+    // A module can be taken even when the URL is free. For example, a
+    // shop/cart layout creates shop/mod.rs before the shop page exists.
+    let occupied = |name: &str| {
+        let path = root.join("src/app").join(name);
+        path.with_extension("rs").exists()
+            || path.join("mod.rs").exists()
+            || scaffold::declares_module(&router, name)
+    };
+    let mut module = route.module.clone();
+    if scaffold::reserved_app_module(&module)
+        || matches!(module.as_str(), "state" | "document" | "layout" | "home")
+        || occupied(&module)
+    {
+        module.push_str("_page");
+        if occupied(&module) {
+            bail!(
+                "cannot add {}: module `{module}` is already in use in src/app",
+                route.canonical
+            );
+        }
+    }
+    let file = PathBuf::from(format!("src/app/{module}.rs"));
+    let method = if markdown { "page" } else { "page_html" };
+    let mut call = format!(
+        ".{method}({}, {module}::{})",
+        rust_string_literal(&route.canonical),
+        route.rust_type
+    );
+    if let Some(name) = layout {
+        let constructor = scaffold::section_layout(root, name)?;
+        call = format!(
+            ".merge(\n    Router::new()\n        {call}\n        .layout({constructor}),\n)"
+        );
+    }
+    insert_before_marker(&mut router, "// proa:pages:end", &call)?;
+    add_module(&mut router, &module);
+    syn::parse_file(&router).context("check the updated app router")?;
+    let source =
+        scaffold::format_generated_rust(&root.join(&file), &app_page_source(route, markdown))?;
+    Ok(vec![(file, source), (APP_ROUTER.into(), router)])
+}
+
+// proa-perf-ok(scope): generator assembles Rust source outside request rendering
+fn app_page_source(route: &RouteName, markdown: bool) -> String {
+    let ty = &route.rust_type;
+    let (imports, md) = if markdown {
+        (
+            "use proa::{md_sync, MdRenderSync, WriteBuf};\n",
+            format!(
+                r##"
+impl<L: DataLoader, B: WriteBuf> MdRenderSync<L, B> for {ty} {{
+    fn render_md(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {{
+        md_sync! {{ "# {{TITLE}}" }}.render_md(cx)
+    }}
+}}
+"##
+            ),
+        )
+    } else {
+        ("", String::new())
+    };
+    format!(
+        r#"{imports}use proa::{{html_sync, DataLoader, SyncHeadOperation, WebContext, WebRenderSync, WriteError}};
+
+const TITLE: &str = {title};
+
+#[derive(Debug, Clone, Copy)]
+pub struct {ty};
+
+impl<L: DataLoader> WebRenderSync<L> for {ty} {{
+    fn render_head(&self, cx: &mut WebContext<L>) -> impl SyncHeadOperation {{
+        cx.head_mut().title(TITLE)
+    }}
+
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {{
+        html_sync! {{
+            <main data-page-{slug}>
+                <h1>{{TITLE}}</h1>
+            </main>
+        }}
+        .render(cx)
+    }}
+}}
+{md}"#,
+        title = rust_string_literal(&route.title),
+        slug = route.module.replace('_', "-")
+    )
 }
 
 // proa-perf-ok(scope): CLI generator assembles trusted Rust source, not response HTML
@@ -771,6 +900,20 @@ impl Drop for DirectoryLock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn route_insertions_follow_the_marker_indentation_and_line_endings() {
+        for marker in ["// proa:pages:end", "// proa:route-specs:end"] {
+            let mut source = format!("            {marker}  \r\n");
+            insert_before_marker(&mut source, marker, "one\n    two").unwrap();
+            assert_eq!(
+                source,
+                format!("            one\r\n                two\r\n            {marker}  \r\n")
+            );
+            let mut repeated = format!("{marker}\n{marker}\n");
+            assert!(insert_before_marker(&mut repeated, marker, "new").is_err());
+        }
+    }
 
     #[test]
     fn normalizes_migration_names() {

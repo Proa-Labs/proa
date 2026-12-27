@@ -112,7 +112,7 @@ whole plan succeeds, so a conflict never leaves partial writes.
 
 ## Generated layout
 
-The default `app` preset generates:
+Every preset registers routes in `src/app/mod.rs`. Start with `src/app/home.rs` to change what visitors see at `/`. The default `app` preset has the following structure.
 
 ```proa-filetree
 .github/
@@ -126,18 +126,20 @@ build.rs
 README.md
 AGENTS.md
 src/
+  app/
+    mod.rs
+    home.rs
+    layout.rs
+    document.rs
+    state.rs
   components/
   endpoints/
-  layouts/
-  pages/
-  app.rs
   config.rs
   db.rs
   error.rs
   lib.rs
   loader.rs
   main.rs
-  routes.rs
   static_assets.rs
 migrations/
 data/
@@ -155,16 +157,22 @@ What each directory holds:
 |---|---|
 | `src/lib.rs` | The module tree. The site is a library crate, so `src/main.rs` and every target under `tests/` import one compiled copy of the application. Declare each new top-level module here. |
 | `src/main.rs` | Process startup: configuration, the database pool, and serving the router. It declares no modules. |
-| `src/routes.rs` | Router assembly and middleware, kept visible so a deploy is easy to audit. |
-| `src/pages/` | One module per route: the page component, its Markdown representation, and the handler. See [Routing](/docs/framework/routing). |
-| `src/endpoints/` | Operational endpoints such as `/healthz` and `/readyz`. |
-| `src/layouts/` | Document shells shared across routes, such as `root.rs`. |
+| `src/app/mod.rs` | Maps URLs to pages and endpoints. Look here to see which pages share a layout. |
+| `src/app/home.rs` | Renders the home page and sets its metadata in `render_head`. Markdown-enabled presets also render Markdown here. |
+| `src/app/layout.rs` | The shared header in the guided starter. Blank sites skip it. |
+| `src/app/document.rs` | The outer `<html>`, head outlet, stylesheet and body. |
+| `src/app/state.rs` | Defines `AppState` and how `PageState` provides a loader per request. |
+| `src/endpoints/` | Ordinary Axum handlers, including `/healthz` and `/readyz`. |
 | `src/components/` | Source-owned render components, including any vendored with `proa ui add`. |
 | `src/db.rs`, `src/loader.rs` | The SQLx pool and the request-scoped `DataLoader` behind `cx.load_typed`. |
 | `migrations/`, `data/` | SQL migrations and the local SQLite database location. |
 | `public/` | Pre-built browser assets: CSS output, images, downloads. |
 | `tests/` | Integration tests, including the representation and data-loading contracts. They import the library crate by name and never re-include files from `src/`. |
 | `build.rs` | Build-time wiring. The `origin` template also runs the `proa_fonts_build` collector for `google_font!`/`local_font!` declarations (see [Fonts](/docs/framework/fonts)). |
+
+Run `proa generate page about` to add `/about`. The generator declares the module and registers it in `src/app/mod.rs`. The [page router](/docs/framework/page-router) assigns roles to pages, layouts and documents. Creating a file by hand leaves it private until you register it.
+
+If an earlier CLI created `src/routes.rs`, the generators keep using the existing route table. You can [migrate a section at a time](/docs/framework/page-router#migrate-one-section-at-a-time).
 
 `proa.config.rs` controls the `proa run dev` and `proa run build` scripts
 and records component registry aliases. `proa.lock.json` records the scaffold

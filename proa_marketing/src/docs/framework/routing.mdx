@@ -139,7 +139,9 @@ Registered Pages get a document and managed head by default. Use `.document(...)
 
 ## Routes in a generated site
 
-`proa new site` currently creates `src/routes.rs`. If your app has that file, you can keep the generated routes while you [move one section at a time](/docs/framework/page-router#migrate-one-section-at-a-time). Creating a file under either `src/pages/` or `src/app/` does not publish a URL.
+`proa new site` puts the router in `src/app/mod.rs`. Run `proa generate page about` to create `src/app/about.rs` and register `/about`. If you create the file yourself, declare the module and register the URL in the router.
+
+Earlier starters use `src/routes.rs`. You can keep those registrations while you [move one section at a time](/docs/framework/page-router#migrate-one-section-at-a-time).
 
 ### Route specifications
 

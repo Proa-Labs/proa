@@ -925,7 +925,7 @@ fn only_stylesheet_edits_skip_the_rebuild() {
     // input, so the server has to be rebuilt.
     assert!(!is_stylesheet_only_change(&paths(&[
         "styles/input.css",
-        "src/pages/home.rs"
+        "src/app/home.rs"
     ])));
     assert!(!is_stylesheet_only_change(&paths(&["Cargo.toml"])));
     assert!(!is_stylesheet_only_change(&paths(&["src/docs/index.mdx"])));

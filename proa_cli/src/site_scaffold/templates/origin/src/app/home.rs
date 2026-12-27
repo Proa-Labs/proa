@@ -9,11 +9,13 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use proa::{
-    ComponentRole, DataLoader, MdRenderSync, RenderOutcome, WebContext, WebRender, WriteBuf,
-    WriteError,
-};
+use axum::{extract::Query, http::HeaderMap};
 use proa::html;
+use proa::{
+    ComponentRole, DataLoader, MdRender, MdRenderSync, RenderOutcome, WebContext, WebRender,
+    WriteBuf, WriteError,
+};
+use serde::Deserialize;
 
 use crate::components::agent_surface::{AgentSurface, AgentSurfaceMd};
 use crate::components::dossier::{
@@ -27,6 +29,30 @@ use crate::components::receipt::{Receipt, ReceiptFallback, ReceiptMd};
 use crate::components::site_header::SiteHeader;
 use crate::model::{normalize_query, Dossier};
 use proa::stream::Suspense;
+
+#[derive(Debug, Deserialize)]
+pub(super) struct Lookup {
+    q: Option<String>,
+}
+
+/// Both representations resolve the same request before starting any upstream work.
+pub(super) struct LookupPage(pub(super) Query<Lookup>, pub(super) HeaderMap);
+
+impl LookupPage {
+    fn resolve(self) -> AtlasPage {
+        let Self(Query(query), headers) = self;
+        AtlasPage::resolve(query.q.as_deref()).with_host(crate::request_host(&headers))
+    }
+}
+
+impl<L: DataLoader + 'static> WebRender<L> for LookupPage {
+    fn render(
+        self,
+        cx: &mut WebContext<L>,
+    ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+        RenderOutcome::pending(async move { self.resolve().render(cx).resolve().await })
+    }
+}
 
 pub struct AtlasPage {
     pub query: String,
@@ -76,6 +102,7 @@ pub fn markdown_string_with_base_path(
 }
 
 impl<L: DataLoader + 'static> WebRender<L> for AtlasPage {
+    // The standalone render measurement also uses this page outside PageRoutes.
     const ROLE: ComponentRole = ComponentRole::PAGE;
 
     // proa-perf-ok(scope): guided demo page; the per-request view model and
@@ -118,6 +145,27 @@ impl<L: DataLoader + 'static> WebRender<L> for AtlasPage {
             .render(cx)
             .resolve()
             .await
+        })
+    }
+}
+
+impl<L: DataLoader> MdRender<L> for LookupPage {
+    fn render_md(
+        self,
+        cx: &mut WebContext<L>,
+    ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+        RenderOutcome::pending(async move {
+            let page = self.resolve();
+            let dossier = cx
+                .load_typed::<Dossier>(crate::loader::dossier_key(&page.query))
+                .await
+                .ok();
+            AtlasMd {
+                query: page.query,
+                host: page.host,
+                dossier,
+            }
+            .render_md(cx)
         })
     }
 }

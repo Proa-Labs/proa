@@ -65,19 +65,17 @@ pub fn populate(
 
     plan.write("src/lib.rs", app::lib_rs(has_database))?;
     plan.write("src/main.rs", app::main_rs(&crate_ident, has_database))?;
-    plan.write("src/app.rs", app::app_state(has_database))?;
+    plan.write("src/app/mod.rs", app::router_rs(selection.markdown, blank))?;
+    plan.write("src/app/state.rs", app::app_state(has_database))?;
     plan.write("src/config.rs", app::config_rs(package, has_database))?;
     plan.write("src/error.rs", app::error_rs())?;
-    plan.write("src/routes.rs", app::routes_rs(selection.markdown))?;
     plan.write("src/static_assets.rs", app::static_assets_rs())?;
+    plan.write("src/app/document.rs", app::document_rs())?;
+    if !blank {
+        plan.write("src/app/layout.rs", app::layout_rs())?;
+    }
     plan.write(
-        "src/layouts/mod.rs",
-        "mod root;\n\npub use root::RootDocument;\n",
-    )?;
-    plan.write("src/layouts/root.rs", app::root_layout())?;
-    plan.write("src/pages/mod.rs", "pub mod home;\n")?;
-    plan.write(
-        "src/pages/home.rs",
+        "src/app/home.rs",
         app::home_rs(has_database, has_ui, selection.markdown, blank, title),
     )?;
     plan.write("src/endpoints/mod.rs", "pub mod health;\n")?;
@@ -239,18 +237,18 @@ rust-version = "1.98"
 
 [dependencies]
 proa = {{ version = "{proa}", features = ["axum", "rt-tokio"] }}
-anyhow = "1"
-axum = "0.8.9"
-dotenvy = "0.15"
+anyhow = {{ version = "1" }}
+axum = {{ version = "0.8.9" }}
+dotenvy = {{ version = "0.15" }}
 serde = {{ version = "1", features = ["derive"] }}
-{database}thiserror = "2"
+{database}thiserror = {{ version = "2" }}
 tokio = {{ version = "1", features = ["macros", "rt-multi-thread", "signal"] }}
 tower-http = {{ version = "0.7.1", features = ["fs", "trace"] }}
-tracing = "0.1"
+tracing = {{ version = "0.1" }}
 tracing-subscriber = {{ version = "0.3", features = ["env-filter"] }}
 
 [dev-dependencies]
-http-body-util = "0.1"
+http-body-util = {{ version = "0.1" }}
 tower = {{ version = "0.5", features = ["util"] }}
 
 [profile.dev.package."*"]
@@ -307,6 +305,14 @@ fn project_config(package: &str, selection: CapabilitySelection) -> Result<Strin
     })
 }
 
+fn scaffold_metadata(selection: CapabilitySelection) -> serde_json::Value {
+    json!({
+        "cliVersion": CLI_DISTRIBUTION_VERSION,
+        "release": CLI_DISTRIBUTION_VERSION,
+        "capabilities": selection.capabilities()
+    })
+}
+
 fn lock_file(
     selection: CapabilitySelection,
     sources: BTreeMap<String, BTreeMap<String, String>>,
@@ -340,11 +346,7 @@ fn lock_file(
     }
     let value = json!({
         "schemaVersion": 1,
-        "scaffold": {
-            "cliVersion": CLI_DISTRIBUTION_VERSION,
-            "release": CLI_DISTRIBUTION_VERSION,
-            "capabilities": selection.capabilities()
-        },
+        "scaffold": scaffold_metadata(selection),
         "components": components
     });
     Ok(format!("{}\n", serde_json::to_string_pretty(&value)?))
@@ -363,7 +365,7 @@ fn components_mod(has_database: bool, has_ui: bool) -> String {
 
 fn readme(package: &str, title: &str, selection: CapabilitySelection, crate_ident: &str) -> String {
     format!(
-        "# {title}\n\nA production-shaped Proa `{}` site.\n\n```console\ncp .env.example .env\nproa run dev --open\n```\n\nProa dependencies resolve from crates.io. No GitHub credentials or Cargo registry token is required to build the generated project.\n\nThe first dependency-resolving command creates the real `Cargo.lock`; commit it before deployment. Use `proa run build` for a linked release build and `proa start` to run that exported release.\n\nThe HTML page is available at `/`{}. Prefer keyed loading through `cx` when several components may request the same resource, the work should deduplicate, or sections can render independently. Keep a one-owner query in the handler when rendering cannot begin without it.\n\n## Layout\n\nThe site is a library crate. `src/lib.rs` declares the modules, `src/main.rs` starts the process, and the targets under `tests/` import the library as `{crate_ident}`. Declare each new top-level module in `src/lib.rs`, never in `src/main.rs`: once the binary itself contains an RSJS component, `proa test` cannot build the `tests/` targets.\n\n`proa test` runs the binary and every `tests/` target through the linked pipeline. Unit tests written inside `src/` belong to the library; run them with `cargo test --lib`.\n\nPackage: `{package}`.\n",
+        "# {title}\n\nA production-shaped Proa `{}` site.\n\n```console\ncp .env.example .env\nproa run dev --open\n```\n\nProa dependencies resolve from crates.io. No GitHub credentials or Cargo registry token is required to build the generated project.\n\nThe first dependency-resolving command creates the real `Cargo.lock`; commit it before deployment. Use `proa run build` for a linked release build and `proa start` to run that exported release.\n\nThe HTML page is available at `/`{}. Prefer keyed loading through `cx` when several components may request the same resource, the work should deduplicate, or sections can render independently. Use an extractor for data the page needs before rendering can begin.\n\n## Layout\n\nEdit the home page in `src/app/home.rs`. Register pages and endpoints in `src/app/mod.rs`. Shared navigation belongs in a `.layout` and the HTML shell lives in `src/app/document.rs`. Run `proa generate page about` to add a page at `/about`.\n\nThe site is a library crate. `src/lib.rs` declares the modules, `src/main.rs` starts the process, and the targets under `tests/` import the library as `{crate_ident}`. Declare each new top-level module in `src/lib.rs`, never in `src/main.rs`: once the binary itself contains an RSJS component, `proa test` cannot build the `tests/` targets.\n\n`proa test` runs the binary and every `tests/` target through the linked pipeline. Unit tests written inside `src/` belong to the library; run them with `cargo test --lib`.\n\nPackage: `{package}`.\n",
         selection.template.as_str(),
         if selection.markdown { " and the same typed resource has semantic Markdown at `/index.md`" } else { "" }
     )
@@ -373,9 +375,10 @@ fn agents() -> &'static str {
     r#"# Proa application instructions
 
 - Use `WebRenderSync<L>` unless a component awaits; then use `WebRender<L>` and `html!`.
-- Put request-shared keyed reads behind `cx.load_typed(...)` and create one `DataResolver::request_scope(...)` per HTML response.
-- Keep `RootDocument` HTML-only. Put semantic non-browser output on the page with `MdRenderSync`.
-- The router enables the managed head once with `FrameworkBuilder::with_head`. Each page declares `const ROLE: ComponentRole = ComponentRole::PAGE;` and sets its title and other metadata in `render_head`, never in `render`. A layout that renders the `{cx.head()}` outlet declares `ComponentRole::LAYOUT`. A missing role can still build and lint cleanly: a page without `ROLE = PAGE` compiles, then its HTML response fails with a 500 (`HeadLifecycle(OrphanProvider)`).
+- Use `cx.load_typed(...)` for shared reads. `PageState` in `src/app/state.rs` already creates the request scope for sites with a data loader.
+- Register pages in `src/app/mod.rs`. Use `.page` for HTML and Markdown or `.page_html` for HTML alone. Keep the `proa:pages` and `proa:endpoints` comments so the generators can add routes.
+- Keep `src/app/document.rs` HTML-only. Use `.layout` for shared content inside the body and `render_head` for page metadata. The router supplies the roles. Keep explicit roles for components also rendered outside the router with a managed head.
+- Put Markdown on the page with `MdRenderSync` or `MdRender`. Share its data and copy with the HTML view.
 - Configure dev/build scripts, asset tasks, and `paths.public` in `proa.config.rs`. Reference managed public files with `cx.url("public/...")` so they resolve to fingerprinted URLs.
 - Static classes stay in constants and hot render paths must not allocate.
 - Every component root has a stable `data-*` marker.
@@ -542,7 +545,7 @@ async fn markdown_exposes_the_same_database_value_and_deduplicates_its_children(
     let loader = Arc::new(InstrumentedLoader { origin_loads: Arc::clone(&origin_loads) });
     let resolver = DataResolver::request_scope(loader);
     let mut cx = WebContext::with_loader(resolver);
-    pages::home::HomePage.render_md(&mut cx).resolve().await.unwrap();
+    app::home::HomePage.render_md(&mut cx).resolve().await.unwrap();
     let markdown = cx.into_output().into_string();
     assert!(markdown.contains(r"9\.9\-test"), "{markdown}");
     assert!(!markdown.contains("<html"));
@@ -557,7 +560,7 @@ async fn markdown_exposes_the_same_database_value_and_deduplicates_its_children(
 use proa::{DataLoader, LoadError, LoadRequest, LoadValue, __MD_RENDER__WebContext, WebRender};
 use proa::stream::DataResolver;
 
-use __LIBRARY__::{loader, pages};
+use __LIBRARY__::{app, loader};
 
 struct InstrumentedLoader {
     origin_loads: Arc<AtomicUsize>,
@@ -582,7 +585,7 @@ impl DataLoader for InstrumentedLoader {
 async fn render_request(loader: Arc<InstrumentedLoader>) -> String {
     let resolver = DataResolver::request_scope(loader);
     let mut cx = WebContext::with_loader(resolver);
-    pages::home::HomePage
+    app::home::HomePage
         .render(&mut cx)
         .resolve()
         .await
@@ -643,17 +646,17 @@ fn representation_test(library: &str, has_database: bool, starter: StarterChoice
         ""
     };
     let modules = if has_database {
-        "app, db, loader, routes"
+        "app, db, loader"
     } else {
-        "app, routes"
+        "app"
     };
     let state = if has_database {
         r#"let database_url = std::env::var("DATABASE_URL").expect("proa test supplies DATABASE_URL");
     let pool = db::connect(&database_url).await.unwrap();
     let loader = Arc::new(loader::AppLoader::new(pool.clone()));
-    let app = routes::router(app::AppState { db: pool.clone(), loader }, proa::BasePath::new("/apps/demo").unwrap()).unwrap();"#
+    let app = app::router(app::AppState { db: pool.clone(), loader }, proa::BasePath::new("/apps/demo").unwrap()).unwrap();"#
     } else {
-        "let app = routes::router(app::AppState, proa::BasePath::new(\"/apps/demo\").unwrap()).unwrap();"
+        "let app = app::router(app::AppState, proa::BasePath::new(\"/apps/demo\").unwrap()).unwrap();"
     };
     let close = if has_database {
         "pool.close().await;"
@@ -825,9 +828,8 @@ pub(super) fn database_module() -> &'static str {
     app::db_rs()
 }
 
-#[cfg(test)]
-pub(super) fn root_layout() -> &'static str {
-    app::root_layout()
+pub(crate) fn app_document() -> &'static str {
+    app::document_rs()
 }
 
 /// The Dockerfile `proa new site` and `proa add <deployment>` both write.

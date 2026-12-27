@@ -85,12 +85,11 @@ def generate_additions(proa: Path, project: Path, environment: dict[str, str], t
         ["layout", "generated-section", "--section"],
         ["layout", "generated-document", "--document", "--replace-root"],
     ]
-    # ORIGIN uses its own Atlas page composition rather than src/pages routes.
-    if template != "origin":
-        commands.append(["page", "/generated"])
-        if template != "minimal":
-            commands.append(["page", "/generated-html", "--no-markdown"])
-            commands.append(["page", "/guides/{slug}", "--markdown"])
+    commands.append(["page", "/generated", "--layout", "generated-section"])
+    commands.append(["endpoint", "/api/generated", "--method", "post", "--response", "json"])
+    if template != "minimal":
+        commands.append(["page", "/generated-html", "--no-markdown"])
+        commands.append(["page", "/guides/{slug}", "--markdown"])
     for command in commands:
         run([str(proa), "generate", *command, "--root", str(project)], project, environment)
 
@@ -127,7 +126,7 @@ def inject_first_island(project: Path) -> None:
     modules = project / "src/components/mod.rs"
     modules.write_text(modules.read_text(encoding="utf-8") + "pub mod first_island;\n", encoding="utf-8")
     island = "crate::components::first_island::FirstIsland"
-    home = project / "src/pages/home.rs"
+    home = project / "src/app/home.rs"
     # The home page is async, so the sync island is lifted into its template.
     source, rendered = re.subn(
         r"(?m)^( +)<main>\n", lambda main: f"{main[0]}{main[1]}    {{proa::to_async({island})}}\n",
@@ -137,13 +136,14 @@ def inject_first_island(project: Path) -> None:
         r"(?m)^( +)md! \{", lambda view: f"{view[1]}proa::omit!({island});\n{view[0]}", source, count=1)
     assert rendered == 1 and omitted == 1, "the island must fit the default home page"
     source = source.replace("title: TITLE.into(),", 'title: TITLE.into(), canonical: "/".into(),', 1)
-    routes = project / "src/routes.rs"
+    routes = project / "src/app/mod.rs"
     routing = routes.read_text(encoding="utf-8")
+    assert routing.count("let app = FrameworkBuilder::new()") == 1
     routing = routing.replace("let app = FrameworkBuilder::new()", """let mount = if base_path.as_str().is_empty() { "/" } else { base_path.as_str() };
     let urls = proa::HeadUrlPolicy::new("https://site.example", mount).unwrap();
-    let app = FrameworkBuilder::new()""", 1)
-    routes.write_text(routing.replace(".with_head(proa::HeadConfig::default())",
-                                      ".with_head(proa::HeadConfig::default().with_urls(urls))", 1), encoding="utf-8")
+    let app = FrameworkBuilder::new()
+        .with_head(proa::HeadConfig::default().with_urls(urls))""", 1)
+    routes.write_text(routing, encoding="utf-8")
     home.write_text(source, encoding="utf-8")
 
 
@@ -183,12 +183,12 @@ def smoke_http(binary: Path, project: Path, environment: dict[str, str], templat
                 )
                 assert stylesheet, "the page links no hashed stylesheet"
             paths = ["/", "/healthz", "/readyz", stylesheet.group(1).decode()]
-            if template != "origin":
-                paths += ["/generated"]
-                if template != "minimal":
-                    paths += ["/generated.md", "/generated-html", "/guides/a%2Fb", "/guides/a%2Fb.md"]
+            paths += ["/generated"]
             if template != "minimal":
-                paths += ["/index.md"]
+                paths += ["/index.md", "/generated.md", "/generated-html", "/guides/a%2Fb", "/guides/a%2Fb/index.md"]
+            request = urllib.request.Request(base + "/api/generated", method="POST", data=b"")
+            with urllib.request.urlopen(request, timeout=30) as response:
+                assert json.load(response) == {"ok": True}
             if template == "origin":
                 paths += ["/static/origin.js"]
             for path in paths:
@@ -200,8 +200,10 @@ def smoke_http(binary: Path, project: Path, environment: dict[str, str], templat
                         assert b"<html" in body and b"</html>" in body
                         if template == "app":
                             assert b"<rsjs-island" in body, "the injected island did not render"
+                    if path == "/generated":
+                        assert b"data-section-layout" in body and b"data-page-generated" in body
                     if path == "/guides/a%2Fb":
-                        assert "</guides/a%2Fb.md>" in response.headers.get("Link", "")
+                        assert "</guides/a%2Fb/index.md>" in response.headers.get("Link", "")
                     if path.endswith(".js"):
                         assert "javascript" in response.headers.get("Content-Type", "")
                     if path.endswith(".md"):

@@ -153,39 +153,56 @@ fn print_status(root: Option<PathBuf>, json: bool) -> Result<()> {
 fn print_inspect(args: SiteInspectArgs) -> Result<()> {
     let root = scaffold::resolve_root(args.root)?;
     let routes = scaffold::site_routes(Some(root.clone()))?;
-    let route = routes
-        .iter()
-        .find(|route| route.path == args.path)
-        .ok_or_else(|| {
-            anyhow::anyhow!("route `{}` is not in the owned route registry", args.path)
-        })?;
-    let home = std::fs::read_to_string(root.join("src/pages/home.rs")).unwrap_or_default();
+    let mut matches = routes.iter().filter(|route| route.path == args.path);
+    let route = matches.next().ok_or_else(|| {
+        anyhow::anyhow!("route `{}` is not in the owned route registry", args.path)
+    })?;
+    let source = std::fs::read_to_string(root.join(&route.file)).unwrap_or_default();
     let consumers = ["DatabaseBadge", "DatabaseCard"]
         .into_iter()
-        .filter(|name| home.contains(name))
+        .filter(|name| source.contains(name))
         .collect::<Vec<_>>();
-    let markdown = home.contains("MdRenderSync");
-    let value = serde_json::json!({
+    let alias = route
+        .representations
+        .strip_prefix("html · md:")
+        .or_else(|| (route.kind == "representation").then_some(route.path.as_str()));
+    let markdown = alias.and_then(|_| {
+        if source.contains("MdRender<") {
+            Some("MdRender")
+        } else if source.contains("MdRenderSync") {
+            Some("MdRenderSync")
+        } else {
+            None
+        }
+    });
+    let mut value = serde_json::json!({
         "method": route.method,
         "path": route.path,
         "source": route.file,
         "kind": route.kind,
         "representations": route.representations,
-        "markdownTrait": markdown.then_some("MdRenderSync"),
+        "markdownTrait": markdown,
         "loaderKey": (!consumers.is_empty()).then_some("system:database-status"),
         "consumers": consumers,
         "uniqueStaticKeys": usize::from(!consumers.is_empty()),
         "clientJavaScript": "unmeasured"
     });
     if args.json {
+        // Keep the existing shape for callers inspecting a single handler.
+        let others: Vec<_> = matches
+            .map(|other| serde_json::json!({"method": other.method, "source": other.file}))
+            .collect();
+        if !others.is_empty() {
+            value["additionalHandlers"] = others.into();
+        }
         println!("{}", serde_json::to_string_pretty(&value)?);
     } else {
         println!("Route       {} {}", route.method, route.path);
         println!("Source      {}", route.file.display());
         println!("Kind        {}", route.kind);
         println!("Represent.  {}", route.representations);
-        if markdown {
-            println!("Markdown    /index.md · MdRenderSync · no HTML shell");
+        if let (Some(alias), Some(render)) = (alias, markdown) {
+            println!("Markdown    {alias} · {render} · no HTML shell");
             println!("Discovery   Link rel=alternate · Vary: Accept");
         }
         if !consumers.is_empty() {
@@ -197,6 +214,14 @@ fn print_inspect(args: SiteInspectArgs) -> Result<()> {
             );
         }
         println!("Client JS   unmeasured (see proa rsjs bytes --help)");
+        for other in matches {
+            println!(
+                "Also        {} {} · {}",
+                other.method,
+                other.path,
+                other.file.display()
+            );
+        }
     }
     Ok(())
 }

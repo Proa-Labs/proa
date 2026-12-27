@@ -179,7 +179,6 @@ def origin_acceptance(cli, work, environment, packages, workspace_dependencies, 
 
 
 def marketing_acceptance(cli, work, environment, packages, workspace_dependencies):
-    # The regular starter owns route-generating pages; ORIGIN does not.
     run([cli, "new", "site", "generated-site", "--template", "marketing", "--no-git"], work, environment)
     project = work / "generated-site"
     use_workspace(project, packages, workspace_dependencies)

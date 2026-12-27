@@ -17,6 +17,8 @@ RUST_LOG=shop_demo=info proa run dev
 
 In PowerShell, set `$env:RUST_LOG = 'shop_demo=info'` before running `proa run dev`. The log filter makes cart submissions visible in the terminal.
 
+This walkthrough uses the [page router](/docs/framework/page-router) starter with `src/app/mod.rs`. If you have `src/routes.rs` instead, see the [migration steps](/docs/framework/page-router#migrate-one-section-at-a-time).
+
 Open `http://localhost:3000` to see the starter. Leave the dev server running while you edit. It builds the stylesheet and restarts the application when the sources change.
 
 ## Target Files
@@ -36,12 +38,11 @@ Open `http://localhost:3000` to see the starter. Leave the dev server running wh
       <File name="mod.rs" />
       <File name="cart.rs" />
     </Folder>
-    <Folder name="pages" defaultOpen>
+    <Folder name="app" defaultOpen>
       <File name="mod.rs" />
       <File name="products.rs" />
       <File name="product.rs" />
     </Folder>
-    <File name="routes.rs" />
     <File name="lib.rs" />
   </Folder>
 </Files>
@@ -170,37 +171,26 @@ pub mod product_card;
 
 ## Routes
 
-Create the catalog and detail pages, then append both module declarations to `src/pages/mod.rs`. Each handler wraps its page in the starter's `RootDocument`. The layout renders `cx.head()`, so each page can supply its own document title through `render_head`.
+Create the catalog and detail pages, then add both module declarations to `src/app/mod.rs`. Each page sets its own title in `render_head`. Both inherit the starter's shared header and document.
 
 The catalog renders one card per product. The detail page looks up the slug from the URL, returns a 404 for an unknown product, and posts the SKU with an initial quantity of one.
 
 <CodeExplorer>
 
-<CodeFile name="src/pages/products.rs">
+<CodeFile name="src/app/products.rs">
 
 ```rust
-use axum::response::IntoResponse;
-use proa::axum::RouteResponse;
 use proa::{
-    html_sync, to_async, ComponentRole, DataLoader, SyncHeadOperation, WebContext, WebRenderSync,
-    WriteError,
+    html_sync, DataLoader, SyncHeadOperation, WebContext, WebRenderSync, WriteError,
 };
 
 use crate::components::product_card::ProductCard;
 use crate::data::products::PRODUCTS;
-use crate::layouts::RootDocument;
 
-pub async fn handler() -> impl IntoResponse {
-    RouteResponse::ssr_stream(RootDocument {
-        content: to_async(ProductsPage),
-    })
-}
-
-struct ProductsPage;
+#[derive(Clone, Copy)]
+pub struct ProductsPage;
 
 impl<L: DataLoader> WebRenderSync<L> for ProductsPage {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
-
     fn render_head(&self, cx: &mut WebContext<L>) -> impl SyncHeadOperation {
         cx.head_mut().title("Products")
     }
@@ -223,39 +213,43 @@ impl<L: DataLoader> WebRenderSync<L> for ProductsPage {
 
 </CodeFile>
 
-<CodeFile name="src/pages/product.rs">
+<CodeFile name="src/app/product.rs">
 
 ```rust
-use axum::{extract::Path, http::StatusCode, response::IntoResponse};
-use proa::axum::RouteResponse;
+use axum::{extract::Path, http::StatusCode};
 use proa::{
-    html_sync, to_async, ComponentRole, DataLoader, SyncHeadOperation, WebContext, WebRenderSync,
-    WriteError,
+    html_sync, DataLoader, SyncHeadOperation, WebContext, WebRenderSync, WriteError,
 };
 
 use crate::data::products::{find_product, Product};
-use crate::layouts::RootDocument;
 
-pub async fn handler(Path(slug): Path<String>) -> Result<impl IntoResponse, StatusCode> {
-    let product = find_product(&slug).ok_or(StatusCode::NOT_FOUND)?;
-    Ok(RouteResponse::ssr_stream(RootDocument {
-        content: to_async(ProductPage { product }),
-    }))
+const MISSING: &str = "Product not found";
+
+pub struct ProductPage {
+    product: Option<&'static Product>,
 }
 
-struct ProductPage {
-    product: &'static Product,
+pub fn by_slug(Path(slug): Path<String>) -> ProductPage {
+    ProductPage { product: find_product(&slug) }
 }
 
 impl<L: DataLoader> WebRenderSync<L> for ProductPage {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
-
     fn render_head(&self, cx: &mut WebContext<L>) -> impl SyncHeadOperation {
-        cx.head_mut().title(self.product.name)
+        if self.product.is_none() && !cx.response_mut().set_status(StatusCode::NOT_FOUND) {
+            return Err(WriteError::render("response headers already committed"));
+        }
+        cx.head_mut().title(self.product.map_or(MISSING, |product| product.name))
     }
 
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let product = self.product;
+        let Some(product) = self.product else {
+            return html_sync! {
+                <main>
+                    <h1>{MISSING}</h1>
+                </main>
+            }
+            .render(cx);
+        };
         html_sync! {
             <main class="mx-auto max-w-6xl px-6 py-10">
                 <nav aria-label="Breadcrumb" class="flex items-center gap-2 text-xs text-zinc-300">
@@ -303,7 +297,7 @@ impl<L: DataLoader> WebRenderSync<L> for ProductPage {
 
 </CodeFile>
 
-<CodeFile name="src/pages/mod.rs">
+<CodeFile name="src/app/mod.rs">
 
 ```rust
 pub mod product;
@@ -316,7 +310,7 @@ pub mod products;
 
 ## Form Action
 
-Create `src/endpoints/cart.rs` and append `pub mod cart;` to `src/endpoints/mod.rs`. In the existing `router` function in `src/routes.rs`, update the `router_from_spec` block as shown. The generated health and Markdown routes follow that block.
+Create `src/endpoints/cart.rs` and append `pub mod cart;` to `src/endpoints/mod.rs`. In `src/app/mod.rs`, add the two `.page_html` registrations before `.layout` and the cart's `.route` next to the health checks. `product::by_slug` receives the URL parameter from Axum and looks up the product once for both the title and the body.
 
 <CodeExplorer>
 
@@ -354,17 +348,23 @@ pub mod cart;
 
 </CodeFile>
 
-<CodeFile name="src/routes.rs">
+<CodeFile name="src/app/mod.rs">
 
 ```rust
-let (router, metadata) = router_from_spec(vec![
-    // proa:route-specs:start
-    Route::endpoint("/", get(pages::home::handler)),
-    Route::endpoint("/products", get(pages::products::handler)),
-    Route::endpoint("/products/{slug}", get(pages::product::handler)),
-    Route::endpoint("/cart", axum::routing::post(endpoints::cart::add_to_cart)),
-    // proa:route-specs:end
-]);
+let router = Router::new()
+    // proa:pages:start
+    .page("/", home::HomePage)
+    .page_html("/products", products::ProductsPage)
+    .page_html("/products/{slug}", product::by_slug)
+    // proa:pages:end
+    .layout(layout::SiteLayout)
+    .document(document::SiteDocument)
+    // proa:endpoints:start
+    .route("/cart", axum::routing::post(endpoints::cart::add_to_cart))
+    .route("/healthz", get(endpoints::health::live))
+    .route("/readyz", get(endpoints::health::ready))
+    // proa:endpoints:end
+    .with_state(state);
 ```
 
 </CodeFile>
@@ -447,7 +447,7 @@ pub mod quantity_stepper;
 
 </CodeExplorer>
 
-Add this import to `src/pages/product.rs`.
+Add this import to `src/app/product.rs`.
 
 ```rust
 use crate::components::quantity_stepper::QuantityStepper;
@@ -463,7 +463,7 @@ The `qty` signal starts at one. The typed `unit_price` signal carries this produ
 
 ## Serving the Island
 
-The starter's `FrameworkBuilder` serves the linked browser assets. `RouteResponse::ssr_stream` includes the runtime when the rendered page contains the stepper. The catalog only renders product cards. See [Runtime wiring](/docs/rsjs/runtime) for setups with a custom router.
+The starter's `FrameworkBuilder` serves the linked browser assets. The framework includes the runtime when the rendered page contains the stepper. The catalog only renders product cards. See [Runtime wiring](/docs/rsjs/runtime) for setups with a custom router.
 
 ## Verify
 

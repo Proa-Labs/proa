@@ -118,9 +118,13 @@ fn adding_markdown_changes_page_scaffolding_without_rewriting_config() {
     assert!(added.status.success(), "{}", stderr(&added));
     let page = proa(&["generate", "page", "about"], &root);
     assert!(page.status.success(), "{}", stderr(&page));
-    assert!(fs::read_to_string(root.join("src/routes.rs"))
-        .unwrap()
-        .contains("/about.md"));
+    let router = fs::read_to_string(root.join("src/app/mod.rs")).unwrap();
+    assert!(router.contains(r#".page("/about", about::AboutPage)"#));
+    assert!(router.contains(r#".page_html("/", home::HomePage)"#));
+    let routes = proa(&["site", "routes", "--json"], &root);
+    assert!(routes.status.success(), "{}", stderr(&routes));
+    assert!(stdout(&routes).contains("/about.md"));
+    assert!(!stdout(&routes).contains("/index.md"));
     assert_eq!(fs::read(root.join("proa.config.rs")).unwrap(), before);
 }
 
@@ -220,6 +224,49 @@ fn new_minimal_site(parent: &Path) -> std::path::PathBuf {
     parent.join("demo")
 }
 
+/// Only the old generator inputs are needed. Keep them independent of what
+/// the current CLI puts in an app/ project.
+fn legacy_minimal_site(parent: &Path) -> std::path::PathBuf {
+    let root = new_minimal_site(parent);
+    fs::remove_dir_all(root.join("src/app")).unwrap();
+    fs::create_dir(root.join("src/pages")).unwrap();
+    fs::create_dir(root.join("src/layouts")).unwrap();
+    fs::write(root.join("src/pages/mod.rs"), "pub mod home;\n").unwrap();
+    fs::write(root.join("src/pages/home.rs"), LEGACY_HOME_PAGE).unwrap();
+    fs::write(root.join("src/layouts/mod.rs"), "pub mod root;\n").unwrap();
+    fs::write(
+        root.join("src/layouts/root.rs"),
+        r#"// proa:document-root
+impl<L, C> WebRender<L> for RootDocument<C> {
+    const ROLE: ComponentRole = ComponentRole::LAYOUT;
+    fn render(self, cx: &mut WebContext<L>) { html! { <head>{cx.head()}</head> }; }
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/routes.rs"),
+        r#"fn router() {
+    let (router, metadata) = router_from_spec(vec![
+        // proa:route-specs:start
+        Route::endpoint("/", get(pages::home::handler)),
+        // proa:route-specs:end
+    ]);
+    let router = router
+        .route("/healthz", get(endpoints::health::live))
+        // proa:explicit-routes:start
+        // proa:explicit-routes:end
+        .with_state(state);
+    FrameworkBuilder::new()
+        .with_head(proa::HeadConfig::default())
+        .with_dynamic_routes_and_metadata(router, metadata);
+}
+"#,
+    )
+    .unwrap();
+    root
+}
+
 fn generate(args: &[&str], root: &Path) {
     let output = proa(args, root);
     assert!(output.status.success(), "{}", stderr(&output));
@@ -228,9 +275,7 @@ fn generate(args: &[&str], root: &Path) {
 #[test]
 fn generated_pages_and_documents_follow_a_managed_head_site() {
     let temp = tempfile::tempdir().unwrap();
-    let root = new_minimal_site(temp.path());
-    let home = fs::read_to_string(root.join("src/pages/home.rs")).unwrap();
-    assert!(home.contains("RouteResponse::ssr_stream("), "{home}");
+    let root = legacy_minimal_site(temp.path());
     generate(&["generate", "page", "about"], &root);
     let about = fs::read_to_string(root.join("src/pages/about.rs")).unwrap();
     assert!(about.contains("RouteResponse::ssr_stream("), "{about}");
@@ -277,7 +322,7 @@ fn generated_pages_and_documents_follow_a_managed_head_site() {
 #[test]
 fn generated_pages_and_documents_follow_an_older_manual_head_site() {
     let temp = tempfile::tempdir().unwrap();
-    let root = new_minimal_site(temp.path());
+    let root = legacy_minimal_site(temp.path());
     fs::write(root.join("src/layouts/root.rs"), LEGACY_ROOT_LAYOUT).unwrap();
     fs::write(root.join("src/pages/home.rs"), LEGACY_HOME_PAGE).unwrap();
     // A commented-out builder call does not enable the managed head.
@@ -398,14 +443,255 @@ fn generators_and_capabilities_follow_where_a_site_declares_its_modules() {
 }
 
 #[test]
-fn route_generators_reject_collisions_before_writing_files() {
+fn app_generators_register_pages_layouts_and_endpoints_in_one_router() {
     let temp = tempfile::tempdir().unwrap();
-    let new = proa(
-        &["new", "site", "demo", "--template", "minimal", "--no-git"],
-        temp.path(),
+    let root = new_minimal_site(temp.path());
+    let router = root.join("src/app/mod.rs");
+    let before = fs::read(&router).unwrap();
+    generate(&["generate", "page", "about", "--dry-run", "--json"], &root);
+    assert_eq!(fs::read(&router).unwrap(), before);
+    assert!(!root.join("src/app/about.rs").exists());
+    generate(&["generate", "page", "about"], &root);
+    generate(&["generate", "layout", "docs", "--section"], &root);
+    generate(&["add", "representation", "markdown", "--yes"], &root);
+    generate(
+        &["generate", "page", "guide/:slug", "--layout", "docs"],
+        &root,
     );
-    assert!(new.status.success(), "{}", stderr(&new));
-    let root = temp.path().join("demo");
+    generate(
+        &[
+            "generate",
+            "endpoint",
+            "api/contact",
+            "--method",
+            "post",
+            "--response",
+            "json",
+        ],
+        &root,
+    );
+    let source = fs::read_to_string(&router).unwrap();
+    assert!(source.contains(r#".page_html("/about", about::AboutPage)"#));
+    assert!(source.contains(r#".page("/guide/{slug}", guide_slug::GuideSlugPage)"#));
+    assert!(source.contains(".layout(docs_layout::DocsLayout)"));
+    assert!(source.contains("axum::routing::post(endpoints::api_contact::handler)"));
+    let guide = fs::read_to_string(root.join("src/app/guide_slug.rs")).unwrap();
+    assert!(guide.contains("fn render_head(") && guide.contains("fn render_md("));
+    for old in [
+        "ComponentRole",
+        "fn handler",
+        "RouteResponse",
+        "MarkdownAlternate",
+    ] {
+        assert!(!guide.contains(old), "{guide}");
+    }
+    generate(&["site", "check"], &root);
+    let listed = proa(&["site", "routes", "--json"], &root);
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    let routes: Vec<serde_json::Value> = serde_json::from_slice(&listed.stdout).unwrap();
+    assert!(routes
+        .iter()
+        .any(|r| r["path"] == "/guide/{slug}/index.md" && r["kind"] == "representation"));
+    assert!(!routes.iter().any(|r| r["path"] == "/about.md"));
+    assert!(routes
+        .iter()
+        .any(|r| r["path"] == "/api/contact" && r["method"] == "POST"));
+    assert!(routes
+        .iter()
+        .all(|r| root.join(r["file"].as_str().unwrap()).is_file()));
+    let inspected = proa(&["site", "inspect", "/guide/{slug}", "--json"], &root);
+    assert!(inspected.status.success(), "{}", stderr(&inspected));
+    let details: serde_json::Value = serde_json::from_slice(&inspected.stdout).unwrap();
+    assert_eq!(details["markdownTrait"], "MdRenderSync");
+    assert_eq!(
+        Path::new(details["source"].as_str().unwrap()),
+        Path::new("src/app/guide_slug.rs")
+    );
+    assert!(details.get("additionalHandlers").is_none());
+
+    let combined = source.replace(
+        "axum::routing::post(endpoints::api_contact::handler)",
+        "get(endpoints::health::live).post(endpoints::api_contact::handler)",
+    );
+    fs::write(&router, combined).unwrap();
+    let inspect = proa(&["site", "inspect", "/api/contact", "--json"], &root);
+    assert!(inspect.status.success(), "{}", stderr(&inspect));
+    let details: serde_json::Value = serde_json::from_slice(&inspect.stdout).unwrap();
+    assert_eq!(details["method"], "GET");
+    let other = &details["additionalHandlers"][0];
+    assert_eq!(other["method"], "POST");
+    assert_eq!(
+        Path::new(other["source"].as_str().unwrap()),
+        Path::new("src/endpoints/api_contact.rs")
+    );
+    let plain = proa(&["site", "inspect", "/api/contact"], &root);
+    assert!(stdout(&plain).contains("GET /api/contact"));
+    assert!(stdout(&plain).contains("POST /api/contact"));
+
+    let shared = source.replace("/api/contact", "/guide/{slug}");
+    fs::write(&router, shared).unwrap();
+    let inspect = proa(&["site", "inspect", "/guide/{slug}", "--json"], &root);
+    assert!(inspect.status.success(), "{}", stderr(&inspect));
+    let details: serde_json::Value = serde_json::from_slice(&inspect.stdout).unwrap();
+    assert_eq!(details["method"], "GET");
+    assert_eq!(details["kind"], "page");
+    assert_eq!(details["markdownTrait"], "MdRenderSync");
+    assert_eq!(details["additionalHandlers"][0]["method"], "POST");
+
+    generate(
+        &[
+            "generate",
+            "layout",
+            "custom",
+            "--document",
+            "--replace-root",
+        ],
+        &root,
+    );
+    let doc = fs::read_to_string(root.join("src/app/custom_document.rs")).unwrap();
+    assert!(doc.starts_with("// proa:document-root") && doc.contains("{cx.head()}"));
+    assert!(doc.contains("WebRender<L> for CustomDocument<C>") && !doc.contains("ComponentRole"));
+    assert!(!root.join("src/routes.rs").exists());
+    assert!(!root.join("src/pages").exists());
+}
+
+#[test]
+fn section_layout_and_page_can_share_a_name_without_overwriting_modules() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = new_minimal_site(temp.path());
+    // Even a partly migrated project with an older document shell needs
+    // section wrappers that work with .layout() in the new router.
+    fs::create_dir(root.join("src/layouts")).unwrap();
+    fs::write(root.join("src/layouts/root.rs"), LEGACY_ROOT_LAYOUT).unwrap();
+    generate(&["generate", "layout", "docs", "--section"], &root);
+    generate(
+        &["generate", "layout", "docs", "--section", "--force"],
+        &root,
+    );
+    let router = fs::read_to_string(root.join("src/app/mod.rs")).unwrap();
+    assert_eq!(router.matches("pub mod docs_layout;").count(), 1);
+    fs::remove_dir_all(root.join("src/layouts")).unwrap();
+    fs::rename(root.join("public/styles.css"), root.join("public/site.css")).unwrap();
+    let document = root.join("src/app/document.rs");
+    fs::write(
+        &document,
+        fs::read_to_string(&document)
+            .unwrap()
+            .replace("styles.css", "site.css"),
+    )
+    .unwrap();
+    generate(&["site", "check"], &root);
+    generate(&["generate", "page", "docs", "--layout", "docs"], &root);
+    let app = root.join("src/app");
+    assert!(app.join("docs.rs").is_file() && app.join("docs_layout.rs").is_file());
+    generate(&["generate", "page", "state"], &root);
+    assert!(app.join("state_page.rs").is_file());
+    let before = fs::read(app.join("mod.rs")).unwrap();
+    for name in ["docs/inner", "endpoints/sidebar", "state/table"] {
+        let result = proa(&["generate", "layout", name, "--section"], &root);
+        assert!(!result.status.success(), "{name}");
+    }
+    assert_eq!(fs::read(app.join("mod.rs")).unwrap(), before);
+    assert!(!app.join("docs/mod.rs").exists());
+    generate(&["generate", "layout", "shop/cart", "--section"], &root);
+    generate(
+        &["generate", "page", "orders", "--layout", "shop/cart"],
+        &root,
+    );
+    assert!(app.join("shop/cart_layout.rs").is_file());
+    let nested = fs::read(app.join("shop/mod.rs")).unwrap();
+    let section = fs::read(app.join("docs_layout.rs")).unwrap();
+    generate(&["generate", "page", "shop"], &root);
+    generate(&["generate", "page", "docs/layout"], &root);
+    let router = fs::read_to_string(app.join("mod.rs")).unwrap();
+    assert!(router.contains(r#".page_html("/shop", shop_page::ShopPage)"#));
+    assert!(router.contains(r#".page_html("/docs/layout", docs_layout_page::DocsLayoutPage)"#));
+    assert_eq!(fs::read(app.join("shop/mod.rs")).unwrap(), nested);
+    assert_eq!(fs::read(app.join("docs_layout.rs")).unwrap(), section);
+    assert!(!app.join("shop.rs").exists());
+    generate(&["site", "check"], &root);
+    // A second collision must leave the router and both existing files alone.
+    fs::write(app.join("team.rs"), "pub struct Team;").unwrap();
+    fs::write(app.join("team_page.rs"), "pub struct TeamPage;").unwrap();
+    let failed = proa(&["generate", "page", "team"], &root);
+    assert!(!failed.status.success() && stderr(&failed).contains("team_page"));
+    assert_eq!(fs::read_to_string(app.join("mod.rs")).unwrap(), router);
+    assert_eq!(
+        fs::read_to_string(app.join("team.rs")).unwrap(),
+        "pub struct Team;"
+    );
+    assert_eq!(
+        fs::read_to_string(app.join("team_page.rs")).unwrap(),
+        "pub struct TeamPage;"
+    );
+    generate(
+        &[
+            "generate",
+            "layout",
+            "shell",
+            "--document",
+            "--replace-root",
+        ],
+        &root,
+    );
+    let result = proa(&["generate", "page", "offers", "--layout", "shell"], &root);
+    assert!(!result.status.success() && !app.join("offers.rs").exists());
+    let result = proa(&["generate", "layout", "shop", "--section"], &root);
+    assert!(result.status.success(), "{}", stderr(&result));
+    let legacy_parent = temp.path().join("legacy");
+    fs::create_dir(&legacy_parent).unwrap();
+    let old = legacy_minimal_site(&legacy_parent);
+    let result = proa(&["generate", "page", "news", "--layout", "docs"], &old);
+    assert!(!result.status.success() && stderr(&result).contains("--layout"));
+    assert!(!old.join("src/pages/news.rs").exists());
+}
+
+#[test]
+fn app_generator_rejects_conflicts_and_missing_markers_without_partial_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = new_minimal_site(temp.path());
+    generate(&["add", "representation", "markdown", "--yes"], &root);
+    generate(&["generate", "page", "blog/{slug}"], &root);
+    let router = root.join("src/app/mod.rs");
+    let before = fs::read_to_string(&router).unwrap();
+    let modules = root.join("src/endpoints/mod.rs");
+    let modules_before = fs::read(&modules).unwrap();
+    for path in ["healthz", "blog/{id}", "blog/{id}/index.md"] {
+        let result = proa(
+            &[
+                "generate",
+                "endpoint",
+                path,
+                "--method",
+                "get",
+                "--response",
+                "json",
+            ],
+            &root,
+        );
+        assert!(!result.status.success(), "{path}");
+        assert!(
+            stderr(&result).contains("already registered"),
+            "{}",
+            stderr(&result)
+        );
+        assert_eq!(fs::read(&modules).unwrap(), modules_before);
+    }
+    let wildcard = proa(&["generate", "page", "files/*path"], &root);
+    assert!(!wildcard.status.success() && stderr(&wildcard).contains("--no-markdown"));
+    assert_eq!(fs::read_to_string(&router).unwrap(), before);
+    let missing = before.replace("// proa:pages:end", "");
+    fs::write(&router, &missing).unwrap();
+    let result = proa(&["generate", "page", "about"], &root);
+    assert!(!result.status.success() && stderr(&result).contains("ownership marker"));
+    assert_eq!(fs::read_to_string(&router).unwrap(), missing);
+    assert!(!root.join("src/app/about.rs").exists());
+}
+
+#[test]
+fn legacy_route_generators_reject_collisions_before_writing_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = legacy_minimal_site(temp.path());
     let added = proa(&["add", "representation", "markdown", "--yes"], &root);
     assert!(added.status.success(), "{}", stderr(&added));
     let endpoint = |path: &str| {
@@ -465,12 +751,16 @@ fn route_generators_reject_collisions_before_writing_files() {
         .lines()
         .any(|line| line.trim() == r#"Route::endpoint("/about", get(pages::about::handler)),"#));
 
+    // Axum 0.8 cannot mount a literal suffix after a capture. A legacy
+    // page handles the suffix inside its single {slug} route.
     let alias = endpoint("blog/{slug}.md");
-    assert!(alias.status.success(), "{}", stderr(&alias));
+    assert!(!alias.status.success(), "{}", stdout(&alias));
+    assert!(stderr(&alias).contains("invalid route path"));
+    assert!(!root.join("src/endpoints/blog_slug_md.rs").exists());
     let captured = proa(&["generate", "page", "blog/:slug"], &root);
     assert!(captured.status.success(), "{}", stderr(&captured));
     let source = fs::read_to_string(routes).unwrap();
-    assert_eq!(source.matches(r#""/blog/{slug}.md""#).count(), 1);
+    assert!(!source.contains(r#""/blog/{slug}.md""#));
     assert!(source.contains(
         r#"Route::endpoint("/blog/{slug}", get(pages::blog_slug::handler_with_markdown_alias))"#
     ));

@@ -52,14 +52,16 @@ proa.config.rs
 proa.lock.json
 build.rs
 src/
+  app/
+    mod.rs
+    home.rs
+    layout.rs
+    document.rs
+    state.rs
   components/
   endpoints/
-  layouts/
-  pages/
-  app.rs
   lib.rs
   main.rs
-  routes.rs
 migrations/
 public/
   favicon.svg
@@ -69,8 +71,10 @@ styles/
 tests/
 ```
 
-Checkpoint: `Cargo.toml`, `src/lib.rs`, `src/pages/home.rs`, and
-`src/layouts/root.rs` should exist.
+Open `src/app/mod.rs` to see which component serves each URL. If your installed
+CLI created `src/routes.rs` and `src/pages/`, you have the earlier starter.
+Use `src/pages/home.rs` for the edit in step 4 and the same generator
+command in step 5. It preserves that project's structure.
 
 </Tab>
 
@@ -110,7 +114,11 @@ proa = { version = "0.4", features = ["axum", "rt-tokio"] }
 
 You do not have to build common UI from scratch: [proa-ui](https://ui.proa.so) is a shadcn-style catalog of Proa components (`badge`, `button`, and `card` are already vendored in the starter). Run `proa ui add alert` to vendor another component into `src/components/` where you own and edit the source directly.
 
-The starter builds each managed document by hand, so it declares roles explicitly. `src/routes.rs` enables the managed head once for the whole router with `FrameworkBuilder::with_head`, `RootDocument` declares `ROLE = LAYOUT` and places the `{cx.head()}` outlet, and each page declares `ROLE = PAGE` and sets its own metadata in `render_head`. The Basic app's home page sets a title and description, and the About page below sets only its title. See [Layouts and Pages](/docs/framework/layouts-and-pages). To register components directly on an Axum router and organize them under `src/app/`, follow the [Page router guide](/docs/framework/page-router).
+The [page router](/docs/framework/page-router) connects each URL to a Rust
+component. `src/app/home.rs` sets the title and description in `render_head`.
+`src/app/layout.rs` adds the shared header. `src/app/document.rs` writes the
+outer HTML, including `<html lang="en">`, the head outlet and the stylesheet.
+The router assigns each component its role when you register it.
 
 The remaining steps use the **Basic app** named `hello-proa`. If you chose
 ORIGIN, follow its generated `README.md` and run commands inside `origin-atlas`.
@@ -145,7 +153,7 @@ retune it with `--no-reload`, `--no-css-hot-swap`, and `--debounce-ms`; see
 Set up [your editor](/docs/guides/editor-setup) for Rust navigation and
 completion, including expressions inside raw Markdown templates.
 
-Open `src/pages/home.rs`. The page's copy is defined once, in constants at the
+Open `src/app/home.rs`. The page's copy is defined once, in constants at the
 top of the file. Change `HEADLINE` and `LEDE`:
 
 ```rust
@@ -171,45 +179,32 @@ Your open tab reloads automatically once the rebuild finishes; open [/index.md](
 
 ## 5. Add A Route
 
-Create `src/pages/about.rs`:
+Add an HTML-only About page from the project root.
+
+```bash
+proa generate page about --no-markdown
+```
+
+The generator creates `src/app/about.rs` and declares `pub mod about;`
+in `src/app/mod.rs`. Here is the new page.
 
 ```rust
-use axum::response::IntoResponse;
-use proa::{
-    to_async, ComponentRole, DataLoader, SyncHeadOperation, WebContext, WebRenderSync,
-    WriteError,
-};
-use proa::axum::RouteResponse;
-use proa::html_sync;
+use proa::{html_sync, DataLoader, SyncHeadOperation, WebContext, WebRenderSync, WriteError};
 
-use crate::layouts::RootDocument;
+const TITLE: &str = "About";
 
-pub async fn handler() -> impl IntoResponse {
-    RouteResponse::ssr_stream(RootDocument {
-        content: to_async(AboutPage {
-            heading: "About",
-            body: "This route renders from src/pages/about.rs.",
-        }),
-    })
-}
-
-struct AboutPage {
-    heading: &'static str,
-    body: &'static str,
-}
+#[derive(Debug, Clone, Copy)]
+pub struct AboutPage;
 
 impl<L: DataLoader> WebRenderSync<L> for AboutPage {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
-
     fn render_head(&self, cx: &mut WebContext<L>) -> impl SyncHeadOperation {
-        cx.head_mut().title(self.heading)
+        cx.head_mut().title(TITLE)
     }
 
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         html_sync! {
-            <main data-component="about-page" class="mx-auto max-w-3xl px-6 py-16">
-                <h1 class="text-4xl font-semibold">{self.heading}</h1>
-                <p class="mt-4 text-zinc-600">{self.body}</p>
+            <main data-page-about>
+                <h1>{TITLE}</h1>
             </main>
         }
         .render(cx)
@@ -217,33 +212,28 @@ impl<L: DataLoader> WebRenderSync<L> for AboutPage {
 }
 ```
 
-Export it from `src/pages/mod.rs`, keeping the generated `home` module:
+The new registration sits next to Home in `src/app/mod.rs`. The part
+of the router that wraps both pages now looks like this.
 
 ```rust
-pub mod about;
-pub mod home;
+let router = Router::new()
+    // proa:pages:start
+    .page("/", home::HomePage)
+    .page_html("/about", about::AboutPage)
+    // proa:pages:end
+    .layout(layout::SiteLayout)
+    .document(document::SiteDocument)
+    // proa:endpoints:start
+    .route("/healthz", get(endpoints::health::live))
+    .route("/readyz", get(endpoints::health::ready))
+    // proa:endpoints:end
+    .with_state(state);
 ```
 
-Register it in `src/routes.rs`, between the markers the generator maintains:
-
-```rust
-let (router, metadata) = router_from_spec(vec![
-    // proa:route-specs:start
-    Route::endpoint("/", get(pages::home::handler)),
-    Route::endpoint("/about", get(pages::about::handler)),
-    // proa:route-specs:end
-]);
-```
-
-That is the whole route flow. `RouteResponse` renders the page and finalizes
-the HTTP response, `RootDocument` supplies the shared page shell (it is
-async-capable, so a synchronous page goes in through `to_async`), `AboutPage`
-declares `ROLE = PAGE` and sets the document title in `render_head` (the router
-already enables the managed head), and the fields passed to `AboutPage` are
-compile-time-checked props. Add
-[page caching](/docs/framework/page-caching) to the route spec when the
-response should carry CDN cache headers. Add Axum extractors such as `Path`,
-`Query`, or `State` to `handler` when the route needs request data.
+`.page_html` serves About as HTML. Home uses `.page`, so it also serves
+`/index.md` and answers requests for `text/markdown`. Both HTML pages
+share the header and document. To see how a page can read a path
+parameter or a query string, see [Layouts and pages](/docs/framework/layouts-and-pages).
 
 Open [http://localhost:3000/about](http://localhost:3000/about). Check the route table:
 

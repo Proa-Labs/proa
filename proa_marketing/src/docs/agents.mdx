@@ -21,8 +21,8 @@ Keep `AGENTS.md` at the project root. It describes the local project shape, rend
 
 ## Project Shape
 
-- Pages live in `src/pages/`.
-- Shared shells live in `src/layouts/`.
+- Register pages and endpoints in `src/app/mod.rs`. Keep page components in `src/app/`.
+- Shared body content belongs in a layout. The outer HTML lives in `src/app/document.rs`.
 - Reusable render components live in `src/components/`.
 - Route metadata, navigation, and shared data live in `src/data/`.
 - Keep a component next to the route that owns it. Promote it into

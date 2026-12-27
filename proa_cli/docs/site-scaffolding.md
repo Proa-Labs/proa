@@ -144,14 +144,21 @@ Component generators default to `WebRenderSync`; `--async` emits an owned
 representation. Class composition uses stack-backed `ClassList`. Nested names
 such as `pricing/feature-row` create and register the matching module hierarchy.
 
-Page and document-layout generators follow the site's head mode, read from
-`src/layouts/root.rs`. A managed root (`ROLE = LAYOUT`, `{cx.head()}`) gets
-pages that declare `ROLE = PAGE` and set their title in `render_head`, and
-document layouts that place the head outlet. A root from an earlier CLI, whose
-`RootDocument` takes a `title` field, keeps the manual shape.
+All five presets register pages in `src/app/mod.rs`. A page owns its body,
+`render_head` and optional Markdown view. The guided starter's `.layout` adds
+a shared header. `.document` provides the HTML shell and `{cx.head()}`.
+`PageState` in `src/app/state.rs` supplies a loader for each request.
+
+`proa generate page about` writes `src/app/about.rs` and registers it
+with `.page` or `.page_html`. On Markdown-enabled sites the router serves
+`/about.md` as well as `/about`. For `/blog/{slug}` the explicit path is
+`/blog/{slug}/index.md`. Use `--no-markdown` to generate HTML alone.
+
+Pages in sites that still have `src/routes.rs` continue to use handlers,
+`src/pages/` and the head convention in `src/layouts/root.rs`.
 
 Only one generated document layout carries `// proa:document-root`.
-`--replace-root` deliberately transfers that marker. All file generators support
+`--replace-root` transfers that marker. Select the new document in the router after copying any custom assets. All file generators support
 dry-run planning, and component/layout/data generators also support overwrite
 control with `--force`.
 
@@ -166,7 +173,7 @@ proa check --all
 ```
 
 `site status` summarizes resolved capabilities, `site routes` discovers owned
-routes, and `site inspect` explains a route's handler and representation policy.
+routes, and `site inspect` reports a route’s source file and representations.
 `site check` validates the application structure and reports intentional manual
 integration states. `check --all` combines Proa formatting/lints with the linked
 Cargo/RSJS checks used by generated applications.

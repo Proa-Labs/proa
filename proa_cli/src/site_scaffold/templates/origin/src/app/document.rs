@@ -1,16 +1,17 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+// proa:document-root
 use std::future::Future;
 use std::sync::OnceLock;
 
+use proa::html;
 use proa::{
     ClassList, ComponentRole, DataLoader, HeadMetadata, RenderOutcome, StaticRaw, WebContext,
     WebRender, WebRenderSync, WriteError,
 };
 use proa_fonts::Font;
 use proa_fonts_macros::google_font;
-use proa::html;
 
 static SANS: Font = google_font!(
     "Instrument Sans",
@@ -63,15 +64,14 @@ fn css_href() -> &'static str {
 /// dark during a navigation.
 const THEME_BOOTSTRAP: &str = "<script>(function(){try{var t=localStorage.getItem(\"theme\");var d=t?t===\"dark\":window.matchMedia(\"(prefers-color-scheme: dark)\").matches;var c=document.documentElement.classList;if(d){c.add(\"dark\")}else{c.remove(\"dark\")}document.documentElement.style.colorScheme=d?\"dark\":\"light\"}catch(e){}})()</script>";
 
-pub struct RootDocument<C> {
-    pub content: C,
-}
+pub struct RootDocument<C>(pub C);
 
 impl<L, C> WebRender<L> for RootDocument<C>
 where
     L: DataLoader,
     C: WebRender<L> + Send + 'static,
 {
+    // The standalone render measurement also uses this document outside PageRoutes.
     const ROLE: ComponentRole = ComponentRole::LAYOUT;
 
     async fn render_head(&self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
@@ -135,7 +135,7 @@ where
                         <script type="module" src={ui_script}></script>
                         <script type="module" src={script}></script>
                     </head>
-                    <body>{self.content}</body>
+                    <body>{self.0}</body>
                 </html>
             }
             .render(cx)
