@@ -2668,6 +2668,11 @@ mod tests {
         }
 
         let capture = Capture::default();
+        // Other tests can hit the same warning first on a thread without a
+        // subscriber. Keep both kinds of dispatcher registered so tracing
+        // checks each thread's interest instead of caching that first "off"
+        // decision for the duration of this capture.
+        let _silent = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
         let subscriber = tracing_subscriber::fmt()
             .with_writer(capture.clone())
             .with_max_level(tracing::Level::TRACE)
