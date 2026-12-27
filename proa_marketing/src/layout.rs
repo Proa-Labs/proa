@@ -68,11 +68,11 @@ where
     render_managed(Shell::Marketing, path, content)
 }
 
-pub(crate) fn render_managed_blog_page<C>(path: &'static str, content: C) -> Response
+pub(crate) fn render_editorial_page<C>(path: &'static str, content: C) -> Response
 where
     C: WebRenderSync<NoLoader, RenderBuffer> + Send + 'static,
 {
-    render_managed(Shell::Blog, path, content)
+    render_managed(Shell::Editorial, path, content)
 }
 
 fn render_managed<C>(shell: Shell, path: &'static str, content: C) -> Response
@@ -154,11 +154,11 @@ where
     Html(out.into_string())
 }
 
-/// The blog uses the marketing navigation and the same reading tools as the docs.
+/// Editorial pages use the marketing navigation and the same reading tools as the docs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Shell {
     Marketing,
-    Blog,
+    Editorial,
     Docs,
 }
 
@@ -168,7 +168,7 @@ impl Shell {
             Self::Marketing => {
                 "flex min-h-screen flex-col bg-[#f7f4ee] text-zinc-950 antialiased dark:bg-[#0b0b0d] dark:text-zinc-100"
             }
-            Self::Blog => "docs-body flex min-h-screen flex-col antialiased",
+            Self::Editorial => "docs-body flex min-h-screen flex-col antialiased",
             Self::Docs => "docs-body docs-shell min-h-screen antialiased",
         }
     }
@@ -336,6 +336,12 @@ struct SiteMetadata {
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for SiteMetadata {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+        let alternate = match self.path {
+            routes::HOME => Some(routes::HOME_MARKDOWN),
+            routes::TEAM => Some(routes::TEAM_MARKDOWN),
+            routes::BRAND => Some(routes::BRAND_MARKDOWN),
+            _ => None,
+        };
         WebRenderSync::render(
             html_sync! {
                 <meta name="proa-route" content={self.path} />
@@ -346,15 +352,14 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for SiteMetadata {
                     href={routes::OPENAPI}
                 />
                 <link rel="ard" type="application/ai-catalog+json" href={routes::ARD_CATALOG} />
+                {if let Some(markdown) = alternate {
+                    html_sync! {
+                        <link rel="alternate" type="text/markdown" href={markdown} />
+                    }
+                }}
                 {if self.path == routes::HOME {
                         html_sync! {
-                            <link rel="alternate" type="text/markdown" href={routes::HOME_MARKDOWN} />
                             <script type="application/ld+json">{raw_text_ok(structured_data::document(cx.request())?)}</script>
-                        }
-                    }}
-                {if self.path == routes::TEAM {
-                        html_sync! {
-                            <link rel="alternate" type="text/markdown" href={routes::TEAM_MARKDOWN} />
                         }
                     }}
                 {if let Some(data) = structured_data::for_documentation(self.path) {
@@ -427,7 +432,7 @@ where
     }
 }
 
-/// Docs owns its reading layout. Marketing and blog pages share a main landmark and footer.
+/// Docs owns its reading layout. Other pages share a main landmark and footer.
 struct PageBody<C> {
     shell: Shell,
     content: C,
@@ -442,7 +447,7 @@ where
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         let class = match self.shell {
             Shell::Docs => return self.content.render(cx),
-            Shell::Blog => "site-container blog-shell flex-1",
+            Shell::Editorial => "site-container editorial-shell flex-1",
             Shell::Marketing => "landing-shell flex-1",
         };
         WebRenderSync::render(

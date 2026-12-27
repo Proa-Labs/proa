@@ -114,8 +114,23 @@ try {
   await mobile.locator("#docs-mobile-navigation").waitFor({ state: "hidden" });
   await mobile.close();
 
+  // On a short screen the focused background picker must stay beside its label.
+  await page.setViewportSize({ width: 390, height: 275 });
+  await page.goto(`${base}/brand`);
+  await page.locator('[download="proa-logos.zip"]').focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("ArrowRight");
+  const dark = page.locator("#brand-dark");
+  assert.ok(await dark.isChecked());
+  const choice = await page.locator('label[for="brand-dark"]').boundingBox();
+  assert.ok(choice.y >= marketingHeight && choice.y + choice.height <= page.viewportSize().height);
+  const downloads = await page.locator('[data-component="brand-downloads"] [download]:visible')
+    .evaluateAll(links => links.map(link => link.download));
+  assert.equal(downloads.length, 4);
+  assert.ok(downloads.every(file => file.includes("-on-dark.")));
+
   assert.deepEqual(errors, [], "packaged RSJS assets must hydrate without runtime errors");
-  console.log("Desktop and mobile navigation, ESPN panels, and Airbnb booking controls passed the browser smoke test.");
+  console.log("Navigation, ESPN panels, Airbnb booking controls, and brand downloads passed the browser smoke test.");
 } finally {
   await browser.close();
 }

@@ -17,7 +17,7 @@ use utoipa::{
 };
 
 use crate::endpoints::{agent_discovery, api, health, llms, search};
-use crate::pages::{home, team};
+use crate::pages::{brand, home, team};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -53,6 +53,8 @@ struct DocumentationApi;
         llms::site_handler,
         health::healthz,
         home::handler,
+        brand::handler,
+        brand::markdown_handler,
         team::handler,
         team::markdown_handler
     ),
