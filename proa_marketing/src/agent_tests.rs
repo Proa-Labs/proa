@@ -8,7 +8,7 @@ use axum::{
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use tower_test::ServiceExt;
+use tower::ServiceExt;
 
 async fn fetch(app: &Router, path: &str, accept: &str) -> (StatusCode, HeaderMap, String) {
     let response = app
@@ -163,7 +163,7 @@ async fn marketing_drawer_exposes_site_and_social_links_without_nested_menus() {
     use crate::data::{routes, site};
 
     let app = super::app();
-    let post = crate::pages::blog::docs()
+    let post = crate::app::blog::docs()
         .pages
         .iter()
         .find(|page| !page.frontmatter.hidden)
@@ -221,7 +221,7 @@ async fn docs_drawer_links_to_documentation_and_actions_use_the_pages_markdown()
     use crate::data::routes;
 
     let app = super::app();
-    let page = crate::pages::docs::docs()
+    let page = crate::app::docs::docs()
         .page_for_path("/docs/guides/tutorial")
         .unwrap();
     let (status, _, html) = fetch(&app, page.route_path, "text/html").await;
@@ -411,7 +411,7 @@ async fn blog_videos_keep_the_same_bytes_for_cdn_fills_and_safari_range_requests
 #[tokio::test]
 async fn blog_links_compiled_posts_and_negotiates_their_representations() {
     let app = super::app();
-    let collection = crate::pages::blog::docs();
+    let collection = crate::app::blog::docs();
     assert!(collection.pages.iter().any(|page| !page.frontmatter.hidden));
     let (status, headers, archive) = fetch(&app, "/blog", "text/html").await;
     assert_eq!(status, StatusCode::OK);
@@ -542,7 +542,7 @@ async fn section_indexes_only_link_their_public_documentation() {
     for prefix in ["/docs/framework", "/docs/rsjs"] {
         let (status, _, index) = fetch(&app, &format!("{prefix}/llms.txt"), "text/plain").await;
         assert_eq!(status, StatusCode::OK);
-        let expected = crate::pages::docs::docs().pages.iter().filter(|page| {
+        let expected = crate::app::docs::docs().pages.iter().filter(|page| {
             !page.frontmatter.hidden
                 && (page.route_path == prefix
                     || page
@@ -586,7 +586,7 @@ async fn discovery_links_resolve_and_do_not_advertise_hidden_docs() {
                 "{path}: {link}"
             );
         }
-        for hidden in super::pages::docs::docs()
+        for hidden in super::app::docs::docs()
             .pages
             .iter()
             .filter(|page| page.frontmatter.hidden)
@@ -766,6 +766,24 @@ async fn generated_contracts_keep_operation_ids_errors_and_resolvable_schemas() 
     .unwrap();
     assert_eq!(spec["openapi"], "3.1.0");
     assert!(spec["externalDocs"]["description"].is_string());
+    for (path, tag, operation) in [
+        ("/", "home", "getHomePage"),
+        ("/team", "team", "getTeamPage"),
+        ("/team.md", "team", "getTeamMarkdown"),
+        ("/brand", "brand", "getBrandKit"),
+        ("/brand.md", "brand", "getBrandKitMarkdown"),
+    ] {
+        let get = &spec["paths"][path]["get"];
+        assert_eq!(get["operationId"], operation, "{path}");
+        assert_eq!(get["tags"], serde_json::json!([tag]), "{path}");
+        let types = &get["responses"]["200"]["content"];
+        assert!(types.get("text/markdown").is_some(), "{path}");
+        assert_eq!(
+            types.get("text/html").is_some(),
+            !path.ends_with(".md"),
+            "{path}"
+        );
+    }
     for path in spec["paths"].as_object().unwrap().values() {
         for operation in path.as_object().unwrap().values() {
             if let Some(responses) = operation["responses"].as_object() {
@@ -842,7 +860,7 @@ async fn generated_contracts_keep_operation_ids_errors_and_resolvable_schemas() 
 #[tokio::test]
 async fn retired_documents_are_readable_but_not_searchable_over_http_or_mcp() {
     let app = super::app();
-    let retired: Vec<_> = super::pages::docs::docs()
+    let retired: Vec<_> = super::app::docs::docs()
         .pages
         .iter()
         .filter(|page| !page.frontmatter.hidden && page.frontmatter.search == Some(false))

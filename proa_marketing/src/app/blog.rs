@@ -3,34 +3,28 @@
 
 use std::{cmp::Reverse, sync::LazyLock};
 
-use axum::{
-    extract::Path,
-    http::{header, HeaderMap, HeaderValue},
-    response::{IntoResponse, Response},
-};
+use axum::Router;
 use jiff::civil::Date;
 use proa_core::{
-    ComponentRole, DataLoader, HeadMetadata, MdRenderSync, StaticRaw, WebContext, WebRenderSync,
-    WriteBuf, WriteError,
+    ComponentRole, DataLoader, MdRenderSync, StaticRaw, WebContext, WebRenderSync, WriteBuf,
+    WriteError,
 };
 use proa_docs::{DocPage, Docs};
+use proa_framework_axum::PageRoutes;
 use proa_macros::{html_sync, md_sync};
 
+use super::{
+    collection::{Collection, CompiledPage},
+    document::PageMeta,
+};
 use crate::{
     components::{
         brand::ProaLogoMark,
         docs::{ArticleOutline, DocsArticleActions},
     },
     data::{routes, site},
-    layout::{render_editorial_page, PageMeta},
-    utils::{
-        document::{render_markdown, Url},
-        http::accepts_markdown,
-        routes::collection_route_path,
-    },
+    utils::document::Url,
 };
-
-use super::collection::{collection_response, insert_alternate_markdown_link, Collection};
 
 pub(crate) const LABEL: &str = "Blog";
 const TITLE: &str = const_format::concatcp!(site::NAME, " ", LABEL);
@@ -96,82 +90,26 @@ fn visible_posts() -> impl Iterator<Item = &'static Post> {
     POSTS.iter().filter(|post| !post.page.frontmatter.hidden)
 }
 
-pub async fn handler(headers: HeaderMap) -> Response {
-    if accepts_markdown(&headers) {
-        return archive_markdown();
+pub(super) fn routes() -> Router {
+    // Nesting "/" at "/blog" preserves the established /blog/index.md URL.
+    let mut router = Router::new().page("/", Archive);
+    for post in POSTS.iter() {
+        let page = CompiledPage::new(post.page, INTRO, Article { post });
+        router = router.page(page.path_in(routes::BLOG), page);
     }
-    let mut response = render_editorial_page(INDEX.path, BlogPage { post: None });
-    response
-        .headers_mut()
-        .insert(header::VARY, HeaderValue::from_static("Accept"));
-    insert_alternate_markdown_link(&mut response, routes::BLOG_MARKDOWN);
-    response
+    router
 }
 
-pub async fn markdown_handler() -> Response {
-    archive_markdown()
-}
-
-fn archive_markdown() -> Response {
-    (
-        [
-            (header::CONTENT_TYPE, "text/markdown; charset=utf-8"),
-            (header::VARY, "Accept"),
-        ],
-        render_markdown(Archive),
-    )
-        .into_response()
-}
-
-pub async fn path_handler(headers: HeaderMap, Path(path): Path<String>) -> Response {
-    let path = collection_route_path(routes::BLOG, &path);
-    collection_response(docs(), &path, &headers, |page| {
-        let post = POSTS
-            .iter()
-            .find(|post| post.page.slug == page.slug)
-            .expect("compiled blog post");
-        render_editorial_page(page.route_path, BlogPage { post: Some(post) })
-    })
-}
-
-struct BlogPage {
-    post: Option<&'static Post>,
-}
-
-impl BlogPage {
-    fn meta(&self) -> PageMeta {
-        self.post.map_or(INDEX, |post| PageMeta {
-            title: post.page.title,
-            description: post.page.description.unwrap_or(INTRO),
-            path: post.page.route_path,
-        })
-    }
-}
-
-impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for BlogPage {
-    const ROLE: ComponentRole = ComponentRole::PAGE;
-
-    fn render_head(&self, cx: &mut WebContext<L, B>) -> impl proa_core::SyncHeadOperation {
-        let meta = self.meta();
-        cx.head_mut().metadata(HeadMetadata {
-            title: meta.title.into(),
-            description: meta.description.into(),
-            canonical: meta.path.into(),
-            ..Default::default()
-        })
-    }
-
-    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
-        match self.post {
-            Some(post) => Article { post }.render(cx),
-            None => Archive.render(cx),
-        }
-    }
-}
-
+#[derive(Clone, Copy)]
 struct Archive;
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Archive {
+    const ROLE: ComponentRole = ComponentRole::PAGE;
+
+    fn render_head(&self, cx: &mut WebContext<L, B>) -> impl proa_core::SyncHeadOperation {
+        INDEX.apply(cx)
+    }
+
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         let count = visible_posts().count();
         html_sync! {
@@ -242,6 +180,7 @@ impl<L: DataLoader, B: WriteBuf> MdRenderSync<L, B> for Archive {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Article {
     post: &'static Post,
 }

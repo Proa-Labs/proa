@@ -18,7 +18,7 @@ pub(super) fn for_documentation(path: &str) -> Option<String> {
     if path != routes::DOCS && !path.starts_with("/docs/") {
         return None;
     }
-    crate::pages::docs::docs()
+    crate::app::docs::docs()
         .pages
         .iter()
         .find(|page| !page.frontmatter.hidden && page.route_path == path)
@@ -165,7 +165,7 @@ struct VideoObject<'a> {
     publisher: Identity<'a>,
 }
 
-fn video_object<'a>(origin: &'a str, video: &crate::pages::home::media::Video) -> VideoObject<'a> {
+fn video_object<'a>(origin: &'a str, video: &crate::app::home::media::Video) -> VideoObject<'a> {
     VideoObject {
         kind: "VideoObject",
         name: video.name,
@@ -295,7 +295,7 @@ fn documentation(origin: &str, page: &proa_docs::DocPage) -> String {
 
 fn serialize(origin: &str, request: &RequestContext) -> Result<String, WriteError> {
     let url = |path| SiteUrl { origin, path };
-    let (chart_title, charts) = crate::pages::home::benchmark_charts();
+    let (chart_title, charts) = crate::app::home::benchmark_charts();
     let logo = request.url(super::APPLE_TOUCH_ICON_PATH);
     let logo_url = (&logo).try_into_head_url()?;
     let [render_url, http_url, load_url] = charts.map(|chart| request.url(chart.url));
@@ -352,14 +352,14 @@ fn serialize(origin: &str, request: &RequestContext) -> Result<String, WriteErro
             FaqPage {
                 kind: "FAQPage",
                 id: url("/#faq"),
-                main_entity: crate::pages::home::faq::FAQS.iter().map(|entry| Question {
+                main_entity: crate::app::home::faq::FAQS.iter().map(|entry| Question {
                     kind: "Question",
                     name: entry.question,
                     accepted_answer: Answer { kind: "Answer", text: entry.answer },
                 }).collect(),
             },
-            video_object(origin, &crate::pages::home::media::INTRO),
-            video_object(origin, &crate::pages::home::media::RENDER_TARGETS),
+            video_object(origin, &crate::app::home::media::INTRO),
+            video_object(origin, &crate::app::home::media::RENDER_TARGETS),
             ChartCollection {
                 kind: "ItemList",
                 name: chart_title,

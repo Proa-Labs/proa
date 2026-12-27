@@ -1,20 +1,56 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::app::document::PageMeta;
 use proa_core::{
-    ClassList, DataLoader, StaticRaw, WebContext, WebRenderSync, WriteBuf, WriteError,
+    ClassList, ComponentRole, DataLoader, RenderOutcome, StaticRaw, WebContext, WebRenderSync,
+    WriteBuf, WriteError,
 };
-use proa_macros::html_sync;
+use proa_framework_axum::Outlet;
+use proa_macros::{html, html_sync};
 
 use super::data::EcosystemFilter;
 use crate::components::icons::SearchIcon;
 
+pub(super) struct Directory<C = Outlet> {
+    pub class: Option<&'static str>,
+    pub children: C,
+}
+
+impl<C> Directory<C> {
+    pub const fn new(children: C) -> Self {
+        Self {
+            class: None,
+            children,
+        }
+    }
+}
+
+impl<C: proa_core::WebRender> proa_core::WebRender for Directory<C> {
+    const ROLE: ComponentRole = ComponentRole::LAYOUT;
+
+    fn render(
+        self,
+        cx: &mut WebContext,
+    ) -> RenderOutcome<impl std::future::Future<Output = Result<(), WriteError>>> {
+        let class = ClassList::<2>::new()
+            .add("ecosystem-page")
+            .add_opt(self.class);
+        html! {
+            <div data-ecosystem-page class={class}>{self.children}</div>
+            <script>{StaticRaw(ECOSYSTEM_SCRIPT)}</script>
+        }
+        .render(cx)
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct EcosystemPage<C> {
+    pub meta: PageMeta,
     pub section: &'static str,
     pub title: &'static str,
     pub description: &'static str,
     pub content: C,
-    pub class: Option<&'static str>,
 }
 
 impl<L, B, C> WebRenderSync<L, B> for EcosystemPage<C>
@@ -23,22 +59,22 @@ where
     B: WriteBuf,
     C: WebRenderSync<L, B>,
 {
+    const ROLE: ComponentRole = ComponentRole::PAGE;
+
+    fn render_head(&self, cx: &mut WebContext<L, B>) -> impl proa_core::SyncHeadOperation {
+        self.meta.apply(cx)
+    }
+
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
-        let class = ClassList::<2>::new()
-            .add("ecosystem-page")
-            .add_opt(self.class);
         html_sync! {
-            <div data-ecosystem-page class={class}>
-                <header class="ecosystem-intro">
-                    <div class="site-container">
-                        <p class="ecosystem-section-label">"Ecosystem · "{self.section}</p>
-                        <h1>{self.title}</h1>
-                        <p class="ecosystem-intro-description">{self.description}</p>
-                    </div>
-                </header>
-                {self.content}
-            </div>
-            <script>{StaticRaw(ECOSYSTEM_SCRIPT)}</script>
+            <header class="ecosystem-intro">
+                <div class="site-container">
+                    <p class="ecosystem-section-label">"Ecosystem · "{self.section}</p>
+                    <h1>{self.title}</h1>
+                    <p class="ecosystem-intro-description">{self.description}</p>
+                </div>
+            </header>
+            {self.content}
         }
         .render(cx)
     }

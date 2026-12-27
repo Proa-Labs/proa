@@ -4,34 +4,31 @@
 use crate::data::{routes, site};
 use const_format::concatcp;
 
-use axum::response::Html;
 use proa_core::{DataLoader, WebContext, WebRenderSync, WriteBuf, WriteError};
 use proa_macros::html_sync;
 
-use crate::layout::{render_page, PageMeta};
+use crate::app::document::PageMeta;
 
 use super::data::{ecosystem_data, EcosystemData, RegistryRequest};
 use super::layout::{DirectoryControls, EcosystemPage};
 
-pub(crate) fn render() -> Html<String> {
-    render_page(
-        PageMeta {
+pub(super) fn page() -> EcosystemPage<EcosystemRegistryPage<'static>> {
+    EcosystemPage {
+        meta: PageMeta {
             title: "Ecosystem Registry - Proa",
             description:
                 "The Proa registry wishlist for components, adapters, data packages, and tooling.",
             path: routes::REGISTRY,
         },
-        EcosystemPage {
-            section: "Registry",
-            title: "Tools we'd love the ecosystem to build.",
-            description: "An open wishlist of packages, adapters, and integrations the community is asking for. Upvote what you'd use, or claim one and ship it — we'll feature it in Developer tools.",
-            content: EcosystemRegistryPage { data: ecosystem_data() },
-            class: None,
-        },
-    )
+        section: "Registry",
+        title: "Tools we'd love the ecosystem to build.",
+        description: "An open wishlist of packages, adapters, and integrations the community is asking for. Upvote what you'd use, or claim one and ship it — we'll feature it in Developer tools.",
+        content: EcosystemRegistryPage { data: ecosystem_data() },
+    }
 }
 
-struct EcosystemRegistryPage<'a> {
+#[derive(Clone, Copy)]
+pub(super) struct EcosystemRegistryPage<'a> {
     data: &'a EcosystemData<'a>,
 }
 

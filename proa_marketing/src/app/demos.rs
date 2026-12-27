@@ -8,19 +8,26 @@
 //! site stylesheet, follows the shared theme, and emits its own rsjs runtime
 //! tags. The framing page therefore needs no client code of its own.
 //!
-//! If a deployment ever adds a framing policy, these routes need
-//! `frame-ancestors 'self'` (or `X-Frame-Options: SAMEORIGIN`) or the embedded
-//! demo renders as a blank box.
+//! The enclosing tutorial and the demo share an origin. Both the demo and
+//! the form result must be allowed in that frame.
 
-use axum::{extract::Form, http::StatusCode, response::Html};
-use proa_core::{
-    raw_text_ok, DataLoader, StaticRaw, WebContext, WebRenderSync, WriteBuf, WriteError,
+use axum::{
+    extract::Form,
+    http::{header, HeaderValue, StatusCode},
+    response::Response,
+    routing::post,
+    Router,
 };
-use proa_macros::html_sync;
+use proa_core::{
+    ComponentRole, DataLoader, RenderOutcome, StaticRaw, WebContext, WebRenderSync, WriteBuf,
+    WriteError,
+};
+use proa_framework_axum::{Outlet, PageRoutes, Shell};
+use proa_macros::{html, html_sync};
 use serde::Deserialize;
 
+use super::document::{STYLESHEET_PATH, THEME_BOOT};
 use crate::components::demos::quantity_stepper::QuantityStepper;
-use crate::layout::{render_chained_html, RsjsRuntimeTags, STYLESHEET_PATH, THEME_BOOT};
 
 const ATLAS_JACKET_SKU: &str = "atlas-jacket";
 /// Price of the tutorial's example product, in whole dollars.
@@ -49,19 +56,15 @@ const ATLAS_JACKET_SHOTS: &[(&str, &str)] = &[
     ),
 ];
 
-pub async fn quantity_stepper_handler() -> Html<String> {
-    quantity_stepper_page()
-}
-
-fn quantity_stepper_page() -> Html<String> {
-    render_chained_html(proa_core::to_async(DemoDocument {
-        title: "Quantity stepper demo",
-        content: QuantityStepperDemo,
-    }))
+pub(super) fn routes() -> Router {
+    Router::new()
+        .page_html("/demos/quantity-stepper", QuantityStepperDemo)
+        .route("/demos/quantity-stepper/cart", post(add_to_cart))
+        .document(DemoDocument)
 }
 
 #[derive(Deserialize)]
-pub struct AddToCart {
+struct AddToCart {
     sku: String,
     qty: u32,
 }
@@ -71,49 +74,52 @@ pub struct AddToCart {
 /// This is the point of the demo: the number the server receives comes from the
 /// hidden input the island keeps up to date, and it is still posted when the
 /// island never hydrates.
-pub async fn quantity_stepper_cart_handler(
-    Form(form): Form<AddToCart>,
-) -> Result<Html<String>, StatusCode> {
+async fn add_to_cart(shell: Shell, Form(form): Form<AddToCart>) -> Result<Response, StatusCode> {
     if form.sku != ATLAS_JACKET_SKU || !(1..=99).contains(&form.qty) {
         return Err(StatusCode::BAD_REQUEST);
     }
 
-    Ok(render_chained_html(proa_core::to_async(DemoDocument {
-        title: "Quantity stepper demo",
-        content: CartReceipt {
+    Ok(shell
+        .render(CartReceipt {
             sku: form.sku,
             qty: form.qty,
             subtotal: i64::from(form.qty) * ATLAS_JACKET_USD,
-        },
-    })))
+        })
+        .buffered()
+        .await)
 }
 
-struct DemoDocument<C> {
-    title: &'static str,
-    content: C,
-}
+struct DemoDocument<C = Outlet>(C);
 
-impl<L, B, C> WebRenderSync<L, B> for DemoDocument<C>
-where
-    B: WriteBuf,
-    L: DataLoader,
-    C: WebRenderSync<L, B>,
-{
-    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
-        html_sync! {
+impl<C: proa_core::WebRender> proa_core::WebRender for DemoDocument<C> {
+    const ROLE: ComponentRole = ComponentRole::LAYOUT;
+
+    async fn render_head(&self, cx: &mut WebContext) -> Result<(), WriteError> {
+        // Override the framework's DENY default only within the demo document.
+        cx.response_mut().insert_header(
+            header::X_FRAME_OPTIONS,
+            HeaderValue::from_static("SAMEORIGIN"),
+        );
+        cx.head_mut().title("Quantity stepper demo")
+    }
+
+    fn render(
+        self,
+        cx: &mut WebContext,
+    ) -> RenderOutcome<impl std::future::Future<Output = Result<(), WriteError>>> {
+        html! {
             <!DOCTYPE html>
             <html lang="en">
                 <head>
                     <meta charset="utf-8" />
                     <meta name="viewport" content="width=device-width, initial-scale=1" />
                     <meta name="robots" content="noindex" />
-                    <title>{raw_text_ok(self.title)}</title>
+                    {cx.head()}
                     <link rel="stylesheet" href={cx.url(STYLESHEET_PATH)} />
                     <script>{StaticRaw(THEME_BOOT)}</script>
                 </head>
                 <body class="docs-body demo-frame-body">
-                    <main class="demo-frame-main">{self.content}</main>
-                    {RsjsRuntimeTags}
+                    <main class="demo-frame-main">{self.0}</main>
                 </body>
             </html>
         }
@@ -200,9 +206,12 @@ fn gallery_input_id(index: usize) -> &'static str {
     GALLERY_INPUT_IDS[index]
 }
 
+#[derive(Clone, Copy)]
 struct QuantityStepperDemo;
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for QuantityStepperDemo {
+    const ROLE: ComponentRole = ComponentRole::PAGE;
+
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         html_sync! {
             <div class="demo-pdp">
@@ -251,6 +260,8 @@ struct CartReceipt {
 }
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for CartReceipt {
+    const ROLE: ComponentRole = ComponentRole::PAGE;
+
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         html_sync! {
             <div class="demo-receipt">

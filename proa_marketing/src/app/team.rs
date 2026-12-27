@@ -1,10 +1,6 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use axum::{
-    http::{header, HeaderMap, HeaderValue},
-    response::Response,
-};
 use proa_core::{
     ClassList, ComponentRole, DataLoader, HeadMetadata, MdRenderSync, WebContext, WebRenderSync,
     WriteBuf, WriteError,
@@ -13,8 +9,7 @@ use proa_macros::{html_sync, md_sync};
 
 use crate::{
     data::{routes, site},
-    layout::render_managed_page,
-    utils::document::{render_markdown, Url},
+    utils::document::Url,
 };
 
 const TITLE: &str = "Meet the team";
@@ -33,7 +28,10 @@ const MEMBERS: &[TeamMember] = &[TeamMember {
     ],
 }];
 
-struct TeamPage {
+pub(super) const TEAM: TeamPage = TeamPage::new(MEMBERS);
+
+#[derive(Clone, Copy)]
+pub(super) struct TeamPage {
     members: &'static [TeamMember],
     class: Option<&'static str>,
 }
@@ -204,29 +202,4 @@ impl<L: DataLoader, B: WriteBuf> MdRenderSync<L, B> for TeamMember {
         }
         .render_md(cx)
     }
-}
-
-/// Read the Proa team page as HTML or Markdown.
-#[utoipa::path(get, path = routes::TEAM, operation_id = "getTeamPage",
-    responses((status = 200, description = "Team profiles in the requested representation. Responses vary by Accept.", content((String = "text/html"), (String = "text/markdown")))))]
-pub async fn handler(headers: HeaderMap) -> Response {
-    let mut response = if crate::utils::http::accepts_markdown(&headers) {
-        markdown_handler().await
-    } else {
-        render_managed_page(routes::TEAM, TeamPage::new(MEMBERS))
-    };
-    response
-        .headers_mut()
-        .insert(header::VARY, HeaderValue::from_static("Accept"));
-    response
-}
-
-/// Read the same team content through its explicit Markdown URL.
-#[utoipa::path(get, path = routes::TEAM_MARKDOWN, operation_id = "getTeamMarkdown",
-    responses((status = 200, description = "Team profiles as Markdown.", body = String, content_type = "text/markdown")))]
-pub async fn markdown_handler() -> Response {
-    crate::endpoints::agent_discovery::text_response(
-        render_markdown(TeamPage::new(MEMBERS)),
-        "text/markdown; charset=utf-8",
-    )
 }

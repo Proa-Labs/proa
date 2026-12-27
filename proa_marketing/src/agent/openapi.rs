@@ -1,8 +1,7 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-//! OpenAPI is derived from the handlers and their actual request/response types.
-//! Only cross-cutting HTTP middleware metadata and the deployment origin live here.
+//! OpenAPI for typed HTTP handlers and the public Page representations.
 
 use crate::data::{routes, site};
 
@@ -17,7 +16,6 @@ use utoipa::{
 };
 
 use crate::endpoints::{agent_discovery, api, health, llms, search};
-use crate::pages::{brand, home, team};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -36,6 +34,41 @@ use crate::pages::{brand, home, team};
 )]
 struct DocumentationApi;
 
+// PageRoutes supplies the handlers. Utoipa reads these signatures to document
+// the same public URLs and operation IDs as the original website.
+#[allow(dead_code)]
+mod page_paths {
+    use super::routes;
+
+    /// Read the Proa homepage as HTML or Markdown using the Accept header.
+    ///
+    /// Request text/markdown for the same page's Markdown representation. Responses
+    /// include Vary: Accept so caches can distinguish the representations.
+    #[utoipa::path(get, path = routes::HOME, tag = "home", operation_id = "getHomePage",
+    responses((status = 200, description = "Homepage in the requested representation.", content((String = "text/html"), (String = "text/markdown")))))]
+    pub(super) fn home() {}
+
+    /// Read the Proa team page as HTML or Markdown.
+    #[utoipa::path(get, path = routes::TEAM, tag = "team", operation_id = "getTeamPage",
+    responses((status = 200, description = "Team profiles in the requested representation. Responses vary by Accept.", content((String = "text/html"), (String = "text/markdown")))))]
+    pub(super) fn team() {}
+
+    /// Read the same team content through its explicit Markdown URL.
+    #[utoipa::path(get, path = routes::TEAM_MARKDOWN, tag = "team", operation_id = "getTeamMarkdown",
+    responses((status = 200, description = "Team profiles as Markdown.", body = String, content_type = "text/markdown")))]
+    pub(super) fn team_markdown() {}
+
+    /// Get the Proa brand kit in HTML or Markdown.
+    #[utoipa::path(get, path = routes::BRAND, tag = "brand", operation_id = "getBrandKit",
+    responses((status = 200, description = "Brand guidelines and logo downloads. Responses vary by Accept.", content((String = "text/html"), (String = "text/markdown")))))]
+    pub(super) fn brand() {}
+
+    /// Get the same brand kit at its explicit Markdown URL.
+    #[utoipa::path(get, path = routes::BRAND_MARKDOWN, tag = "brand", operation_id = "getBrandKitMarkdown",
+    responses((status = 200, description = "Brand guidelines and logo downloads as Markdown.", body = String, content_type = "text/markdown")))]
+    pub(super) fn brand_markdown() {}
+}
+
 /// Non-JSON content representations and legacy browser search have their own
 /// contract. Tool generators can consume the v1 JSON API without accidentally
 /// treating an HTML page, text corpus, or legacy scalar body as an agent tool.
@@ -52,11 +85,11 @@ struct DocumentationApi;
         agent_discovery::index,
         llms::site_handler,
         health::healthz,
-        home::handler,
-        brand::handler,
-        brand::markdown_handler,
-        team::handler,
-        team::markdown_handler
+        page_paths::home,
+        page_paths::brand,
+        page_paths::brand_markdown,
+        page_paths::team,
+        page_paths::team_markdown
     ),
     components(schemas(api::Problem))
 )]

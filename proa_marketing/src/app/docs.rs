@@ -3,18 +3,15 @@
 
 use crate::data::{routes, site};
 
+use crate::components::docs::DocsPageView;
 use crate::utils::document::Url;
-use axum::{
-    extract::Path,
-    http::{HeaderMap, HeaderValue},
-    response::{IntoResponse, Redirect, Response},
-};
+use axum::{http::HeaderValue, Router};
 use proa_core::{DataLoader, MdRenderSync, WebContext, WriteBuf, WriteError};
 use proa_docs::Docs;
+use proa_framework_axum::PageRoutes;
 use proa_macros::md_sync;
 
-use super::collection::{response_for_collection_path, Collection};
-use crate::utils::routes::collection_route_path;
+use super::collection::{Collection, CompiledPage};
 
 static DOCS: Collection = Collection::new(proa_docs::include_docs!("docs"));
 
@@ -22,24 +19,22 @@ pub(crate) fn docs() -> &'static Docs {
     DOCS.published()
 }
 
-pub async fn handler(headers: HeaderMap) -> Response {
-    response_for_path(routes::DOCS, &headers)
-}
-
-pub async fn path_handler(headers: HeaderMap, Path(path): Path<String>) -> Response {
-    let path = collection_route_path(routes::DOCS, &path);
-    response_for_path(&path, &headers)
-}
-
-fn response_for_path(path: &str, headers: &HeaderMap) -> Response {
-    if let Some(destination) = proa_ui_redirect_url(path) {
-        return Redirect::permanent(&destination).into_response();
+pub(super) fn routes() -> Router {
+    let docs = docs();
+    let mut router = Router::new();
+    for page in docs.pages {
+        let view = DocsPageView {
+            docs,
+            page,
+            label: "Docs",
+        };
+        let page = CompiledPage::new(page, docs.config.site_name, view);
+        router = router.page(page.path_in(routes::DOCS), page);
     }
-
-    response_for_collection_path(docs(), path, "Docs", headers)
+    router
 }
 
-fn proa_ui_redirect_url(path: &str) -> Option<String> {
+pub(super) fn proa_ui_redirect_url(path: &str) -> Option<String> {
     if path == "/docs/ui" {
         return Some(site::UI_DOCS_URL.to_string());
     }

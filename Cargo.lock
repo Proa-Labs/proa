@@ -3736,7 +3736,6 @@ dependencies = [
  "proa_fonts_build",
  "proa_fonts_macros",
  "proa_framework_axum",
- "proa_framework_core",
  "proa_macros",
  "proa_showcase_web",
  "proa_third_party",

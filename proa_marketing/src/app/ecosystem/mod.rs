@@ -4,8 +4,9 @@
 use crate::data::routes;
 
 use crate::utils::document::Url;
-use axum::response::Html;
+use axum::Router;
 use proa_core::{DataLoader, MdRenderSync, WebContext, WriteBuf, WriteError};
+use proa_framework_axum::PageRoutes;
 use proa_macros::md_sync;
 
 mod apps;
@@ -14,20 +15,13 @@ mod developer_tools;
 mod layout;
 mod registry;
 
-pub async fn handler() -> Html<String> {
-    apps::render(routes::ECOSYSTEM)
-}
-
-pub async fn apps_handler() -> Html<String> {
-    apps::render(routes::APPS)
-}
-
-pub async fn developer_tools_handler() -> Html<String> {
-    developer_tools::render()
-}
-
-pub async fn registry_handler() -> Html<String> {
-    registry::render()
+pub(super) fn routes() -> Router {
+    Router::new()
+        .page_html(routes::ECOSYSTEM, apps::page(routes::ECOSYSTEM))
+        .page_html(routes::APPS, apps::page(routes::APPS))
+        .page_html(routes::DEVELOPER_TOOLS, developer_tools::page())
+        .page_html(routes::REGISTRY, registry::page())
+        .layout(layout::Directory::new)
 }
 
 /// The index uses the same application and tool records as the HTML catalog.

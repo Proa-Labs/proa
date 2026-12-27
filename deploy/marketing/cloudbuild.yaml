@@ -77,7 +77,7 @@ steps:
         export CARGO_PROFILE_RELEASE_OPT_LEVEL=3 CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
         export CARGO_PROFILE_RELEASE_LTO=thin
         /cache/target/release-fast/proa build --root /cache/source/proa_marketing \
-          --package proa_marketing --bin proa_marketing --locked --no-check \
+          --package proa_marketing --bin proa_marketing --locked \
           --artifact-out /release/artifacts/proa_marketing -- cargo build --profile release --timings \
           2>&1 | record_cargo_units | tee /release/report/build.log
         find /cache/target -name cargo-timing.html -exec cp --parents {} /release/report/ \;

@@ -30,7 +30,6 @@ pub const PRIVACY: &str = "/privacy";
 pub const TERMS: &str = "/terms";
 pub const ECOSYSTEM: &str = "/ecosystem";
 pub const ECOSYSTEM_INDEX: &str = concatcp!(ECOSYSTEM, "/llms.txt");
-pub const ECOSYSTEM_PREFIX: &str = concatcp!(ECOSYSTEM, "/");
 pub const APPS: &str = concatcp!(ECOSYSTEM, "/apps");
 pub const SHOWCASES: &str = concatcp!(APPS, "#reference-showcases");
 pub const DEVELOPER_TOOLS: &str = concatcp!(ECOSYSTEM, "/developer-tools");

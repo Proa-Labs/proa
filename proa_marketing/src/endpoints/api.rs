@@ -23,7 +23,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-use crate::{pages::docs, utils::site_url::public_site_url};
+use crate::{app::docs, utils::site_url::public_site_url};
 
 const DEFAULT_LIMIT: usize = 10;
 const MAX_LIMIT: usize = 50;
@@ -451,7 +451,7 @@ mod tests {
     #[tokio::test]
     async fn exhausted_budget_returns_problem_and_retry_headers() {
         use axum::{body::Body, http::Request, middleware, routing::get, Router};
-        use tower_test::ServiceExt;
+        use tower::ServiceExt;
         let state = Arc::new(Mutex::new(RequestBudget {
             window: Instant::now(),
             used: REQUESTS_PER_MINUTE,

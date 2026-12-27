@@ -143,7 +143,7 @@ if __name__ == "__main__":
     if args.compare_runtime and len(args.variants) != 2:
         parser.error("--compare-runtime requires exactly two variants")
     incoming = Path("/workspace")
-    original = incoming / "proa_marketing/src/pages/home.rs"
+    original = incoming / "proa_marketing/src/app/home.rs"
     contents = original.read_bytes()
     # Change exactly one authored href, keeping the rest of the page intact.
     pattern = rb'(href=")([^"\r\n]+)("\s+data-video-cta="intro")'

@@ -4,18 +4,27 @@
 use std::{borrow::Cow, collections::BTreeMap, sync::OnceLock};
 
 use axum::{
-    http::{header::CONTENT_TYPE, header::LINK, header::VARY, HeaderMap, HeaderValue, StatusCode},
-    response::{IntoResponse, Response},
+    body::Body,
+    extract::{Path, Request},
+    http::{header::CONTENT_TYPE, HeaderName, HeaderValue, StatusCode, Uri},
+    response::{IntoResponse, Redirect, Response},
+    routing::get,
+    Extension, Router,
 };
-use proa_core::{shared::attr_value::AttrValue, StaticRaw, WebContext, WebRenderSync, WriteError};
+use proa_core::{
+    shared::attr_value::AttrValue, ComponentRole, DataLoader, MdRenderSync, StaticRaw, WebContext,
+    WebRenderSync, WriteBuf, WriteError,
+};
 use proa_docs::{DocPage, Docs, DocsResponse};
+use proa_framework_axum::Shell;
 use pulldown_cmark::{Event, Options, Parser, Tag};
+use tower::ServiceExt;
 
+use super::{blog, docs, document::PageMeta, not_found};
 use crate::{
-    components::docs::DocsPageView,
-    layout::{render_docs_page, PageMeta},
+    data::routes,
     static_assets,
-    utils::http::{accepts_markdown, insert_estimated_token_headers},
+    utils::{http::token_count_header_value, routes::collection_route_path},
 };
 
 /// The marketing server holds one catalog for its lifetime. Bind compiled
@@ -210,73 +219,115 @@ fn published_markdown(md: &'static str) -> Result<String, WriteError> {
     Ok(cx.into_output().into_string())
 }
 
-pub(crate) fn response_for_collection_path(
-    docs: &'static Docs,
-    path: &str,
-    label: &'static str,
-    request_headers: &HeaderMap,
-) -> Response {
-    collection_response(docs, path, request_headers, |page| {
-        render_docs_page(
-            PageMeta {
-                title: page.title,
-                description: page.description.unwrap_or(docs.config.site_name),
-                path: page.route_path,
-            },
-            DocsPageView { docs, page, label },
-        )
-        .into_response()
-    })
+/// A compiled article has a section-specific HTML view and a published
+/// Markdown body. Compute its token estimates once when registering the Page.
+#[derive(Clone)]
+pub(super) struct CompiledPage<C> {
+    page: &'static DocPage,
+    description: &'static str,
+    content: C,
+    markdown_tokens: HeaderValue,
+    original_tokens: HeaderValue,
 }
 
-pub(crate) fn collection_response(
-    docs: &'static Docs,
-    path: &str,
-    request_headers: &HeaderMap,
-    render_html: impl FnOnce(&'static DocPage) -> Response,
-) -> Response {
-    if let Some(response) = proa_docs::render_static(docs, path) {
-        let mut response = docs_response_to_axum(response);
-        if let Some(page) = page_for_markdown_path(docs, path) {
-            insert_page_token_headers(&mut response, page);
+impl<C> CompiledPage<C> {
+    pub(super) fn new(page: &'static DocPage, fallback: &'static str, content: C) -> Self {
+        Self {
+            page,
+            description: page.description.unwrap_or(fallback),
+            content,
+            markdown_tokens: token_count_header_value(page.markdown),
+            original_tokens: token_count_header_value(page.article_html),
         }
-        return response;
     }
 
-    let Some(page) = docs.page_for_path(path) else {
-        if accepts_markdown(request_headers) || path.ends_with(".md") {
-            return crate::endpoints::not_found::markdown();
+    pub(super) fn path_in(&self, section: &str) -> &'static str {
+        match self.page.route_path.strip_prefix(section) {
+            Some("") => "/",
+            Some(path) if path.starts_with('/') => path,
+            _ => panic!("article outside {section}: {}", self.page.route_path),
         }
-        return crate::endpoints::not_found::html();
+    }
+}
+
+impl<L: DataLoader, B: WriteBuf, C: WebRenderSync<L, B>> WebRenderSync<L, B> for CompiledPage<C> {
+    const ROLE: ComponentRole = ComponentRole::PAGE;
+
+    fn render_head(&self, cx: &mut WebContext<L, B>) -> impl proa_core::SyncHeadOperation {
+        cx.response_mut().insert_header(
+            HeaderName::from_static("x-markdown-tokens"),
+            self.markdown_tokens.clone(),
+        );
+        cx.response_mut().insert_header(
+            HeaderName::from_static("x-original-tokens"),
+            self.original_tokens.clone(),
+        );
+        PageMeta {
+            title: self.page.title,
+            description: self.description,
+            path: self.page.route_path,
+        }
+        .apply(cx)
+    }
+
+    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+        self.content.render(cx)
+    }
+}
+
+impl<L: DataLoader, B: WriteBuf, C> MdRenderSync<L, B> for CompiledPage<C> {
+    fn render_md(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+        // Already rendered and asset-resolved by the docs compiler and Collection.
+        cx.write_md_prepared_static_str(self.page.markdown)
+    }
+}
+
+/// Static paths win over these wildcards. Preserve the docs compiler's other
+/// accepted spellings (trailing slashes, index.html and URL-encoded paths)
+/// without duplicating the Page's HTML, Markdown or negotiation logic.
+pub(super) fn other_paths(pages: Router) -> Router {
+    Router::new()
+        .route(routes::DOCS_PATTERN, get(other_path))
+        .route(routes::BLOG_PATTERN, get(other_path))
+        .layer(Extension(pages))
+}
+
+async fn other_path(
+    Extension(pages): Extension<Router>,
+    shell: Shell,
+    Path(suffix): Path<String>,
+    request: Request,
+) -> Response {
+    let (parts, _) = request.into_parts();
+    let (docs, path) = if parts.uri.path().starts_with(routes::DOCS_PREFIX) {
+        let path = collection_route_path(routes::DOCS, &suffix);
+        if let Some(destination) = docs::proa_ui_redirect_url(&path) {
+            return Redirect::permanent(&destination).into_response();
+        }
+        (docs::docs(), path)
+    } else {
+        (blog::docs(), collection_route_path(routes::BLOG, &suffix))
     };
 
-    if accepts_markdown(request_headers) {
-        return negotiated_markdown_response(page);
-    }
-
-    let mut response = render_html(page);
-    response
-        .headers_mut()
-        .insert(VARY, HeaderValue::from_static("Accept"));
-    insert_alternate_markdown_link(&mut response, page.markdown_path);
-    insert_page_token_headers(&mut response, page);
-    response
-}
-
-/// Advertise the Markdown representation of an HTML docs page.
-///
-/// Style guide 11.2: the site already emits `rel="service-desc"` for OpenAPI,
-/// so an agent can discover the API but not the readable source of the page it
-/// just fetched. `rel="alternate"` closes that gap without a second request.
-pub(crate) fn insert_alternate_markdown_link(response: &mut Response, markdown_path: &str) {
-    let value = format!("<{markdown_path}>; rel=\"alternate\"; type=\"text/markdown\"");
-    if let Ok(value) = HeaderValue::from_str(&value) {
-        response.headers_mut().append(LINK, value);
-    }
-}
-
-fn page_for_markdown_path(docs: &'static Docs, path: &str) -> Option<&'static DocPage> {
-    docs.pages.iter().find(|page| page.markdown_path == path)
+    let canonical = if let Some(page) = docs.pages.iter().find(|page| page.markdown_path == path) {
+        page.markdown_path
+    } else if let Some(response) = proa_docs::render_static(docs, &path) {
+        return docs_response_to_axum(response);
+    } else if let Some(page) = docs.page_for_path(&path) {
+        page.route_path
+    } else {
+        return not_found::handler(shell, parts.uri, parts.headers).await;
+    };
+    // Only a path chosen from the compiled catalog can be dispatched here.
+    // This router excludes both wildcards, so dispatch cannot recurse.
+    let mut request = Request::new(Body::empty());
+    *request.uri_mut() = Uri::from_static(canonical);
+    *request.method_mut() = parts.method;
+    *request.headers_mut() = parts.headers;
+    pages
+        .oneshot(request)
+        .await
+        .expect("infallible Axum router")
 }
 
 fn docs_response_to_axum(response: DocsResponse) -> Response {
@@ -288,31 +339,10 @@ fn docs_response_to_axum(response: DocsResponse) -> Response {
         .into_response()
 }
 
-fn negotiated_markdown_response(page: &'static DocPage) -> Response {
-    let mut response = (
-        StatusCode::OK,
-        [
-            (CONTENT_TYPE, "text/markdown; charset=utf-8"),
-            (VARY, "Accept"),
-        ],
-        page.markdown,
-    )
-        .into_response();
-
-    insert_page_token_headers(&mut response, page);
-    response
-}
-
-fn insert_page_token_headers(response: &mut Response, page: &DocPage) {
-    insert_estimated_token_headers(response.headers_mut(), page.markdown, page.article_html);
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{response_for_collection_path, Article};
-    use crate::pages::docs::docs;
-    use axum::http::{header::ACCEPT, header::CONTENT_TYPE, HeaderMap, HeaderValue};
-
+    use super::Article;
+    use crate::app::docs::docs;
     #[test]
     fn article_assets_preserve_link_syntax_and_escape_queries_once() {
         let mut page = *docs().first_page().unwrap();
@@ -346,34 +376,5 @@ mod tests {
         assert_eq!(article.markdown.matches("public/favicon.svg").count(), 3);
         assert!(article.markdown.contains("`[Sample](public/favicon.svg)`"));
         assert!(article.markdown.contains("![Sample](public/favicon.svg)"));
-    }
-
-    #[test]
-    fn page_representations_include_negotiation_and_token_metadata() {
-        let html = response_for_collection_path(docs(), "/docs", "Docs", &HeaderMap::new());
-        assert_eq!(html.headers()[CONTENT_TYPE], "text/html; charset=utf-8");
-        assert_eq!(html.headers()["vary"], "Accept");
-        assert!(html.headers().contains_key("x-markdown-tokens"));
-        assert!(html.headers().contains_key("x-original-tokens"));
-
-        let mut request_headers = HeaderMap::new();
-        request_headers.insert(ACCEPT, HeaderValue::from_static("text/markdown"));
-        let markdown = response_for_collection_path(docs(), "/docs", "Docs", &request_headers);
-        assert_eq!(
-            markdown.headers()[CONTENT_TYPE],
-            "text/markdown; charset=utf-8"
-        );
-        assert!(markdown.headers().contains_key("x-markdown-tokens"));
-        assert!(markdown.headers().contains_key("x-original-tokens"));
-
-        let page = docs().find_page("").expect("docs index");
-        let direct_markdown =
-            response_for_collection_path(docs(), page.markdown_path, "Docs", &HeaderMap::new());
-        assert_eq!(
-            direct_markdown.headers()[CONTENT_TYPE],
-            "text/markdown; charset=utf-8"
-        );
-        assert!(direct_markdown.headers().contains_key("x-markdown-tokens"));
-        assert!(direct_markdown.headers().contains_key("x-original-tokens"));
     }
 }

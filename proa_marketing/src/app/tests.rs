@@ -1,0 +1,275 @@
+// Copyright Proa Labs, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+use axum::{
+    body::{to_bytes, Body},
+    http::{header, HeaderMap, Request, StatusCode},
+    response::Response,
+    Router,
+};
+use tower::ServiceExt;
+
+use super::{blog, docs};
+use crate::data::routes;
+
+async fn get(app: &Router, path: &str, accept: &str, user_agent: &str) -> Response {
+    let request = Request::get(path)
+        .header(header::ACCEPT, accept)
+        .header(header::USER_AGENT, user_agent)
+        .body(Body::empty())
+        .unwrap();
+    app.clone().oneshot(request).await.unwrap()
+}
+
+async fn text(response: Response) -> String {
+    let body = to_bytes(response.into_body(), 4 * 1024 * 1024)
+        .await
+        .unwrap();
+    String::from_utf8(body.to_vec()).unwrap()
+}
+
+fn check_estimates(headers: &HeaderMap, page: &proa_docs::DocPage) {
+    for (key, source) in [
+        ("x-markdown-tokens", page.markdown),
+        ("x-original-tokens", page.article_html),
+    ] {
+        let count = source
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .count()
+            .div_ceil(4);
+        assert_eq!(headers[key], count.to_string(), "{}", page.route_path);
+    }
+}
+
+#[tokio::test]
+async fn every_compiled_page_keeps_its_public_urls_body_and_token_counts() {
+    let app = crate::app();
+    for page in docs::docs().pages.iter().chain(blog::docs().pages) {
+        let response = get(&app, page.route_path, "text/html", "Browser").await;
+        assert_eq!(response.status(), StatusCode::OK, "{}", page.route_path);
+        assert_eq!(response.headers()[header::VARY], "Accept");
+        assert!(response.headers()[header::LINK]
+            .to_str()
+            .unwrap()
+            .starts_with(&format!("<{}>;", page.markdown_path)));
+        check_estimates(response.headers(), page);
+        let html = text(response).await;
+        assert_eq!(html.matches("<title>").count(), 1, "{}", page.route_path);
+        assert_eq!(
+            html.matches("rel=\"canonical\"").count(),
+            1,
+            "{}",
+            page.route_path
+        );
+        assert!(html.contains(&format!(
+            "name=\"proa-route\" content=\"{}\"",
+            page.route_path
+        )));
+
+        for (path, accept) in [
+            (page.markdown_path, "*/*"),
+            (page.route_path, "text/markdown"),
+        ] {
+            let response = get(&app, path, accept, "Browser").await;
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(
+                response.headers()[header::CONTENT_TYPE],
+                "text/markdown; charset=utf-8"
+            );
+            check_estimates(response.headers(), page);
+            assert_eq!(text(response).await, page.markdown, "{path}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn page_negotiation_distinguishes_readers_crawlers_and_explicit_requests() {
+    let app = crate::app();
+    for (path, alias) in [
+        (routes::HOME, routes::HOME_MARKDOWN),
+        (routes::TEAM, routes::TEAM_MARKDOWN),
+        (routes::BRAND, routes::BRAND_MARKDOWN),
+        (routes::CONTACT, routes::CONTACT_MARKDOWN),
+        (routes::BLOG, routes::BLOG_MARKDOWN),
+        (routes::DOCS, "/docs/index.md"),
+    ] {
+        let html = get(&app, path, "*/*", "GPTBot").await;
+        assert_eq!(
+            html.headers()[header::CACHE_CONTROL],
+            "public, no-cache",
+            "{path}"
+        );
+        assert_eq!(
+            html.headers()[header::CONTENT_TYPE],
+            "text/html; charset=utf-8"
+        );
+        assert!(html.headers()[header::LINK]
+            .to_str()
+            .unwrap()
+            .contains(&format!("<{alias}>")));
+        let reader = get(&app, path, "*/*", "ChatGPT-User").await;
+        assert_eq!(reader.headers()["cdn-cache-control"], "private, no-store");
+        assert_eq!(
+            reader.headers()[header::CACHE_CONTROL],
+            "private, no-store",
+            "{path}"
+        );
+        let explicit = get(&app, alias, "text/html", "Browser").await;
+        let cache = match path {
+            routes::HOME | routes::TEAM | routes::BRAND => "public, max-age=300",
+            _ => "public, no-cache",
+        };
+        assert_eq!(explicit.headers()[header::CACHE_CONTROL], cache, "{alias}");
+        assert_eq!(
+            explicit.headers()[header::CONTENT_TYPE],
+            "text/markdown; charset=utf-8"
+        );
+        let markdown = text(explicit).await;
+        assert_eq!(text(reader).await, markdown, "{path}");
+        let preferred = get(&app, path, "text/markdown, text/html", "Browser").await;
+        assert_eq!(preferred.headers()[header::CACHE_CONTROL], cache, "{path}");
+        assert_eq!(text(preferred).await, markdown, "{path}");
+        let declined = get(&app, path, "text/html, text/markdown;q=0", "Claude-User").await;
+        assert_eq!(
+            declined.headers()[header::CONTENT_TYPE],
+            "text/html; charset=utf-8"
+        );
+    }
+}
+
+#[tokio::test]
+async fn public_caching_excludes_client_json_and_errors() {
+    let app = crate::app();
+    let client = app
+        .clone()
+        .oneshot(
+            Request::get("/docs/framework/routing")
+                .header("x-proa-client", "true")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        client.headers()[header::CONTENT_TYPE],
+        "application/json; charset=utf-8"
+    );
+    assert_eq!(client.headers()[header::CACHE_CONTROL], "private, no-store");
+
+    let bad_query = get(&app, "/?mode=agent&mode=other", "*/*", "Browser").await;
+    assert_eq!(bad_query.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        bad_query.headers()[header::LINK],
+        crate::endpoints::agent_discovery::DISCOVERY_LINKS
+    );
+    assert!(!bad_query.headers().contains_key(header::CACHE_CONTROL));
+}
+
+#[tokio::test]
+async fn html_only_sections_keep_their_layout_and_canonical_path() {
+    let app = crate::app();
+    for path in [
+        routes::PRIVACY,
+        routes::TERMS,
+        routes::ECOSYSTEM,
+        routes::APPS,
+        routes::DEVELOPER_TOOLS,
+        routes::REGISTRY,
+    ] {
+        let response = get(&app, path, "text/markdown", "Claude-User").await;
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "public, no-cache",
+            "{path}"
+        );
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/html; charset=utf-8"
+        );
+        let html = text(response).await;
+        assert_eq!(html.matches("data-site-header").count(), 1);
+        assert_eq!(html.matches("data-site-footer").count(), 1);
+        assert_eq!(
+            html.matches("data-ecosystem-page").count(),
+            usize::from(path.starts_with(routes::ECOSYSTEM))
+        );
+        let origin = crate::utils::site_url::public_site_url();
+        assert!(
+            html.contains(&format!("rel=\"canonical\" href=\"{origin}{path}\"")),
+            "{path}"
+        );
+        assert_eq!(
+            get(&app, &format!("{path}.md"), "*/*", "Reader")
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+}
+
+#[tokio::test]
+async fn collection_aliases_use_the_same_page_and_unknown_urls_use_the_site_fallback() {
+    let app = crate::app();
+    let canonical = "/docs/framework/routing";
+    for path in [
+        "/docs/framework/routing/",
+        "/docs/framework/routing/index.html",
+        "/docs/framework/%72outing",
+    ] {
+        for accept in ["text/html", "text/markdown"] {
+            let response = get(&app, path, accept, "Browser").await;
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(
+                response.headers()[header::CACHE_CONTROL],
+                "public, no-cache",
+                "{path}"
+            );
+            assert_eq!(
+                text(response).await,
+                text(get(&app, canonical, accept, "Browser").await).await,
+                "{path}"
+            );
+        }
+    }
+    for path in ["/docs/missing", "/blog/missing", "/missing"] {
+        let response = get(&app, path, "text/html", "Browser").await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
+        let html = text(response).await;
+        assert!(html.contains("data-not-found-page"));
+        assert!(html.contains("data-site-footer"));
+        assert!(!html.contains("data-docs-collection"));
+    }
+}
+
+#[tokio::test]
+async fn embedded_demo_and_form_result_share_the_same_frame_policy() {
+    let app = crate::app();
+    let page = get(&app, "/demos/quantity-stepper", "text/html", "Browser").await;
+    let receipt = app
+        .oneshot(
+            Request::post("/demos/quantity-stepper/cart")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from("sku=atlas-jacket&qty=3"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    for (response, is_receipt) in [(page, false), (receipt, true)] {
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::X_FRAME_OPTIONS], "SAMEORIGIN");
+        let html = text(response).await;
+        assert_eq!(
+            html.matches("name=\"robots\" content=\"noindex\"").count(),
+            1
+        );
+        assert_eq!(html.matches("<title>").count(), 1);
+        assert_eq!(html.contains("<dd>$744</dd>"), is_receipt);
+        assert_eq!(html.contains("rsjs-runtime.js"), !is_receipt);
+        assert!(!html.contains("data-site-header"));
+    }
+}

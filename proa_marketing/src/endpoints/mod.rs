@@ -9,7 +9,6 @@ pub mod indexnow;
 pub mod install;
 pub mod llms;
 pub mod mcp;
-pub mod not_found;
 pub mod robots;
 pub mod schemas;
 pub mod search;

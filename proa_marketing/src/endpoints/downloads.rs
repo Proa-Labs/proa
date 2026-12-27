@@ -1253,7 +1253,7 @@ mod tests {
     use super::*;
     use axum::body::{to_bytes, Body};
     use axum::http::Request;
-    use tower_test::ServiceExt;
+    use tower::ServiceExt;
 
     const TOKEN: &str = "ghp_secret_release_token_value";
     const MAIN_SHA: &str = "0123456789abcdef0123456789abcdef01234567";

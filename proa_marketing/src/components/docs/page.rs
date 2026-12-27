@@ -12,6 +12,7 @@ use super::{
     sidebar::DocsSidebar,
 };
 
+#[derive(Clone, Copy)]
 pub(crate) struct DocsPageView {
     pub(crate) docs: &'static Docs,
     pub(crate) page: &'static DocPage,
