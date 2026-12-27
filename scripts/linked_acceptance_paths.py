@@ -2,7 +2,7 @@
 # Copyright Proa Labs, Inc.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Decide whether a pull request needs the linked acceptance suite.
+"""Select the linked acceptance and release image checks for a pull request.
 
 The linked acceptance shards (scripts/run_proa_cli_acceptance.sh) exercise
 proa-cli, the RSJS pipeline, and the example applications. None of that
@@ -11,7 +11,7 @@ the agent instructions, so a pull request that touches only those paths skips
 the suite. Everything else runs it, and so does anything this script cannot
 classify: an API error, an unknown event, or a pull request too large to list.
 
-CI usage: writes ``linked=true`` or ``linked=false`` to ``$GITHUB_OUTPUT`` and
+CI usage: writes boolean ``linked`` and ``image`` outputs to ``$GITHUB_OUTPUT`` and
 explains the decision on stdout. Needs ``GITHUB_TOKEN`` with pull-requests
 read access when ``GITHUB_EVENT_NAME`` is ``pull_request``.
 """
@@ -53,6 +53,29 @@ def matches(path: str, pattern: str) -> bool:
     if pattern.startswith("**/"):
         return fnmatch.fnmatchcase(posixpath.basename(normalized), pattern[len("**/") :])
     return fnmatch.fnmatchcase(normalized, pattern)
+
+
+# Rehearse changes to how the site is built or published. Application edits
+# still go through marketing tests on PRs and the real release build on main.
+IMAGE_PATTERNS = (
+    ".github/workflows/ci.yml",
+    ".github/actions/marketing-image/**",
+    ".dockerignore",
+    "deploy/marketing/**",
+    "deploy/test_release_images.py",
+    "proa_marketing/Dockerfile",
+    "proa_marketing/docker-entrypoint.sh",
+    "scripts/linked_acceptance_paths.py",
+    "scripts/sync_build_context.py",
+    "scripts/watch-marketing.sh",
+    "scripts/watch-lock.sh",
+    "rust-toolchain.toml",
+)
+
+
+def needs_release_image(paths: Iterable[str]) -> bool:
+    listed = list(paths)
+    return not listed or any(matches(path, pattern) for path in listed for pattern in IMAGE_PATTERNS)
 
 
 def is_skippable(path: str) -> bool:
@@ -99,12 +122,12 @@ def changed_files(repo: str, number: str, token: str, api_url: str) -> list[str]
     return files
 
 
-def emit(needed: bool, reason: str, output_path: str | None) -> None:
+def emit(needed: bool, reason: str, output_path: str | None, *, image: bool = True) -> None:
     value = "true" if needed else "false"
     print(f"linked acceptance {'runs' if needed else 'is skipped'}: {reason}")
     if output_path:
         with open(output_path, "a", encoding="utf-8") as output:
-            output.write(f"linked={value}\n")
+            output.write(f"linked={value}\nimage={str(image).lower()}\n")
 
 
 def main() -> int:
@@ -125,15 +148,17 @@ def main() -> int:
         emit(True, f"could not list the pull request's files ({error})", output_path)
         return 0
 
+    image = needs_release_image(files)
     forcing = sorted(path for path in files if not is_skippable(path))
     if not files:
         emit(True, "the pull request lists no changed files", output_path)
     elif forcing:
         shown = ", ".join(forcing[:5])
         more = f" and {len(forcing) - 5} more" if len(forcing) > 5 else ""
-        emit(True, f"{len(forcing)} of {len(files)} changed paths need it ({shown}{more})", output_path)
+        emit(True, f"{len(forcing)} of {len(files)} changed paths need it ({shown}{more})", output_path, image=image)
     else:
-        emit(False, f"all {len(files)} changed paths are documentation, marketing, or deployment content", output_path)
+        emit(False, f"all {len(files)} changed paths are documentation, marketing, or deployment content",
+             output_path, image=image)
     return 0
 
 

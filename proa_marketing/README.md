@@ -231,10 +231,10 @@ Production runs on Railway at `https://proa.so`. All Proa applications,
 including `proa-ui`, have migrated from Coolify to Railway; Coolify is no
 longer an active deployment dependency.
 
-On `main`, GitHub Actions builds and checks the marketing image with Cloud
-Build, publishes the verified image to private GHCR, and deploys its immutable
+On `main`, GitHub-hosted runners build and test the marketing image,
+publish it to private GitHub Container Registry, and deploy its immutable
 digest to Railway after CI passes. See
-[Marketing release images](../deploy/gcp-runners/README.md#marketing-release-images)
+[Marketing release images](../deploy/marketing/README.md)
 for the release workflow and registry configuration.
 
 For Railway builds from source, including native PR environments, the

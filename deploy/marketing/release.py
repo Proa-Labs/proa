@@ -2,7 +2,7 @@
 # Copyright Proa Labs, Inc.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Build a verified marketing image or deploy its immutable digest to Railway."""
+"""Publish a verified marketing image or deploy its immutable digest to Railway."""
 
 import argparse
 import json
@@ -35,100 +35,59 @@ def package_visibility(token):
         raise
 
 
-def publish_runtime_image(source, tag):
-    """Copy only the checked runtime image; keep compiler caches in GCP."""
-    token = os.environ["GHCR_PUSH_TOKEN"]
-    if package_visibility(token) not in (None, "private"):
-        raise RuntimeError("Refusing to publish the runtime image to a non-private GHCR package")
-    destination = f"{RUNTIME_REPOSITORY}:{tag}"
-    with tempfile.TemporaryDirectory(prefix="proa-release-auth-") as directory:
-        environment = os.environ | {"DOCKER_CONFIG": directory}
-        google_token = subprocess.check_output(
-            ["gcloud", "auth", "print-access-token", "--quiet",
-             "--impersonate-service-account=proa-railway-pull@airy-cycle-504821-k9.iam.gserviceaccount.com"],
-            text=True, timeout=60,
-        ).strip()
-        for registry, username, password in (
-            ("us-west1-docker.pkg.dev", "oauth2accesstoken", google_token),
-            ("ghcr.io", os.environ["GHCR_USERNAME"], token),
-        ):
-            subprocess.run(
-                ["crane", "auth", "login", registry, "--username", username, "--password-stdin"],
-                input=password, text=True, check=True, env=environment, timeout=60,
-            )
-        subprocess.run(["crane", "copy", source, destination], check=True,
-                       env=environment, timeout=600)
-        digest = subprocess.check_output(["crane", "digest", destination], text=True,
-                                         env=environment, timeout=60).strip()
-    if digest != source.split("@", 1)[1]:
-        raise RuntimeError("GHCR image digest differs from the image checked by Cloud Build")
-    if package_visibility(token) != "private":
-        raise RuntimeError("GHCR runtime package must remain private")
-    return f"{RUNTIME_REPOSITORY}@{digest}"
+def push_verified_image(image_id, repository, tag, environment):
+    """Push by tested ID, then check what a consumer pulling by digest gets."""
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
+        raise ValueError("Expected an immutable local image ID")
+    destination = f"{repository}:{tag}"
+    subprocess.run(["docker", "tag", image_id, destination], check=True, env=environment, timeout=30)
+    subprocess.run(["docker", "push", destination], check=True, env=environment, timeout=600)
+    manifest = json.loads(subprocess.check_output(
+        ["docker", "buildx", "imagetools", "inspect", destination, "--format", "{{json .Manifest}}"],
+        text=True, env=environment, timeout=60,
+    ))
+    digest = manifest.get("digest", "")
+    if manifest.get("mediaType") not in (
+        "application/vnd.oci.image.manifest.v1+json",
+        "application/vnd.docker.distribution.manifest.v2+json",
+    ) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise RuntimeError("Expected one runtime manifest with a valid digest")
+    image = f"{repository}@{digest}"
+    subprocess.run(["docker", "pull", image], check=True, env=environment, timeout=600)
+    actual = subprocess.check_output(
+        ["docker", "image", "inspect", "--format", "{{.Id}}", image],
+        text=True, env=environment, timeout=30,
+    ).strip()
+    if actual != image_id:
+        raise RuntimeError("Registry image differs from the image that passed smoke tests")
+    return image
 
 
-def gcloud(*args):
-    return subprocess.check_output(["gcloud", *args, "--quiet", "--format=json"], text=True, timeout=120)
-
-
-def await_build(result):
-    """Cancel a submitted build whenever polling exits without a terminal result."""
-    build_id = result["id"]
-    finished = False
-    failures = 0
-    try:
-        while True:
-            if result["status"] not in ("QUEUED", "WORKING", "PENDING", "STATUS_UNKNOWN"):
-                finished = True
-                return result
-            time.sleep(10)
-            try:
-                result = json.loads(gcloud("builds", "describe", build_id, "--project=airy-cycle-504821-k9"))
-                failures = 0
-            except (subprocess.SubprocessError, json.JSONDecodeError):
-                failures += 1
-                if failures >= 3:
-                    raise
-    finally:
-        if not finished:
-            subprocess.run([
-                "gcloud", "builds", "cancel", build_id,
-                "--project=airy-cycle-504821-k9", "--quiet",
-            ], check=True, timeout=60)
-
-
-def build_image():
+def publish_image():
+    if (os.environ.get("GITHUB_EVENT_NAME") not in ("push", "workflow_dispatch")
+            or os.environ.get("GITHUB_REF") != "refs/heads/main"):
+        raise RuntimeError("Only a main branch build may publish a release")
     revision = os.environ["GITHUB_SHA"]
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("GITHUB_SHA must be a complete commit ID")
     tag = f"{revision}-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
-    result = json.loads(gcloud(
-        "builds", "submit", ".", "--async", "--config=deploy/marketing/cloudbuild.yaml",
-        "--project=airy-cycle-504821-k9",
-        "--service-account=projects/airy-cycle-504821-k9/serviceAccounts/proa-marketing-builder@airy-cycle-504821-k9.iam.gserviceaccount.com",
-        "--gcs-source-staging-dir=gs://airy-cycle-504821-k9-marketing-cache/sources",
-        f"--substitutions=_REVISION={tag},_COMMIT={revision}",
-    ))
-    build_id = result["id"]
-    print(f"Release build: https://console.cloud.google.com/cloud-build/builds/{build_id}?project=airy-cycle-504821-k9", flush=True)
-
-    result = await_build(result)
-    if result["status"] != "SUCCESS":
-        raise RuntimeError(f"Release image build {build_id}: {result['status']}")
-    expected = f"us-west1-docker.pkg.dev/airy-cycle-504821-k9/releases/proa-marketing:{tag}"
-    matches = [image for image in result["results"]["images"] if image["name"] == expected]
-    if len(matches) != 1 or not re.fullmatch(r"sha256:[0-9a-f]{64}", matches[0]["digest"]):
-        raise RuntimeError("Cloud Build did not return the exact requested image and digest")
-    source_image = f"{expected.rsplit(':', 1)[0]}@{matches[0]['digest']}"
-    image = publish_runtime_image(source_image, tag)
-    Path("release-image.json").write_text(json.dumps({
-        "revision": revision, "image": image, "source_image": source_image, "build_id": build_id,
-        "seconds": result.get("timing", {}),
-    }, indent=2) + "\n")
+    environment = os.environ.copy()
+    token = environment.pop("GHCR_PUSH_TOKEN")
+    if package_visibility(token) not in (None, "private"):
+        raise RuntimeError("Refusing to publish to a non-private GHCR package")
+    with tempfile.TemporaryDirectory(prefix="proa-release-auth-") as directory:
+        environment["DOCKER_CONFIG"] = directory
+        subprocess.run(
+            ["docker", "login", "ghcr.io", "--username", os.environ["GHCR_USERNAME"], "--password-stdin"],
+            input=token, text=True, check=True, env=environment, timeout=60,
+        )
+        image = push_verified_image(os.environ["VERIFIED_IMAGE_ID"], RUNTIME_REPOSITORY, tag, environment)
+    if package_visibility(token) != "private":
+        raise RuntimeError("GHCR runtime package must remain private")
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
         output.write(f"image={image}\n")
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
-        output.write(f"Release image built and smoke-tested: `{image}`\n\nCommit: `{revision}`\n")
+        output.write(f"Verified release image `{image}` for commit `{revision}`.\n")
 
 
 def api(query, variables):
@@ -328,7 +287,7 @@ def deploy_image():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("build", "deploy", "verify-docs"))
+    parser.add_argument("command", choices=("publish", "deploy", "verify-docs"))
     parser.add_argument("--revision", help="candidate commit to verify on the public docs site")
     args = parser.parse_args()
 
@@ -343,8 +302,8 @@ def main():
         # A release dispatched right after merge can overtake the deploy; give
         # main CI ten minutes to finish it before failing closed.
         verify_revision("https://proa.so/readyz", args.revision, wait=600)
-    elif args.command == "build":
-        build_image()
+    elif args.command == "publish":
+        publish_image()
     else:
         deploy_image()
 

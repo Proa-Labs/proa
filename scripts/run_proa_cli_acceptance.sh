@@ -255,7 +255,6 @@ validate_main_partition
 # Cargo fingerprints include RUSTC_WRAPPER, so this precedes the prelude too.
 unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
 unset SCCACHE_GHA_ENABLED SCCACHE_GHA_RW_MODE
-unset SCCACHE_GCS_BUCKET SCCACHE_GCS_RW_MODE
 
 # Hosted jobs split the applications as well as the CLI tests. The local
 # `pr` mode keeps all generated starters together behind one CLI prebuild.

@@ -1,0 +1,55 @@
+# Copyright Proa Labs, Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+name: Verify marketing image
+description: Compile, package and browser-test one Linux image on the GitHub runner
+outputs:
+  image-id:
+    description: Local Docker image ID that passed both smoke tests
+    value: ${{ steps.smoke.outputs.image-id }}
+
+runs:
+  using: composite
+  steps:
+    - name: Identify the release compiler
+      id: compiler
+      shell: bash
+      env:
+        TOOLCHAIN: ${{ hashFiles('rust-toolchain.toml', 'deploy/marketing/tools.Dockerfile', 'deploy/marketing/install-tools.sh') }}
+      run: echo "prefix=marketing-linux-amd64-v1-$TOOLCHAIN-" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the last successful main build
+      id: cache
+      if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+      continue-on-error: true
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/marketing-cache
+        key: ${{ steps.compiler.outputs.prefix }}${{ github.sha }}
+        restore-keys: ${{ steps.compiler.outputs.prefix }}
+
+    - name: Compile the locked CLI and site
+      id: compile
+      shell: bash
+      env:
+        RESTORED_CACHE_KEY: ${{ steps.cache.outputs.cache-matched-key }}
+      run: |
+        bash deploy/marketing/run-compiler.sh bash deploy/marketing/compile.sh
+        if [[ -f "$RUNNER_TEMP/marketing-output/cache-ready" ]]; then
+          echo 'cache-ready=true' >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Package and test the runtime over HTTP and in Chromium
+      id: smoke
+      shell: bash
+      run: bash deploy/marketing/verify-image.sh
+
+    - name: Save the pruned compiler cache
+      if: >-
+        github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&
+        steps.cache.outputs.cache-hit != 'true' && steps.compile.outputs.cache-ready == 'true'
+      continue-on-error: true
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/marketing-cache
+        key: ${{ steps.compiler.outputs.prefix }}${{ github.sha }}

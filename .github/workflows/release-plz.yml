@@ -70,7 +70,7 @@ jobs:
     # Run the audited workflow on main. The wrapper also checks the exact
     # current main commit immediately before a live PR or publication.
     if: github.event_name == 'workflow_dispatch'
-    runs-on: gcp-pr-ci
+    runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
       - name: Require main for manual dispatches

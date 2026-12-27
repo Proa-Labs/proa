@@ -1,7 +1,7 @@
 # Copyright Proa Labs, Inc.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Unit tests for the marketing Cloud Build Cargo/RSJS cache pruner."""
+"""Unit tests for the marketing Cargo/RSJS cache pruner."""
 
 from __future__ import annotations
 
