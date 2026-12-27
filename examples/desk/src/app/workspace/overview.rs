@@ -6,8 +6,10 @@ use proa::{
     WriteError,
 };
 
-#[derive(Clone)]
-pub struct Overview;
+#[derive(Clone, Copy, Default)]
+pub struct Overview {
+    pub class: Option<&'static str>,
+}
 
 impl WebRenderSync for Overview {
     const ROLE: ComponentRole = ComponentRole::PAGE;
@@ -19,7 +21,7 @@ impl WebRenderSync for Overview {
     fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
         let billing = route_url(cx, "/w/{org}/billing")?;
         html_sync! {
-            <main data-overview>
+            <main data-overview class={self.class}>
                 <h1>"Workspace overview"</h1>
                 <a href={billing}>"Billing"</a>
             </main>

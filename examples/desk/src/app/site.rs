@@ -66,7 +66,7 @@ struct Org {
     org: String,
 }
 
-// `Workspace` and `Billing` name this type as a field. A rejection here is the
+// `Workspace::new` and `Billing::new` take this extractor. A rejection here is the
 // response for both. A real application also checks that the viewer may see it.
 impl FromRequestParts<Site> for Account {
     type Rejection = StatusCode;

@@ -12,7 +12,7 @@ use proa::axum::PageRoutes;
 
 pub fn routes() -> Router<Site> {
     Router::new()
-        .page_html("/", Overview)
-        .page("/billing", Billing)
-        .layout(Workspace)
+        .page_html("/", Overview::default())
+        .page("/billing", Billing::new)
+        .layout(Workspace::new)
 }

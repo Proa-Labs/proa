@@ -3,8 +3,10 @@
 
 use proa::{html_sync, ComponentRole, SyncHeadOperation, WebContext, WebRenderSync, WriteError};
 
-#[derive(Clone)]
-pub struct Home;
+#[derive(Clone, Copy, Default)]
+pub struct Home {
+    pub class: Option<&'static str>,
+}
 
 impl WebRenderSync for Home {
     const ROLE: ComponentRole = ComponentRole::PAGE;
@@ -15,7 +17,7 @@ impl WebRenderSync for Home {
 
     fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
         html_sync! {
-            <main data-home>
+            <main data-home class={self.class}>
                 <h1>"Desk"</h1>
                 <a href={cx.url("/w/acme")}>"Open Acme"</a>
             </main>
