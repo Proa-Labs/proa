@@ -139,24 +139,49 @@ async fn page_negotiation_distinguishes_readers_crawlers_and_explicit_requests()
 }
 
 #[tokio::test]
-async fn public_caching_excludes_client_json_and_errors() {
+async fn only_the_docs_reader_can_omit_the_desktop_and_mobile_navigation() {
     let app = crate::app();
-    let client = app
-        .clone()
-        .oneshot(
-            Request::get("/docs/framework/routing")
-                .header("x-proa-client", "true")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        client.headers()[header::CONTENT_TYPE],
-        "application/json; charset=utf-8"
-    );
-    assert_eq!(client.headers()[header::CACHE_CONTROL], "private, no-store");
+    let page = docs::docs().page_for_path("/docs/guides/billing").unwrap();
+    for (client, sidebars) in [("true", 2), ("docs-article", 0)] {
+        let request = Request::get(page.route_path)
+            .header(header::ACCEPT, "text/html")
+            .header("x-proa-client", client)
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "application/json; charset=utf-8"
+        );
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
+        let vary = response.headers().get_all(header::VARY);
+        assert!(vary
+            .iter()
+            .flat_map(|value| value.to_str().unwrap().split(','))
+            .any(|key| key.trim().eq_ignore_ascii_case("x-proa-client")));
+        let payload: serde_json::Value = serde_json::from_str(&text(response).await).unwrap();
+        assert_eq!(payload["title"], page.title);
+        let html = payload["html"].as_str().unwrap();
+        assert!(html.contains(page.article_html));
+        assert!(html.contains(&format!(
+            r#"data-docs-markdown-src="{}""#,
+            page.markdown_path
+        )));
+        assert_eq!(
+            html.matches(r#"data-component="docs-sidebar""#).count(),
+            sidebars
+        );
+        assert_eq!(html.matches(r#"aria-current="page""#).count(), sidebars);
+    }
+}
 
+#[tokio::test]
+async fn bad_home_query_keeps_discovery_links_without_public_caching() {
+    let app = crate::app();
     let bad_query = get(&app, "/?mode=agent&mode=other", "*/*", "Browser").await;
     assert_eq!(bad_query.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
@@ -269,11 +294,15 @@ async fn html_only_sections_keep_their_layout_and_canonical_path() {
 #[tokio::test]
 async fn collection_aliases_use_the_same_page_and_unknown_urls_use_the_site_fallback() {
     let app = crate::app();
-    let canonical = "/docs/framework/routing";
-    for path in [
-        "/docs/framework/routing/",
-        "/docs/framework/routing/index.html",
-        "/docs/framework/%72outing",
+    for (canonical, path) in [
+        ("/docs/framework/routing", "/docs/framework/routing/"),
+        (
+            "/docs/framework/routing",
+            "/docs/framework/routing/index.html",
+        ),
+        ("/docs/framework/routing", "/docs/framework/%72outing"),
+        ("/docs/cli", "/docs/cli/"),
+        ("/docs/cli", "/docs/cli/index.html"),
     ] {
         for accept in ["text/html", "text/markdown"] {
             let response = get(&app, path, accept, "Browser").await;

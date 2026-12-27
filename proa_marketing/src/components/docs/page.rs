@@ -5,50 +5,41 @@ use proa_core::{ClassList, DataLoader, WebContext, WebRenderSync, WriteBuf, Writ
 use proa_docs::{DocPage, Docs, DocsPager, DocsToc, NavItemKind, NavRoot, TocItem};
 use proa_macros::html_sync;
 
-use crate::components::mobile_nav::{MobileDrawer, DOCS_MENU};
-
-use super::{
-    article::{DocsArticleActions, DocsArticleContent, DocsPageDescription},
-    sidebar::DocsSidebar,
-};
+use super::article::{DocsArticleActions, DocsArticleContent, DocsPageDescription};
 
 #[derive(Clone, Copy)]
-pub(crate) struct DocsPageView {
-    pub(crate) docs: &'static Docs,
-    pub(crate) page: &'static DocPage,
-    pub(crate) label: &'static str,
+pub(crate) struct DocsArticle {
+    page: &'static DocPage,
+    section: &'static str,
+    pub(crate) class: Option<&'static str>,
 }
 
-impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsPageView {
+impl DocsArticle {
+    pub(crate) fn new(docs: &'static Docs, page: &'static DocPage) -> Self {
+        let root = docs.active_nav_root(page.route_path);
+        Self {
+            page,
+            section: section_title(root, page.route_path),
+            class: None,
+        }
+    }
+}
+
+impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsArticle {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
-        let active_path = self.page.route_path;
-        let root = self.docs.active_nav_root(active_path);
-        let section = section_title(root, active_path);
-        let sidebar = DocsSidebar {
-            docs: self.docs,
-            items: root.items,
-            active_path,
-        };
+        let class = ClassList::<2>::new()
+            .add("docs-article prose")
+            .add_opt(self.class);
         html_sync! {
-            {MobileDrawer { menu: DOCS_MENU, children: sidebar, class: None }}
-            <main
-                id="main"
-                class="site-container docs-layout"
-                data-component="docs-page"
-                data-docs-collection={self.label}
-                tabindex="-1"
-            >
-                <aside class="docs-sidebar" aria-label="Docs sidebar">{sidebar}</aside>
-                {ArticleOutline::new(self.page.toc)}
-                <article class="docs-article prose" data-full="false">
-                    <p class="docs-kicker">{section}</p>
-                    <h1 class="docs-page-title">{self.page.title}</h1>
-                    {DocsPageDescription { description: self.page.description }}
-                    {DocsArticleActions { page: self.page }}
-                    {DocsArticleContent { page: self.page }}
-                    <div class="not-prose">{DocsPager { page: self.page }}</div>
-                </article>
-            </main>
+            {ArticleOutline::new(self.page.toc)}
+            <article class={class} data-component="docs-article" data-full="false">
+                <p class="docs-kicker">{self.section}</p>
+                <h1 class="docs-page-title" tabindex="-1">{self.page.title}</h1>
+                {DocsPageDescription { description: self.page.description }}
+                {DocsArticleActions { page: self.page }}
+                {DocsArticleContent { page: self.page }}
+                <div class="not-prose">{DocsPager { page: self.page }}</div>
+            </article>
         }
         .render(cx)
     }

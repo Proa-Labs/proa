@@ -82,6 +82,22 @@ html_sync! {
 
 This is a low-priority browser hint, not a Proa-specific navigation system. The browser may ignore it, and cache headers on the response affect whether the prefetched document can be reused. Use it for a small number of likely, same-site destinations rather than every link. A prefetch is a real `GET` request, so `GET` routes must remain safe and free of side effects.
 
+## Keeping the docs sidebar in place
+
+Open [Transactional email](/docs/guides/transactional-email), scroll the sidebar a little, then select [Subscription billing with Stripe](/docs/guides/billing). The article and its outline change. The sidebar stays where you left it, and the highlight moves to the new guide.
+
+The [Page router](/docs/framework/page-router#share-navigation-with-a-layout) composes the layout on the server. Keeping a particular element mounted across visits takes a browser enhancement too. For this site, `proa_marketing/public/docs.js` uses the browser's Navigation API for links listed in the current sidebar. It requests the same URL as the anchor.
+
+```http
+GET /docs/guides/billing HTTP/1.1
+Accept: text/html
+X-Proa-Client: docs-article
+```
+
+`X-Proa-Client` asks Proa for JSON containing the rendered HTML and title. The value `docs-article` is specific to this site's docs layout. It tells the server to skip rendering the desktop and mobile sidebars. The reader updates the article, outline and page metadata while the header, search and theme controls stay mounted.
+
+The browser handles scrolling to a heading and restoring your place on Back and Forward. Direct visits, links to a different docs section and browsers without this enhancement use normal document navigation. If the server returns an error or the layout changes between deployments, the reader loads the destination as a full page. If you stop a Back or Forward request before it receives a response, the current article stays open.
+
 ## SPA-like navigation with Turbo Drive
 
 [Turbo Drive](https://turbo.hotwired.dev/handbook/drive) is not bundled with Proa. It is a backend-agnostic progressive enhancement that works with Proa's existing HTML responses. It intercepts eligible same-origin links, fetches the destination document, replaces the `<body>`, merges the `<head>`, and updates browser history. The server still owns routing and renders every destination; if JavaScript is unavailable, the anchors continue to perform normal document navigation.

@@ -66,18 +66,16 @@ struct DocsNavLabel<'a> {
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsNavLabel<'_> {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), proa_core::WriteError> {
-        let active = if self.item.path == Some(self.active_path) {
-            Some("true")
-        } else {
-            None
-        };
         if self.item.kind == NavItemKind::Page {
             let Some(path) = self.item.path else {
                 return Ok(());
             };
+            let is_active = path == self.active_path;
+            let active = is_active.then_some("true");
+            let current = is_active.then_some("page");
             let path = cx.url(path);
             html_sync! {
-                <a href={path} data_active={active}>
+                <a href={path} data_active={active} aria-current={current}>
                     {DocsNavIcon { icon: self.item.icon }}
                     {self.item.title}
                 </a>

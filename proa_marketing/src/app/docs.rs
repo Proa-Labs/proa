@@ -3,12 +3,12 @@
 
 use crate::data::{routes, site};
 
-use crate::components::docs::DocsPageView;
+use crate::components::docs::{DocsArticle, DocsLayout};
 use crate::utils::document::Url;
-use axum::{http::HeaderValue, Router};
+use axum::{extract::OriginalUri, http::HeaderValue, Router};
 use proa_core::{DataLoader, MdRenderSync, WebContext, WriteBuf, WriteError};
 use proa_docs::Docs;
-use proa_framework_axum::PageRoutes;
+use proa_framework_axum::{Outlet, PageRoutes};
 use proa_macros::md_sync;
 
 use super::collection::{Collection, CompiledPage};
@@ -23,15 +23,16 @@ pub(super) fn routes() -> Router {
     let docs = docs();
     let mut router = Router::new();
     for page in docs.pages {
-        let view = DocsPageView {
-            docs,
-            page,
-            label: "Docs",
-        };
+        let view = DocsArticle::new(docs, page);
         let page = CompiledPage::new(page, docs.config.site_name, view);
         router = router.page(page.path_in(routes::DOCS), page);
     }
-    router
+    router.layout(move |OriginalUri(uri), children: Outlet| DocsLayout {
+        docs,
+        uri,
+        children,
+        class: None,
+    })
 }
 
 pub(super) fn proa_ui_redirect_url(path: &str) -> Option<String> {

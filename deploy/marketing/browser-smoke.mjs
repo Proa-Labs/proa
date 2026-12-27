@@ -134,6 +134,9 @@ try {
   await mobile.keyboard.press("Escape");
   await mobile.locator("#docs-mobile-navigation").waitFor({ state: "hidden" });
 
+  await assertDocsNavigation(page, mobile);
+  assert.equal(await isDark(), !wasDark);
+
   await page.goto(`${base}/team`);
   await assertCoverAlignment(page);
 
@@ -188,9 +191,151 @@ try {
   }
 
   assert.deepEqual(errors, [], "packaged RSJS assets must hydrate without runtime errors");
-  console.log("Navigation, docs search, embedded checkout, ESPN panels, Airbnb booking controls, team links, and brand downloads passed the browser smoke test.");
+  console.log("Persistent docs navigation, search, embedded checkout, ESPN panels, Airbnb booking controls, team links, and brand downloads passed the browser smoke test.");
 } finally {
   await browser.close();
+}
+
+async function assertDocsNavigation(page, mobile) {
+  const email = "/docs/guides/transactional-email";
+  const billing = "/docs/guides/billing";
+  const article = (tab, path) => tab.locator(`article [data-docs-markdown-src="${path}.md"]`);
+  // Back needs to recognize a shared URL even though its query is absent
+  // from the sidebar's canonical link.
+  await page.goto(base + email + "?ref=docs");
+  const rail = page.locator("main .docs-sidebar-content");
+  const link = rail.locator(`a[href="${billing}"]`);
+  await link.scrollIntoViewIfNeeded();
+  const original = await link.evaluateHandle(async link => {
+    await document.fonts.ready;
+    const rail = link.closest(".docs-sidebar-content");
+    // Start away from the centered position used on a fresh document.
+    rail.scrollTop += 17;
+    window.scrollTo(0, 420);
+    return { rail, link, top: rail.scrollTop, header: document.querySelector("[data-site-header]") };
+  });
+  async function check(path, y, outlines) {
+    await article(page, path).waitFor();
+    await page.waitForFunction(top => window.scrollY === top, y);
+    assert.ok(await original.evaluate(({ rail, link, top, header }) =>
+      rail.isConnected && link.isConnected && header.isConnected && rail.scrollTop === top
+    ), "A guide switch must keep the header, sidebar, link and exact scroll position");
+    assert.equal(await rail.locator('[aria-current="page"]').getAttribute("href"), path);
+    assert.equal(await page.locator('meta[name="proa-route"]').getAttribute("content"), path);
+    assert.equal(await page.locator('link[rel="canonical"]').evaluate(link => new URL(link.href).pathname), path);
+    assert.equal(await page.title(), await page.locator("article h1").first().textContent());
+    assert.equal(await page.locator("[data-article-outline]").count(), outlines);
+  }
+  await link.click();
+  await check(billing, 0, 2);
+  await page.goBack();
+  await check(email, 420, 0);
+  assert.equal(new URL(page.url()).search, "?ref=docs");
+  await page.goForward();
+  await check(billing, 0, 2);
+  // Clicking the selected guide can produce a replacement navigation.
+  await link.dblclick();
+  await page.waitForFunction(() => !navigation.transition);
+  await check(billing, 0, 2);
+
+  // Hold the article requests open, then press Stop. Even two overlapping
+  // Back requests must leave all three history entries intact.
+  const entries = () => page.evaluate(() => navigation.entries().map(({ key, url }) => ({ key, url })));
+  async function stopBack(count) {
+    const before = await entries();
+    const targets = before.slice(-count - 1, -1).reverse();
+    let pending;
+    for (const { key, url } of targets) {
+      await page.route(url, () => {});
+      const back = page.waitForRequest(url);
+      await page.evaluate(key => {
+        navigation.traverseTo(key).committed.catch(error => {
+          if (error.name !== "AbortError") throw error;
+        });
+      }, key);
+      pending = await back;
+      assert.equal(pending.resourceType(), "fetch");
+    }
+    const stopped = page.waitForEvent("requestfailed", request => request === pending);
+    await page.evaluate(() => window.stop());
+    await stopped;
+    for (const { url } of targets) await page.unroute(url);
+    await page.waitForFunction(url => !navigation.transition && location.href === url, before.at(-1).url);
+    assert.deepEqual(await entries(), before);
+  }
+  await stopBack(1);
+  await check(billing, 0, 2);
+  await page.goBack();
+  await check(email, 420, 0);
+  await page.goForward();
+  await check(billing, 0, 2);
+  const auth = "/docs/guides/authentication";
+  await rail.locator(`a[href="${auth}"]`).click();
+  await check(auth, 0, 2);
+  await stopBack(2);
+  await check(auth, 0, 2);
+  await original.dispose();
+
+  // Hold the first request open, then simulate the guide being removed.
+  // Use one route throughout so request interception stays enabled.
+  const slow = Promise.withResolvers();
+  const attempts = [];
+  await page.route(base + email, async route => {
+    attempts.push(route.request().resourceType());
+    if (attempts.length === 1) {
+      await slow.promise;
+      return route.continue();
+    }
+    return route.fulfill({
+      status: 404, contentType: "text/html", body: "<main data-missing-guide></main>",
+    });
+  });
+  const requested = page.waitForRequest(base + email);
+  const emailLink = rail.locator(`a[href="${email}"]`);
+  const router = "/docs/framework/page-router";
+  try {
+    await emailLink.evaluate(link => link.click());
+    assert.equal((await requested).resourceType(), "fetch");
+    await rail.locator(`a[href="${router}"]`).click();
+    await article(page, router).waitFor();
+  } finally {
+    slow.resolve();
+  }
+  assert.equal(await rail.locator('[aria-current="page"]').getAttribute("href"), router);
+
+  // Both the client fetch and the following document visit return 404.
+  // Back must leave the error page.
+  await emailLink.click();
+  await page.locator("[data-missing-guide]").waitFor({ state: "attached" });
+  assert.deepEqual(attempts, ["fetch", "fetch", "document"]);
+  await page.unroute(base + email);
+  await page.goBack();
+  await article(page, router).waitFor();
+
+  // A reload loses any in-memory record of the initial trailing slash.
+  await page.goto(base + email + "/");
+  await link.click();
+  await article(page, billing).waitFor();
+  await Promise.all([page.waitForEvent("load"), page.evaluate(() => location.reload())]);
+  await page.goBack();
+  await article(page, email).waitFor();
+  assert.equal(new URL(page.url()).pathname, email + "/");
+  assert.equal(await rail.locator('[aria-current="page"]').getAttribute("href"), email);
+
+  // Simulate restoring a frozen document that changed URL before its
+  // article arrived. The reader must recover the URL's actual content.
+  await page.evaluate(path => {
+    history.replaceState(history.state, "", path);
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+  }, billing);
+  await article(page, billing).waitFor();
+
+  const drawer = mobile.locator("#docs-mobile-navigation");
+  await mobile.locator('[data-site-header] [popovertarget="docs-mobile-navigation"]').tap();
+  await drawer.locator(`a[href="${email}"]`).tap();
+  await article(mobile, email).waitFor();
+  await drawer.waitFor({ state: "hidden" });
+  assert.equal(await drawer.locator('[aria-current="page"]').getAttribute("href"), email);
 }
 
 async function assertCoverAlignment(page) {

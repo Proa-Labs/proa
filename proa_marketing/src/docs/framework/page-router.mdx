@@ -166,6 +166,8 @@ impl<C: WebRender> WebRender for Projects<C> {
 
 The router supplies an `Outlet` as the child. It can contain a synchronous or streaming Page, so a router layout implements `WebRender`. In this example the layout supplies a title template, the Page supplies `atlas`, and the resulting browser title is `atlas | Projects`.
 
+`.layout()` shares rendering on the server. To keep a sidebar in place when following a link, the browser also needs to keep the existing element mounted. See [how this site preserves the docs sidebar](/docs/framework/linking#keeping-the-docs-sidebar-in-place).
+
 ## Choose the document
 
 Proa supplies a minimal HTML document and managed head by default. Omit `.document(SiteDocument)` to use it. Define your own when you need global CSS, fonts, theme setup, or custom markup. Put `{cx.head()}` once inside `<head>` and render the child once inside `<body>`. If nested routers specify documents, the one closest to the Page wins.

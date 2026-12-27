@@ -6,13 +6,13 @@ use proa_docs::{Docs, DocsNav, DocsSectionMenu, NavItem};
 use proa_macros::html_sync;
 
 #[derive(Clone, Copy)]
-pub(super) struct DocsSidebar {
+pub(super) struct DocsSidebar<'a> {
     pub(super) docs: &'static Docs,
     pub(super) items: &'static [NavItem],
-    pub(super) active_path: &'static str,
+    pub(super) active_path: &'a str,
 }
 
-impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsSidebar {
+impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsSidebar<'_> {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         let active_path = self.active_path;
         html_sync! {
