@@ -2754,19 +2754,443 @@ rsjs-island {
   }
 }
 
-/* Blog covers and archive cards share the same illustration and editorial palette. */
-.blog-shell {
-  --blog-wash: radial-gradient(ellipse at 15% 20%, #ffd9b8, transparent 55%),
+/* Shared cover gradient for the blog and brand kit. */
+.editorial-shell {
+  --editorial-wash: radial-gradient(ellipse at 15% 20%, #ffd9b8, transparent 55%),
     radial-gradient(ellipse at 85% 10%, #d9d4ff, transparent 50%),
     radial-gradient(ellipse at 70% 90%, #ffb59a, transparent 55%),
     radial-gradient(ellipse at 20% 100%, #c9e4ff, transparent 60%), #f6eee8;
 }
 
-.dark .blog-shell {
-  --blog-wash: radial-gradient(ellipse at 15% 20%, #513324, transparent 55%),
+.dark .editorial-shell {
+  --editorial-wash: radial-gradient(ellipse at 15% 20%, #513324, transparent 55%),
     radial-gradient(ellipse at 85% 10%, #484064, transparent 50%),
     radial-gradient(ellipse at 70% 90%, #59352d, transparent 55%),
     radial-gradient(ellipse at 20% 100%, #263e52, transparent 60%), #25222a;
+}
+
+.brand-kit {
+  --brand-gap: clamp(1rem, 2vw, 1.75rem);
+  --brand-radius: clamp(1.25rem, 2.25vw, 2rem);
+  padding-block: clamp(1rem, 2vw, 2rem) 1rem;
+}
+
+.brand-cover {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 1.75rem;
+  padding: clamp(2.25rem, 3.5vw, 3.5rem) clamp(1.5rem, 5vw, 5rem);
+  background: var(--editorial-wash);
+  border-radius: var(--brand-radius);
+}
+
+.brand-kit h1,
+.brand-kit h2 {
+  font-weight: 500;
+  line-height: 1.05;
+  letter-spacing: -0.045em;
+}
+
+.brand-kit h1 {
+  margin-block: 0.875rem 1rem;
+  font-size: clamp(2.375rem, 1.625rem + 4.25vw, 4.25rem);
+}
+
+.brand-intro {
+  max-width: 32rem;
+  color: var(--docs-fg-dim);
+  font-size: clamp(1rem, 1.5vw, 1.25rem);
+  line-height: 1.45;
+  text-wrap: balance;
+}
+
+.brand-label {
+  margin-bottom: 0.5rem;
+  color: var(--docs-fg-muted);
+  font: 0.75rem/1.5 var(--font-mono);
+}
+
+.brand-cover .brand-label {
+  color: var(--docs-fg-dim);
+}
+
+.brand-kit h2 {
+  font-size: clamp(2rem, 3vw, 2.625rem);
+}
+
+.brand-kit h3,
+.brand-specimens dt {
+  font-size: 1.0625rem;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+}
+
+.brand-kit section {
+  margin-top: clamp(3rem, 5.5vw, 5rem);
+}
+
+.brand-cover + section {
+  margin-top: clamp(2.75rem, 4.25vw, 4rem);
+}
+
+.brand-archive,
+.brand-formats a,
+.brand-chooser label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border-radius: 999px;
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.brand-archive {
+  padding: 0.9375rem 1.375rem;
+  background: var(--docs-fg);
+  color: var(--docs-bg);
+  gap: 0.75rem;
+  font-size: 0.9375rem;
+}
+
+.brand-archive span {
+  border-left: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+  padding-left: 0.75rem;
+  font: 0.75rem/1.25 var(--font-mono);
+}
+
+.brand-archive:hover {
+  background: var(--docs-fg-dim);
+}
+
+/* The radio group switches the preview and the corresponding download links together. */
+.brand-chooser {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  row-gap: var(--brand-gap);
+}
+
+.brand-chooser > div:first-of-type {
+  margin-right: auto;
+}
+
+.brand-chooser label {
+  min-height: 2.625rem;
+  padding: 0.5rem 1rem;
+  border: 1px solid var(--docs-border);
+  cursor: pointer;
+}
+
+.brand-chooser label[for="brand-dark"] {
+  margin-left: 0.375rem;
+}
+
+/* The radio itself is the dot, keeping keyboard focus beside the label. */
+.brand-chooser input {
+  appearance: none;
+  cursor: inherit;
+  scroll-margin-block: calc(var(--site-header-height) + 1rem) 1.5rem;
+  width: 0.875rem;
+  height: 0.875rem;
+  border-radius: 50%;
+  background: white;
+  border: 1px solid #c6c6c6;
+}
+
+.brand-chooser [value="dark"] {
+  background: #0d0d0d;
+  border-color: #5d5d5d;
+}
+
+.brand-chooser label:hover,
+.brand-chooser label:has(:checked) {
+  border-color: var(--docs-fg);
+}
+
+.brand-chooser label:has(:checked) {
+  background: var(--docs-fg);
+  color: var(--docs-bg);
+}
+
+.brand-chooser input:checked {
+  border-color: currentColor;
+}
+
+.brand-chooser label:has(:focus-visible) input {
+  outline: none;
+}
+
+.brand-chooser label:has(:focus-visible) {
+  outline: 2px solid var(--docs-fg);
+  outline-offset: 3px;
+}
+
+.brand-pair {
+  display: grid;
+  flex: 0 0 100%;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: var(--brand-gap);
+}
+
+.brand-chooser:has([value="light"]:checked) [data-background="dark"],
+.brand-chooser:has([value="dark"]:checked) [data-background="light"] {
+  display: none;
+}
+
+.brand-art {
+  display: grid;
+  place-items: center;
+  height: clamp(12rem, 17.5vw, 16rem);
+  border-radius: var(--brand-radius);
+  background: #f6f6f6;
+}
+
+.brand-pair[data-background="dark"] .brand-art {
+  background: #202020;
+}
+
+/* A white logo needs its dark preview surface even in high-contrast mode. */
+.brand-art,
+.brand-chooser input,
+.brand-swatches li > svg {
+  forced-color-adjust: none;
+  print-color-adjust: exact;
+}
+
+@media (forced-colors: active) {
+  .brand-chooser label:has(:checked) {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+}
+
+.brand-art img {
+  height: clamp(5rem, 9vw, 8rem);
+  max-width: 78%;
+  object-fit: contain;
+}
+
+.brand-formats {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  grid-area: 1 / 2 / span 2;
+}
+
+.brand-pair figcaption {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 0.5rem;
+  margin-top: 1rem;
+}
+
+.brand-pair p,
+.brand-guidance,
+.brand-specimens dd:first-of-type {
+  color: var(--docs-fg-muted);
+  font-size: 0.9375rem;
+}
+
+.brand-formats a {
+  padding: 0.625rem 0.9375rem;
+  border: 1px solid var(--docs-border);
+}
+
+.brand-formats a:hover,
+.brand-swatches button:hover {
+  background: var(--docs-bg-2);
+}
+
+.brand-guidance {
+  margin-top: 1.5rem;
+  border-top: 1px solid var(--docs-line);
+  padding-top: 1rem;
+}
+
+.brand-swatches {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--brand-gap);
+  margin-top: var(--brand-gap);
+}
+
+.brand-color-note {
+  max-width: 34rem;
+  margin-top: 0.875rem;
+  color: var(--docs-fg-muted);
+}
+
+.brand-swatches li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+}
+
+.brand-swatches li > svg {
+  grid-column: 1 / -1;
+  border: 1px solid rgb(127 127 127 / 0.2);
+  border-radius: 0.875rem;
+  margin-bottom: 0.875rem;
+}
+
+.brand-swatches pre {
+  grid-column: 1;
+  color: var(--docs-fg-muted);
+  font: 0.8125rem/1.6 var(--font-mono);
+  user-select: all;
+}
+
+.brand-swatches button {
+  grid-column: 2;
+  grid-row: 2 / span 2;
+  display: grid;
+  place-items: center;
+  min-width: 2.5rem;
+  min-height: 2.5rem;
+  border-radius: 0.75rem;
+  font-size: 0.75rem;
+  color: var(--docs-fg-muted);
+}
+
+/* Make the swatch itself a copy target without covering the selectable hex value. */
+.brand-swatches button::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 6rem;
+}
+
+@media (scripting: none) {
+  .brand-swatches button {
+    display: none;
+  }
+}
+
+.brand-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: var(--brand-gap);
+}
+
+.brand-specimens > div {
+  display: grid;
+  grid-template-columns: minmax(12rem, 1fr) minmax(0, 1.5fr);
+  align-items: center;
+  padding-block: 1.375rem;
+  border-block-start: 1px solid var(--docs-line);
+}
+
+.brand-specimens > div:last-child {
+  border-block-end: 1px solid var(--docs-line);
+}
+
+.brand-specimens dd:last-child {
+  grid-area: 1 / 2 / span 2;
+  font-size: clamp(1.75rem, 3.5vw, 3.5rem);
+  letter-spacing: -0.035em;
+}
+
+.brand-specimens > div:last-child dd:last-child {
+  font-family: var(--font-mono);
+}
+
+.brand-about p:first-child {
+  max-width: 36em;
+  font-size: clamp(1.375rem, 2vw, 1.875rem);
+  line-height: 1.35;
+  letter-spacing: -0.025em;
+}
+
+.brand-about p + p {
+  margin-block: 1rem;
+  color: var(--docs-fg-muted);
+}
+
+.brand-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding-block: 0.5rem;
+  font-weight: 500;
+  text-underline-offset: 0.25em;
+}
+
+.brand-kit h2 + .brand-link {
+  margin-top: 0.875rem;
+}
+
+.brand-link:hover {
+  text-decoration: underline;
+}
+
+@media (max-width: 65rem) {
+  .brand-pair figcaption p {
+    grid-column: 1 / -1;
+    margin-top: 0.25rem;
+  }
+
+  .brand-formats {
+    grid-row: 1;
+  }
+}
+
+@media (max-width: 48rem) {
+  .brand-pair,
+  .brand-split {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 2rem;
+  }
+
+  .brand-swatches {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 1.5rem;
+  }
+}
+
+@media (max-width: 34rem) {
+  .brand-chooser label {
+    padding-inline: 0.75rem;
+    font-size: 0.8125rem;
+  }
+
+  .brand-art {
+    height: 11rem;
+  }
+
+  .brand-formats a {
+    padding-inline: 0.75rem;
+  }
+
+  .brand-specimens > div {
+    grid-template-columns: 1fr;
+  }
+
+  .brand-specimens dd:last-child {
+    grid-area: auto;
+    margin-top: 1rem;
+    font-size: 2rem;
+  }
+}
+
+@media (max-width: 22rem) {
+  .brand-chooser > div:first-of-type {
+    flex-basis: 100%;
+  }
+
+  .brand-archive {
+    gap: 0.5rem;
+    padding-inline: 1rem;
+  }
+
+  .brand-kit h3 {
+    font-size: 1rem;
+  }
 }
 
 .blog-archive-header {
@@ -2806,7 +3230,7 @@ rsjs-island {
 
 .blog-feature-art {
   min-height: clamp(18rem, 28vw, 23.75rem);
-  background: var(--blog-wash);
+  background: var(--editorial-wash);
   padding: clamp(1.5rem, 4vw, 3rem);
 }
 
@@ -2985,7 +3409,7 @@ rsjs-island {
   isolation: isolate;
   overflow: hidden;
   border-radius: 2rem;
-  background: var(--blog-wash);
+  background: var(--editorial-wash);
 }
 
 .blog-cover-copy {

@@ -97,6 +97,7 @@ async fn public_page_layouts_render_their_expected_header_and_footer() {
         routes::BLOG,
         routes::APPS,
         routes::TEAM,
+        routes::BRAND,
         "/missing-page",
     ] {
         let (status, _, html) = fetch(&app, path, "text/html").await;
@@ -250,6 +251,68 @@ async fn docs_drawer_links_to_documentation_and_actions_use_the_pages_markdown()
         r#"data-docs-markdown-src="{}""#,
         page.markdown_path
     )));
+}
+
+#[tokio::test]
+async fn brand_kit_previews_and_downloads_use_the_same_published_files() {
+    use crate::data::routes;
+
+    let app = super::app();
+    let (status, headers, html) = fetch(&app, routes::BRAND, "text/html").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::VARY], "Accept");
+    assert!(headers[header::LINK]
+        .to_str()
+        .unwrap()
+        .contains(routes::BRAND_MARKDOWN));
+    let origin = crate::utils::site_url::public_site_url();
+    assert!(html.contains(&format!(
+        r#"rel="canonical" href="{origin}{}""#,
+        routes::BRAND
+    )));
+    assert!(html.contains(&format!(
+        r#"type="text/markdown" href="{}""#,
+        routes::BRAND_MARKDOWN
+    )));
+
+    let (status, headers, md) = fetch(&app, routes::BRAND, "text/markdown").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::VARY], "Accept");
+    assert_eq!(
+        headers[header::CONTENT_TYPE],
+        "text/markdown; charset=utf-8"
+    );
+    assert_eq!(md, fetch(&app, routes::BRAND_MARKDOWN, "*/*").await.2);
+
+    let assets = crate::static_assets::get();
+    for (file, mime) in [
+        ("proa-logos.zip", "application/zip"),
+        ("proa-logo.svg", "image/svg+xml"),
+        ("proa-logo-on-dark.svg", "image/svg+xml"),
+        ("proa-sailboat.svg", "image/svg+xml"),
+        ("proa-sailboat-on-dark.svg", "image/svg+xml"),
+        ("proa-logo.png", "image/png"),
+        ("proa-logo-on-dark.png", "image/png"),
+        ("proa-sailboat.png", "image/png"),
+        ("proa-sailboat-on-dark.png", "image/png"),
+    ] {
+        let url = assets.url(&format!("brand/{file}")).unwrap();
+        assert!(
+            html.contains(&format!(r#"href="{url}" download="{file}""#)),
+            "{file}"
+        );
+        assert!(md.contains(&format!("]({url})")), "{file}");
+        if file.ends_with(".svg") {
+            assert!(html.contains(&format!(r#"<img src="{url}""#)), "{file}");
+        }
+        let response = app
+            .clone()
+            .oneshot(Request::head(url).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{file}");
+        assert_eq!(response.headers()[header::CONTENT_TYPE], mime, "{file}");
+    }
 }
 
 #[tokio::test]

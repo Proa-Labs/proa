@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 pub mod blog;
+pub mod brand;
 pub(crate) mod collection;
 pub mod demos;
 pub mod docs;

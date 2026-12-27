@@ -347,6 +347,7 @@ pub(crate) const EXPLORE_LINKS: FooterLinks = FooterLinks {
         ("Apps", routes::APPS),
         ("Ecosystem", routes::ECOSYSTEM),
         ("Team", routes::TEAM),
+        (crate::pages::brand::LABEL, routes::BRAND),
         ("Contact", routes::CONTACT),
         ("LinkedIn", site::LINKEDIN_URL),
     ],
