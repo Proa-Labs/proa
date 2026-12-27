@@ -3322,9 +3322,14 @@ rsjs-island {
 
 /* Stack downloads when large text leaves too little space for a row. */
 @container editorial (max-width: 17rem) {
+  /* Keep “brand” on one line even when a scrollbar narrows the cover. */
+  .brand-kit h1 {
+    font-size: min(2.375rem, 26cqi);
+  }
+
   .brand-archive {
     flex-direction: column;
-    padding: 0.75rem 0.5rem;
+    padding: 0.75rem min(0.5rem, 5cqi);
     border-radius: 1rem;
     gap: 0.25rem;
     text-align: center;
