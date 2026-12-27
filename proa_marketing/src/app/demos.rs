@@ -22,7 +22,7 @@ use proa_core::{
     ComponentRole, DataLoader, RenderOutcome, StaticRaw, WebContext, WebRenderSync, WriteBuf,
     WriteError,
 };
-use proa_framework_axum::{Outlet, PageRoutes, Shell};
+use proa_framework_axum::{PageRoutes, Shell};
 use proa_macros::{html, html_sync};
 use serde::Deserialize;
 
@@ -60,7 +60,7 @@ pub(super) fn routes() -> Router {
     Router::new()
         .page_html("/demos/quantity-stepper", QuantityStepperDemo)
         .route("/demos/quantity-stepper/cart", post(add_to_cart))
-        .document(DemoDocument)
+        .document(DemoDocument::new)
 }
 
 #[derive(Deserialize)]
@@ -89,7 +89,19 @@ async fn add_to_cart(shell: Shell, Form(form): Form<AddToCart>) -> Result<Respon
         .await)
 }
 
-struct DemoDocument<C = Outlet>(C);
+struct DemoDocument<C = ()> {
+    class: Option<&'static str>,
+    children: C,
+}
+
+impl<C> DemoDocument<C> {
+    const fn new(children: C) -> Self {
+        Self {
+            class: None,
+            children,
+        }
+    }
+}
 
 impl<C: proa_core::WebRender> proa_core::WebRender for DemoDocument<C> {
     const ROLE: ComponentRole = ComponentRole::LAYOUT;
@@ -109,7 +121,7 @@ impl<C: proa_core::WebRender> proa_core::WebRender for DemoDocument<C> {
     ) -> RenderOutcome<impl std::future::Future<Output = Result<(), WriteError>>> {
         html! {
             <!DOCTYPE html>
-            <html lang="en">
+            <html lang="en" data-demo-document class={self.class}>
                 <head>
                     <meta charset="utf-8" />
                     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -119,7 +131,7 @@ impl<C: proa_core::WebRender> proa_core::WebRender for DemoDocument<C> {
                     <script>{StaticRaw(THEME_BOOT)}</script>
                 </head>
                 <body class="docs-body demo-frame-body">
-                    <main class="demo-frame-main">{self.0}</main>
+                    <main class="demo-frame-main">{self.children}</main>
                 </body>
             </html>
         }

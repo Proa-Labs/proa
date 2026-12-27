@@ -675,6 +675,7 @@ async fn api_catalog_supports_head_discovery_and_links_to_a_working_api() {
 async fn public_discovery_supports_browser_reads_and_conditional_request_preflights() {
     let app = super::app();
     for path in [
+        "/index.md",
         "/.well-known/ard.json",
         "/.well-known/ai-catalog.json",
         "/.well-known/api-catalog",

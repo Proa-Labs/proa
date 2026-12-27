@@ -62,7 +62,7 @@ pub(crate) fn routes() -> Router {
         .document(Style::Docs.document())
         .merge(editorial)
         .merge(marketing)
-        .layout(layout::Site)
+        .layout(layout::Site::new)
         .layer(public_cache(REVALIDATE));
 
     let context =
@@ -83,6 +83,8 @@ pub(crate) fn routes() -> Router {
 // headers, including cross-origin reads of /index.md, on their existing URLs.
 async fn home_discovery(mut request: Request, next: Next) -> Response {
     if request.uri().path() == routes::HOME_MARKDOWN {
+        // Router::route_layer wraps the matched path, including its method
+        // fallback, so CorsLayer also receives OPTIONS for /index.md.
         return agent_discovery::cors()
             .layer(next)
             .oneshot(request)

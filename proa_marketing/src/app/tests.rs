@@ -167,6 +167,64 @@ async fn public_caching_excludes_client_json_and_errors() {
 }
 
 #[tokio::test]
+async fn section_classes_extend_the_defaults_on_the_correct_elements() {
+    use super::{document, layout, legal};
+    use axum::extract::OriginalUri;
+    use proa_framework_axum::{Outlet, PageRoutes, RouteContextLayer};
+
+    let app = Router::new()
+        .page_html(routes::PRIVACY, legal::PRIVACY)
+        .layout(|children: Outlet| {
+            let mut main = layout::marketing(children);
+            main.class = Some("custom-main");
+            main
+        })
+        .layout(|uri: OriginalUri, children: Outlet| {
+            let mut site = layout::Site::new(uri, children);
+            site.class = Some("custom-nav");
+            site
+        })
+        .document(|uri: OriginalUri, children: Outlet| {
+            let mut doc = document::Style::Marketing.document()(uri, children);
+            doc.class = Some("custom-doc");
+            doc
+        })
+        .layer(
+            RouteContextLayer::new(Default::default())
+                .with_public_assets(crate::static_assets::get().clone())
+                .with_head(document::head_config()),
+        );
+    let html = text(get(&app, routes::PRIVACY, "text/html", "Browser").await).await;
+    for (marker, class, base) in [
+        ("data-site-document", "custom-doc", None),
+        ("data-site-header", "custom-nav", Some("site-header")),
+        ("data-site-main", "custom-main", Some("landing-shell")),
+    ] {
+        assert_eq!(html.matches(marker).count(), 1, "{marker}");
+        let root = html
+            .split('<')
+            .find(|tag| tag.contains(marker))
+            .unwrap()
+            .split('>')
+            .next()
+            .unwrap();
+        let classes = root
+            .split_once("class=\"")
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap();
+        for name in [Some(class), base].into_iter().flatten() {
+            assert!(
+                classes.split_ascii_whitespace().any(|c| c == name),
+                "{root}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn html_only_sections_keep_their_layout_and_canonical_path() {
     let app = crate::app();
     for path in [
@@ -263,6 +321,8 @@ async fn embedded_demo_and_form_result_share_the_same_frame_policy() {
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()[header::X_FRAME_OPTIONS], "SAMEORIGIN");
         let html = text(response).await;
+        assert_eq!(html.matches("data-demo-document").count(), 1);
+        assert!(!html.contains("data-site-document"));
         assert_eq!(
             html.matches("name=\"robots\" content=\"noindex\"").count(),
             1

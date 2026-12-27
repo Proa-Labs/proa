@@ -222,7 +222,7 @@ fn published_markdown(md: &'static str) -> Result<String, WriteError> {
 /// A compiled article has a section-specific HTML view and a published
 /// Markdown body. Compute its token estimates once when registering the Page.
 #[derive(Clone)]
-pub(super) struct CompiledPage<C> {
+pub(super) struct CompiledPage<C = ()> {
     page: &'static DocPage,
     description: &'static str,
     content: C,

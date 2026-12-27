@@ -6,13 +6,12 @@ use proa_core::{
     ClassList, ComponentRole, DataLoader, RenderOutcome, StaticRaw, WebContext, WebRenderSync,
     WriteBuf, WriteError,
 };
-use proa_framework_axum::Outlet;
 use proa_macros::{html, html_sync};
 
 use super::data::EcosystemFilter;
 use crate::components::icons::SearchIcon;
 
-pub(super) struct Directory<C = Outlet> {
+pub(super) struct Directory<C = ()> {
     pub class: Option<&'static str>,
     pub children: C,
 }
@@ -45,7 +44,7 @@ impl<C: proa_core::WebRender> proa_core::WebRender for Directory<C> {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct EcosystemPage<C> {
+pub(super) struct EcosystemPage<C = ()> {
     pub meta: PageMeta,
     pub section: &'static str,
     pub title: &'static str,

@@ -229,26 +229,29 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for PageHead<'_> {
 
 /// OriginalUri keeps the public path intact on nested routers. The Page itself
 /// supplies the canonical URL, independent of the request's host and query.
-pub(super) struct SiteDocument<C = Outlet> {
+pub(super) struct SiteDocument<C = ()> {
     style: Style,
     uri: axum::http::Uri,
+    pub(super) class: Option<&'static str>,
     children: C,
 }
 
 impl Style {
-    pub(super) fn document(self) -> impl Fn(OriginalUri, Outlet) -> SiteDocument {
+    pub(super) fn document(self) -> impl Fn(OriginalUri, Outlet) -> SiteDocument<Outlet> {
         move |OriginalUri(uri), children| SiteDocument {
             style: self,
             uri,
+            class: None,
             children,
         }
     }
 }
 
-pub(super) fn missing(children: Outlet) -> SiteDocument {
+pub(super) fn missing(children: Outlet) -> SiteDocument<Outlet> {
     SiteDocument {
         style: Style::Marketing,
         uri: axum::http::Uri::from_static("/404"),
+        class: None,
         children,
     }
 }
@@ -263,7 +266,7 @@ impl<C: WebRender> WebRender for SiteDocument<C> {
         RenderOutcome::pending(async move {
             html! {
                 <!DOCTYPE html>
-                <html lang="en">
+                <html lang="en" data-site-document class={self.class}>
                     <head>
                         {proa_core::to_async(PageHead {
                             article_tools: self.style != Style::Marketing,
