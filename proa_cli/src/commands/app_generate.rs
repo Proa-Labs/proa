@@ -306,13 +306,14 @@ fn route_name(raw: &str) -> Result<RouteName> {
         module_parts.push(snake_name(name)?);
     }
     let mut module = module_parts.join("_");
+    let title = human_title(&module);
     if syn::parse_str::<syn::Ident>(&module).is_err() {
         module.insert_str(0, "route_");
     }
     Ok(RouteName {
         markdown_alias: format!("{canonical}.md"),
         rust_type: format!("{}Page", rust_type_name(&module)),
-        title: human_title(&module),
+        title,
         canonical,
         module,
     })
@@ -937,6 +938,17 @@ mod tests {
             let route = route_name(input).unwrap();
             assert_eq!(route.canonical, "/files/{*rest}");
             assert_eq!(route.module, "files_rest");
+        }
+    }
+
+    #[test]
+    fn rust_identifier_prefixes_stay_out_of_page_titles() {
+        for (path, title) in [("type", "Type"), ("match", "Match"), ("2001", "2001")] {
+            let route = route_name(path).unwrap();
+            assert_eq!(route.title, title);
+            assert_eq!(route.module, format!("route_{path}"));
+            assert_eq!(route.rust_type, format!("Route{title}Page"));
+            assert_eq!(route.canonical, format!("/{path}"));
         }
     }
 

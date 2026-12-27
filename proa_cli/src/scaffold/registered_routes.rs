@@ -142,12 +142,30 @@ struct LocalRouter {
     used: bool,
 }
 
+impl LocalRouter {
+    fn include_in(&mut self, target: &mut RegisteredRoutes) {
+        self.used = true;
+        target
+            .paths
+            .extend(self.registrations.paths.iter().cloned());
+        target
+            .routes
+            .extend(self.registrations.routes.iter().cloned());
+    }
+}
+
+fn conditionally_compiled(attrs: &[syn::Attribute]) -> bool {
+    attrs
+        .iter()
+        .any(|attr| attr.path().is_ident("cfg") || attr.path().is_ident("cfg_attr"))
+}
+
 #[derive(Default)]
 struct RouteVisitor {
     found: RegisteredRoutes,
     spec_parent: String,
     locals: Vec<LocalRouter>,
-    // An assignment to a binding from before a branch or loop may not run.
+    // An assignment inside a branch, loop or closure may not run.
     conditional_locals: usize,
 }
 
@@ -314,6 +332,64 @@ impl RouteVisitor {
         self.locals.iter().rposition(|local| local.name == *name)
     }
 
+    // Patterns can shadow a router even when the new binding isn't a router.
+    // Resolve the initializer against the enclosing scope before binding it.
+    fn bind(&mut self, pattern: &syn::Pat, registrations: RegisteredRoutes) {
+        struct Bindings<'a>(&'a mut Vec<LocalRouter>);
+        impl<'ast> Visit<'ast> for Bindings<'_> {
+            fn visit_pat_ident(&mut self, binding: &'ast syn::PatIdent) {
+                self.0.push(LocalRouter {
+                    name: binding.ident.clone(),
+                    registrations: RegisteredRoutes::default(),
+                    used: false,
+                });
+                visit::visit_pat_ident(self, binding);
+            }
+
+            fn visit_expr(&mut self, _: &'ast syn::Expr) {}
+        }
+        let start = self.locals.len();
+        Bindings(&mut self.locals).visit_pat(pattern);
+        if let [binding] = &mut self.locals[start..] {
+            binding.registrations = registrations;
+        } else {
+            // Keep reporting the initializer when no single name owns it.
+            self.found.paths.extend(registrations.paths);
+            self.found.routes.extend(registrations.routes);
+        }
+    }
+
+    fn scoped(&mut self, visit: impl FnOnce(&mut Self)) {
+        let start = self.locals.len();
+        visit(self);
+        self.locals.truncate(start);
+    }
+
+    fn bind_local(&mut self, local: &syn::Local) {
+        let Some(init) = &local.init else {
+            return self.bind(&local.pat, RegisteredRoutes::default());
+        };
+        let pattern = match &local.pat {
+            syn::Pat::Type(typed) => typed.pat.as_ref(),
+            pat => pat,
+        };
+        if let (syn::Pat::Tuple(names), syn::Expr::Tuple(values)) = (pattern, &*init.expr) {
+            if names.elems.len() == values.elems.len() && init.diverge.is_none() {
+                // Evaluate the entire tuple before binding any of its names.
+                let values: Vec<_> = values.elems.iter().map(|expr| self.collect(expr)).collect();
+                for (name, value) in names.elems.iter().zip(values) {
+                    self.bind(name, value);
+                }
+                return;
+            }
+        }
+        let value = self.collect(&init.expr);
+        if let Some((_, otherwise)) = &init.diverge {
+            self.visit_expr(otherwise);
+        }
+        self.bind(pattern, value);
+    }
+
     // Collect just this expression, with access to routers bound in the same scope.
     fn collect(&mut self, expr: &syn::Expr) -> RegisteredRoutes {
         let outer = std::mem::take(&mut self.found);
@@ -442,6 +518,14 @@ impl RouteVisitor {
 }
 
 impl<'ast> Visit<'ast> for RouteVisitor {
+    fn visit_stmt(&mut self, stmt: &'ast syn::Stmt) {
+        // Like a top-level helper, a nested function cannot capture this
+        // router's locals. Its registrations have no known mount point.
+        if !matches!(stmt, syn::Stmt::Item(_)) {
+            visit::visit_stmt(self, stmt);
+        }
+    }
+
     fn visit_block(&mut self, block: &'ast syn::Block) {
         let start = self.locals.len();
         visit::visit_block(self, block);
@@ -456,31 +540,64 @@ impl<'ast> Visit<'ast> for RouteVisitor {
     }
 
     fn visit_local(&mut self, local: &'ast syn::Local) {
-        let pat = match &local.pat {
-            syn::Pat::Type(typed) => typed.pat.as_ref(),
-            pat => pat,
-        };
-        if let syn::Pat::Ident(binding) = pat {
-            if binding.subpat.is_none()
-                && local
-                    .init
-                    .as_ref()
-                    .is_none_or(|init| init.diverge.is_none())
-            {
-                let registrations = local
-                    .init
-                    .as_ref()
-                    .map(|init| self.collect(&init.expr))
-                    .unwrap_or_default();
-                self.locals.push(LocalRouter {
-                    name: binding.ident.clone(),
-                    registrations,
-                    used: false,
-                });
-                return;
+        let start = self.locals.len();
+        self.bind_local(local);
+        if conditionally_compiled(&local.attrs) {
+            // The CLI doesn't know the target or features of the eventual
+            // server. Both the new and shadowed binding can reach its mount.
+            let (outer, added) = self.locals.split_at_mut(start);
+            for binding in added {
+                if let Some(prior) = outer.iter_mut().rfind(|other| other.name == binding.name) {
+                    prior.include_in(&mut binding.registrations);
+                }
             }
         }
-        visit::visit_local(self, local);
+    }
+
+    fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
+        self.scoped(|this| {
+            for input in &closure.inputs {
+                this.bind(input, RegisteredRoutes::default());
+            }
+            this.visit_expr(&closure.body);
+        });
+    }
+
+    fn visit_arm(&mut self, arm: &'ast syn::Arm) {
+        self.scoped(|this| {
+            this.bind(&arm.pat, RegisteredRoutes::default());
+            visit::visit_arm(this, arm);
+        });
+    }
+
+    fn visit_expr_for_loop(&mut self, node: &'ast syn::ExprForLoop) {
+        let values = self.collect(&node.expr);
+        self.scoped(|this| {
+            this.bind(&node.pat, values);
+            this.visit_block(&node.body);
+        });
+    }
+
+    fn visit_expr_let(&mut self, node: &'ast syn::ExprLet) {
+        let value = self.collect(&node.expr);
+        self.bind(&node.pat, value);
+    }
+
+    fn visit_expr_if(&mut self, node: &'ast syn::ExprIf) {
+        self.scoped(|this| {
+            this.visit_expr(&node.cond);
+            this.visit_block(&node.then_branch);
+        });
+        if let Some((_, otherwise)) = &node.else_branch {
+            self.visit_expr(otherwise);
+        }
+    }
+
+    fn visit_expr_while(&mut self, node: &'ast syn::ExprWhile) {
+        self.scoped(|this| {
+            this.visit_expr(&node.cond);
+            this.visit_block(&node.body);
+        });
     }
 
     fn visit_expr_assign(&mut self, assignment: &'ast syn::ExprAssign) {
@@ -491,7 +608,9 @@ impl<'ast> Visit<'ast> for RouteVisitor {
                 // does not register anything at the root.
                 let next = self.collect(&assignment.right);
                 let local = &mut self.locals[index];
-                if index < self.conditional_locals {
+                // Syn attaches an assignment statement's outer attributes
+                // to its left-hand path.
+                if index < self.conditional_locals || conditionally_compiled(&path.attrs) {
                     local.registrations.paths.extend(next.paths);
                     local.registrations.routes.extend(next.routes);
                 } else {
@@ -506,14 +625,7 @@ impl<'ast> Visit<'ast> for RouteVisitor {
 
     fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
         if let Some(index) = self.local_index(path) {
-            let local = &mut self.locals[index];
-            local.used = true;
-            self.found
-                .paths
-                .extend(local.registrations.paths.iter().cloned());
-            self.found
-                .routes
-                .extend(local.registrations.routes.iter().cloned());
+            self.locals[index].include_in(&mut self.found);
         }
     }
 
@@ -522,8 +634,13 @@ impl<'ast> Visit<'ast> for RouteVisitor {
             self.visit_spec(spec);
         } else if matches!(
             expr,
-            syn::Expr::If(_) | syn::Expr::Match(_) | syn::Expr::ForLoop(_) | syn::Expr::While(_)
-        ) {
+            syn::Expr::If(_)
+                | syn::Expr::Match(_)
+                | syn::Expr::ForLoop(_)
+                | syn::Expr::While(_)
+                | syn::Expr::Closure(_)
+        ) || matches!(expr, syn::Expr::Block(block) if conditionally_compiled(&block.attrs))
+        {
             let outer = std::mem::replace(&mut self.conditional_locals, self.locals.len());
             visit::visit_expr(self, expr);
             self.conditional_locals = outer;
@@ -693,6 +810,132 @@ mod tests {
         }
         for path in ["/one", "/two", "/saved/two", "/admin/retired"] {
             ensure_page_unregistered(source, path, true).unwrap();
+        }
+    }
+
+    #[test]
+    fn closure_parameters_do_not_replace_captured_or_enclosing_routers() {
+        let source = r#"
+            fn router() {
+                let blog = Router::new().page_html("/one", One);
+                let configure = |mut blog: Router| {
+                    blog = Router::new().page_html("/two", Two);
+                    blog
+                };
+                let tools = configure(Router::new());
+                let archive = || Router::new().nest("/saved", blog.clone());
+                archive().nest("/blog", blog).nest("/tools", tools)
+            }
+        "#;
+        let routes = app_routes(source).unwrap();
+        assert_eq!(
+            routes.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
+            ["/blog/one", "/saved/one", "/tools/two"]
+        );
+        for path in ["/blog/one", "/blog/one/.proa-layout", "/tools/two"] {
+            assert!(
+                ensure_routes_unregistered(source, path, None).is_err(),
+                "{path}"
+            );
+        }
+        for path in ["/one", "/two", "/blog/two"] {
+            ensure_page_unregistered(source, path, false).unwrap();
+        }
+    }
+
+    #[test]
+    fn pattern_bindings_only_shadow_the_outer_router_within_their_scope() {
+        for statement in [
+            "fn helper(mut blog: Router) { blog = other(); use_router(blog); }",
+            "for mut blog in routers { blog = other(); use_router(blog); }",
+            "while let Some(mut blog) = next() { blog = other(); use_router(blog); }",
+            "if let Some(mut blog) = next() { blog = other(); use_router(blog); }",
+            "match next() { Some(mut blog) => { blog = other(); use_router(blog); }, None => {} }",
+            "{ let (mut blog, _) = pair(); blog = other(); use_router(blog); }",
+            "{ let Some(mut blog) = next() else { return }; blog = other(); use_router(blog); }",
+        ] {
+            let source = format!(
+                r#"
+                fn router() {{
+                    let blog = Router::new().page_html("/one", One);
+                    {statement}
+                    Router::new().nest("/blog", blog)
+                }}
+            "#
+            );
+            let routes = app_routes(&source).unwrap();
+            assert_eq!(
+                routes.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
+                ["/blog/one"],
+                "{statement}"
+            );
+        }
+    }
+
+    #[test]
+    fn pattern_initializers_and_else_branches_see_the_enclosing_router() {
+        let source = r#"
+            fn router() {
+                let blog = Router::new().page_html("/one", One);
+                if let Some(blog) = enabled().then_some(blog.clone()) {
+                    Router::new().nest("/enabled", blog)
+                } else {
+                    Router::new().nest("/fallback", blog)
+                }
+            }
+        "#;
+        let routes = app_routes(source).unwrap();
+        assert_eq!(
+            routes.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
+            ["/enabled/one", "/fallback/one"]
+        );
+    }
+
+    #[test]
+    fn tuple_initializers_resolve_before_any_of_the_names_are_shadowed() {
+        let source = r#"
+            fn router() {
+                let blog = Router::new().page_html("/old", Old);
+                let (blog, docs, archive): (Router, Router, Router) = (
+                    Router::new().page("/new", New),
+                    Router::new().page_html("/guide", Guide),
+                    blog,
+                );
+                Router::new().nest("/blog", blog).nest("/docs", docs).nest("/archive", archive)
+            }
+        "#;
+        let routes = app_routes(source).unwrap();
+        assert_eq!(
+            routes.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
+            ["/archive/old", "/blog/new", "/blog/new.md", "/docs/guide"]
+        );
+        ensure_page_unregistered(source, "/new", true).unwrap();
+        assert!(ensure_page_unregistered(source, "/blog/new", false).is_err());
+    }
+
+    #[test]
+    fn configuration_dependent_bindings_and_assignments_preserve_possible_routes() {
+        let source = r#"
+            fn router() {
+                #[cfg(debug_assertions)]
+                let mut blog = Router::new().page_html("/debug", Debug);
+                #[cfg(not(debug_assertions))]
+                let mut blog = Router::new().page_html("/public", Public);
+                #[cfg(feature = "preview")]
+                blog = Router::new().page_html("/preview", Preview);
+                #[cfg(feature = "beta")]
+                { blog = Router::new().page_html("/beta", Beta); }
+                Router::new().nest("/blog", blog)
+            }
+        "#;
+        let routes = app_routes(source).unwrap();
+        assert_eq!(
+            routes.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
+            ["/blog/beta", "/blog/debug", "/blog/preview", "/blog/public"]
+        );
+        for path in ["/debug", "/public", "/preview", "/beta"] {
+            ensure_page_unregistered(source, path, false).unwrap();
+            assert!(ensure_page_unregistered(source, &format!("/blog{path}"), false).is_err());
         }
     }
 
