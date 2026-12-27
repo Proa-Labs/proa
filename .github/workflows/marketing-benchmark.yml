@@ -1,0 +1,56 @@
+# Copyright Proa Labs, Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+name: Marketing build benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      experiment:
+        description: Build profiles to measure on one fresh runner
+        type: choice
+        default: release
+        options:
+          - release
+          - compare
+          - sweep
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Measure cold, unchanged and one-link builds
+        env:
+          EXPERIMENT: ${{ inputs.experiment }}
+        run: |
+          case "$EXPERIMENT" in
+            release) args=(--variants 16:thin) ;;
+            compare) args=(--variants 16:thin 16:false --compare-runtime) ;;
+            sweep) args=(--variants 1:thin 16:thin 8:thin 16:false 16:off) ;;
+            *) exit 2 ;;
+          esac
+          bash deploy/marketing/run-compiler.sh python3 scripts/perf/release_images/benchmark.py "${args[@]}"
+      - name: Keep the measured executables and assets together
+        run: tar -C "$RUNNER_TEMP/marketing-output" -cf "$RUNNER_TEMP/marketing-builds.tar" artifacts
+      - name: Upload builds for same-machine comparisons
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: marketing-binaries-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/marketing-builds.tar
+          if-no-files-found: error
+          retention-days: 7
+      - name: Preserve raw reports even on failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: marketing-build-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/marketing-output/report
+          if-no-files-found: warn
+          retention-days: 14

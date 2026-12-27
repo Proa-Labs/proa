@@ -4,6 +4,9 @@
 """Failure-path coverage for the release build and Railway cutover."""
 
 import json
+import os
+from pathlib import Path
+import tempfile
 import subprocess
 import unittest
 from unittest.mock import MagicMock, patch
@@ -11,98 +14,99 @@ from unittest.mock import MagicMock, patch
 from marketing import release
 
 
-class BuildPollingTests(unittest.TestCase):
-    def setUp(self):
-        self.sleep = patch.object(release.time, "sleep").start()
-        self.cancel = patch.object(release.subprocess, "run").start()
-        self.addCleanup(patch.stopall)
-        self.initial = {"id": "build-id", "status": "WORKING"}
-
-    def test_transient_poll_failure_recovers_without_cancelling(self):
-        with patch.object(release, "gcloud", side_effect=[
-            subprocess.CalledProcessError(1, "gcloud"),
-            json.dumps({"id": "build-id", "status": "SUCCESS"}),
-        ]):
-            self.assertEqual(release.await_build(self.initial)["status"], "SUCCESS")
-        self.cancel.assert_not_called()
-
-    def test_repeated_poll_failure_cancels_the_submitted_build(self):
-        with patch.object(release, "gcloud", side_effect=subprocess.TimeoutExpired("gcloud", 120)):
-            with self.assertRaises(subprocess.TimeoutExpired):
-                release.await_build(self.initial)
-        self.assertIn("build-id", self.cancel.call_args.args[0])
-        self.assertIn("cancel", self.cancel.call_args.args[0])
-        self.assertTrue(self.cancel.call_args.kwargs["check"])
-
-    def test_signal_exit_cancels_the_submitted_build(self):
-        self.sleep.side_effect = SystemExit(143)
-        with self.assertRaises(SystemExit):
-            release.await_build(self.initial)
-        self.cancel.assert_called_once()
-
-    def test_terminal_failure_does_not_cancel_a_finished_build(self):
-        self.assertEqual(release.await_build({"id": "build-id", "status": "FAILURE"})["status"], "FAILURE")
-        self.cancel.assert_not_called()
-
-
 class RuntimePublishingTests(unittest.TestCase):
     def setUp(self):
-        self.digest = "sha256:" + "a" * 64
-        self.source = "us-west1-docker.pkg.dev/airy-cycle-504821-k9/releases/proa-marketing@" + self.digest
-        self.destination = release.RUNTIME_REPOSITORY + ":commit-run-attempt"
-        patch.dict(release.os.environ, {"GHCR_PUSH_TOKEN": "github-push-token", "GHCR_USERNAME": "builder"}).start()
+        self.revision = "1" * 40
+        self.image_id = "sha256:" + "a" * 64
+        self.manifest = {"mediaType": "application/vnd.oci.image.manifest.v1+json",
+                         "digest": "sha256:" + "b" * 64}
+        self.destination = f"{release.RUNTIME_REPOSITORY}:{self.revision}-42-1"
+        self.image = "ghcr.io/proa-labs/proa-marketing@sha256:" + "b" * 64
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.output = Path(temp.name) / "output"
         self.addCleanup(patch.stopall)
+        patch.dict(os.environ, {
+            "GITHUB_SHA": self.revision, "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "push",
+            "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_OUTPUT": str(self.output),
+            "GITHUB_STEP_SUMMARY": str(Path(temp.name) / "summary"), "VERIFIED_IMAGE_ID": self.image_id,
+            "GHCR_USERNAME": "actor", "GHCR_PUSH_TOKEN": "secret",
+        }, clear=True).start()
+        self.visibility = patch.object(release, "package_visibility", return_value="private").start()
+        self.run = patch.object(release.subprocess, "run").start()
+        self.inspect = patch.object(release.subprocess, "check_output",
+                                    side_effect=[json.dumps(self.manifest), self.image_id]).start()
 
-    def test_missing_package_is_distinct_from_a_permission_failure(self):
-        with patch.object(release.urllib.request, "urlopen", side_effect=release.urllib.error.HTTPError(
-                "https://api.github.com/package", 404, "Not Found", {}, None)):
-            self.assertIsNone(release.package_visibility("token"))
-        with patch.object(release.urllib.request, "urlopen", side_effect=release.urllib.error.HTTPError(
-                "https://api.github.com/package", 403, "Forbidden", {}, None)):
-            with self.assertRaises(release.urllib.error.HTTPError):
-                release.package_visibility("token")
+    def test_only_the_tested_image_is_published_and_recovered_by_digest(self):
+        release.publish_image()
+        self.assertEqual(self.output.read_text(), f"image={self.image}\n")
+        # Exercise the actual deploy preflight without calling Railway.
+        published = self.output.read_text().strip().removeprefix("image=")
+        with patch.object(release, "require_registry_credentials", side_effect=RuntimeError("offline")):
+            with self.assertRaisesRegex(RuntimeError, "^offline$"):
+                release.deploy(published, "service", "environment", self.revision, "https://proa.so/readyz")
+        login, tag, push, pull = self.run.call_args_list
+        self.assertEqual(login.args[0], ["docker", "login", "ghcr.io", "--username", "actor", "--password-stdin"])
+        self.assertEqual(login.kwargs["input"], "secret")
+        self.assertEqual(tag.args[0], ["docker", "tag", self.image_id, self.destination])
+        self.assertEqual(push.args[0], ["docker", "push", self.destination])
+        self.assertEqual(pull.args[0], ["docker", "pull", self.image])
+        self.assertIn(self.destination, self.inspect.call_args_list[0].args[0])
+        self.assertIn(self.image, self.inspect.call_args_list[1].args[0])
+        config = login.kwargs["env"]["DOCKER_CONFIG"]
+        self.assertFalse(Path(config).exists())
+        for call in self.run.call_args_list + self.inspect.call_args_list:
+            self.assertNotIn("secret", call.args[0])
+            self.assertNotIn("GHCR_PUSH_TOKEN", call.kwargs["env"])
+            self.assertEqual(call.kwargs["env"]["DOCKER_CONFIG"], config)
 
-    def test_copy_preserves_verified_digest_and_removes_temporary_credentials(self):
-        with patch.object(release, "package_visibility", side_effect=[None, "private"]), \
-                patch.object(release.subprocess, "check_output", side_effect=["google-token", self.digest]), \
-                patch.object(release.subprocess, "run") as run:
-            self.assertEqual(release.publish_runtime_image(self.source, "commit-run-attempt"),
-                             release.RUNTIME_REPOSITORY + "@" + self.digest)
-        self.assertEqual(run.call_args_list[-1].args[0], ["crane", "copy", self.source, self.destination])
-        for call in run.call_args_list:
-            self.assertNotIn("github-push-token", call.args[0])
-            self.assertNotIn("google-token", call.args[0])
-        self.assertEqual(run.call_args_list[0].kwargs["input"], "google-token")
-        self.assertEqual(run.call_args_list[1].kwargs["input"], "github-push-token")
-        self.assertFalse(release.Path(run.call_args.kwargs["env"]["DOCKER_CONFIG"]).exists())
+    def test_pr_and_off_branch_runs_cannot_use_the_registry(self):
+        for event, ref in (("pull_request", "refs/heads/main"), ("workflow_dispatch", "refs/heads/test")):
+            with patch.dict(os.environ, GITHUB_EVENT_NAME=event, GITHUB_REF=ref):
+                with self.assertRaisesRegex(RuntimeError, "main branch"):
+                    release.publish_image()
+        self.visibility.assert_not_called()
+        self.run.assert_not_called()
 
-    def test_existing_public_package_is_rejected_before_copy(self):
-        with patch.object(release, "package_visibility", return_value="public"), \
-                patch.object(release.subprocess, "run") as run:
-            with self.assertRaisesRegex(RuntimeError, "non-private"):
-                release.publish_runtime_image(self.source, "tag")
-        run.assert_not_called()
+    def test_public_package_is_rejected_before_login(self):
+        self.visibility.return_value = "public"
+        with self.assertRaisesRegex(RuntimeError, "non-private"):
+            release.publish_image()
+        self.run.assert_not_called()
 
-    def test_changed_digest_is_never_returned_for_deployment(self):
-        with patch.object(release, "package_visibility", return_value="private"), \
-                patch.object(release.subprocess, "check_output", side_effect=["google-token", "sha256:" + "b" * 64]), \
-                patch.object(release.subprocess, "run"):
-            with self.assertRaisesRegex(RuntimeError, "differs"):
-                release.publish_runtime_image(self.source, "tag")
+    def test_post_push_visibility_must_be_private(self):
+        self.visibility.side_effect = [None, "public"]
+        with self.assertRaisesRegex(RuntimeError, "remain private"):
+            release.publish_image()
+        self.assertFalse(self.output.exists())
 
-    def test_post_copy_visibility_must_remain_private(self):
-        with patch.object(release, "package_visibility", side_effect=["private", "public"]), \
-                patch.object(release.subprocess, "check_output", side_effect=["google-token", self.digest]), \
-                patch.object(release.subprocess, "run"):
-            with self.assertRaisesRegex(RuntimeError, "remain private"):
-                release.publish_runtime_image(self.source, "tag")
+    def test_mutable_local_tag_cannot_replace_tested_id(self):
+        with patch.dict(os.environ, VERIFIED_IMAGE_ID="proa:latest"), self.assertRaises(ValueError):
+            release.publish_image()
+        self.assertFalse(self.output.exists())
+        self.assertEqual(self.run.call_count, 1)  # Login only.
 
-    def test_copy_failure_cannot_produce_a_deployable_output(self):
-        with patch.object(release, "package_visibility", return_value="private"), \
-                patch.object(release.subprocess, "check_output", return_value="google-token"), \
-                patch.object(release.subprocess, "run", side_effect=[None, None, subprocess.CalledProcessError(1, "crane")]):
-            with self.assertRaises(subprocess.CalledProcessError):
-                release.publish_runtime_image(self.source, "tag")
+    def test_push_failure_leaves_no_deployable_output_or_credentials(self):
+        self.run.side_effect = [None, None, subprocess.CalledProcessError(1, "docker")]
+        with self.assertRaises(subprocess.CalledProcessError):
+            release.publish_image()
+        self.assertFalse(Path(self.run.call_args.kwargs["env"]["DOCKER_CONFIG"]).exists())
+        self.inspect.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_malformed_digest_and_multi_platform_index_are_rejected(self):
+        for manifest in (self.manifest | {"digest": "latest"},
+                         self.manifest | {"mediaType": "application/vnd.oci.image.index.v1+json"}):
+            self.inspect.side_effect = [json.dumps(manifest)]
+            with self.assertRaisesRegex(RuntimeError, "manifest"):
+                release.publish_image()
+            self.assertFalse(self.output.exists())
+
+    def test_registry_substitution_never_reaches_deployment(self):
+        self.inspect.side_effect = [json.dumps(self.manifest), "sha256:" + "c" * 64]
+        with self.assertRaisesRegex(RuntimeError, "differs"):
+            release.publish_image()
+        self.assertFalse(self.output.exists())
 
 
 class RailwayCutoverTests(unittest.TestCase):
@@ -128,7 +132,7 @@ class RailwayCutoverTests(unittest.TestCase):
 
     def test_other_registries_and_mutable_tags_are_rejected_before_any_api_call(self):
         for image in (
-            "us-west1-docker.pkg.dev/airy-cycle-504821-k9/releases/proa-marketing@sha256:" + "a" * 64,
+            "registry.example.org/proa-marketing@sha256:" + "a" * 64,
             release.RUNTIME_REPOSITORY + ":latest",
             "ghcr.io/another-org/proa-marketing@sha256:" + "a" * 64,
         ):

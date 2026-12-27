@@ -10,7 +10,6 @@ import hashlib
 import http.client
 import json
 import os
-import re
 from pathlib import Path
 import shutil
 import statistics
@@ -72,7 +71,7 @@ def build(incoming, cache, output, report, units, lto, label):
         binary_sha256 = hashlib.file_digest(binary, "sha256").hexdigest()
     metadata = {
         "codegen_units": units, "lto": lto, "opt_level": 3,
-        "descriptor_wrapper_sha256": hashlib.sha256((source / "proa_cli/src/rsjs/build.rs").read_bytes()).hexdigest(),
+        "descriptor_wrapper_sha256": hashlib.sha256((source / "proa_build/src/build.rs").read_bytes()).hexdigest(),
         "rustc": subprocess.check_output(["rustc", "-vV"], text=True),
         "cpus": os.cpu_count(),
         "cpu_model": next((line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
@@ -143,16 +142,13 @@ if __name__ == "__main__":
     if args.compare_runtime and len(args.variants) != 2:
         parser.error("--compare-runtime requires exactly two variants")
     incoming = Path("/workspace")
-    original = incoming / "proa_marketing/src/app/home.rs"
+    original = incoming / "proa_marketing/src/app/home/media.rs"
     contents = original.read_bytes()
-    # Change exactly one authored href, keeping the rest of the page intact.
-    pattern = rb'(href=")([^"\r\n]+)("\s+data-video-cta="intro")'
-    def change_link(match):
-        separator = b"&" if b"?" in match[2] else b"?"
-        return match[1] + match[2] + separator + b"release-benchmark=1" + match[3]
-    changed, count = re.subn(pattern, change_link, contents)
-    if count != 1:
-        raise RuntimeError("expected exactly one intro video CTA for the benchmark edit")
+    # The template and structured metadata share this single authored URL.
+    link = b'url: concatcp!("https://youtu.be/", INTRO_ID)'
+    if contents.count(link) != 1:
+        raise RuntimeError("expected exactly one intro video URL for the benchmark edit")
+    changed = contents.replace(link, link[:-1] + b', "?release-benchmark=1")')
     for variant in args.variants:
         units, lto = variant.split(":")
         root = Path("/cache") / f"cgu{units}-{lto}"

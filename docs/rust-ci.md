@@ -1,6 +1,6 @@
 # Reproduce a Rust CI failure
 
-For **Build Proa library** in the [Tinian build](../.github/workflows/adze-proa-host.yml),
+For **Build Proa library** in the [library workflow](../.github/workflows/library.yml),
 check out the failing commit and run this command from the repository root.
 
 ```sh

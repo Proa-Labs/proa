@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scripts.linked_acceptance_paths import (  # noqa: E402
     is_skippable,
     needs_linked_acceptance,
+    needs_release_image,
 )
 
 
@@ -27,7 +28,7 @@ class SkippablePaths(unittest.TestCase):
             "proa_marketing/public/search.mjs",
             "proa_marketing/src/app/document.rs",
             "docs/agent/components.md",
-            "deploy/gcp-runners/README.md",
+            "deploy/marketing/README.md",
             "deploy/marketing/release.py",
             ".claude/skills/add-island/SKILL.md",
             "README.md",
@@ -59,6 +60,22 @@ class SkippablePaths(unittest.TestCase):
     def test_traversal_in_paths_is_normalized_before_matching(self) -> None:
         self.assertFalse(is_skippable("docs/../proa_cli/src/main.rs"))
         self.assertTrue(is_skippable("proa_marketing/./src/docs/index.mdx"))
+
+
+class ImageDecision(unittest.TestCase):
+    def test_release_infrastructure_is_rehearsed(self) -> None:
+        for path in (".github/workflows/ci.yml", ".github/actions/marketing-image/action.yml",
+                     "deploy/marketing/compile.sh", "proa_marketing/Dockerfile", ".dockerignore",
+                     "scripts/watch-marketing.sh", "deploy/marketing/../marketing/release.py"):
+            with self.subTest(path=path):
+                self.assertTrue(needs_release_image(["README.md", path]))
+
+    def test_empty_listing_runs_both_checks(self) -> None:
+        self.assertTrue(needs_release_image([]))
+        self.assertTrue(needs_linked_acceptance([]))
+
+    def test_unrelated_changes_skip_the_image(self) -> None:
+        self.assertFalse(needs_release_image(["docs/index.md", "proa_cli/src/main.rs"]))
 
 
 class SuiteDecision(unittest.TestCase):

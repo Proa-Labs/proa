@@ -6,7 +6,7 @@ archive services, provisioning scripts, and their tests have been removed from
 this repository; their previous configuration remains available in Git history.
 
 Current operations are documented in the [marketing deployment guide](../proa_marketing/README.md#deployment)
-and the [release-image runbook](gcp-runners/README.md#marketing-release-images).
+and the [release-image runbook](marketing/README.md).
 The CLI's optional Coolify preset remains available for users deploying to their
 own Coolify instances.
 
