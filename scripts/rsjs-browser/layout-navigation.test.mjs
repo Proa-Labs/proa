@@ -12,12 +12,13 @@ const navigation = readFileSync(new URL(
 linkedTest('layout-navigation', async ({ page }) => {
     // Use the real linked HTML, owner modules and runtime. Only the HTTP
     // transport is simulated. The Axum tests cover the server representation.
-    const [counter, toggle] = await page.locator('rsjs-island').evaluateAll(roots => roots.map(root => ({
+    const [nav, aside, counter, footer, toggle] = await page.locator('rsjs-island').evaluateAll(roots => roots.map(root => ({
         html: root.outerHTML + root.nextElementSibling.outerHTML,
         module: `<script type="module" src="/${root.dataset.rsjsIslandRoot}.js"></script>`,
     })));
     const documents = [], visits = [], checks = [];
     let payload = response => response;
+    let extraHead = '';
     await page.route('**/navigation.js', route => route.fulfill({ body: navigation, contentType: 'text/javascript' }));
     await page.route('**/_proa/visit', route => {
         const request = route.request();
@@ -41,13 +42,14 @@ linkedTest('layout-navigation', async ({ page }) => {
             (island === counter ? '' : island.module);
         const html = `<!doctype html><html data-proa-local-class="dark"><head><title>${slug}</title>` +
             '<script data-proa-once>document.documentElement.classList.add("dark")</script>' +
-            '<noscript><link rel="stylesheet" href="/no-js.css" /></noscript></head><body>' +
-            `<nav data-account="${account}">${links}${counter.html}<input aria-label="Draft"></nav>` +
+            extraHead + '<noscript><link rel="stylesheet" href="/no-js.css" /></noscript></head><body style="min-height:2200px">' +
+            `<nav data-account="${account}">${links}${nav.html}<input aria-label="Draft"></nav>` +
             `<template><template>menu for ${account}</template></template>` +
-            `<!--proa:outlet:1--><aside>${counter.html}</aside>` +
+            `<!--proa:outlet:1--><aside>${aside.html}</aside>` +
             `<main style="height:200px;overflow:auto"><!--proa:outlet:${inner}-->` +
             `<h1>${slug}</h1>${island.html}<noscript><i>Fallback</i></noscript>` +
             '<div style="height:1000px"></div><!--/proa:outlet--></main><!--/proa:outlet-->' +
+            `<footer>${footer.html}</footer>` +
             `<script type="module" src="/_proa/navigation.js" data-proa-navigation="0"></script>` +
             `${client ? '' : assets}</body></html>`;
         if (client) {
@@ -72,6 +74,7 @@ linkedTest('layout-navigation', async ({ page }) => {
     await count('nav', '1');
     await count('aside', '1');
     await count(leaf, '1');
+    await count('footer', '1');
     await page.locator('input').fill('in progress');
     await page.evaluate(() => {
         document.querySelector('main').scrollTop = 425;
@@ -109,6 +112,7 @@ linkedTest('layout-navigation', async ({ page }) => {
     assert.ok(await page.evaluate(() => shell === document.querySelector('nav') && section === document.querySelector('aside')));
     await count('nav', '2');
     await count('aside', '2');
+    await count('footer', '2');
     await count(leaf, 'true'); // Module absent from the first document.
     await page.locator('main').evaluate(node => node.scrollTop = 240);
 
@@ -125,6 +129,7 @@ linkedTest('layout-navigation', async ({ page }) => {
     assert.ok(await page.evaluate(() => shell === document.querySelector('nav') && !section.isConnected));
     await count('nav', '3');
     await count('aside', '1');
+    await count('footer', '3');
     assert.deepEqual(documents, ['home']);
 
     // An island owns these URL changes. Back must leave the Page alive.
@@ -170,8 +175,15 @@ linkedTest('layout-navigation', async ({ page }) => {
         }
     }
 
-    // A delayed filter update must not swallow a link click in precommit.
+    // A filter update after Stop must not resurrect a cancelled link.
     const replace = () => page.evaluate(() => history.replaceState({}, '', '?tab=one'));
+    await duringVisit('billing', () => page.evaluate(() => window.stop()));
+    await page.waitForFunction(() => !navigation.transition && location.pathname === '/page/reload');
+    await replace();
+    await page.waitForFunction(() => !navigation.transition);
+    assert.equal(new URL(page.url()).pathname, '/page/reload');
+
+    // A delayed filter update must not swallow a link click in precommit.
     await duringVisit('settings', replace);
     await visible('settings');
 
@@ -269,4 +281,77 @@ linkedTest('layout-navigation', async ({ page }) => {
     await visible('billing');
     assert.equal(await page.locator('input').inputValue(), 'keep this');
     assert.equal(documents.length, checkpoint);
+
+    // An actual response, including a gateway error at the check endpoint,
+    // still lets the browser load the destination as a document.
+    await Promise.all([page.waitForEvent('load'), page.evaluate(() => location.reload())]);
+    await page.evaluate(() => {
+        const original = window.fetch;
+        window.fetch = (url, init) => init?.method === 'HEAD'
+            ? Promise.resolve(new Response(null, { status: 503 })) : original(url, init);
+        history.forward();
+    });
+    await visible('settings');
+    assert.deepEqual(documents.slice(checkpoint), ['billing', 'settings']);
+
+    // A full reload on Back must restore the destination's offset.
+    await page.goto('http://localhost/page/home');
+    await page.evaluate(() => {
+        window.scrollTo(0, 300);
+        document.querySelector('a[href="/page/billing"]').click();
+    });
+    await visible('billing');
+    const requireReload = () => page.evaluate(() => {
+        document.addEventListener('proa:before-render', event => event.preventDefault(), { once: true });
+        history.back();
+    });
+    await page.evaluate(() => window.scrollTo(0, 790));
+    await Promise.all([page.waitForEvent('load'), requireReload()]);
+    await visible('home');
+    await page.waitForFunction(() => window.scrollY === 300);
+
+    // The outgoing document may be too short to hold that offset.
+    await page.evaluate(() => document.querySelector('a[href="/page/billing"]').click());
+    await visible('billing');
+    await page.evaluate(() => { document.body.style.minHeight = ''; });
+    assert.equal(await page.evaluate(() => document.scrollingElement.scrollHeight), page.viewportSize().height);
+    await Promise.all([page.waitForEvent('load'), requireReload()]);
+    await visible('home');
+    await page.waitForFunction(() => window.scrollY === 300);
+
+    // A newer native click wins even if the fallback reload is in flight.
+    await click('billing');
+    await visible('billing');
+    const bounds = await page.locator('[data-proa-reload]').boundingBox();
+    let release;
+    const stall = new Promise(resolve => { release = resolve; });
+    const holdReload = async route => {
+        if (!route.request().isNavigationRequest()) return route.fallback();
+        await stall;
+        await route.abort('aborted');
+    };
+    await page.route('**/page/home', holdReload);
+    try {
+        await Promise.all([
+            page.waitForRequest(r => r.isNavigationRequest() && r.url().endsWith('/page/home')),
+            requireReload(),
+        ]);
+        await page.mouse.click(bounds.x + 4, bounds.y + 4);
+        await visible('reload');
+    } finally {
+        release();
+        await page.unroute('**/page/home', holdReload);
+    }
+
+    // A third-party head injection should fail closed once, then use native
+    // visits instead of rendering and discarding every Page twice.
+    extraHead = '<script data-proa-once>document.head.append(document.createElement("style"))</script>';
+    await page.goto('http://localhost/page/home');
+    const start = visits.length;
+    await click('billing');
+    await visible('billing');
+    await click('settings');
+    await visible('settings');
+    assert.deepEqual(visits.slice(start), ['billing']);
+    assert.deepEqual(documents.slice(-3), ['home', 'billing', 'settings']);
 });

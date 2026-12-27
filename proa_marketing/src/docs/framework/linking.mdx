@@ -119,11 +119,13 @@ A script that finds buttons once on page load would miss buttons on the next Pag
 
 If a script in the head adds a class before the navigation module starts, declare which classes belong to the browser. For example, `<html lang="en" data-proa-local-class="dark">` lets a saved dark theme survive visits. List multiple classes with spaces. Other changes to the root element, such as a different language or a class for a new section, cause a full document visit.
 
+If a script adds tags to the head before Proa starts, the browser may see a different head on the next Page. It then loads a fresh document. If the same extra tags keep appearing, Proa uses normal links for that layout to avoid fetching every Page twice. This hint lives in the tab’s session storage and contains only the layout registration and tag count.
+
 `proa:before-render` fires on `document` before the outlet changes. Its `detail` includes the destination `url`, the parsed `document` and the source link when available. Calling `preventDefault()` requests a normal document visit. `proa:render` fires after the new content and head metadata are in place. Use it to reconnect an article observer. RSJS islands already have their own lifecycle.
 
 A layout can keep a menu open even when it covers the new content. Close a navigation drawer or modal in `proa:before-render` so the new heading can receive focus. An expandable section in a sidebar can stay open.
 
-**Forms with unsaved changes** need special care. A layout visit stays in the same document, so the browser skips `beforeunload`. To keep an existing `beforeunload` guard, use `.without_layout_navigation()` on those Pages or call `event.preventDefault()` in `proa:before-render` while the form is dirty. That requests a document visit where the browser can run the guard.
+**Forms with unsaved changes** need special care. Use `.without_layout_navigation()` on Pages that rely on a `beforeunload` prompt. A layout visit stays in the same document, so the browser skips that prompt. A `proa:before-render` listener is too late for this guard. Back or Forward may already have selected a different history entry, and some browsers do not report when the visitor chooses to stay.
 
 ## Prefetching a likely next page
 

@@ -32,6 +32,10 @@ impl<L: DataLoader> WebRenderSync<L> for Toggle {
 
 fn main() {
     let mut cx = WebContext::new();
+    // Separate instances for the nav, aside, leaf and retained footer.
+    Counter.render(&mut cx).unwrap();
+    Counter.render(&mut cx).unwrap();
+    Counter.render(&mut cx).unwrap();
     Counter.render(&mut cx).unwrap();
     Toggle.render(&mut cx).unwrap();
     fixture::write(cx);

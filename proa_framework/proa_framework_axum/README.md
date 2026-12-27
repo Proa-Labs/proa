@@ -194,8 +194,8 @@ Router::new()
   the layout replaces that workspace. Use `data-proa-reload` on an anchor or
   `.without_layout_navigation()` after a group of Pages to use document visits.
   A scripted `location.assign(url)` still starts a document visit. If you rely
-  on `beforeunload` to guard unsaved changes, opt out for those Pages or use
-  `proa:before-render` to request a document visit while the form is dirty.
+  on `beforeunload` to guard unsaved changes, use `.without_layout_navigation()`
+  for those Pages. A Back or Forward visit can commit before the outlet changes.
   Merge routers before passing them to a single `FrameworkBuilder`.
   If you apply `RouteContextLayer` yourself, `context.wrap(routes)` installs the
   layer and serves the navigation module. Call it once on the combined router.

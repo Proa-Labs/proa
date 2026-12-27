@@ -39,7 +39,7 @@ To run this example, use the [manifest](/docs/framework/page-router#organize-the
 
 ## Create a Page
 
-The catalog owns the contents of `<main>`. It also supplies the title and a Markdown representation for readers that request it. Keep the product URL in one place for both formats.
+The catalog owns the contents of `<main>`. It also supplies the title and a Markdown representation for readers that request it. Keep the product path in one place and call `cx.url(PRODUCT)` in both views. If the app is mounted at `/apps/demo`, both links then point to `/apps/demo/shop/products/42`.
 
 ```rust filename="src/app/catalog.rs" check="shop/catalog"
 use proa::{
@@ -75,7 +75,7 @@ impl MdRenderSync for Catalog {
         md_sync! { r###"
             # Catalog
 
-            [Product 42]({PRODUCT})
+            [Product 42]({cx.url(PRODUCT)})
             "###
         }
         .render_md(cx)

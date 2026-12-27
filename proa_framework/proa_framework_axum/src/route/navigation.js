@@ -116,11 +116,36 @@ function snapshot(doc) {
   const documentKey = JSON.stringify([root.outerHTML, doc.head.cloneNode(false).outerHTML,
     doc.body.cloneNode(false).outerHTML, head]);
   const key = boot.dataset.proaNavigation + '.' + frames[0].start.data.slice('proa:outlet:'.length);
-  return { frames, documentKey, key };
+  return { frames, documentKey, key, headCount: head.length };
+}
+
+// A tag manager or extension may insert a script or style before this
+// module runs. A fresh document must still be used on the first mismatch.
+// If it reappears there too, avoid fetching every Page twice. Remember
+// only the registration and count, never any URLs, head text or user data.
+const headHint = 'proa:head:' + import.meta.url;
+function extraHeadNodes(current, next) {
+  const shape = current.key + ':' + current.headCount;
+  try {
+    if (next) {
+      if (next.key === current.key && current.headCount > next.headCount) {
+        sessionStorage.setItem(headHint, shape);
+      }
+    } else {
+      const prior = sessionStorage.getItem(headHint);
+      if (prior === shape) return true;
+      if (prior) sessionStorage.removeItem(headHint);
+    }
+  } catch { /* Storage is optional. The full comparison still runs. */ }
+  return false;
 }
 
 function commonDepth(current, next) {
-  if (!next || next.documentKey !== current.documentKey) return 0;
+  if (!next) return 0;
+  if (next.documentKey !== current.documentKey) {
+    extraHeadNodes(current, next);
+    return 0;
+  }
   let depth = 0;
   for (const frame of current.frames) {
     const other = next.frames[depth];
@@ -196,11 +221,10 @@ function canVisit(pathname) {
   if (!targets.has(pathname)) {
     if (targets.size >= 256) targets.delete(targets.keys().next().value);
     const check = fetch(new URL('visit', import.meta.url), {
-      method: 'HEAD', cache: 'no-store', mode: 'same-origin', redirect: 'error',
+      method: 'HEAD', cache: 'no-store', mode: 'same-origin', redirect: 'manual',
       headers: { 'X-Proa-Path': pathname.slice(base.length) || '/' },
     }).then(response => {
-      if (response.status === 204) return response.headers.get('X-Proa-Navigation') === '1';
-      return response.status >= 500 ? undefined : null;
+      return response.status === 204 ? response.headers.get('X-Proa-Navigation') === '1' : null;
     }, () => undefined);
     targets.set(pathname, check);
     // Only a definitive answer belongs in the cache. A later attempt may
@@ -319,11 +343,42 @@ function inRouter(url) {
     (!base || url.pathname === base || url.pathname.startsWith(base + '/'));
 }
 
+// A short Page cannot scroll to the saved position of a longer one. Carry
+// the offset over a fallback reload without resizing the visible document
+// or replacing application-owned history.state.
+const reloadScroll = 'proa:reload-scroll';
+function restoreAfterReload() {
+  try {
+    const pending = sessionStorage.getItem(reloadScroll);
+    if (!pending) return;
+    sessionStorage.removeItem(reloadScroll);
+    const [key, left, top] = JSON.parse(pending);
+    if (performance.getEntriesByType('navigation')[0]?.type !== 'reload' ||
+        navigation.currentEntry?.key !== key) return;
+    // A reader may have moved while images were still loading.
+    const controller = new AbortController();
+    const { signal } = controller;
+    const cancel = () => controller.abort();
+    for (const type of ['keydown', 'wheel', 'touchstart', 'pointerdown']) {
+      window.addEventListener(type, cancel, { passive: true, capture: true, signal });
+    }
+    // Chromium finishes its own scroll restoration after pageshow.
+    window.addEventListener('pageshow', () => requestAnimationFrame(() => {
+      if (!signal.aborted && navigation.currentEntry?.key === key && history.scrollRestoration === 'auto') {
+        window.scrollTo({ left, top, behavior: 'instant' });
+      }
+      cancel();
+    }), { once: true, signal });
+  } catch { /* The browser's restoration still works without storage. */ }
+}
+
 function startNavigation(boot, current) {
+  restoreAfterReload();
   // Entries created by an island's pushState/replaceState belong to the
   // same rendered Page. Traversing between them must only fire popstate.
-  const pages = new WeakMap();
-  const positions = new WeakMap();
+  // WebKit can return a new JS wrapper for a history entry after GC.
+  // Use its stable id and release the saved state when the browser does.
+  const pages = new Map();
   const retry = Symbol();
   let active = Symbol();
   let rendered = location.pathname;
@@ -334,7 +389,12 @@ function startNavigation(boot, current) {
   function remember() {
     displayed = path(location);
     owner = navigation.currentEntry;
-    if (owner) pages.set(owner, active);
+    if (owner) {
+      const id = owner.id;
+      if (!pages.has(id)) owner.addEventListener('dispose', () => pages.delete(id), { once: true });
+      // The displayed entry has live offsets. Forget any older snapshot.
+      pages.set(id, { page: active });
+    }
   }
   remember();
   targets.set(location.pathname, true);
@@ -418,7 +478,8 @@ function startNavigation(boot, current) {
     if (traversal ? !event.destination.sameDocument : !follow) return;
     if (!inRouter(url)) return;
     const destination = traversal ? navigation.entries()[event.destination.index] : undefined;
-    const targetPage = pages.get(destination);
+    const saved = pages.get(destination?.id);
+    const targetPage = saved?.page;
     if (traversal && (targetPage === active || path(url) === displayed)) return;
     if (!traversal && asset.test(url.pathname)) return;
 
@@ -426,7 +487,6 @@ function startNavigation(boot, current) {
     // page arrived. Remember the entry that owns the actual on-screen DOM.
     pending = event;
     const previous = owner?.url ?? displayed;
-    const previousTop = window.scrollY;
     let request;
     const load = () => request ??= loadPage(url, event.signal, current).catch(() => null);
     event.intercept({
@@ -435,6 +495,11 @@ function startNavigation(boot, current) {
       // Start an incompatible visit before committing its history entry.
       // A native download or 204 must leave Back and Forward untouched.
       precommitHandler: event.cancelable ? async () => {
+        // Stop can abort precommit without ever entering handler(). Allow
+        // a synchronous replacement to claim the visit, then forget it.
+        event.signal.addEventListener('abort', () => queueMicrotask(() => {
+          if (pending === event && path(location) === displayed) pending = undefined;
+        }), { once: true });
         const page = await load();
         if (!page && !traversal && id === visit && !event.signal.aborted) {
           native = url.href;
@@ -466,24 +531,50 @@ function startNavigation(boot, current) {
           history.replaceState(history.state, '', previous);
           return;
         }
-        // Restore the outgoing URL first. Even a #fragment must start a real
-        // document visit after an error or an incompatible layout change.
         if (!page || event.signal.aborted) {
           if (traversal) {
             event.scroll();
-            window.scrollTo(0, previousTop);
+            // Some browsers reset the viewport before the reload starts.
+            // Save the destination offset on its entry, not the outgoing one.
+            const viewport = saved?.viewport;
+            if (viewport && history.scrollRestoration === 'auto') {
+              window.scrollTo(viewport);
+              if (window.scrollY !== viewport.top || window.scrollX !== viewport.left) {
+                try {
+                  sessionStorage.setItem(reloadScroll, JSON.stringify([destination.key, viewport.left, viewport.top]));
+                } catch { /* The old document may only fit part of the offset. */ }
+              }
+            }
+            // Back has already selected the destination entry. Rewriting
+            // its URL loses that entry if a beforeunload prompt is declined.
+            const previousOwner = owner;
+            const { committed, finished } = navigation.reload();
+            finished.catch(() => {});
+            const reloadVisit = visit;
+            committed.catch(() => setTimeout(() => {
+              if (visit === reloadVisit && owner === previousOwner && owner?.index >= 0 &&
+                  navigation.currentEntry?.id === destination?.id) {
+                navigation.traverseTo(owner.key).finished.catch(() => {});
+              }
+            }, 0));
+            return;
           }
+          // Even a #fragment must start a real document visit on fallback.
           history.replaceState(history.state, '', previous);
           location.replace(event.destination.url);
           return;
         }
         const incoming = targetPage ?? Symbol();
         try {
-          if (owner) positions.set(owner, outletParents(current).map(node => [node.scrollLeft, node.scrollTop]));
+          const outgoing = pages.get(owner?.id);
+          if (outgoing) {
+            outgoing.viewport = { left: window.scrollX, top: window.scrollY, behavior: 'instant' };
+            outgoing.panes = outletParents(current).map(node => [node.scrollLeft, node.scrollTop]);
+          }
           active = incoming;
           rendered = url.pathname;
           remember();
-          applyPage(current, page, source, url, positions.get(destination));
+          applyPage(current, page, source, url, saved?.panes);
           if (id === visit && !event.signal.aborted) event.scroll();
           await installModules(page.modules, boot.nonce);
         } catch {
@@ -498,5 +589,5 @@ if (performance.getEntriesByType('navigation')[0]?.serverTiming?.some(entry => e
     window.navigation && window.NavigateEvent?.prototype.intercept &&
     'sourceElement' in NavigateEvent.prototype) {
   const initial = snapshot(document);
-  if (initial) startNavigation(document.querySelector(bootstrap), initial);
+  if (initial && !extraHeadNodes(initial)) startNavigation(document.querySelector(bootstrap), initial);
 }
