@@ -29,6 +29,7 @@ const TITLE: &str = concatcp!(site::NAME, " brand kit");
 const INTRO: &str =
     "Logos, colors, and typefaces for articles, presentations, and product listings.";
 const ARCHIVE: &str = "public/brand/proa-logos.zip";
+const ARCHIVE_FORMAT: &str = "ZIP";
 const DOWNLOAD: &str = "Download all logos";
 const LOGOS: &str = "Logos";
 const USAGE: &str = "All files have transparent backgrounds. Keep the original colors and proportions, and leave space around the logo.";
@@ -165,7 +166,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for BrandKit {
                     <a class="brand-archive" href={cx.url(ARCHIVE)} download={filename(ARCHIVE)}>
                         {DownloadIcon}
                         {DOWNLOAD}
-                        <span>"ZIP"</span>
+                        <span>{ARCHIVE_FORMAT}</span>
                     </a>
                 </header>
                 {Downloads}
@@ -357,19 +358,24 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for CopyHex {
 
 impl<L: DataLoader, B: WriteBuf> MdRenderSync<L, B> for BrandKit {
     fn render_md(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+        omit!("Press & media", "Visual label above the page title");
+        omit!(DownloadIcon, "Decorative download icon");
+        omit!("03 · Foundations", "Visual section number");
+        omit!(ExternalLinkIcon, "Decorative external-link icon");
+        omit!("04 · For the press", "Visual section number");
         md_sync! { r###"
             # {TITLE}
 
             {INTRO}
 
-            [{DOWNLOAD} (ZIP)]({cx.url(ARCHIVE)})
+            [{DOWNLOAD} ({ARCHIVE_FORMAT})]({cx.url(ARCHIVE)})
 
             {Downloads}
             {PALETTE}
             ## {TYPOGRAPHY}
 
-            {for &(name, usage, _) in TYPEFACES {
-                md_sync! { "- **{name}** — {usage}\n" }
+            {for &(name, usage, sample) in TYPEFACES {
+                md_sync! { "- **{name}** — {usage} ({sample})\n" }
             }}
 
             [{FONT_LINK}]({Url(FONT_URL)})
