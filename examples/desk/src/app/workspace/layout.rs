@@ -5,7 +5,7 @@ use crate::app::Account;
 use proa::{html, ComponentRole, RenderOutcome, WebContext, WebRender, WriteError};
 use std::future::Future;
 
-pub struct Workspace<C>(pub Account, pub C);
+pub struct Workspace<C = ()>(pub Account, pub C);
 
 impl<C: WebRender> WebRender for Workspace<C> {
     const ROLE: ComponentRole = ComponentRole::LAYOUT;

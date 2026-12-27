@@ -19,7 +19,7 @@ impl WebRenderSync for Overview {
     fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
         let billing = route_url(cx, "/w/{org}/billing")?;
         html_sync! {
-            <main>
+            <main data-overview>
                 <h1>"Workspace overview"</h1>
                 <a href={billing}>"Billing"</a>
             </main>

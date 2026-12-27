@@ -173,6 +173,10 @@ Router::new()
 - `.page` answers `/billing` with Markdown when `Accept` asks for it, or when an
   AI product such as `Claude-User` or `ChatGPT-User` fetches the page for a
   person. `/billing.md` is always Markdown. Search crawlers get HTML.
+- A CDN does not vary on `User-Agent`, so an agent that does not ask for Markdown
+  in `Accept` can get HTML the CDN already stored. That HTML links to
+  `/billing.md`. An agent's Markdown is never stored, so it cannot reach a
+  browser.
 - `.page` requires `MdRenderSync` or `MdRender`. Use `.page_html` for a Page
   without Markdown.
 - `.layout` covers nested routers, and layouts stack. A layout can take an

@@ -15,7 +15,7 @@ impl WebRenderSync for Home {
 
     fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
         html_sync! {
-            <main>
+            <main data-home>
                 <h1>"Desk"</h1>
                 <a href={cx.url("/w/acme")}>"Open Acme"</a>
             </main>
