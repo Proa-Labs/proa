@@ -206,8 +206,8 @@ impl RouteContext {
         self.local_stream_executor.clone()
     }
 
-    pub(super) fn set_may_store(&mut self) {
-        self.may_store = true;
+    pub(super) fn set_may_store(&mut self, may_store: bool) {
+        self.may_store = may_store;
     }
 
     pub(super) fn may_store(&self) -> bool {

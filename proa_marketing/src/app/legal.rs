@@ -3,47 +3,39 @@
 
 use crate::data::{routes, site};
 
-use axum::response::Html;
-use proa_core::{DataLoader, WebContext, WebRenderSync, WriteBuf, WriteError};
+use super::document::PageMeta;
+use proa_core::{ComponentRole, DataLoader, WebContext, WebRenderSync, WriteBuf, WriteError};
 use proa_macros::html_sync;
 
-use crate::layout::{render_page, PageMeta};
-
-pub async fn privacy_handler() -> Html<String> {
-    render_page(
-        PageMeta {
+pub(super) const PRIVACY: LegalPage = LegalPage {
+    meta: PageMeta {
             title: "Privacy Policy - Proa",
             description: "Privacy policy for the Proa website, documentation, blog, and related public pages.",
             path: routes::PRIVACY,
         },
-        LegalPage {
             eyebrow: "Privacy",
             title: "Privacy Policy",
             intro: const_format::concatcp!("This Privacy Policy explains how ", site::ORGANIZATION_NAME, " handles information when you use Proa websites, documentation, downloads, playgrounds, search, demos, waitlists, and related public pages."),
             sections: PRIVACY_SECTIONS,
             analytics_disclosure: true,
-        },
-    )
-}
+};
 
-pub async fn terms_handler() -> Html<String> {
-    render_page(
-        PageMeta {
+pub(super) const TERMS: LegalPage = LegalPage {
+    meta: PageMeta {
             title: "Terms and Conditions - Proa",
             description: "Terms and conditions for using the Proa website, documentation, blog, and related public pages.",
             path: routes::TERMS,
         },
-        LegalPage {
             eyebrow: "Terms",
             title: "Terms and Conditions",
             intro: "These Terms and Conditions govern access to and use of Proa websites, documentation, downloads, playgrounds, demos, benchmarks, and related public pages. Separate written agreements or repository licenses govern paid products, source code, services, support, and commercial licenses.",
             sections: TERMS_SECTIONS,
             analytics_disclosure: false,
-        },
-    )
-}
+};
 
-struct LegalPage {
+#[derive(Clone, Copy)]
+pub(super) struct LegalPage {
+    meta: PageMeta,
     eyebrow: &'static str,
     title: &'static str,
     intro: &'static str,
@@ -234,6 +226,12 @@ const TERMS_SECTIONS: &[LegalSection] = &[
 ];
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for LegalPage {
+    const ROLE: ComponentRole = ComponentRole::PAGE;
+
+    fn render_head(&self, cx: &mut WebContext<L, B>) -> impl proa_core::SyncHeadOperation {
+        self.meta.apply(cx)
+    }
+
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         html_sync! {
             <section class="px-4 py-16 sm:px-6 lg:px-8">

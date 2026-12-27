@@ -1,11 +1,38 @@
 ---
 title: Routing
 sidebar_title: Routing
-description: Register an Axum route, render a Page, and read request parameters through cx.
-keywords: [routes.rs, router_from_spec, "Route::endpoint", "proa:route-specs", "file-based routing", "filesystem routing", "src/pages", "path parameters"]
+description: Choose a Page route, Axum handler, or route specification and read request parameters.
+keywords: [PageRoutes, "src/app", routes.rs, router_from_spec, "Route::endpoint", "proa:route-specs", "file-based routing", "filesystem routing", "src/pages", "path parameters"]
 ---
 
-Routing is explicit Rust. A URL exists once `src/routes.rs` registers it. Files under `src/pages/` hold handlers and Page components by convention; a file's name or location never creates a route.
+Register each URL in Rust. The router decides which code runs for a request. The directory layout helps you find that code.
+
+| What you need | What to register |
+| --- | --- |
+| A Page with HTML and Markdown | `.page("/guide", Guide)` |
+| An HTML-only Page | `.page_html("/", Home)` |
+| An API, a form submission, or a redirect | [An Axum handler](/docs/framework/route-handlers) with `.route(...)` |
+| The starter's route list and per-route metadata | `Route::endpoint` and `router_from_spec` |
+
+## Register Pages directly
+
+Import `proa::axum::PageRoutes` to attach Pages and a shared layout to an Axum router. The layout covers the Pages registered above it. Here `/guide` and `/guide.md` come from one component.
+
+```rust filename="src/app/mod.rs"
+use axum::Router;
+use proa::axum::PageRoutes;
+
+pub fn routes() -> Router {
+    Router::new()
+        .page_html("/", Home)
+        .page("/guide", Guide)
+        .layout(Site)
+}
+```
+
+Follow the [Page router guide](/docs/framework/page-router) for a complete `src/app/` project, request extractors, a custom document, and migration steps. You can merge a Page router into an existing Axum router.
+
+## Routes in a generated site
 
 ```rust filename="src/routes.rs"
 use axum::routing::get;
@@ -38,7 +65,7 @@ By hand, a new file under `src/pages/` needs three edits, and a fourth for a Mar
 3. Register the route in `src/routes.rs`, between the `proa:route-specs` comments: `Route::endpoint("/about", get(pages::about::handler)),`.
 4. Optional: register the explicit Markdown URL between the `proa:explicit-routes` comments: `.route("/about.md", get(pages::about::markdown))`.
 
-[Add A Route](/docs#5-add-a-route) in the Quickstart has the complete code for steps 1 to 3, and [Content negotiation](/docs/framework/content-negotiation) covers the Markdown handler. Run `proa site routes` to list every route the site registers. See [proa generate](/docs/cli/generators#pages) for the generator's flags.
+[Add A Route](/docs#5-add-a-route) in the Quickstart has the complete code for steps 1 to 3, and [Content negotiation](/docs/framework/content-negotiation) covers the Markdown handler. Run `proa site routes` to inspect the starter registrations. Hand-written `.page(...)` calls are outside that listing. See [proa generate](/docs/cli/generators#pages) for the generator's flags.
 
 ## Path syntax
 

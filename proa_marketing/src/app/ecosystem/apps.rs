@@ -3,31 +3,27 @@
 
 use crate::data::{routes, site};
 
-use axum::response::Html;
 use proa_core::{DataLoader, WebContext, WebRenderSync, WriteBuf, WriteError};
 use proa_macros::html_sync;
 
-use crate::layout::{render_page, PageMeta};
+use crate::app::document::PageMeta;
 
 use super::data::{ecosystem_data, AppStatus, AppVisual, EcosystemApp, EcosystemData};
 use super::layout::{DirectoryControls, EcosystemPage};
 
-pub(crate) fn render(path: &'static str) -> Html<String> {
-    render_page(
-        PageMeta {
+pub(super) fn page(path: &'static str) -> EcosystemPage<EcosystemAppsPage<'static>> {
+    EcosystemPage {
+        meta: PageMeta {
             title: "Ecosystem Apps - Proa",
             description:
                 "Production applications built on Proa: booking platforms, realtime dashboards, storefronts, and agent consoles.",
             path,
         },
-        EcosystemPage {
-            section: "Apps",
-            title: "Apps and showcases built on Proa.",
-            description: "Production surfaces and reference recreations rendered by Proa, from live sites to benchmarkable showcase pages.",
-            content: EcosystemAppsPage { data: ecosystem_data() },
-            class: None,
-        },
-    )
+        section: "Apps",
+        title: "Apps and showcases built on Proa.",
+        description: "Production surfaces and reference recreations rendered by Proa, from live sites to benchmarkable showcase pages.",
+        content: EcosystemAppsPage { data: ecosystem_data() },
+    }
 }
 
 const REFERENCE_SHOWCASE_VIDEO_URL: &str =
@@ -70,7 +66,8 @@ const PLATFORM_DOWNLOAD_OPTIONS: &[PlatformDownloadOption] = &[
     },
 ];
 
-struct EcosystemAppsPage<'a> {
+#[derive(Clone, Copy)]
+pub(super) struct EcosystemAppsPage<'a> {
     data: &'a EcosystemData<'a>,
 }
 

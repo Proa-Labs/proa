@@ -20,9 +20,174 @@
     copyDocsMarkdown(copyMarkdown);
   });
 
-  onReady(initDocsTocActive);
-  onReady(revealActiveSidebarItem);
-  onReady(initArticleVideoAutoplay);
+  onReady(function () {
+    revealActiveSidebarItem();
+    initDocsNavigation(observeArticle());
+  });
+
+  function observeArticle() {
+    const stopToc = initDocsTocActive();
+    const stopVideos = initArticleVideoAutoplay();
+    return function () {
+      stopToc?.();
+      stopVideos?.();
+    };
+  }
+
+  // RSJS has history helpers but cannot intercept browser navigations or
+  // parse and transplant server-rendered DOM. Keep this bridge local to the
+  // static docs reader. The header, search and theme islands stay mounted.
+  function initDocsNavigation(stopObserving) {
+    const main = document.querySelector('main[data-docs-root]');
+    if (!main || !window.navigation || !window.NavigateEvent?.prototype.intercept) return;
+
+    const links = Array.from(document.querySelectorAll('.docs-sidebar-content a[href]'));
+    let displayedPath = location.pathname;
+    let displayedEntry = window.navigation.currentEntry;
+    // A full navigation can freeze this document between a URL change and
+    // the response arriving. Never resume it showing another guide's text.
+    window.addEventListener('pageshow', event => {
+      if (event.persisted && location.pathname !== displayedPath) location.reload();
+    });
+    let visit = 0;
+    window.navigation.addEventListener('navigate', function (event) {
+      const id = ++visit;
+      const traversal = event.navigationType === 'traverse';
+      if (!event.canIntercept || event.defaultPrevented || event.formData || event.downloadRequest != null) return;
+      // WebKit can report the span or icon inside the link as the source.
+      const sourceLink = event.sourceElement?.closest('a[href]:not([download])');
+      if (event.sourceElement && !sourceLink) return;
+      const follow = event.navigationType === 'push' || (event.navigationType === 'replace' && sourceLink);
+      if (traversal ? !event.destination.sameDocument : !follow) return;
+
+      const url = new URL(event.destination.url);
+      if (url.origin !== location.origin || (url.search && !traversal)) return;
+      if (event.destination.sameDocument && url.pathname === displayedPath) {
+        closeDocsMenus();
+        return;
+      }
+      // Back can return to a hidden page or an alias such as /index.html,
+      // even after a reload. Let the server resolve those history entries.
+      const listed = links.some(link => link.pathname === url.pathname);
+      if (!listed && !traversal) return;
+
+      // Another Back can start after the URL changed but before the article
+      // arrived. Retain the entry that actually owns the visible article.
+      if (location.pathname === displayedPath) displayedEntry = window.navigation.currentEntry;
+      const previous = displayedEntry?.url ?? displayedPath;
+      const previousTop = window.scrollY;
+      // Keep the URL and article together where precommit is supported.
+      // Other browsers start the same request in the handler.
+      let request;
+      const load = () => request ??= fetchArticle(url, event.signal, main).catch(() => null);
+      event.intercept({
+        focusReset: 'manual',
+        precommitHandler: event.cancelable ? load : undefined,
+        async handler() {
+          const next = await load();
+          const valid = next && (!listed || next.route === url.pathname);
+          // Let Back/Forward finish selecting its entry before recovering.
+          if (traversal && !valid) await new Promise(resolve => setTimeout(resolve, 0));
+          if (id !== visit) return;
+          // Stop can cancel just the fetch in Firefox. When no response
+          // arrived on Back/Forward, return to the article still on screen
+          // without overwriting the entry we were trying to visit.
+          if (traversal && displayedEntry?.index >= 0 && (event.signal.aborted || next === undefined)) {
+            // Save the target's own scroll position before leaving it.
+            event.scroll();
+            // Without precommit, Chromium can defer this restoration until
+            // after traverseTo has saved the outgoing scroll offset.
+            void window.scrollY;
+            window.navigation.traverseTo(displayedEntry.key);
+            return;
+          }
+          if (!traversal && event.signal.aborted) {
+            history.replaceState(history.state, '', previous);
+            return;
+          }
+          // Replace the pending entry with a real visit after a 404 or if
+          // an overlapping push discarded the visible article's entry.
+          // Restore its URL first so even a #fragment loads a new document.
+          if (!valid || event.signal.aborted) {
+            if (traversal) {
+              // Finish native restoration before a document visit records
+              // the outgoing article's position under its original URL.
+              event.scroll();
+              window.scrollTo(0, previousTop);
+            }
+            history.replaceState(history.state, '', previous);
+            location.replace(event.destination.url);
+            return;
+          }
+
+          stopObserving();
+          closeDocsMenus();
+          main.querySelectorAll(':scope > [data-article-outline]').forEach(node => node.remove());
+          main.querySelector(':scope > article').replaceWith(...next.outlines, next.article);
+          updateDocsHead(next.document);
+          displayedPath = url.pathname;
+          selectDocsPage(links, next.route);
+          stopObserving = observeArticle();
+          next.heading.focus({ preventScroll: true });
+          if (!links.includes(sourceLink)) {
+            document.querySelectorAll('.docs-sidebar-content').forEach(revealIn);
+          }
+        },
+      });
+    });
+  }
+
+  async function fetchArticle(url, signal, main) {
+    // Distinguish an interrupted request (undefined) from a response that
+    // requires a full document visit (null), including redirects and 404s.
+    const response = await fetch(url, {
+      headers: { 'X-Proa-Client': 'docs-article', Accept: 'text/html' },
+      mode: 'same-origin', redirect: 'manual', signal,
+    }).catch(() => undefined);
+    if (!response) return;
+    if (!response.ok) return null;
+    const { html } = await response.json();
+    if (signal.aborted) return null;
+    const next = new DOMParser().parseFromString(html, 'text/html');
+    const page = next.querySelector('main[data-docs-root]');
+    const article = page?.querySelector(':scope > article.docs-article');
+    const heading = article?.querySelector(':scope > .docs-page-title');
+    const route = next.head.querySelector('meta[name="proa-route"]')?.content;
+    if (!heading || !next.title || !route || page.dataset.docsRoot !== main.dataset.docsRoot ||
+        page.dataset.docsRevision !== main.dataset.docsRevision ||
+        new URL(next.head.querySelector('link[rel="canonical"]').href).pathname !== route ||
+        page.querySelector('script, [data-rsjs-island]')) return null;
+    const outlines = page.querySelectorAll(':scope > [data-article-outline]');
+    return { document: next, article, heading, outlines, route };
+  }
+
+  function selectDocsPage(links, route) {
+    for (const link of links) {
+      if (link.pathname === route) {
+        link.setAttribute('data-active', 'true');
+        link.setAttribute('aria-current', 'page');
+      } else if (link.hasAttribute('data-active')) {
+        link.removeAttribute('data-active');
+        link.removeAttribute('aria-current');
+      }
+    }
+  }
+
+  function closeDocsMenus() {
+    document.getElementById('docs-mobile-navigation')?.hidePopover?.();
+    document.querySelector('#search-modal[open] #search-esc')?.click();
+    document.querySelectorAll('[data-component="docs-section-menu"][open]').forEach(menu => menu.open = false);
+  }
+
+  function updateDocsHead(next) {
+    // Keep the document's live stylesheets, scripts and fonts.
+    const metadata = 'meta[name="proa-route"], meta[name="description"], meta[name="robots"], ' +
+      'link[rel="canonical"], link[rel="alternate"][type="text/markdown"], ' +
+      'meta[property^="og:"], meta[name^="twitter:"], script[type="application/ld+json"]';
+    document.title = next.title;
+    document.head.querySelectorAll(metadata).forEach(node => node.remove());
+    document.head.append(...next.head.querySelectorAll(metadata));
+  }
 
   function copyDocsMarkdown(button) {
     var src = button.getAttribute('data-docs-markdown-src') || '';
@@ -138,6 +303,7 @@
     headings.forEach(function (heading) {
       if (heading.id && linksById[heading.id]) observer.observe(heading);
     });
+    return () => observer.disconnect();
   }
 
   function setActiveTocLink(links, id) {
@@ -198,13 +364,17 @@
     motion.addEventListener('change', update);
     document.addEventListener('visibilitychange', update);
     update();
+    return function () {
+      observer.disconnect();
+      motion.removeEventListener('change', update);
+      document.removeEventListener('visibilitychange', update);
+      pending.clear();
+      autoplaying.forEach(video => video.pause());
+    };
   }
 
-  // Every sidebar link is a full document navigation, so `.docs-sidebar-content`
-  // re-renders at scrollTop 0 and a deep nav item lands off-screen. Put the
-  // active item back in view without touching window scroll: assigning
-  // scrollTop on the container cannot move the page, whereas scrollIntoView
-  // can walk up and scroll ancestors including the document.
+  // A direct visit can land on a deep link. Scroll only the rail, since
+  // scrollIntoView can also move the article or a fragment target.
   function revealActiveSidebarItem() {
     var containers = document.querySelectorAll('.docs-sidebar-content');
     if (!containers.length) return;

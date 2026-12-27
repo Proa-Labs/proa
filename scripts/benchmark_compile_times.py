@@ -27,7 +27,7 @@ from pathlib import Path
 
 PROBES = {
     "noop": None,
-    "page": "proa_marketing/src/pages/home.rs",
+    "page": "proa_marketing/src/app/home.rs",
     "docs-prose": "proa_marketing/src/docs/index.mdx",
     "docs-code": "proa_marketing/src/docs/index.mdx",
     "core": "proa_core/src/shared/write_buf.rs",

@@ -26,15 +26,18 @@ enum MarketingNavActive {
 }
 
 impl MarketingNavActive {
-    fn for_path(path: &'static str) -> Self {
+    fn for_path(path: &str) -> Self {
         if path == routes::DOCS || path.starts_with(routes::DOCS_PREFIX) {
             Self::Docs
         } else if path == routes::BLOG || path.starts_with(routes::BLOG_PREFIX) {
             Self::Blog
         } else if path == routes::ECOSYSTEM {
             Self::Ecosystem(routes::APPS)
-        } else if path.starts_with(routes::ECOSYSTEM_PREFIX) {
-            Self::Ecosystem(path)
+        } else if let Some(page) = [routes::APPS, routes::DEVELOPER_TOOLS, routes::REGISTRY]
+            .into_iter()
+            .find(|page| *page == path)
+        {
+            Self::Ecosystem(page)
         } else {
             Self::None
         }
@@ -97,7 +100,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for MarketingNav {
                 }}
                 {MarketingNavLink {
                     href: routes::BLOG,
-                    label: crate::pages::blog::LABEL,
+                    label: crate::app::blog::LABEL,
                     active: self.active == MarketingNavActive::Blog,
                 }}
                 {if !self.mobile {
@@ -278,7 +281,7 @@ pub(crate) struct SiteHeader {
 }
 
 impl SiteHeader {
-    pub(crate) fn for_path(path: &'static str) -> Self {
+    pub(crate) fn for_path(path: &str) -> Self {
         Self {
             active: MarketingNavActive::for_path(path),
             class: None,
@@ -347,7 +350,7 @@ pub(crate) const EXPLORE_LINKS: FooterLinks = FooterLinks {
         ("Apps", routes::APPS),
         ("Ecosystem", routes::ECOSYSTEM),
         ("Team", routes::TEAM),
-        (crate::pages::brand::LABEL, routes::BRAND),
+        (crate::app::brand::LABEL, routes::BRAND),
         ("Contact", routes::CONTACT),
         ("LinkedIn", site::LINKEDIN_URL),
     ],
@@ -357,7 +360,7 @@ pub(crate) const RESOURCE_LINKS: FooterLinks = FooterLinks {
     title: "Resources",
     links: &[
         ("Docs", routes::DOCS),
-        (crate::pages::blog::LABEL, routes::BLOG),
+        (crate::app::blog::LABEL, routes::BLOG),
         ("API & MCP", routes::API_GUIDE),
         ("Sitemap", routes::SITEMAP),
         ("For agents", routes::AGENT_INDEX),
@@ -433,7 +436,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for SiteFooter {
                             </div>
                             <nav
                                 aria-label="Footer navigation"
-                                class="grid grid-cols-2 gap-6 text-sm sm:gap-x-12 lg:gap-x-16"
+                                class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,6rem),1fr))] gap-6 text-sm sm:gap-x-12 md:grid-cols-2 lg:gap-x-16"
                             >
                                 {EXPLORE_LINKS}
                                 {RESOURCE_LINKS}

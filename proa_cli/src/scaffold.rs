@@ -227,6 +227,86 @@ fn site_routes_in_library(root: &Path) -> bool {
             .is_ok_and(|source| source.contains("router_from_spec("))
 }
 
+/// Hand-written Page routers can keep the whole site under `src/app/`.
+/// Ignore comments and numeric pagination calls. A non-literal path counts
+/// with an explicit `PageRoutes` import. Cargo checks method resolution.
+fn has_app_router(root: &Path) -> Result<bool> {
+    use syn::visit::Visit;
+
+    #[derive(Default)]
+    struct Finder {
+        imports_routes: bool,
+        glob: bool,
+        literal_path: bool,
+        dynamic_path: bool,
+    }
+    impl<'ast> Visit<'ast> for Finder {
+        fn visit_use_name(&mut self, name: &'ast syn::UseName) {
+            self.imports_routes |= name.ident == "PageRoutes";
+        }
+
+        fn visit_use_rename(&mut self, name: &'ast syn::UseRename) {
+            self.imports_routes |= name.ident == "PageRoutes";
+        }
+
+        fn visit_use_glob(&mut self, _: &'ast syn::UseGlob) {
+            self.glob = true;
+        }
+
+        fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+            if (call.method == "page" || call.method == "page_html") && call.args.len() == 2 {
+                match &call.args[0] {
+                    syn::Expr::Lit(literal) => {
+                        if let syn::Lit::Str(path) = &literal.lit {
+                            self.literal_path |= path.value().starts_with('/');
+                        }
+                    }
+                    _ => self.dynamic_path = true,
+                }
+            }
+            syn::visit::visit_expr_method_call(self, call);
+        }
+    }
+
+    let app = root.join("src/app");
+    if !app.join("mod.rs").is_file() || root.join("src/app.rs").is_file() {
+        return Ok(false);
+    }
+    let mut declared = false;
+    for entry in ["src/lib.rs", "src/main.rs"] {
+        let Ok(source) = fs::read_to_string(root.join(entry)) else {
+            continue;
+        };
+        if source.contains("router_from_spec(") || source.contains("proa:route-specs") {
+            return Ok(false);
+        }
+        declared |= syn::parse_file(&source).is_ok_and(|file| {
+            file.items.iter().any(
+                |item| matches!(item, syn::Item::Mod(m) if m.ident == "app" && m.content.is_none()),
+            )
+        });
+    }
+    if !declared {
+        return Ok(false);
+    }
+    for path in rust_files(&app)? {
+        let source = fs::read_to_string(path)?;
+        if source.contains("page")
+            && syn::parse_file(&source).is_ok_and(|file| {
+                let mut finder = Finder::default();
+                finder.visit_file(&file);
+                // A glob may import PageRoutes via a parent or prelude. Only
+                // accept computed paths if the trait import is unambiguous.
+                (finder.imports_routes && (finder.literal_path || finder.dynamic_path))
+                    || (finder.glob && finder.literal_path)
+            })
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn has_rsjs_impl(source: &str) -> bool {
     use syn::visit::Visit;
 
@@ -282,6 +362,12 @@ pub(crate) fn site_check_with_config(
             "src/error.rs",
             "src/static_assets.rs",
         ]
+    } else if !root.join("src/routes.rs").is_file()
+        && !root.join("src/pages/mod.rs").is_file()
+        && has_app_router(&root)?
+    {
+        // A mixed site still needs all of the files used by its starter.
+        &[]
     } else {
         &[
             "src/pages/mod.rs",
@@ -1446,6 +1532,74 @@ fn data_source(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn site_errors(root: &Path) -> Vec<String> {
+        site_check_with_config(root.into(), &Default::default())
+            .unwrap()
+            .errors
+    }
+
+    #[test]
+    fn site_check_recognizes_only_declared_app_routers() {
+        let site = tempfile::tempdir().unwrap();
+        let root = site.path();
+        fs::create_dir_all(root.join("src/app")).unwrap();
+        let app = root.join("src/app/mod.rs");
+        let entry = root.join("src/lib.rs");
+        let route = r#"use proa::axum::PageRoutes; fn routes() { Router::new().page("/", Home); }"#;
+        fs::write(&app, route).unwrap();
+        assert!(!site_errors(root).is_empty());
+        fs::write(&entry, "mod app {}").unwrap();
+        assert!(!site_errors(root).is_empty());
+        fs::write(&entry, "pub mod app;").unwrap();
+        assert!(site_errors(root).is_empty());
+
+        for source in [
+            r#"use proa::axum::PageRoutes; // Router::new().page("/", Home)"#,
+            "use proa::axum::PageRoutes; fn f() { query.page(1, 20); }",
+            "use super::*; fn f() { query.page(offset, limit); }",
+            r#"use super::*; fn f() { query.page("next", limit); }"#,
+            "fn f() { query.page(offset, limit); }",
+        ] {
+            fs::write(&app, source).unwrap();
+            assert!(site_errors(root).iter().any(|e| e.contains("src/pages")));
+        }
+        fs::write(&app, route).unwrap();
+        fs::write(root.join("src/app.rs"), "").unwrap();
+        assert!(!site_errors(root).is_empty());
+    }
+
+    #[test]
+    fn site_check_allows_nested_pages_and_preserves_starter_checks() {
+        let site = tempfile::tempdir().unwrap();
+        let root = site.path();
+        fs::create_dir_all(root.join("src/app/projects")).unwrap();
+        fs::write(root.join("src/main.rs"), "mod app;").unwrap();
+        fs::write(
+            root.join("src/app/mod.rs"),
+            "use proa::axum::PageRoutes; mod projects;",
+        )
+        .unwrap();
+        for source in [
+            "use proa::axum::PageRoutes as _; fn routes() { Router::new().page_html(routes::HOME, Home); }",
+            r#"use proa::axum::*; fn routes() { Router::new().page("/", Home); }"#,
+            r#"use super::*; fn routes() { Router::new().page_html("/", Home); }"#,
+        ] {
+            fs::write(root.join("src/app/projects/mod.rs"), source).unwrap();
+            assert!(site_errors(root).is_empty(), "{source}");
+        }
+
+        fs::write(root.join("src/routes.rs"), "// proa:route-specs:start").unwrap();
+        assert!(site_errors(root)
+            .iter()
+            .any(|e| e.contains("src/data/mod.rs")));
+        let config = crate::config::ProjectConfig {
+            application: Some(Default::default()),
+            ..Default::default()
+        };
+        let report = site_check_with_config(root.into(), &config).unwrap();
+        assert!(report.errors.iter().any(|e| e.contains("src/app.rs")));
+    }
 
     #[test]
     fn apply_plan_rolls_back_files_on_mid_plan_failure() {

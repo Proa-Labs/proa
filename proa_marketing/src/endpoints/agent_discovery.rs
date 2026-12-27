@@ -16,7 +16,7 @@ use tower_http::cors::{Any, CorsLayer};
 
 use crate::{
     agent::discovery,
-    pages::{
+    app::{
         docs::{self, Authentication, DocumentationIndex},
         home,
     },
@@ -36,7 +36,6 @@ pub fn router() -> Router {
         .route(routes::FRAMEWORK_INDEX, get(framework_index))
         .route(routes::RSJS_INDEX, get(rsjs_index))
         .route(routes::ECOSYSTEM_INDEX, get(ecosystem_index))
-        .route(routes::HOME_MARKDOWN, get(home))
         .route(routes::AUTH, get(auth))
         .route(routes::ARD_CATALOG, get(catalog))
         .route(routes::AI_CATALOG, get(catalog))
@@ -44,14 +43,16 @@ pub fn router() -> Router {
         .route(routes::SKILLS_INDEX, get(skills))
         .route(routes::SKILL_PATTERN, get(skill))
         .route(routes::MCP_CARD, get(server_card))
-        .layer(
-            CorsLayer::new()
-                .allow_origin(Any)
-                .allow_methods([Method::GET, Method::HEAD])
-                .allow_headers([header::CONTENT_TYPE, header::IF_NONE_MATCH])
-                .expose_headers([header::ETAG, header::LINK])
-                .max_age(Duration::from_secs(300)),
-        )
+        .layer(cors())
+}
+
+pub(crate) fn cors() -> CorsLayer {
+    CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods([Method::GET, Method::HEAD])
+        .allow_headers([header::CONTENT_TYPE, header::IF_NONE_MATCH])
+        .expose_headers([header::ETAG, header::LINK])
+        .max_age(Duration::from_secs(300))
 }
 
 pub const DISCOVERY_LINKS: &str = const_format::formatcp!(
@@ -109,7 +110,7 @@ pub fn text_response(body: impl IntoResponse, content_type: &'static str) -> Res
 #[utoipa::path(get, path = routes::AGENT_INDEX, operation_id = "getAgentIndex",
     responses((status = 200, description = "Homepage Markdown with documentation tool links.", body = String, content_type = "text/plain")))]
 pub async fn index() -> Response {
-    text_response(home::markdown(), "text/plain; charset=utf-8")
+    text_response(render_markdown(home::HomePage), "text/plain; charset=utf-8")
 }
 pub async fn docs_index() -> Response {
     text_response(
@@ -143,7 +144,7 @@ pub async fn rsjs_index() -> Response {
 }
 pub async fn ecosystem_index() -> Response {
     text_response(
-        render_markdown(crate::pages::ecosystem::EcosystemIndex),
+        render_markdown(crate::app::ecosystem::EcosystemIndex),
         "text/plain; charset=utf-8",
     )
 }
@@ -154,9 +155,6 @@ pub async fn auth() -> Response {
         }),
         "text/markdown; charset=utf-8",
     )
-}
-pub async fn home() -> Response {
-    text_response(home::markdown(), "text/markdown; charset=utf-8")
 }
 pub async fn catalog() -> Response {
     text_response(
@@ -223,6 +221,6 @@ pub async fn site_openapi() -> Response {
 pub async fn skill(Path(name): Path<String>) -> Response {
     match SKILLS.iter().find(|(skill, _, _)| *skill == name) {
         Some((_, _, body)) => text_response(*body, "text/markdown; charset=utf-8"),
-        None => super::not_found::markdown(),
+        None => crate::app::not_found::markdown(),
     }
 }

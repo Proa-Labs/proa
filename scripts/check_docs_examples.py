@@ -109,13 +109,40 @@ def check(project, group, modules, dependencies, cli, env, config_imports=""):
     subprocess.run(command, cwd=project, env=env, check=True)
 
 
+def check_page_router(project, files, env):
+    # Use the guide's own manifest and module tree. target/<temp>/ has the
+    # same depth as examples/projects/, so its relative path works verbatim.
+    expected = {"Cargo.toml", "src/main.rs", "src/app/mod.rs", "src/app/project.rs",
+                "src/app/layout.rs", "src/app/document.rs"}
+    if files.keys() != expected:
+        raise ValueError(f"Page router guide has unexpected or missing files: {sorted(expected ^ files.keys())}")
+    for name, body in files.items():
+        path = project / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
+    print("Compiling the Page router guide and its manifest", flush=True)
+    subprocess.run(["cargo", "check"], cwd=project, env=env, check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", type=Path, required=True)
     args = parser.parse_args()
+    router_files = {}
     groups = {name: defaultdict(list) for name in ("doc-islands", "doc-framework")}
     for page in sorted(DOCS.rglob("*.mdx")):
         for language, name, body in FENCE.findall(page.read_text()):
+            if page == DOCS / "framework/page-router.mdx":
+                if language == "toml" and name == "manifest":
+                    filename = "Cargo.toml"
+                elif language == "rust":
+                    filename = f"src/{name}.rs"
+                else:
+                    raise ValueError(f"{page}: unexpected example {name}")
+                if filename in router_files:
+                    raise ValueError(f"{page}: duplicate example {filename}")
+                router_files[filename] = body
+                continue
             if name.startswith("service/"):
                 continue  # Each service guide compiles with its own documented dependencies.
             if language != "rust":
@@ -160,6 +187,7 @@ def main():
         project = Path(tmp)
         env["CARGO_TARGET_DIR"] = str(Path(env.get("CARGO_TARGET_DIR", project / "target")).resolve())
         hooks, config_imports = check_corpus(project / "syntax", env)
+        check_page_router(project, router_files, env)
         groups["doc-framework"].update(hooks)
         check(project / "framework", "doc-framework", groups["doc-framework"], framework_deps, args.cli.resolve(), env)
         # This linked workspace has a fresh path each run. Remove its

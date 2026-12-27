@@ -3,21 +3,18 @@
 
 use crate::data::{routes, site};
 
-use axum::{
-    http::{header, HeaderMap, HeaderValue},
-    response::{IntoResponse, Response},
+use super::document::PageMeta;
+use proa_core::{
+    ComponentRole, DataLoader, MdRenderSync, WebContext, WebRenderSync, WriteBuf, WriteError,
 };
-use proa_core::{DataLoader, MdRenderSync, WebContext, WebRenderSync, WriteBuf, WriteError};
 use proa_macros::{html_sync, md_sync};
 
-use crate::layout::{render_page, PageMeta};
-
-fn contact_content() -> (PageMeta, InfoPage) {
-    (PageMeta {
+pub(super) const CONTACT: InfoPage = InfoPage {
+    meta: PageMeta {
         title: "Contact Proa: Support, community, and licensing",
         description: const_format::concatcp!("Find Proa's community, report a reproducible issue, and contact ", site::ORGANIZATION_NAME, " about privacy or licensing."),
         path: routes::CONTACT,
-    }, InfoPage {
+    },
         title: "Contact Proa",
         paragraphs: &[
             "For help building with Proa, start with the quickstart and troubleshooting documentation. The guides cover component rendering, RSJS islands, application routing, deployment, and compiler diagnostics. Search the documentation using the website search or the public documentation API to find the relevant reference.",
@@ -34,16 +31,23 @@ fn contact_content() -> (PageMeta, InfoPage) {
             (routes::PRIVACY, "Privacy policy"),
             (routes::TERMS, "Website terms"),
         ],
-    })
-}
+};
 
-struct InfoPage {
+#[derive(Clone, Copy)]
+pub(super) struct InfoPage {
+    meta: PageMeta,
     title: &'static str,
     paragraphs: &'static [&'static str],
     links: &'static [(&'static str, &'static str)],
 }
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for InfoPage {
+    const ROLE: ComponentRole = ComponentRole::PAGE;
+
+    fn render_head(&self, cx: &mut WebContext<L, B>) -> impl proa_core::SyncHeadOperation {
+        self.meta.apply(cx)
+    }
+
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         html_sync! {
             <article data-info-page class="mx-auto max-w-3xl px-6 py-16">
@@ -78,30 +82,4 @@ impl<L: DataLoader, B: WriteBuf> MdRenderSync<L, B> for InfoPage {
         }
         .render_md(cx)
     }
-}
-
-fn page_response(meta: PageMeta, page: InfoPage, markdown: bool) -> Response {
-    let mut response = if markdown {
-        (
-            [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
-            crate::utils::document::render_markdown(page),
-        )
-            .into_response()
-    } else {
-        render_page(meta, page).into_response()
-    };
-    response
-        .headers_mut()
-        .insert(header::VARY, HeaderValue::from_static("Accept"));
-    response
-}
-
-pub async fn contact(headers: HeaderMap) -> Response {
-    let (meta, page) = contact_content();
-    page_response(meta, page, crate::utils::http::accepts_markdown(&headers))
-}
-
-pub async fn contact_markdown() -> Response {
-    let (meta, page) = contact_content();
-    page_response(meta, page, true)
 }

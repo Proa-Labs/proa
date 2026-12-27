@@ -82,7 +82,6 @@ RUN --mount=type=cache,id=s/8a6d0a70-bfd2-4e6e-bf87-048c563a7044-/workspace/sour
         --package proa_marketing \
         --bin proa_marketing \
         --locked \
-        --no-check \
         --artifact-out /out/proa_marketing
 
 # CI supplies the output of the exact same linked build. BuildKit omits the

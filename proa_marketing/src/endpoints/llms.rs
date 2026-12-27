@@ -8,7 +8,7 @@ use crate::data::routes;
 use axum::http::header;
 use proa_docs::{DocPage, Docs};
 
-use crate::pages::docs;
+use crate::app::docs;
 
 static LLMS_FULL_TEXT: OnceLock<String> = OnceLock::new();
 

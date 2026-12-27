@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use axum::http::{header, HeaderMap, HeaderValue};
+use std::sync::OnceLock;
 
 const REVISION_HEADER: &str = "x-proa-revision";
 
@@ -22,24 +23,24 @@ pub async fn readyz() -> impl axum::response::IntoResponse {
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     if let Some(revision) = build_revision() {
-        if let Some(value) = revision_header_value(&revision) {
-            headers.insert(REVISION_HEADER, value);
-        }
+        headers.insert(REVISION_HEADER, HeaderValue::from_static(revision));
     }
     (headers, "ready")
 }
 
-fn build_revision() -> Option<String> {
-    std::env::var("PROA_BUILD_REVISION")
-        .ok()
-        .filter(|revision| !revision.is_empty())
-        .or_else(|| std::env::var("RAILWAY_GIT_COMMIT_SHA").ok())
-}
-
-fn revision_header_value(revision: &str) -> Option<HeaderValue> {
-    if !matches!(revision.len(), 40 | 64) || !revision.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
-        return None;
-    }
-    HeaderValue::from_bytes(revision.as_bytes()).ok()
+/// The ready check and long-lived docs readers identify the same deployment.
+pub(crate) fn build_revision() -> Option<&'static str> {
+    static REVISION: OnceLock<Option<String>> = OnceLock::new();
+    REVISION
+        .get_or_init(|| {
+            std::env::var("PROA_BUILD_REVISION")
+                .ok()
+                .filter(|revision| !revision.is_empty())
+                .or_else(|| std::env::var("RAILWAY_GIT_COMMIT_SHA").ok())
+                .filter(|revision| {
+                    matches!(revision.len(), 40 | 64)
+                        && revision.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+        })
+        .as_deref()
 }

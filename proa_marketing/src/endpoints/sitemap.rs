@@ -6,8 +6,8 @@ use proa_core::{DataLoader, WebContext, WebRenderSync, WriteBuf, WriteError};
 use proa_macros::xml_sync;
 
 use crate::{
+    app::{blog, docs},
     data::routes::STATIC_ROUTES,
-    pages::{blog, docs},
     utils::site_url::public_site_url,
 };
 

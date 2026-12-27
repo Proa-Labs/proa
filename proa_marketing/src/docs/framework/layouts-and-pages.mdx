@@ -3,7 +3,24 @@ title: Layouts and Pages
 description: Create role-marked Pages, compose shared layouts, and connect them to routes.
 ---
 
-A **Page** is the selected content for a document, and a **layout** wraps it with shared UI and metadata defaults. A route handler composes them:
+A **Page** is the selected content for a document. A **layout** wraps Pages with shared UI and metadata defaults. The [Page router](/docs/framework/page-router) can compose them for a whole section.
+
+```rust filename="src/app/mod.rs"
+use axum::Router;
+use proa::axum::PageRoutes;
+
+let pages: Router = Router::new()
+    .page_html("/about", About)
+    .page("/guide", Guide)
+    .layout(Navigation)
+    .document(SiteDocument);
+```
+
+The router provides a managed head and a minimal document by default. Router layouts use `WebRender` to accept a child that may stream. `.document` supplies the outer HTML, while `.layout` wraps the content inside the body. See the [complete example](/docs/framework/page-router#share-navigation-with-a-layout) to implement both.
+
+## Compose a document in a handler
+
+In a generated project or a custom handler, you can also compose the document directly. The following sections walk through that approach.
 
 ```rust filename="src/routes.rs"
 use proa::axum::RouteResponse;
@@ -19,7 +36,7 @@ async fn about() -> RouteResponse {
 }
 ```
 
-Pages and layouts render only inside a managed document, so mount this route through `FrameworkBuilder::with_head`, as [Connect Pages to routes](#connect-pages-to-routes) shows. Without it, the response is a 500.
+For this explicit `RouteResponse::ssr` handler, enable the managed head with `FrameworkBuilder::with_head`, as [Connect Pages to routes](#connect-pages-to-routes) shows. Without it, the response is a 500.
 
 Both are ordinary render components; declare their intent with `const ROLE` on the render-trait implementation.
 
@@ -31,7 +48,7 @@ Both are ordinary render components; declare their intent with `const ROLE` on t
 
 ![Source files and two nested LAYOUT components around one selected PAGE.](public/images/docs/nested-layouts-content.svg)
 
-The router selects a handler. The handler composes the layout and Page. Rust filenames organize the code; URLs are registered explicitly. See [Routing](/docs/framework/routing) for route patterns and request parameters.
+In this example the router selects a handler that composes the layout and Page. Rust filenames organize the code; URLs are registered explicitly. See [Routing](/docs/framework/routing) for route patterns and request parameters.
 
 ## Create a Page
 

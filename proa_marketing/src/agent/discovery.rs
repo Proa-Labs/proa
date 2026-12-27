@@ -11,7 +11,7 @@
 //!
 //! The endpoint module generates these documents per request. Typed Serde
 //! models escape preview origins correctly. REST/tool schemas come from the
-//! request/response types; HTML JSON-LD belongs to `layout::structured_data`.
+//! request/response types; HTML JSON-LD belongs to `app::document::structured_data`.
 
 use crate::data::{routes, site};
 

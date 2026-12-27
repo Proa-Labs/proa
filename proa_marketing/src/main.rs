@@ -9,22 +9,19 @@ use std::env;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
-use axum::http::header::{HeaderValue, LINK};
-use axum::routing::{get, post};
+use axum::routing::get;
 use axum::Router;
 use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
 use tower_http::compression::CompressionLayer;
-use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
 
 mod agent;
 mod analytics;
+mod app;
 mod components;
 mod data;
 mod endpoints;
-mod layout;
-mod pages;
 mod static_assets;
 mod utils;
 
@@ -87,43 +84,7 @@ fn app() -> Router {
             budget,
             endpoints::api::rate_limit,
         ));
-    Router::new()
-        .route(
-            routes::HOME,
-            get(pages::home::handler).layer(SetResponseHeaderLayer::if_not_present(
-                LINK,
-                HeaderValue::from_static(endpoints::agent_discovery::DISCOVERY_LINKS),
-            )),
-        )
-        .route("/showcase", get(pages::showcase::handler))
-        .route(routes::ECOSYSTEM, get(pages::ecosystem::handler))
-        .route(routes::APPS, get(pages::ecosystem::apps_handler))
-        .route(
-            routes::DEVELOPER_TOOLS,
-            get(pages::ecosystem::developer_tools_handler),
-        )
-        .route(routes::REGISTRY, get(pages::ecosystem::registry_handler))
-        .route(routes::PRIVACY, get(pages::legal::privacy_handler))
-        .route(routes::TERMS, get(pages::legal::terms_handler))
-        .route(routes::TEAM, get(pages::team::handler))
-        .route(routes::TEAM_MARKDOWN, get(pages::team::markdown_handler))
-        .route(routes::BRAND, get(pages::brand::handler))
-        .route(routes::BRAND_MARKDOWN, get(pages::brand::markdown_handler))
-        .route(routes::CONTACT, get(pages::info::contact))
-        .route(routes::CONTACT_MARKDOWN, get(pages::info::contact_markdown))
-        .route(
-            "/demos/quantity-stepper",
-            get(pages::demos::quantity_stepper_handler),
-        )
-        .route(
-            "/demos/quantity-stepper/cart",
-            post(pages::demos::quantity_stepper_cart_handler),
-        )
-        .route(routes::DOCS, get(pages::docs::handler))
-        .route(routes::DOCS_PATTERN, get(pages::docs::path_handler))
-        .route(routes::BLOG, get(pages::blog::handler))
-        .route(routes::BLOG_MARKDOWN, get(pages::blog::markdown_handler))
-        .route(routes::BLOG_PATTERN, get(pages::blog::path_handler))
+    app::routes()
         .route(routes::DOCS_CORPUS, get(endpoints::llms::site_handler))
         .merge(endpoints::agent_discovery::router())
         .merge(agent_api)
@@ -152,7 +113,6 @@ fn app() -> Router {
         ))
         .merge(static_assets::router())
         .route("/static/{*path}", get(static_assets::legacy_url))
-        .fallback(endpoints::not_found::handler)
         .layer(CompressionLayer::new().compress_when(compression_predicate()))
         .layer(TraceLayer::new_for_http())
 }
@@ -171,7 +131,7 @@ mod tests {
     use super::*;
     use axum::body::{to_bytes, Body};
     use axum::http::{Request, StatusCode};
-    use tower_test::ServiceExt;
+    use tower::ServiceExt;
 
     #[test]
     fn listen_address_accepts_ipv4_and_ipv6_hosts() {

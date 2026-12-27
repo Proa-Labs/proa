@@ -11,6 +11,7 @@ use axum::{
 use proa_core::{
     ComponentRole, DataLoader, MdRenderSync, WebContext, WebRenderSync, WriteBuf, WriteError,
 };
+use proa_framework_axum::Shell;
 use proa_macros::{html_sync, md_sync};
 
 const TITLE: &str = "Page not found";
@@ -43,6 +44,9 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for NotFoundPage {
     const ROLE: ComponentRole = ComponentRole::PAGE;
 
     fn render_head(&self, cx: &mut WebContext<L, B>) -> impl proa_core::SyncHeadOperation {
+        cx.response_mut().set_status(StatusCode::NOT_FOUND);
+        cx.response_mut()
+            .insert_header(header::VARY, axum::http::HeaderValue::from_static("Accept"));
         cx.head_mut()
             .title(const_format::concatcp!(TITLE, " - Proa"))
     }
@@ -90,24 +94,12 @@ pub fn markdown() -> Response {
         .into_response()
 }
 
-pub fn html() -> Response {
-    (
-        StatusCode::NOT_FOUND,
-        [
-            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-            (header::VARY, "Accept"),
-        ],
-        crate::layout::render_managed_page("/404", NotFoundPage::new()),
-    )
-        .into_response()
-}
-
-pub async fn handler(uri: axum::http::Uri, headers: HeaderMap) -> Response {
+pub(super) async fn handler(shell: Shell, uri: axum::http::Uri, headers: HeaderMap) -> Response {
     if uri.path().starts_with("/api/") {
-        super::api::ApiError::not_found().into_response()
+        crate::endpoints::api::ApiError::not_found().into_response()
     } else if accepts_markdown(&headers) || uri.path().ends_with(".md") {
         markdown()
     } else {
-        html()
+        shell.render(NotFoundPage::new()).buffered().await
     }
 }

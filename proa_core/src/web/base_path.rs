@@ -1,7 +1,7 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{collections::BTreeMap, fmt, sync::Arc};
+use std::{borrow::Cow, collections::BTreeMap, fmt, sync::Arc};
 
 use crate::shared::attr_value::AttrValue;
 use crate::{DataLoader, WebContext, WriteBuf, WriteError};
@@ -70,7 +70,12 @@ impl BasePath {
     /// references pass through. This is URL composition, not URL sanitization.
     /// The returned attribute value shares the prefix and allocates no string.
     pub fn url<'a>(&self, path: &'a str) -> AppUrl<'a> {
-        AppUrl(UrlKind::Path(self.clone(), path))
+        AppUrl(UrlKind::Path(self.clone(), Cow::Borrowed(path)))
+    }
+
+    /// [`url`](Self::url) for a path built at run time.
+    pub fn url_owned(&self, path: String) -> AppUrl<'static> {
+        AppUrl(UrlKind::Path(self.clone(), Cow::Owned(path)))
     }
 }
 
@@ -203,7 +208,7 @@ pub struct AppUrl<'a>(UrlKind<'a>);
 
 #[derive(Clone, Debug)]
 enum UrlKind<'a> {
-    Path(BasePath, &'a str),
+    Path(BasePath, Cow<'a, str>),
     Public { url: Arc<str>, suffix: &'a str },
     MissingPublic(&'a str),
 }
@@ -212,6 +217,7 @@ impl AppUrl<'_> {
     fn segments(&self) -> Result<(&str, &str), &str> {
         match &self.0 {
             UrlKind::Path(base_path, path) => {
+                let path = path.as_ref();
                 let prefix = if path.starts_with('/') && !path.starts_with("//") {
                     base_path.as_str()
                 } else {
@@ -302,7 +308,7 @@ impl<'a> TryIntoHeadUrl for AppUrl<'a> {
         match self.0 {
             // The head applies its own mount to application paths, so it
             // receives the path without this request's prefix.
-            UrlKind::Path(_, path) => Ok(std::borrow::Cow::Borrowed(path)),
+            UrlKind::Path(_, path) => Ok(path),
             // proa-perf-ok: one URL per head field, prepared once per page
             UrlKind::Public { url, suffix } => Ok([url.as_ref(), suffix].concat().into()),
             UrlKind::MissingPublic(path) => Err(missing_public(path)),
@@ -346,7 +352,7 @@ impl AttrValue for AppUrl<'_> {
 
     fn url_str(&self) -> Option<&str> {
         match &self.0 {
-            UrlKind::Path(_, path) => Some(path),
+            UrlKind::Path(_, path) => Some(path.as_ref()),
             UrlKind::Public { url, .. } => Some(url),
             UrlKind::MissingPublic(_) => None,
         }

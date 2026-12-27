@@ -8,8 +8,8 @@ use super::response::{
     multi_thread_runtime, RouteResponseFuture,
 };
 use axum::http::{
-    header::{ACCEPT, LINK, VARY},
-    HeaderMap, HeaderValue,
+    header::{ACCEPT, CONTENT_LENGTH, LINK, USER_AGENT, VARY},
+    HeaderMap, HeaderValue, StatusCode, Uri,
 };
 use axum::response::IntoResponse;
 use futures::FutureExt as _;
@@ -339,23 +339,73 @@ where
 }
 
 fn prefers_markdown(headers: &HeaderMap) -> bool {
-    let Some(value) = headers.get(ACCEPT).and_then(|value| value.to_str().ok()) else {
-        return false;
-    };
+    named_markdown_quality(headers).is_some_and(|(markdown, html)| markdown > html)
+}
 
+/// The rule for `PageRoutes::page`: a client that names `text/markdown` gets it
+/// unless it ranks HTML higher. Coding agents send
+/// `text/markdown, text/html, */*`, which is a tie; browsers never name it.
+pub(super) fn asks_for_markdown(headers: &HeaderMap) -> bool {
+    named_markdown_quality(headers).is_some_and(|(markdown, html)| markdown >= html)
+}
+
+/// The Markdown and HTML qualities, when `Accept` names `text/markdown`.
+fn named_markdown_quality(headers: &HeaderMap) -> Option<(u16, u16)> {
+    let value = headers.get(ACCEPT)?.to_str().ok()?;
     let ranges: Vec<MediaRange<'_>> = value.split(',').filter_map(MediaRange::parse).collect();
-    let has_explicit_markdown = ranges.iter().any(|range| {
-        range.ty.eq_ignore_ascii_case("text")
-            && range.subtype.eq_ignore_ascii_case("markdown")
-            && range.quality > 0
-    });
-    if !has_explicit_markdown {
+    ranges
+        .iter()
+        .any(|range| range.specificity("text", "markdown") == Some(2) && range.quality > 0)
+        .then(|| {
+            (
+                quality_for(&ranges, "text", "markdown"),
+                quality_for(&ranges, "text", "html"),
+            )
+        })
+}
+
+/// Products that fetch a page to read it because a person asked, from their
+/// vendors' documentation or source (checked December 2026). The exception is
+/// `GoogleAgent-URLContext`, Gemini CLI's default fetcher, which is known only
+/// from observed requests. Search and training crawlers are left out so that
+/// they index the HTML, and so are agents that operate a page in a browser,
+/// which need it.
+const READING_AGENTS: [&str; 7] = [
+    "ChatGPT-User",
+    "Claude-User",
+    "Google-Gemini-CLI",
+    "Google-GeminiNotebook",
+    "GoogleAgent-URLContext",
+    "MistralAI-User",
+    "Perplexity-User",
+];
+
+pub(super) fn is_reading_agent(headers: &HeaderMap) -> bool {
+    headers
+        .get(USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| READING_AGENTS.iter().any(|agent| value.contains(agent)))
+}
+
+/// Whether to send Markdown to an agent whose `Accept` did not name it. `Accept`
+/// must still allow it.
+pub(super) fn reading_agent_accepts_markdown(headers: &HeaderMap) -> bool {
+    if !is_reading_agent(headers) {
         return false;
     }
-
-    let markdown = quality_for(&ranges, "text", "markdown");
-    let html = quality_for(&ranges, "text", "html");
-    markdown > 0 && markdown > html
+    let Some(value) = headers.get(ACCEPT) else {
+        return true;
+    };
+    let ranges: Vec<MediaRange<'_>> = value
+        .to_str()
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(MediaRange::parse)
+        .collect();
+    let explicit = ranges
+        .iter()
+        .any(|range| range.specificity("text", "markdown") == Some(2));
+    !explicit && quality_for(&ranges, "text", "markdown") > 0
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -457,24 +507,111 @@ fn merge_accept_vary(headers: &mut HeaderMap) {
     }
 }
 
-fn alternate_link(alternate: MarkdownAlternate) -> HeaderValue {
-    use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
-    use std::borrow::Cow;
-    const SEGMENT: &percent_encoding::AsciiSet = &NON_ALPHANUMERIC
+/// Mark a canonical HTML response. Its Markdown is at the URL the client asked
+/// for with `suffix` added to the path.
+pub(super) fn advertise_markdown(headers: &mut HeaderMap, requested: &Uri, suffix: &str) {
+    use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
+    // A request may carry these, or raw UTF-8. A link header may not, and some
+    // clients read `\` as `/`.
+    const UNSAFE: &AsciiSet = &CONTROLS
+        .add(b' ')
+        .add(b'"')
+        .add(b'<')
+        .add(b'>')
+        .add(b'\\')
+        .add(b'^')
+        .add(b'`')
+        .add(b'{')
+        .add(b'|')
+        .add(b'}');
+    // The link is a hint. Leave it out before a proxy rejects the response head.
+    const MAX_LINK: usize = 1024;
+
+    merge_accept_vary(headers);
+    let path = requested.path().trim_end_matches('/');
+    let base = super::context::ROUTE_CONTEXT
+        .try_with(|cx| {
+            let cx = cx.borrow();
+            let base = cx.base_path().as_str();
+            // A router around this application may have removed a prefix. If the
+            // base path names it too, it must not appear twice.
+            let local = cx.current_uri().map_or("", |uri| uri.path());
+            let outer = path
+                .strip_suffix(local.trim_end_matches('/'))
+                .unwrap_or_default();
+            base.strip_suffix(outer).unwrap_or(base).to_owned()
+        })
+        .unwrap_or_default();
+    // Two slashes at the start would name another site.
+    let path = path.trim_start_matches('/');
+    let slash = if path.is_empty() { "" } else { "/" };
+    let (mark, query) = match requested.query() {
+        Some(query) if !query.is_empty() => ("?", query),
+        _ => ("", ""),
+    };
+    let link = format!(
+        "<{base}{slash}{}{suffix}{mark}{}>; rel=\"alternate\"; type=\"text/markdown\"",
+        utf8_percent_encode(path, UNSAFE),
+        utf8_percent_encode(query, UNSAFE),
+    );
+    if link.len() <= MAX_LINK {
+        if let Ok(link) = HeaderValue::from_str(&link) {
+            headers.append(LINK, link);
+        }
+    }
+}
+
+/// Finish a Markdown Page in its handler, as awaiting the response does.
+pub(super) async fn markdown_page<L, M>(
+    markdown: M,
+    loader: Arc<L>,
+    canonical: bool,
+) -> axum::response::Response
+where
+    L: DataLoader + 'static,
+    M: proa_core::MdRender<L> + Send + 'static,
+{
+    let mut response = RepresentationResponse::MarkdownAsync {
+        response: MarkdownResponse::with_loader(markdown, loader),
+        canonical,
+    }
+    .await;
+    // As for HTML, these statuses have no body.
+    if [
+        StatusCode::NO_CONTENT,
+        StatusCode::RESET_CONTENT,
+        StatusCode::NOT_MODIFIED,
+    ]
+    .contains(&response.status())
+    {
+        response.headers_mut().remove(CONTENT_LENGTH);
+        *response.body_mut() = axum::body::Body::empty();
+    }
+    response
+}
+
+/// Percent-encode one path segment, including any `/` inside it.
+pub(super) fn encode_segment(value: &str) -> percent_encoding::PercentEncode<'_> {
+    use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+    const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
         .remove(b'-')
         .remove(b'.')
         .remove(b'_')
         .remove(b'~');
+    utf8_percent_encode(value, SEGMENT)
+}
+
+fn alternate_link(alternate: MarkdownAlternate) -> HeaderValue {
+    use std::borrow::Cow;
     let mut path = Cow::Borrowed(alternate.path());
     if path.contains('{') {
         let _ = super::context::ROUTE_CONTEXT.try_with(|ctx| {
             for param in ctx.borrow_mut().current_route_params() {
                 let capture = format!("{{{}}}", param.key());
                 if path.contains(&capture) {
-                    path = Cow::Owned(path.replace(
-                        &capture,
-                        &utf8_percent_encode(param.value(), SEGMENT).to_string(),
-                    ));
+                    path = Cow::Owned(
+                        path.replace(&capture, &encode_segment(param.value()).to_string()),
+                    );
                 }
             }
         });

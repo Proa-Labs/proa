@@ -3,34 +3,31 @@
 
 use crate::data::routes;
 
-use axum::response::Html;
 use proa_core::{DataLoader, WebContext, WebRenderSync, WriteBuf, WriteError};
 use proa_macros::html_sync;
 
-use crate::layout::{render_page, PageMeta};
+use crate::app::document::PageMeta;
 
 use super::data::{ecosystem_data, EcosystemData, EcosystemTool, ToolVersionTone, ToolVisual};
 use super::layout::{DirectoryControls, EcosystemPage};
 
-pub(crate) fn render() -> Html<String> {
-    render_page(
-        PageMeta {
+pub(super) fn page() -> EcosystemPage<EcosystemDeveloperToolsPage<'static>> {
+    EcosystemPage {
+        meta: PageMeta {
             title: "Ecosystem Developer Tools - Proa",
             description:
                 "Libraries and developer tools for building Proa apps with UI components, typed islands, docs, code generation, and integrations.",
             path: routes::DEVELOPER_TOOLS,
         },
-        EcosystemPage {
-            section: "Developer tools",
-            title: "Tools to build on Proa.",
-            description: "Components, libraries, and tools for building Proa apps—from UI and typed islands to docs, code generation, and integrations.",
-            content: EcosystemDeveloperToolsPage { data: ecosystem_data() },
-            class: None,
-        },
-    )
+        section: "Developer tools",
+        title: "Tools to build on Proa.",
+        description: "Components, libraries, and tools for building Proa apps—from UI and typed islands to docs, code generation, and integrations.",
+        content: EcosystemDeveloperToolsPage { data: ecosystem_data() },
+    }
 }
 
-struct EcosystemDeveloperToolsPage<'a> {
+#[derive(Clone, Copy)]
+pub(super) struct EcosystemDeveloperToolsPage<'a> {
     data: &'a EcosystemData<'a>,
 }
 

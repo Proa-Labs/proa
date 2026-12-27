@@ -3,10 +3,6 @@
 
 //! The brand kit uses the same published files for previews and downloads.
 
-use axum::{
-    http::{header, HeaderMap, HeaderValue},
-    response::Response,
-};
 use const_format::concatcp;
 use proa_core::{
     ComponentRole, DataLoader, HeadMetadata, MdRenderSync, WebContext, WebRenderSync, WriteBuf,
@@ -17,11 +13,7 @@ use proa_macros::{html_sync, md_sync, omit};
 use crate::{
     components::icons::{CopyIcon, ExternalLinkIcon},
     data::{routes, site},
-    layout::render_editorial_page,
-    utils::{
-        document::{render_markdown, Url},
-        http::accepts_markdown,
-    },
+    utils::document::Url,
 };
 
 pub(crate) const LABEL: &str = "Brand kit";
@@ -130,7 +122,8 @@ const PALETTE: Palette = Palette(&[
     ("White", "#FFFFFF"),
 ]);
 
-struct BrandKit;
+#[derive(Clone, Copy)]
+pub(super) struct BrandKit;
 struct Downloads;
 struct DownloadIcon;
 struct CopyHex(&'static str);
@@ -157,11 +150,11 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for BrandKit {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         html_sync! {
             <article data-component="brand-kit" class="brand-kit">
-                <header class="brand-cover">
+                <header class="editorial-cover">
                     <div>
-                        <p class="brand-label">"Press & media"</p>
+                        <p class="editorial-label">"Press & media"</p>
                         <h1>{TITLE}</h1>
-                        <p class="brand-intro">{INTRO}</p>
+                        <p class="editorial-intro">{INTRO}</p>
                     </div>
                     <a class="brand-archive" href={cx.url(ARCHIVE)} download={filename(ARCHIVE)}>
                         {DownloadIcon}
@@ -173,7 +166,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for BrandKit {
                 {PALETTE}
                 <section class="brand-split" aria-labelledby="brand-type">
                     <div>
-                        <p class="brand-label">"03 · Foundations"</p>
+                        <p class="editorial-label">"03 · Foundations"</p>
                         <h2 id="brand-type">{TYPOGRAPHY}</h2>
                         <a class="brand-link" href={FONT_URL}>
                             {FONT_LINK}
@@ -194,7 +187,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for BrandKit {
                 </section>
                 <section class="brand-split" aria-labelledby="brand-about">
                     <div>
-                        <p class="brand-label">"04 · For the press"</p>
+                        <p class="editorial-label">"04 · For the press"</p>
                         <h2 id="brand-about">{ABOUT}</h2>
                     </div>
                     <div class="brand-about">
@@ -250,7 +243,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Downloads {
                 <fieldset class="brand-chooser">
                     <legend class="sr-only">"Choose a background for the logos"</legend>
                     <div>
-                        <p class="brand-label">"01 · Downloads"</p>
+                        <p class="editorial-label">"01 · Downloads"</p>
                         <h2 id="brand-logos">{LOGOS}</h2>
                     </div>
                     <label for="brand-light">
@@ -320,7 +313,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Palette {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         html_sync! {
             <section aria-labelledby="brand-colors" data-component="brand-palette">
-                <p class="brand-label">"02 · Foundations"</p>
+                <p class="editorial-label">"02 · Foundations"</p>
                 <h2 id="brand-colors">{COLORS}</h2>
                 <p class="brand-color-note">{COLOR_NOTE}</p>
                 <ul class="brand-swatches">
@@ -454,33 +447,6 @@ impl<L: DataLoader, B: WriteBuf> MdRenderSync<L, B> for HexCode {
     }
 }
 
-/// Get the Proa brand kit in HTML or Markdown.
-#[utoipa::path(get, path = routes::BRAND, operation_id = "getBrandKit",
-    responses((status = 200, description = "Brand guidelines and logo downloads. Responses vary by Accept.", content((String = "text/html"), (String = "text/markdown")))))]
-pub async fn handler(headers: HeaderMap) -> Response {
-    let mut response = if accepts_markdown(&headers) {
-        markdown_handler().await
-    } else {
-        let mut html = render_editorial_page(routes::BRAND, BrandKit);
-        super::collection::insert_alternate_markdown_link(&mut html, routes::BRAND_MARKDOWN);
-        html
-    };
-    response
-        .headers_mut()
-        .insert(header::VARY, HeaderValue::from_static("Accept"));
-    response
-}
-
-/// Get the same brand kit at its explicit Markdown URL.
-#[utoipa::path(get, path = routes::BRAND_MARKDOWN, operation_id = "getBrandKitMarkdown",
-    responses((status = 200, description = "Brand guidelines and logo downloads as Markdown.", body = String, content_type = "text/markdown")))]
-pub async fn markdown_handler() -> Response {
-    crate::endpoints::agent_discovery::text_response(
-        render_markdown(BrandKit),
-        "text/markdown; charset=utf-8",
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -489,7 +455,7 @@ mod tests {
     fn a_custom_swatch_drives_the_artwork_copy_value_and_markdown() {
         let palette = Palette(&[("Sea & sky", "#127E94")]);
         let html = proa_core::render_to_string(palette);
-        let markdown = render_markdown(palette);
+        let markdown = crate::utils::document::render_markdown(palette);
         assert!(html.contains(r##"fill="#127E94""##));
         assert!(html.contains("<code>#127E94</code>"));
         assert!(html.contains("Sea &amp; sky"));

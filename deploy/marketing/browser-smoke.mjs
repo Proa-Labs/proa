@@ -28,6 +28,27 @@ try {
   await page.locator("#search-input").fill("streaming");
   await page.locator("[data-search-hit]").first().waitFor({ state: "visible" });
 
+  await page.locator("#search-input").fill("Page router");
+  const guide = "/docs/framework/page-router";
+  await page.locator(`[data-search-hit][href="${guide}"]`).first().click();
+  await page.waitForURL(`**${guide}`);
+  const article = page.locator("[data-component=docs-article-actions]");
+  assert.equal(await article.locator("[data-docs-copy-markdown]").getAttribute("data-docs-markdown-src"), `${guide}.md`);
+  assert.equal(await article.locator(`a[href="${guide}.md"]`).count(), 1);
+
+  // A standalone page load cannot catch a document that refuses to be framed.
+  // Submit inside the tutorial so both the demo and the receipt are covered.
+  await page.goto(`${base}/docs/guides/tutorial`, { waitUntil: "networkidle" });
+  const frame = page.locator('iframe[src="/demos/quantity-stepper"]');
+  await frame.scrollIntoViewIfNeeded();
+  const demo = frame.contentFrame();
+  await demo.getByRole("button", { name: "Increase quantity" }).click();
+  assert.equal(await demo.locator('input[name="qty"]').inputValue(), "2");
+  await demo.locator('form button[type="submit"]').click();
+  const receipt = demo.locator(".demo-receipt dd");
+  await receipt.first().waitFor({ state: "visible" });
+  assert.deepEqual(await receipt.allTextContents(), ["atlas-jacket", "2", "$496"]);
+
   await page.goto(`${base}/showcase/espn/proa`, { waitUntil: "networkidle" });
   const box = page.getByRole("button", { name: "Box Score", exact: true });
   await box.click();
@@ -112,11 +133,45 @@ try {
   await mobile.locator('#docs-mobile-navigation [data-component="docs-sidebar"]').waitFor({ state: "visible" });
   await mobile.keyboard.press("Escape");
   await mobile.locator("#docs-mobile-navigation").waitFor({ state: "hidden" });
+
+  await assertDocsNavigation(page, mobile);
+  assert.equal(await isDark(), !wasDark);
+
+  await page.goto(`${base}/team`);
+  await assertCoverAlignment(page);
+
+  // At large text sizes the profile links and navigation still need to fit
+  // the screen, even on a narrow phone.
+  await mobile.setViewportSize({ width: 320, height: 720 });
+  await mobile.goto(`${base}/team`);
+  await assertCoverAlignment(mobile);
+  const profileLinks = mobile.locator("[data-team-member] a");
+  const heights = await profileLinks.evaluateAll(links => links.map(link => link.getBoundingClientRect().height));
+  assert.ok(heights.length > 0 && heights.every(height => height >= 44), "Team links need full tap targets");
+  const team = await mobile.evaluate(async () => {
+    const root = document.documentElement;
+    root.style.fontSize = "200%";
+    await document.fonts.ready;
+    const menu = document.querySelector('[popovertarget="site-mobile-navigation"]').getBoundingClientRect();
+    const groups = [...document.querySelectorAll("[data-footer-links]")];
+    return {
+      menuVisible: menu.width >= 44 && menu.height >= 44 && menu.left >= 0 && menu.right <= root.clientWidth,
+      footerFits: groups.length > 0 && groups.every(group => group.scrollWidth <= group.clientWidth),
+    };
+  });
+  assert.ok(team.menuVisible, "The mobile menu button should remain in reach");
+  assert.ok(team.footerFits, "Footer links should fit within their columns");
+  await assertCoverAlignment(mobile);
+  await header.locator('[popovertarget="site-mobile-navigation"]').tap();
+  await drawer.waitFor({ state: "visible" });
   await mobile.close();
+
+  await page.goto(`${base}/brand`);
+  await assertCoverAlignment(page);
 
   // On a short screen the focused background picker must stay beside its label.
   await page.setViewportSize({ width: 390, height: 275 });
-  await page.goto(`${base}/brand`);
+  await assertCoverAlignment(page);
   await page.locator('[download="proa-logos.zip"]').focus();
   await page.keyboard.press("Tab");
   await page.keyboard.press("ArrowRight");
@@ -129,8 +184,193 @@ try {
   assert.equal(downloads.length, 4);
   assert.ok(downloads.every(file => file.includes("-on-dark.")));
 
+  await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+  for (const width of [320, 390, 640]) {
+    await page.setViewportSize({ width, height: 844 });
+    await assertCoverAlignment(page);
+  }
+
   assert.deepEqual(errors, [], "packaged RSJS assets must hydrate without runtime errors");
-  console.log("Navigation, ESPN panels, Airbnb booking controls, and brand downloads passed the browser smoke test.");
+  console.log("Persistent docs navigation, search, embedded checkout, ESPN panels, Airbnb booking controls, team links, and brand downloads passed the browser smoke test.");
 } finally {
   await browser.close();
+}
+
+async function assertDocsNavigation(page, mobile) {
+  const email = "/docs/guides/transactional-email";
+  const billing = "/docs/guides/billing";
+  const article = (tab, path) => tab.locator(`article [data-docs-markdown-src="${path}.md"]`);
+  // Back needs to recognize a shared URL even though its query is absent
+  // from the sidebar's canonical link.
+  await page.goto(base + email + "?ref=docs");
+  const rail = page.locator("main .docs-sidebar-content");
+  const link = rail.locator(`a[href="${billing}"]`);
+  await link.scrollIntoViewIfNeeded();
+  const original = await link.evaluateHandle(async link => {
+    await document.fonts.ready;
+    const rail = link.closest(".docs-sidebar-content");
+    // Start away from the centered position used on a fresh document.
+    rail.scrollTop += 17;
+    window.scrollTo(0, 420);
+    return { rail, link, top: rail.scrollTop, header: document.querySelector("[data-site-header]") };
+  });
+  async function check(path, y, outlines) {
+    await article(page, path).waitFor();
+    await page.waitForFunction(top => window.scrollY === top, y);
+    assert.ok(await original.evaluate(({ rail, link, top, header }) =>
+      rail.isConnected && link.isConnected && header.isConnected && rail.scrollTop === top
+    ), "A guide switch must keep the header, sidebar, link and exact scroll position");
+    assert.equal(await rail.locator('[aria-current="page"]').getAttribute("href"), path);
+    assert.equal(await page.locator('meta[name="proa-route"]').getAttribute("content"), path);
+    assert.equal(await page.locator('link[rel="canonical"]').evaluate(link => new URL(link.href).pathname), path);
+    assert.equal(await page.title(), await page.locator("article h1").first().textContent());
+    assert.equal(await page.locator("[data-article-outline]").count(), outlines);
+  }
+  await link.click();
+  await check(billing, 0, 2);
+  await page.goBack();
+  await check(email, 420, 0);
+  assert.equal(new URL(page.url()).search, "?ref=docs");
+  await page.goForward();
+  await check(billing, 0, 2);
+  // Clicking the selected guide can produce a replacement navigation.
+  await link.dblclick();
+  await page.waitForFunction(() => !navigation.transition);
+  await check(billing, 0, 2);
+
+  // Hold the article requests open, then press Stop. Even two overlapping
+  // Back requests must leave all three history entries intact.
+  const entries = () => page.evaluate(() => navigation.entries().map(({ key, url }) => ({ key, url })));
+  async function stopBack(count) {
+    const before = await entries();
+    const targets = before.slice(-count - 1, -1).reverse();
+    let pending;
+    for (const { key, url } of targets) {
+      await page.route(url, () => {});
+      const back = page.waitForRequest(url);
+      await page.evaluate(key => {
+        navigation.traverseTo(key).committed.catch(error => {
+          if (error.name !== "AbortError") throw error;
+        });
+      }, key);
+      pending = await back;
+      assert.equal(pending.resourceType(), "fetch");
+    }
+    const stopped = page.waitForEvent("requestfailed", request => request === pending);
+    await page.evaluate(() => window.stop());
+    await stopped;
+    for (const { url } of targets) await page.unroute(url);
+    await page.waitForFunction(url => !navigation.transition && location.href === url, before.at(-1).url);
+    assert.deepEqual(await entries(), before);
+  }
+  await stopBack(1);
+  await check(billing, 0, 2);
+  await page.goBack();
+  await check(email, 420, 0);
+  await page.goForward();
+  await check(billing, 0, 2);
+  const auth = "/docs/guides/authentication";
+  await rail.locator(`a[href="${auth}"]`).click();
+  await check(auth, 0, 2);
+  await stopBack(2);
+  await check(auth, 0, 2);
+  await original.dispose();
+
+  // Hold the first request open, then simulate the guide being removed.
+  // Use one route throughout so request interception stays enabled.
+  const slow = Promise.withResolvers();
+  const attempts = [];
+  await page.route(base + email, async route => {
+    attempts.push(route.request().resourceType());
+    if (attempts.length === 1) {
+      await slow.promise;
+      return route.continue();
+    }
+    return route.fulfill({
+      status: 404, contentType: "text/html", body: "<main data-missing-guide></main>",
+    });
+  });
+  const requested = page.waitForRequest(base + email);
+  const emailLink = rail.locator(`a[href="${email}"]`);
+  const router = "/docs/framework/page-router";
+  try {
+    await emailLink.evaluate(link => link.click());
+    assert.equal((await requested).resourceType(), "fetch");
+    await rail.locator(`a[href="${router}"]`).click();
+    await article(page, router).waitFor();
+  } finally {
+    slow.resolve();
+  }
+  assert.equal(await rail.locator('[aria-current="page"]').getAttribute("href"), router);
+
+  // Both the client fetch and the following document visit return 404.
+  // Back must leave the error page.
+  await emailLink.click();
+  await page.locator("[data-missing-guide]").waitFor({ state: "attached" });
+  assert.deepEqual(attempts, ["fetch", "fetch", "document"]);
+  await page.unroute(base + email);
+  await page.goBack();
+  await article(page, router).waitFor();
+
+  // A reload loses any in-memory record of the initial trailing slash.
+  await page.goto(base + email + "/");
+  await link.click();
+  await article(page, billing).waitFor();
+  await Promise.all([page.waitForEvent("load"), page.evaluate(() => location.reload())]);
+  await page.goBack();
+  await article(page, email).waitFor();
+  assert.equal(new URL(page.url()).pathname, email + "/");
+  assert.equal(await rail.locator('[aria-current="page"]').getAttribute("href"), email);
+
+  // Simulate restoring a frozen document that changed URL before its
+  // article arrived. The reader must recover the URL's actual content.
+  await page.evaluate(path => {
+    history.replaceState(history.state, "", path);
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+  }, billing);
+  await article(page, billing).waitFor();
+
+  const drawer = mobile.locator("#docs-mobile-navigation");
+  await mobile.locator('[data-site-header] [popovertarget="docs-mobile-navigation"]').tap();
+  await drawer.locator(`a[href="${email}"]`).tap();
+  await article(mobile, email).waitFor();
+  await drawer.waitFor({ state: "hidden" });
+  assert.equal(await drawer.locator('[aria-current="page"]').getAttribute("href"), email);
+}
+
+async function assertCoverAlignment(page) {
+  const { title, tagline, rootSize, fits, overhang } = await page.locator(".editorial-cover").evaluate(async cover => {
+    await document.fonts.ready;
+    const root = document.documentElement;
+    const range = document.createRange();
+    range.selectNodeContents(cover);
+    const right = cover.getBoundingClientRect().right - parseFloat(getComputedStyle(cover).paddingRight);
+    const rightmost = Math.max(...Array.from(range.getClientRects(), rect => rect.right));
+
+    // Matching boxes can still leave several pixels before a large capital letter.
+    const ctx = document.createElement("canvas").getContext("2d");
+    const leftEdge = element => {
+      range.selectNodeContents(element);
+      const style = getComputedStyle(element);
+      ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      const glyph = ctx.measureText(element.textContent.trim()[0]);
+      return {
+        box: element.getBoundingClientRect().left,
+        ink: range.getClientRects()[0].left - glyph.actualBoundingBoxLeft,
+      };
+    };
+    return {
+      title: leftEdge(cover.querySelector("h1")),
+      tagline: leftEdge(document.querySelector(".site-footer-brand + p")),
+      rootSize: parseFloat(getComputedStyle(root).fontSize),
+      fits: root.scrollWidth <= root.clientWidth,
+      overhang: rightmost - right,
+    };
+  });
+  const at = `${page.url()} at ${page.viewportSize().width}px with ${rootSize}px root text`;
+  assert.ok(fits, `${at} overflows the viewport`);
+  assert.ok(overhang <= 0.5, `${at} extends ${overhang}px into the right padding`);
+  assert.ok(Math.abs(title.box - tagline.box) < 0.5, `${at} has left edges at ${title.box} and ${tagline.box}px`);
+  assert.ok(Math.abs(title.ink - tagline.ink) <= 2 * (rootSize / 16),
+    `${at} has visible text starting at ${title.ink} and ${tagline.ink}px`);
 }

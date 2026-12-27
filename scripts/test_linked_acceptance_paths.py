@@ -25,7 +25,7 @@ class SkippablePaths(unittest.TestCase):
         for path in (
             "proa_marketing/src/docs/framework/page-caching.mdx",
             "proa_marketing/public/search.mjs",
-            "proa_marketing/src/layout.rs",
+            "proa_marketing/src/app/document.rs",
             "docs/agent/components.md",
             "deploy/gcp-runners/README.md",
             "deploy/marketing/release.py",

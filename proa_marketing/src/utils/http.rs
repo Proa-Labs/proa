@@ -1,24 +1,9 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use axum::http::{header::ACCEPT, HeaderMap, HeaderName, HeaderValue};
+use axum::http::{header::ACCEPT, HeaderMap, HeaderValue};
 
-pub(crate) fn insert_estimated_token_headers(
-    headers: &mut HeaderMap,
-    markdown: &str,
-    original: &str,
-) {
-    headers.insert(
-        HeaderName::from_static("x-markdown-tokens"),
-        token_count_header_value(markdown),
-    );
-    headers.insert(
-        HeaderName::from_static("x-original-tokens"),
-        token_count_header_value(original),
-    );
-}
-
-fn token_count_header_value(source: &str) -> HeaderValue {
+pub(crate) fn token_count_header_value(source: &str) -> HeaderValue {
     HeaderValue::from_str(&estimated_token_count(source).to_string())
         .expect("numeric token estimate should be a valid header value")
 }
@@ -60,7 +45,7 @@ fn accept_item_allows_markdown(item: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{accepts_markdown, insert_estimated_token_headers};
+    use super::{accepts_markdown, token_count_header_value};
     use axum::http::{header::ACCEPT, HeaderMap, HeaderValue};
 
     #[test]
@@ -77,11 +62,8 @@ mod tests {
     }
 
     #[test]
-    fn token_headers_are_derived_from_each_representation() {
-        let mut headers = HeaderMap::new();
-        insert_estimated_token_headers(&mut headers, "1234 5678", "123456789012");
-
-        assert_eq!(headers["x-markdown-tokens"], "2");
-        assert_eq!(headers["x-original-tokens"], "3");
+    fn token_estimate_rounds_up_and_excludes_whitespace() {
+        assert_eq!(token_count_header_value("1234 5678"), "2");
+        assert_eq!(token_count_header_value("123456789"), "3");
     }
 }

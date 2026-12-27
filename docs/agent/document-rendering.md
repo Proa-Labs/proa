@@ -339,9 +339,9 @@ when it must render more than once (`"{&value} {&value}"`). Duplicate names
 are template errors; Rust diagnoses unused bindings, with the usual `_name`
 convention for intentionally ignored values.
 
-See [the marketing homepage](../../proa_marketing/src/pages/home.rs),
-[About/Contact](../../proa_marketing/src/pages/info.rs), and
-[documentation-owned exports](../../proa_marketing/src/pages/docs.rs).
+See [the marketing homepage](../../proa_marketing/src/app/home.rs),
+[About/Contact](../../proa_marketing/src/app/info.rs), and
+[documentation-owned exports](../../proa_marketing/src/app/docs.rs).
 
 ## Keep serialization and escaping explicit
 

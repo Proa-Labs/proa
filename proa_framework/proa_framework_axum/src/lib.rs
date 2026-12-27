@@ -46,13 +46,14 @@ pub use readiness::{Readiness, DEFAULT_READINESS_TIMEOUT};
 pub use route::{
     app_url, drive_dyn_render, drive_dyn_send_render, explicit_markdown,
     explicit_markdown_async_with_loader, negotiate, negotiate_async_with_loader,
-    render_metadata_head, resolved_metadata, router_from_spec, CascadeOpenGraph, CascadeValue,
-    ComputedRouteMeta, DynRenderOutcome, DynSendRenderOutcome, DynWebRender, DynWebRenderSend,
-    Layout, LayoutRef, LocalStreamExecutorConfig, ManagedPreparationTimeout, MarkdownAlternate,
-    Metadata, MetadataRef, OpenGraph, OpenGraphImage, OpenGraphMedia, PageCacheLayer,
-    PageCacheService, RepresentationResponse, ResolvedMetadata, ResolvedOpenGraphImage,
+    render_metadata_head, resolved_metadata, route_url, router_from_spec, CascadeOpenGraph,
+    CascadeValue, ComputedRouteMeta, DynRenderOutcome, DynSendRenderOutcome, DynWebRender,
+    DynWebRenderSend, Layout, LayoutRef, LocalStreamExecutorConfig, ManagedPreparationTimeout,
+    MarkdownAlternate, MarkdownPage, Metadata, MetadataRef, OpenGraph, OpenGraphImage,
+    OpenGraphMedia, Outlet, PageCacheLayer, PageCacheService, PageLayout, PageRoutes, PageSource,
+    PageState, RenderPage, RepresentationResponse, ResolvedMetadata, ResolvedOpenGraphImage,
     ResolvedOpenGraphMedia, Route, RouteContextLayer, RouteMode, RouteResponse,
-    RouteResponseFuture, RouteSpec, StaticPathsFn,
+    RouteResponseFuture, RouteSpec, Shell, StaticPathsFn,
 };
 pub use rsjs_assets::{RsjsAssets, RsjsAssetsError, RsjsFile};
 pub use security_headers::{FrameOptions, SecurityHeadersConfig, SecurityHeadersLayer};
@@ -745,9 +746,16 @@ fn hardened_serve_dir(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     )
-    .layer(ServeDir::new(source_dir))
+    .layer(ServeDir::new(source_dir)) // proa-perf-ok: the host supplies this directory at runtime
 }
 
+/// Serve a trusted directory supplied by the host. Deploy its contents
+/// separately from the public assets bundled by `proa build`.
+/// Relative paths resolve from the process's working directory.
+///
+/// Pair `standalone_static_router("dist")` with
+/// [`FrameworkBuilder::with_static_service`] to serve `dist/app.css` at
+/// `/static/app.css`.
 pub fn standalone_static_router(dir: &str) -> Router {
     // See `hardened_serve_dir` for the symlink and MIME-sniffing notes.
     // Axum 0.8 panics on `nest_service("/", ..)`; a fallback serves every path.

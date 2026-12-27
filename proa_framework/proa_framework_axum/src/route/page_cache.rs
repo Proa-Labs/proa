@@ -20,6 +20,7 @@ use std::{
 
 use axum::{
     body::{to_bytes, Body, Bytes, HttpBody},
+    extract::OriginalUri,
     http::{header, HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode},
     response::{IntoResponse, Response},
 };
@@ -57,7 +58,9 @@ const LOCK_COUNT: usize = 64;
 /// Storage is process-local and starts empty on every restart.
 ///
 /// Only opt in routes whose output is public. Authentication/authorization
-/// middleware must run outside this layer. Cookie and Authorization requests,
+/// middleware must run outside this layer, since a hit skips the extractors of
+/// the handler or Page. A Page inside a `PageRoutes::layout` that takes an
+/// extractor is never stored. Cookie and Authorization requests,
 /// per-request CSP nonces, errors, responses marked `private`, `no-store` or
 /// `no-cache`, unknown Vary fields, and ordinary streams bypass storage.
 /// For eligible requests, a streamed RouteResponse sends its chunks in
@@ -181,9 +184,10 @@ impl PageCacheLayer {
     /// Include another public representation selector in the cache key.
     ///
     /// Accept, Accept-Encoding, Accept-Language and X-Proa-Client are included
-    /// by default. The URI (including query), authority, Host, forwarded host
-    /// and forwarded scheme also partition entries. Responses with other Vary
-    /// fields bypass storage until those fields are registered here.
+    /// by default. The URI (including query), the path before any router nesting,
+    /// authority, Host, forwarded host and forwarded scheme also partition
+    /// entries. Responses with other Vary fields bypass storage until those
+    /// fields are registered here.
     pub fn vary_on(mut self, header: HeaderName) -> Self {
         if !self.vary.contains(&header) {
             Arc::make_mut(&mut self.vary).push(header);
@@ -223,6 +227,10 @@ impl PageCacheLayer {
                 .unwrap_or("/")
                 .as_bytes(),
         );
+        // A nested router sees `/` for both `/shops/acme` and `/shops/globex`.
+        let original = request.extensions().get::<OriginalUri>();
+        let original = original.map_or(request.uri(), |original| &original.0);
+        hash_field(&mut hash, original.path().as_bytes());
         for name in [
             header::HOST,
             HeaderName::from_static("x-forwarded-host"),
@@ -238,6 +246,8 @@ impl PageCacheLayer {
             // Separate an absent header from a present empty value.
             hash.update(u64::MAX.to_le_bytes());
         }
+        // `PageRoutes::page` may answer these agents with Markdown.
+        hash.update([super::representation::is_reading_agent(request.headers()).into()]);
         if let Some(assets) = request.extensions().get::<crate::PublicAssets>() {
             hash_field(&mut hash, assets.cache_key().as_bytes());
         }
@@ -437,7 +447,8 @@ impl CachedPage {
 /// `lock` coalesces concurrent misses for the key. It is released as soon
 /// as the response turns out to be a stream: like any streamed page, its
 /// misses then render independently, so a stream never waits behind another
-/// request's render.
+/// request's render. A handler that refuses storage releases it even sooner,
+/// and is not held to the deadline.
 async fn fetch<S>(
     layer: &PageCacheLayer,
     key: Key,
@@ -452,22 +463,28 @@ where
     // The cache owns validators. An origin 304 cannot populate an empty entry.
     request.headers_mut().remove(header::IF_NONE_MATCH);
     request.headers_mut().remove(header::IF_MODIFIED_SINCE);
-    super::cdn_cache::may_store(&mut request);
+    let permit = super::cdn_cache::may_store(&mut request, lock);
     let deadline = Instant::now() + layer.timeout;
     let render = async {
         let response = inner.oneshot(request).await?;
         Ok(super::response::finish_deferred_render(response).await)
     };
-    let response = match tokio::time::timeout_at(deadline, render).await {
+    let mut render = std::pin::pin!(render);
+    let response = match tokio::time::timeout_at(deadline, render.as_mut()).await {
         Ok(response) => response?,
+        // Not for the cache after all, so its deadline does not apply either.
+        Err(_) if permit.refused() => render.await?,
         Err(_) => return Ok((timed_out(), None)),
     };
     if response.extensions().get::<CacheableStream>().is_some() {
-        drop(lock);
+        permit.release_lock();
         let response = prepare_cacheable_stream(response).await;
+        if permit.refused() {
+            return Ok((uncacheable(layer, key, response), None));
+        }
         return Ok((record_stream(layer, key, response, deadline), None));
     }
-    if !cacheable_response(layer, &response) {
+    if permit.refused() || !cacheable_response(layer, &response) {
         return Ok((uncacheable(layer, key, response), None));
     }
     let (parts, body) = response.into_parts();
@@ -763,7 +780,7 @@ fn cacheable_head(layer: &PageCacheLayer, response: &Response) -> bool {
         })
 }
 
-fn downstream_policy(headers: &mut HeaderMap, policy: &'static str) {
+pub(super) fn downstream_policy(headers: &mut HeaderMap, policy: &'static str) {
     for name in [
         "cache-control",
         "cdn-cache-control",

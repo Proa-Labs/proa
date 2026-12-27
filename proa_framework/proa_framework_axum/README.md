@@ -149,6 +149,55 @@ let (router, computed_metadata) = router_from_spec(vec![Route::layout(
 )]);
 ```
 
+### Pages and layouts on a router
+
+`PageRoutes` registers Pages directly on an Axum `Router`, without a handler
+per Page:
+
+```rust
+use axum::Router;
+use proa_framework_axum::PageRoutes;
+
+Router::new()
+    .page_html("/", Overview::default()) // HTML
+    .page("/billing", Billing::new)      // HTML and Markdown
+    .layout(Workspace::new)             // around every Page above
+```
+
+- A Page sets its title in `render_head`. If it needs data from the request,
+  pass a constructor that takes Axum extractors. Both `Billing::new` taking
+  an `Account` and the tuple constructor of `struct Billing(Account)` work.
+- A status or header set in `render_head` applies to HTML and Markdown.
+- A `WebRenderSync` Page is sent once it is complete, so an error is a 500. A
+  `WebRender` Page streams.
+- `.page` answers `/billing` with Markdown when `Accept` asks for it, or when an
+  AI product such as `Claude-User` or `ChatGPT-User` fetches the page for a
+  person. `/billing.md` is always Markdown. Search crawlers get HTML.
+- A CDN does not vary on `User-Agent`, so an agent that does not ask for Markdown
+  in `Accept` can get HTML the CDN already stored. That HTML links to
+  `/billing.md`. An agent's Markdown is never stored, so it cannot reach a
+  browser.
+- `.page` requires `MdRenderSync` or `MdRender`. Use `.page_html` for a Page
+  without Markdown.
+- `.layout` covers nested routers, and layouts stack. A layout can take an
+  extractor before its child, which reads the router's state, so call `.layout`
+  before `.with_state`. If that extractor rejects the request, neither the HTML
+  nor the Markdown is served, and a `PageCacheLayer` never stores a Page inside
+  such a layout. Other handlers on the router are not covered; guard those with
+  middleware.
+- An access check must be an extractor. Markdown leaves out a layout's HTML, and
+  a page cache hit skips its `render_head`.
+- Pages get a default HTML document and a managed head. Replace the document
+  with `.document(...)`.
+- A router with its own state implements `PageState` to name its data loader.
+- `route_url(cx, "/w/{org}/billing")` fills captures from the current request.
+
+The [Page router guide](../../proa_marketing/src/docs/framework/page-router.mdx)
+walks through a small application and how to migrate an existing route.
+[`examples/desk`](../../examples/desk) demonstrates a request-dependent layout.
+The [Proa website](../../proa_marketing/src/app) registers its marketing
+pages, blog and documentation on nested routers.
+
 ## Composing a server
 
 ```rust
@@ -163,6 +212,13 @@ let app = FrameworkBuilder::new()
 let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await?;
 proa_framework_axum::serve(listener, app, Duration::from_secs(30)).await?;
 ```
+
+Here, `/static/app.css` reads `dist/app.css` at runtime. Deploy the trusted
+`dist` directory with the server. The path is relative to the process's
+working directory, so use an absolute path if that directory can change.
+
+To bundle the stylesheet with `proa build`, put it in `public/` and link to
+it with `cx.url("public/app.css")`. This requires no separate directory mount.
 
 Proa uses Axum 0.8. Use `/{id}` for a capture and `/{*path}` for a catch-all
 when registering routes on an `axum::Router`. Proa's declarative `Route`

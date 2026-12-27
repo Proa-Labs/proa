@@ -14,6 +14,7 @@ mod layout;
 mod local_executor;
 mod metadata;
 mod page_cache;
+mod pages;
 mod representation;
 mod response;
 mod spec;
@@ -31,6 +32,10 @@ pub use metadata::{
     ResolvedOpenGraphImage, ResolvedOpenGraphMedia, TitleOnly,
 };
 pub use page_cache::{PageCacheLayer, PageCacheService};
+pub use pages::{
+    route_url, MarkdownPage, Outlet, PageLayout, PageRoutes, PageSource, PageState, RenderPage,
+    Shell,
+};
 pub use proa_framework_core::{ComputedOpenGraph, ResolvedOpenGraph};
 pub use representation::{
     explicit_markdown, explicit_markdown_async_with_loader, negotiate, negotiate_async_with_loader,

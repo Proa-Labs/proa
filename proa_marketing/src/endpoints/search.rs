@@ -11,7 +11,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Serialize;
 
-use crate::pages::docs;
+use crate::app::docs;
 
 const MAX_LEGACY_QUERY_CHARS: usize = 256;
 

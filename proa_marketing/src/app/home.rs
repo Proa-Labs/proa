@@ -6,73 +6,23 @@ use crate::data::{routes, site};
 pub(crate) mod faq;
 pub(crate) mod media;
 
-use axum::{
-    extract::Query,
-    http::{header, HeaderMap, HeaderValue},
-    response::{IntoResponse, Response},
-};
 use proa_core::shared::attr_value::AttrValue;
 use proa_core::{
-    AppUrl, DataLoader, MdRenderSync, StaticRaw, TrustedMarkdown, WebContext, WebRenderSync,
-    WriteBuf, WriteError,
+    AppUrl, ComponentRole, DataLoader, MdRenderSync, StaticRaw, TrustedMarkdown, WebContext,
+    WebRenderSync, WriteBuf, WriteError,
 };
 use proa_macros::{html_sync, md_sync, omit};
 use rsjs::signal;
 use rsjs_macros::rsjs;
 
+use super::document::PageMeta;
 use crate::{
     components::landing_shell::{EXPLORE_LINKS, RESOURCE_LINKS},
-    layout::{render_page, PageMeta},
     utils::document::Url,
 };
 
-#[derive(Default, serde::Deserialize)]
-pub struct HomeQuery {
-    mode: Option<String>,
-}
-
-/// Read the Proa homepage as HTML or Markdown using the Accept header.
-///
-/// Request text/markdown for the same page's Markdown representation. Responses
-/// include Vary: Accept so caches can distinguish the representations.
-#[utoipa::path(get, path = routes::HOME, operation_id = "getHomePage",
-    responses((status = 200, description = "Homepage in the requested representation.", content((String = "text/html"), (String = "text/markdown")))))]
-// This route renders with NoLoader. DataLoader below is only a generic
-// component bound; the homepage performs no data fetches.
-pub async fn handler(headers: HeaderMap, Query(query): Query<HomeQuery>) -> Response {
-    let mut response = if crate::utils::http::accepts_markdown(&headers)
-        || query.mode.as_deref() == Some("agent")
-    {
-        crate::endpoints::agent_discovery::text_response(markdown(), "text/markdown; charset=utf-8")
-    } else {
-        render_page(
-        PageMeta {
-            title: site::HOME_TITLE,
-            description: "A batteries-included Rust web framework built around a new programming model for composable, multi-target rendering.",
-            path: routes::HOME,
-        },
-        HomePage,
-        ).into_response()
-    };
-    response
-        .headers_mut()
-        .insert(header::VARY, HeaderValue::from_static("Accept"));
-    response
-}
-
+#[derive(Clone, Copy)]
 pub(crate) struct HomePage;
-
-/// Both Markdown aliases and content negotiation render the same page fresh.
-pub(crate) fn markdown() -> String {
-    crate::utils::document::render_markdown(md_sync! { r###"
-        {HomePage}
-
-        {EXPLORE_LINKS}
-
-        {RESOURCE_LINKS}
-        "###
-    })
-}
 
 #[derive(Clone, Copy)]
 enum CapabilityVariant {
@@ -2081,6 +2031,16 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for ProaUiSection {
 }
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for HomePage {
+    const ROLE: ComponentRole = ComponentRole::PAGE;
+
+    fn render_head(&self, cx: &mut WebContext<L, B>) -> impl proa_core::SyncHeadOperation {
+        PageMeta {
+            title: site::HOME_TITLE,
+            description: "A batteries-included Rust web framework built around a new programming model for composable, multi-target rendering.",
+            path: routes::HOME,
+        }.apply(cx)
+    }
+
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         html_sync! {
             <div data-page="home" class="overflow-hidden">
@@ -2610,6 +2570,10 @@ impl<L: DataLoader, B: WriteBuf> MdRenderSync<L, B> for HomePage {
             {faq::FaqSection { entries: faq::FAQS }}
 
             {GetStartedSection::new()}
+
+            {EXPLORE_LINKS}
+
+            {RESOURCE_LINKS}
             "###
         }
         .render_md(cx)
