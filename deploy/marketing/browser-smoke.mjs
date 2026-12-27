@@ -152,12 +152,10 @@ try {
     const menu = document.querySelector('[popovertarget="site-mobile-navigation"]').getBoundingClientRect();
     const groups = [...document.querySelectorAll("[data-footer-links]")];
     return {
-      fits: root.scrollWidth <= root.clientWidth,
       menuVisible: menu.width >= 44 && menu.height >= 44 && menu.left >= 0 && menu.right <= root.clientWidth,
       footerFits: groups.length > 0 && groups.every(group => group.scrollWidth <= group.clientWidth),
     };
   });
-  assert.ok(team.fits, "The team page should fit the viewport at twice the normal text size");
   assert.ok(team.menuVisible, "The mobile menu button should remain in reach");
   assert.ok(team.footerFits, "Footer links should fit within their columns");
   await assertCoverAlignment(mobile);
@@ -183,6 +181,12 @@ try {
   assert.equal(downloads.length, 4);
   assert.ok(downloads.every(file => file.includes("-on-dark.")));
 
+  await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+  for (const width of [320, 390, 640]) {
+    await page.setViewportSize({ width, height: 844 });
+    await assertCoverAlignment(page);
+  }
+
   assert.deepEqual(errors, [], "packaged RSJS assets must hydrate without runtime errors");
   console.log("Navigation, docs search, embedded checkout, ESPN panels, Airbnb booking controls, team links, and brand downloads passed the browser smoke test.");
 } finally {
@@ -190,9 +194,38 @@ try {
 }
 
 async function assertCoverAlignment(page) {
-  const title = await page.locator(".editorial-cover h1").boundingBox();
-  const tagline = await page.locator(".site-footer-brand + p").boundingBox();
-  assert.ok(title && tagline, "The page title and footer tagline should be visible");
-  assert.ok(Math.abs(title.x - tagline.x) < 0.5,
-    `${page.url()} at ${page.viewportSize().width}px has a title at ${title.x}px and a footer tagline at ${tagline.x}px`);
+  const { title, tagline, rootSize, fits, overhang } = await page.locator(".editorial-cover").evaluate(async cover => {
+    await document.fonts.ready;
+    const root = document.documentElement;
+    const range = document.createRange();
+    range.selectNodeContents(cover);
+    const right = cover.getBoundingClientRect().right - parseFloat(getComputedStyle(cover).paddingRight);
+    const rightmost = Math.max(...Array.from(range.getClientRects(), rect => rect.right));
+
+    // Matching boxes can still leave several pixels before a large capital letter.
+    const ctx = document.createElement("canvas").getContext("2d");
+    const leftEdge = element => {
+      range.selectNodeContents(element);
+      const style = getComputedStyle(element);
+      ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      const glyph = ctx.measureText(element.textContent.trim()[0]);
+      return {
+        box: element.getBoundingClientRect().left,
+        ink: range.getClientRects()[0].left - glyph.actualBoundingBoxLeft,
+      };
+    };
+    return {
+      title: leftEdge(cover.querySelector("h1")),
+      tagline: leftEdge(document.querySelector(".site-footer-brand + p")),
+      rootSize: parseFloat(getComputedStyle(root).fontSize),
+      fits: root.scrollWidth <= root.clientWidth,
+      overhang: rightmost - right,
+    };
+  });
+  const at = `${page.url()} at ${page.viewportSize().width}px with ${rootSize}px root text`;
+  assert.ok(fits, `${at} overflows the viewport`);
+  assert.ok(overhang <= 0.5, `${at} extends ${overhang}px into the right padding`);
+  assert.ok(Math.abs(title.box - tagline.box) < 0.5, `${at} has left edges at ${title.box} and ${tagline.box}px`);
+  assert.ok(Math.abs(title.ink - tagline.ink) <= 2 * (rootSize / 16),
+    `${at} has visible text starting at ${title.ink} and ${tagline.ink}px`);
 }

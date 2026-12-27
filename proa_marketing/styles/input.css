@@ -2778,6 +2778,7 @@ rsjs-island {
 
 .brand-kit,
 .team-page {
+  container: editorial / inline-size;
   padding-block: clamp(1rem, 2vw, 2rem) 1rem;
 }
 
@@ -2803,6 +2804,8 @@ rsjs-island {
 .editorial-cover h1 {
   margin-block: 0.875rem 1rem;
   font-size: clamp(2.375rem, 1.625rem + 4.25vw, 4.25rem);
+  /* Account for the space before Geist's capital M and P at display sizes. */
+  text-indent: -0.075em;
 }
 
 .editorial-intro {
@@ -2834,10 +2837,6 @@ rsjs-island {
 
 .editorial-cover + section {
   margin-top: clamp(2.75rem, 4.25vw, 4rem);
-}
-
-.team-page {
-  container: team / inline-size;
 }
 
 .team-member {
@@ -2893,7 +2892,7 @@ rsjs-island {
   text-underline-offset: 0.25em;
 }
 
-@media (max-width: 52rem) {
+@container editorial (max-width: 49rem) {
   .team-member {
     grid-template-columns: min(28%, 10rem) minmax(0, 1fr);
     gap: 1.5rem clamp(1rem, 4vw, 2rem);
@@ -2913,16 +2912,21 @@ rsjs-island {
   }
 }
 
-@media (max-width: 22rem) {
+@container editorial (max-width: 20rem) {
   .team-page h1 {
     font-size: 2.125rem;
   }
 }
 
 /* With large text, stack the portrait and links before names split mid-word. */
-@container team (max-width: 17rem) {
+@container editorial (max-width: 17rem) {
   .editorial-cover {
     padding-block: 1.25rem;
+  }
+
+  .editorial-intro {
+    hyphens: auto;
+    overflow-wrap: anywhere;
   }
 
   .team-member {
@@ -2998,7 +3002,7 @@ rsjs-island {
   align-items: center;
   flex-wrap: wrap;
   min-width: 0;
-  row-gap: var(--brand-gap);
+  gap: var(--brand-gap) 0.375rem;
 }
 
 .brand-chooser > div:first-of-type {
@@ -3010,10 +3014,6 @@ rsjs-island {
   padding: 0.5rem 1rem;
   border: 1px solid var(--docs-border);
   cursor: pointer;
-}
-
-.brand-chooser label[for="brand-dark"] {
-  margin-left: 0.375rem;
 }
 
 /* The radio itself is the dot, keeping keyboard focus beside the label. */
@@ -3256,7 +3256,7 @@ rsjs-island {
   text-decoration: underline;
 }
 
-@media (max-width: 65rem) {
+@container editorial (max-width: 61rem) {
   .brand-pair figcaption p {
     grid-column: 1 / -1;
     margin-top: 0.25rem;
@@ -3267,7 +3267,7 @@ rsjs-island {
   }
 }
 
-@media (max-width: 48rem) {
+@container editorial (max-width: 45rem) {
   .brand-pair,
   .brand-split {
     grid-template-columns: minmax(0, 1fr);
@@ -3280,7 +3280,7 @@ rsjs-island {
   }
 }
 
-@media (max-width: 34rem) {
+@container editorial (max-width: 32rem) {
   .brand-chooser label {
     padding-inline: 0.75rem;
     font-size: 0.8125rem;
@@ -3305,7 +3305,7 @@ rsjs-island {
   }
 }
 
-@media (max-width: 22rem) {
+@container editorial (max-width: 20rem) {
   .brand-chooser > div:first-of-type {
     flex-basis: 100%;
   }
@@ -3317,6 +3317,41 @@ rsjs-island {
 
   .brand-kit h3 {
     font-size: 1rem;
+  }
+}
+
+/* Stack downloads when large text leaves too little space for a row. */
+@container editorial (max-width: 17rem) {
+  .brand-archive {
+    flex-direction: column;
+    padding: 0.75rem 0.5rem;
+    border-radius: 1rem;
+    gap: 0.25rem;
+    text-align: center;
+  }
+
+  .brand-archive span {
+    padding: 0;
+    border: 0;
+  }
+
+  .brand-pair figcaption {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .brand-formats {
+    grid-area: auto;
+    flex-wrap: wrap;
+    margin-top: 0.75rem;
+  }
+
+  .brand-swatches {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .brand-kit h2,
+  .brand-specimens dd:last-child {
+    font-size: min(2rem, 17cqi);
   }
 }
 
