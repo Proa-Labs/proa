@@ -181,7 +181,9 @@ Router::new()
     .document(SiteDocument)
 ```
 
-Moving from the catalog to a product keeps both layouts. Going to Support keeps `SiteLayout` and removes `ShopLayout`. Layouts stack, but only the closest document runs. A different document causes a full page load.
+Moving from the catalog to a product keeps both layouts. Going to Support keeps `SiteLayout` and removes `ShopLayout`. Layouts stack, but only the closest document runs. A completed Suspense swap can stay in a shared layout when its content matches the next page.
+
+Proa loads a new document when the document, head stylesheets or scripts change. It also reloads if either page includes an RSJS query or shared state seed table (`#rsjs-query-seed-table` or `#rsjs-shared-state-seed-table`). This gives the new page a fresh copy of its server data.
 
 When the sidebar depends on an account, take an extractor before the outlet, as in [Desk's workspace layout](https://github.com/Proa-Labs/proa/tree/main/examples/desk/src/app/workspace). Use `data-workspace={account.id}` on the wrapper so switching accounts replaces the sidebar even when the names match.
 

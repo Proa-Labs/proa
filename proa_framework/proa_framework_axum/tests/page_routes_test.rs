@@ -1183,7 +1183,17 @@ async fn navigation_module_respects_mount_nonce_and_http_method() {
             "public, max-age=31536000, immutable"
         );
         let bytes = text(asset).await;
-        assert_eq!(bytes, include_str!("../src/route/navigation.js"));
+        let (declaration, source) = bytes.split_once('\n').unwrap();
+        let tag = declaration
+            .strip_prefix("const streamRuntimeTag = ")
+            .unwrap()
+            .strip_suffix(';')
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<String>(tag).unwrap(),
+            proa_stream::inline_runtime_tag()
+        );
+        assert_eq!(source, include_str!("../src/route/navigation.js"));
         let head = app
             .clone()
             .oneshot(Request::head(local).body(Body::empty()).unwrap())
@@ -1441,6 +1451,11 @@ async fn an_async_page_loads_data_and_streams_its_slow_section() {
     while let Some(chunk) = body.next().await {
         sent.push_str(std::str::from_utf8(&chunk.unwrap()).unwrap());
     }
+    // Only streaming scripts following the navigation bootstrap are safe
+    // to ignore when comparing a full response to a layout visit.
+    let boot = sent.find("data-proa-navigation=").unwrap();
+    let runtime = sent.find(proa_stream::inline_runtime_tag()).unwrap();
+    assert!(boot < runtime, "{sent}");
     // The slow section follows in a base64 template: `<p data-slow>Slow</p>`.
     assert!(sent.contains("PHAgZGF0YS1zbG93PlNsb3c8L3A+"), "{sent}");
     assert_eq!(store.lookups.load(Ordering::SeqCst), 2);

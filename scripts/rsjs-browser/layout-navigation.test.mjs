@@ -5,11 +5,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { linkedTest } from './linked.mjs';
 
-const navigation = readFileSync(new URL(
+const moduleSource = readFileSync(new URL(
     '../../proa_framework/proa_framework_axum/src/route/navigation.js', import.meta.url,
 ), 'utf8');
 
-linkedTest('layout-navigation', async ({ page }) => {
+linkedTest('layout-navigation', async ({ page, files }) => {
+    const runtimeTag = files.get('runtime.html');
+    const navigation = `const streamRuntimeTag = ${JSON.stringify(runtimeTag)};\n${moduleSource}`;
     // Use the real linked HTML, owner modules and runtime. Only the HTTP
     // transport is simulated. The Axum tests cover the server representation.
     const [nav, aside, counter, footer, toggle] = await page.locator('rsjs-island').evaluateAll(roots => roots.map(root => ({
@@ -20,9 +22,14 @@ linkedTest('layout-navigation', async ({ page }) => {
     let payload = response => response;
     let extraHead = '';
     await page.route('**/navigation.js', route => route.fulfill({ body: navigation, contentType: 'text/javascript' }));
-    // A CDN can append a module and a newline to full HTML only. The JSON
-    // layout response still contains exactly what the origin rendered.
+    // A CDN can append a module and a newline to full HTML only. Out-of-order
+    // Suspense also appends Proa's $proaBatch runtime and swap scripts to full
+    // HTML only. The JSON layout response still contains only origin markup.
     const beacon = '\n<script type="module" src="/beacon.mjs"></script>\n';
+    const suspenseTail = files.get('tail.html');
+    const placeholder = id => `<!--proa:start:${id}--><em>loading</em><!--proa:end:${id}-->`;
+    let timeoutInLayout = false;
+    let extraBodyScript = '';
     await page.route('**/beacon.mjs', route => route.fulfill({ body: '', contentType: 'text/javascript' }));
     await page.route('**/_proa/visit', route => {
         const request = route.request();
@@ -36,6 +43,7 @@ linkedTest('layout-navigation', async ({ page }) => {
         const slug = new URL(request.url()).pathname.split('/').pop();
         const client = request.headers()['x-proa-client'] === 'layout';
         const account = slug === 'other' ? 'beta' : 'alpha';
+        const placeholders = [1, 7, 3, timeoutInLayout ? 9 : 2].map(placeholder).join('');
         const inner = slug === 'settings' ? 3 : 2;
         const island = slug === 'billing' ? toggle : counter;
         const links = ['home', 'billing', 'settings', 'other', 'reload', 'invite'].map(name =>
@@ -47,15 +55,16 @@ linkedTest('layout-navigation', async ({ page }) => {
         const html = `<!doctype html><html data-proa-local-class="dark"><head><title>${slug}</title>` +
             '<script data-proa-once>document.documentElement.classList.add("dark")</script>' +
             extraHead + '<noscript><link rel="stylesheet" href="/no-js.css" /></noscript></head><body style="min-height:2200px">' +
-            `<nav data-account="${account}">${links}${nav.html}<input aria-label="Draft"></nav>` +
+            `<nav data-account="${account}">${links}${nav.html}<input aria-label="Draft"><template></template>` +
+            `<p>Hi ${client ? 'Ada' : placeholder(timeoutInLayout ? 2 : 9)}!</p></nav>` +
             `<template><template>menu for ${account}</template></template>` +
             `<!--proa:outlet:1--><aside>${aside.html}</aside>` +
             `<main style="height:200px;overflow:auto"><!--proa:outlet:${inner}-->` +
-            `<h1>${slug}</h1>${island.html}<noscript><i>Fallback</i></noscript>` +
+            `<h1>${slug}</h1>${island.html}${client ? '' : placeholders}<noscript><i>Fallback</i></noscript>` +
             '<div style="height:1000px"></div><!--/proa:outlet--></main><!--/proa:outlet-->' +
             `<footer>${footer.html}</footer>` +
             `<script type="module" src="/_proa/navigation.js" data-proa-navigation="0"></script>` +
-            `${client ? '' : assets + beacon}</body></html>`;
+            `${client ? extraBodyScript : assets + beacon + extraBodyScript}</body></html>${client ? '' : suspenseTail}`;
         if (client) {
             visits.push(slug);
             return route.fulfill({ json: payload({ html, assets }), headers: { 'x-proa-navigation': '1' } });
@@ -75,6 +84,11 @@ linkedTest('layout-navigation', async ({ page }) => {
         assert.equal(await button.textContent(), value);
     };
     await page.goto('http://localhost/page/home');
+    assert.equal(await page.locator('nav p').textContent(), 'Hi Ada!');
+    assert.equal(await page.locator('nav p').evaluate(node => node.childNodes.length), 3);
+    assert.equal(await page.locator('[data-single]').textContent(), 'one');
+    assert.deepEqual(await page.locator('[data-batch]').allTextContents(), ['seven', 'three']);
+    assert.equal(await page.locator('main em').count(), 1);
     await count('nav', '1');
     await count('aside', '1');
     await count(leaf, '1');
@@ -105,6 +119,8 @@ linkedTest('layout-navigation', async ({ page }) => {
     await click('billing');
     await visible('billing');
     assert.deepEqual(checks, ['/page/billing']);
+    assert.deepEqual(visits, ['billing']);
+    assert.deepEqual(documents, ['home']);
     assert.ok(await page.evaluate(() => document.documentElement.classList.contains('dark')));
     assert.equal(await paneTop(), 0);
     assert.equal(await page.title(), 'billing');
@@ -235,6 +251,8 @@ linkedTest('layout-navigation', async ({ page }) => {
     // Leave the full HTML route alone so the browser can recover normally.
     for (const [slug, change] of [
         ['billing', ({ assets }) => ({ assets })],
+        ['home', ({ html, assets }) => ({ html: html.replace('</body>', () => runtimeTag + '</body>'), assets })],
+        ['billing', ({ html, assets }) => ({ html: html.replace('</body>', '<script>$proa(1);</script></body>'), assets })],
         ['home', ({ html, assets }) => ({ html: html.replace('</h1>', '</h1><script data-proa-once>run()</script>'), assets })],
         ['billing', ({ html, assets }) => ({ html, assets: assets + '<script>run()</script>' })],
         ['home', ({ html, assets }) => ({ html: html.replace('</body>', '<footer>Changed</footer></body>'), assets })],
@@ -348,6 +366,37 @@ linkedTest('layout-navigation', async ({ page }) => {
         release();
         await page.unroute('**/page/home', holdReload);
     }
+
+    // Only completed swaps can match a retained layout. A timeout leaves the
+    // fallback and markers in place, so the sibling needs a fresh document.
+    timeoutInLayout = true;
+    await page.goto('http://localhost/page/home');
+    assert.equal(await page.locator('nav p').textContent(), 'Hi loading!');
+    timeoutInLayout = false;
+    const beforeTimeout = documents.length;
+    await click('billing');
+    await visible('billing');
+    assert.deepEqual(documents.slice(beforeTimeout), ['billing']);
+    assert.equal(await page.locator('nav p').textContent(), 'Hi Ada!');
+
+    // Extra code after the exact runtime must execute on a full load. A
+    // lookalike on the current Page must also disable interception entirely.
+    const lookalike = runtimeTag.replace('</script>', 'window.__billingBooted=true;</script>');
+    extraHead = '';
+    for (const initial of [true, false]) {
+        extraBodyScript = initial ? lookalike : '';
+        await page.goto('http://localhost/page/home');
+        const visitsBefore = visits.length;
+        const docsBefore = documents.length;
+        extraBodyScript = lookalike;
+        await click('billing');
+        await visible('billing');
+        await page.waitForLoadState('load');
+        assert.deepEqual(visits.slice(visitsBefore), initial ? [] : ['billing']);
+        assert.deepEqual(documents.slice(docsBefore), ['billing']);
+        assert.equal(await page.evaluate(() => window.__billingBooted), true);
+    }
+    extraBodyScript = '';
 
     // A third-party head injection should fail closed once, then use native
     // visits instead of rendering and discarding every Page twice.

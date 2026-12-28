@@ -100,7 +100,17 @@ pub(super) fn registration() -> usize {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-const MODULE: &str = include_str!("navigation.js");
+// Build and fingerprint the asset once. The client can recognize the exact
+// inline loader emitted by this build without maintaining a second JS copy.
+static MODULE: LazyLock<String> = LazyLock::new(|| {
+    let tag = serde_json::to_string(proa_stream::inline_runtime_tag())
+        .expect("a static script tag is JSON serializable");
+    format!(
+        "const streamRuntimeTag = {tag};\n{}",
+        include_str!("navigation.js")
+    )
+});
+
 static PATH: LazyLock<String> = LazyLock::new(|| {
     let digest = proa_assets::sha256(MODULE.as_bytes());
     format!("/_proa/navigation.{}.js", &digest[..16])
@@ -240,7 +250,7 @@ pub(super) fn install(router: Router) -> Router {
                         (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
                         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
                     ],
-                    MODULE,
+                    MODULE.as_str(),
                 )
             }),
         )
