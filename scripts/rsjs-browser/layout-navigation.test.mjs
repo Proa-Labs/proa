@@ -11,7 +11,7 @@ const moduleSource = readFileSync(new URL(
 
 linkedTest('layout-navigation', async ({ page, files }) => {
     const runtimeTag = files.get('runtime.html');
-    const navigation = `const streamRuntimeTag = ${JSON.stringify(runtimeTag)};\n${moduleSource}`;
+    const navigation = `const streamRuntimeTag = ${JSON.stringify(runtimeTag)};\n${moduleSource}\nwindow.navigationTest = { snapshot, commonDepth };`;
     // Use the real linked HTML, owner modules and runtime. Only the HTTP
     // transport is simulated. The Axum tests cover the server representation.
     const [nav, aside, counter, footer, toggle] = await page.locator('rsjs-island').evaluateAll(roots => roots.map(root => ({
@@ -47,8 +47,10 @@ linkedTest('layout-navigation', async ({ page, files }) => {
         const inner = slug === 'settings' ? 3 : 2;
         const island = slug === 'billing' ? toggle : counter;
         const links = ['home', 'billing', 'settings', 'other', 'reload', 'invite'].map(name =>
+            (name === 'settings' ? '<span data-proa-pages="release-1">' : '') +
             `<a href="/page/${name}"${name === slug ? ' aria-current="page"' : ''}` +
-            `${name === 'reload' ? ' data-proa-reload' : ''}>${name}</a>`,
+            `${name === 'reload' ? ' data-proa-reload' : ''}>${name}</a>` +
+            (name === 'settings' ? '</span>' : ''),
         ).join('');
         const assets = '<script type="module" src="/rsjs-runtime.js"></script>' + counter.module +
             (island === counter ? '' : island.module);
@@ -84,6 +86,34 @@ linkedTest('layout-navigation', async ({ page, files }) => {
         assert.equal(await button.textContent(), value);
     };
     await page.goto('http://localhost/page/home');
+    // A script can wrap the outer outlet with a link. Its selection is
+    // part of both retained frames. Leaf and static menu links are separate.
+    const groups = await page.evaluate(() => {
+        const { snapshot, commonDepth } = window.navigationTest;
+        function make(version) {
+            const doc = new DOMParser().parseFromString(
+                '<body><a href="/wrap" id="wrap"><!--proa:outlet:1--><section>' +
+                '<!--proa:outlet:2--><div data-proa-pages="' + version + '"></div>' +
+                '<!--/proa:outlet--></section><!--/proa:outlet--></a>' +
+                '<a href="/footer" id="footer"></a>' +
+                '<script type="module" src="/_proa/navigation.js" data-proa-navigation="0"></script>',
+                'text/html',
+            );
+            const section = doc.querySelector('section');
+            section.insertAdjacentHTML('afterbegin', '<a href="/before" id="before"></a>');
+            section.insertAdjacentHTML('beforeend', '<a href="/after" id="after"></a>');
+            section.querySelector('div').innerHTML =
+                '<a href="/leaf" id="leaf"></a><nav data-proa-static="menu"><a href="/static"></a></nav>';
+            return snapshot(doc);
+        }
+        const current = make('one');
+        return {
+            links: current.frames.map(frame => frame.links.map(a => a.id)),
+            same: commonDepth(current, make('one')),
+            changed: commonDepth(current, make('two')),
+        };
+    });
+    assert.deepEqual(groups, { links: [['wrap', 'footer'], ['wrap', 'before', 'after']], same: 2, changed: 0 });
     assert.equal(await page.locator('nav p').textContent(), 'Hi Ada!');
     assert.equal(await page.locator('nav p').evaluate(node => node.childNodes.length), 3);
     assert.equal(await page.locator('[data-single]').textContent(), 'one');
@@ -110,6 +140,24 @@ linkedTest('layout-navigation', async ({ page, files }) => {
             },
         };
     });
+    // A changed href in an otherwise trusted menu still needs a probe.
+    const changed = page.waitForResponse(r => r.request().headers()['x-proa-path'] === '/page/edited');
+    await page.evaluate(() => {
+        const link = document.querySelector('[data-proa-pages] a');
+        link.href = '/page/edited';
+        link.focus();
+        link.href = '/page/settings';
+        link.blur();
+    });
+    await changed;
+    assert.deepEqual(checks.splice(0), ['/page/edited']);
+    // A deliberate hover over an unclassified link may warm the route
+    // check but must not run the destination handler.
+    const hovered = page.waitForResponse(r => r.request().headers()['x-proa-path'] === '/page/other');
+    await page.getByRole('link', { name: 'other', exact: true }).hover();
+    await hovered;
+    assert.deepEqual(checks.splice(0), ['/page/other']);
+    assert.deepEqual(visits, []);
     // Keyboard focus checks only the route table. Activation reuses that
     // answer without calling the Page early or repeating the check.
     const checking = page.waitForRequest('**/_proa/visit');
@@ -144,8 +192,26 @@ linkedTest('layout-navigation', async ({ page, files }) => {
     await visible('billing');
     assert.equal(await paneTop(), 240);
     await count(leaf, 'true');
+    // A long flat list used to make Range.intersectsNode walk preceding
+    // siblings for every anchor. Count calls rather than timing the browser.
+    await page.evaluate(() => {
+        const original = Range.prototype.intersectsNode;
+        window.linkChecks = 0;
+        Range.prototype.intersectsNode = function (node) {
+            if (node.localName === 'a') window.linkChecks++;
+            return original.call(this, node);
+        };
+    });
+    payload = ({ html, assets }) => ({
+        html: html.replace('</h1>', '</h1>' + '<a href="/page/home">item</a>'.repeat(2000)), assets,
+    });
     await click('settings');
     await visible('settings');
+    payload = response => response;
+    assert.equal(await page.locator('main a').count(), 2000);
+    assert.equal(await page.evaluate(() => window.linkChecks), 0);
+    assert.ok(!checks.includes('/page/settings'));
+    assert.equal(await page.locator('[aria-current]').textContent(), 'settings');
     assert.ok(await page.evaluate(() => shell === document.querySelector('nav') && !section.isConnected));
     await count('nav', '3');
     await count('aside', '1');
@@ -197,8 +263,14 @@ linkedTest('layout-navigation', async ({ page, files }) => {
 
     // A filter update after Stop must not resurrect a cancelled link.
     const replace = () => page.evaluate(() => history.replaceState({}, '', '?tab=one'));
-    await duringVisit('billing', () => page.evaluate(() => window.stop()));
+    await duringVisit('billing', async () => {
+        await page.locator('a[href="/page/billing"][data-proa-pending]').waitFor();
+        assert.equal(await page.locator('[data-proa-pending]').count(), 1);
+        await visible('reload');
+        await page.evaluate(() => window.stop());
+    });
     await page.waitForFunction(() => !navigation.transition && location.pathname === '/page/reload');
+    assert.equal(await page.locator('[data-proa-pending]').count(), 0);
     await replace();
     await page.waitForFunction(() => !navigation.transition);
     assert.equal(new URL(page.url()).pathname, '/page/reload');
@@ -250,6 +322,7 @@ linkedTest('layout-navigation', async ({ page, files }) => {
     // Each incompatible response must produce a real document visit.
     // Leave the full HTML route alone so the browser can recover normally.
     for (const [slug, change] of [
+        ['settings', ({ html, assets }) => ({ html: html.replace('release-1', 'release-2'), assets })],
         ['billing', ({ assets }) => ({ assets })],
         ['home', ({ html, assets }) => ({ html: html.replace('</body>', () => runtimeTag + '</body>'), assets })],
         ['billing', ({ html, assets }) => ({ html: html.replace('</body>', '<script>$proa(1);</script></body>'), assets })],

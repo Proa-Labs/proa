@@ -37,5 +37,5 @@ docker run "${smoke[@]}" --volume "$tools:/tools" \
 docker run "${smoke[@]}" --volume "$tools:/tools:ro" --shm-size=1g \
   --env PLAYWRIGHT_MODULE=file:///tools/node_modules/playwright/index.mjs \
   mcr.microsoft.com/playwright:v1.61.1-noble@sha256:5b8f294aff9041b7191c34a4bab3ac270157a28774d4b0660e9743297b697e48 \
-  node /work/browser-smoke.mjs http://proa-release:5000
+  node /work/browser-smoke.mjs http://proa-release:5000 "$GITHUB_SHA"
 echo "image-id=$image" >> "$GITHUB_OUTPUT"

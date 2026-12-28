@@ -811,6 +811,24 @@ After the video."#;
     }
 
     #[test]
+    fn counts_visible_fence_lines_without_an_extra_trailing_line() {
+        for (source, count) in [("", 0), ("one\n", 1), ("one\n\nthree\n", 3), ("one\n\n", 2)] {
+            let rendered = render_markdown(
+                &format!("```text\n{source}```"),
+                Path::new("docs/index.md"),
+                &MarkdownPipeline::default().code_highlighting(CodeHighlight::new()),
+            );
+            assert!(
+                rendered
+                    .html
+                    .contains(&format!(r#"data-code-line-count="{count}""#)),
+                "{:?}",
+                rendered.html
+            );
+        }
+    }
+
+    #[test]
     fn highlights_rust_semantically_without_changing_copy_text() {
         let code = concat!(
             "pub fn render() {\n",

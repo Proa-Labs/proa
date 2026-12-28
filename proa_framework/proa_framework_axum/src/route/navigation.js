@@ -18,6 +18,7 @@ const streamTimeoutPattern = /^proa:timeout:\d+$/;
 const base = new URL('../', import.meta.url).pathname.replace(/\/$/, '');
 const loads = new Map();
 const targets = new Map();
+const pageLinks = new WeakMap();
 let runtimeUrl;
 
 function isStreamScript(script, boot) {
@@ -110,12 +111,29 @@ function snapshot(doc) {
   // Each layout owns one child. Require a single properly nested chain,
   // including when a table parser or customer script moved the markers.
   const frames = [];
-  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_COMMENT);
+  // A link belongs to the layout open at its position. Checking two
+  // DOM Ranges per link and frame can walk every preceding sibling for
+  // every link. Collect them in document order during the marker scan.
+  const groups = [];
+  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_COMMENT);
   let closed = 0;
   for (let node; (node = walker.nextNode());) {
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      if (node.localName === 'a' && node.hasAttribute('href') && !node.closest('[data-proa-static]')) {
+        (groups[frames.length - closed] ??= []).push(node);
+      }
+      continue;
+    }
     if (node.data.startsWith('proa:outlet:')) {
       if (closed || !/^proa:outlet:\d+$/.test(node.data)) return null;
       frames.push({ start: node });
+      // A link enclosing an outlet also intersects the nested layout.
+      // Its start precedes every other anchor in that child.
+      const ancestors = [];
+      for (let a = node.parentElement?.closest('a[href]'); a; a = a.parentElement?.closest('a[href]')) {
+        if (!a.closest('[data-proa-static]')) ancestors.push(a);
+      }
+      if (ancestors.length) groups[frames.length] = ancestors.reverse();
     } else if (node.data === '/proa:outlet') {
       const frame = frames[frames.length - ++closed];
       if (!frame || frame.start.parentNode !== node.parentNode) return null;
@@ -125,14 +143,13 @@ function snapshot(doc) {
   if (!closed || closed !== frames.length ||
       !(frames[0].end.compareDocumentPosition(boot) & Node.DOCUMENT_POSITION_FOLLOWING)) return null;
 
-  const links = Array.from(doc.body.querySelectorAll('a[href]')).filter(link => !link.closest('[data-proa-static]'));
   for (const [index, frame] of frames.entries()) {
     const parent = frames[index - 1];
     const before = between(doc, parent?.start, frame.start);
     const after = between(doc, frame.end, parent?.end);
     frame.before = signature(before, initial);
     frame.after = signature(after, initial);
-    frame.links = links.filter(a => before.intersectsNode(a) || after.intersectsNode(a));
+    frame.links = groups[index] ?? [];
   }
   // Keep styles, fonts and executable head scripts only when the document
   // still requires the same ones. A different document gets a real visit.
@@ -153,7 +170,21 @@ function snapshot(doc) {
   const documentKey = JSON.stringify([root.outerHTML, doc.head.cloneNode(false).outerHTML,
     doc.body.cloneNode(false).outerHTML, head]);
   const key = boot.dataset.proaNavigation + '.' + frames[0].start.data.slice('proa:outlet:'.length);
-  return { frames, documentKey, key, headCount: head.length };
+  // Index only the original links in a server-declared set. A client edit
+  // of an href or a new descendant must still take the ordinary path check.
+  let revision;
+  for (const group of doc.body.querySelectorAll('[data-proa-pages]')) {
+    const version = group.dataset.proaPages;
+    if (!version) continue;
+    if (revision && revision !== version) return null;
+    revision = version;
+    for (const link of group.querySelectorAll('a[href]')) {
+      if (link instanceof HTMLAnchorElement && inRouter(link) && !link.closest(nativeLink)) {
+        pageLinks.set(link, link.href);
+      }
+    }
+  }
+  return { frames, documentKey, key, headCount: head.length, revision };
 }
 
 // A tag manager or extension may insert a script or style before this
@@ -178,7 +209,7 @@ function extraHeadNodes(current, next) {
 }
 
 function commonDepth(current, next) {
-  if (!next) return 0;
+  if (!next || (current.revision && next.revision && current.revision !== next.revision)) return 0;
   if (next.documentKey !== current.documentKey) {
     extraHeadNodes(current, next);
     return 0;
@@ -254,16 +285,22 @@ async function installModules(modules, nonce) {
 // A link can leave this router without leaving the origin. Ask Proa's
 // match endpoint about the path alone, never GET a possibly unrelated
 // destination to discover its type. Remember the answer for repeat visits.
-function canVisit(pathname) {
+function rememberTarget(pathname, result) {
+  if (!targets.has(pathname) && targets.size >= 256) targets.delete(targets.keys().next().value);
+  targets.set(pathname, result);
+}
+
+function canVisit(url, link = url) {
+  if (pageLinks.get(link) === url.href) return true;
+  const { pathname } = url;
   if (!targets.has(pathname)) {
-    if (targets.size >= 256) targets.delete(targets.keys().next().value);
     const check = fetch(new URL('visit', import.meta.url), {
       method: 'HEAD', cache: 'no-store', mode: 'same-origin', redirect: 'manual',
       headers: { 'X-Proa-Path': pathname.slice(base.length) || '/' },
     }).then(response => {
       return response.status === 204 ? response.headers.get('X-Proa-Navigation') === '1' : null;
     }, () => undefined);
-    targets.set(pathname, check);
+    rememberTarget(pathname, check);
     // Only a definitive answer belongs in the cache. A later attempt may
     // succeed after Stop, a network interruption or a transient error.
     check.then(result => {
@@ -273,8 +310,34 @@ function canVisit(pathname) {
   return targets.get(pathname);
 }
 
-async function loadPage(url, signal, current) {
-  const supported = await canVisit(url.pathname);
+// A fast visit should never flash a busy indicator. Release it on Stop
+// even when the route probe is still running for another consumer.
+async function loadWithFeedback(url, signal, current, link) {
+  if (signal.aborted) return;
+  if (!link || link.hasAttribute('data-proa-pending')) return loadPage(url, signal, current, link);
+  let marked = false;
+  const timer = setTimeout(() => {
+    if (link.isConnected && link.href === url.href && !link.hasAttribute('data-proa-pending')) {
+      link.setAttribute('data-proa-pending', '');
+      marked = true;
+    }
+  }, 120);
+  const clear = () => {
+    clearTimeout(timer);
+    if (marked) link.removeAttribute('data-proa-pending');
+    marked = false;
+  };
+  signal.addEventListener('abort', clear, { once: true });
+  try {
+    return await loadPage(url, signal, current, link);
+  } finally {
+    signal.removeEventListener('abort', clear);
+    clear();
+  }
+}
+
+async function loadPage(url, signal, current, link) {
+  const supported = await canVisit(url, link);
   if (supported === undefined || signal.aborted) return;
   if (!supported) return null;
   const headers = { 'X-Proa-Client': 'layout', 'X-Proa-Layout': current.key, Accept: 'text/html' };
@@ -345,6 +408,8 @@ function applyPage(current, page, source, url, offsets) {
   between(document, start, end).deleteContents();
   end.before(fragment);
   current.frames.splice(depth, Infinity, ...next.frames.slice(depth));
+  current.revision = next.revision;
+  rememberTarget(url.pathname, true);
   for (let i = 0; i < depth; i++) {
     current.frames[i].links.forEach((link, j) => {
       const incoming = next.frames[i].links[j];
@@ -434,9 +499,10 @@ function startNavigation(boot, current) {
     }
   }
   remember();
-  targets.set(location.pathname, true);
+  rememberTarget(location.pathname, true);
   // Overlap the path check with the gesture, without fetching Page data
   // until the user follows the link. Activation reuses the same promise.
+  let hover;
   function prepare(event) {
     const link = event.target.closest?.('a[href]');
     if (!(link instanceof HTMLAnchorElement) || event.defaultPrevented ||
@@ -444,8 +510,18 @@ function startNavigation(boot, current) {
           event.metaKey || event.altKey || event.shiftKey)) ||
         (link.target && link.target.toLowerCase() !== '_self') ||
         link.closest(nativeLink) || !inRouter(link) || asset.test(link.pathname)) return;
-    canVisit(link.pathname);
+    if (event.type === 'pointerover') {
+      if (event.pointerType === 'touch' || (event.relatedTarget instanceof Node && link.contains(event.relatedTarget))) return;
+      clearTimeout(hover);
+      hover = setTimeout(() => {
+        if (link.isConnected && link.matches(':hover') && inRouter(link) &&
+            !link.closest(nativeLink) && !asset.test(link.pathname)) canVisit(link);
+      }, 80);
+    } else {
+      canVisit(link);
+    }
   }
+  document.addEventListener('pointerover', prepare);
   document.addEventListener('pointerdown', prepare);
   document.addEventListener('focusin', prepare);
   navigation.addEventListener('currententrychange', () => {
@@ -525,7 +601,7 @@ function startNavigation(boot, current) {
     pending = event;
     const previous = owner?.url ?? displayed;
     let request;
-    const load = () => request ??= loadPage(url, event.signal, current).catch(() => null);
+    const load = () => request ??= loadWithFeedback(url, event.signal, current, source).catch(() => null);
     event.intercept({
       focusReset: 'manual',
       // Browsers without precommit start the same request in the handler.

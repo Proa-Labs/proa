@@ -139,6 +139,36 @@ async fn page_negotiation_distinguishes_readers_crawlers_and_explicit_requests()
 }
 
 #[tokio::test]
+async fn every_hinted_menu_destination_is_a_registered_page() {
+    let app = crate::app();
+    let docs = docs::docs();
+    let mut items = docs.nav.iter().collect::<Vec<_>>();
+    let mut paths = std::collections::BTreeSet::from([docs.config.base_path]);
+    while let Some(item) = items.pop() {
+        if let Some(path) = item.path {
+            paths.insert(path);
+        }
+        items.extend(item.children);
+    }
+    assert!(paths.len() > 1);
+    for path in paths {
+        let request = Request::head("/_proa/visit")
+            .header("x-proa-path", path)
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT, "{path}");
+        assert!(
+            response
+                .headers()
+                .get("x-proa-navigation")
+                .is_some_and(|v| v == "1"),
+            "expected a Page for {path}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn layout_visits_reuse_only_the_contents_of_both_sidebar_wrappers() {
     let app = crate::app();
     let page = docs::docs().page_for_path("/docs/guides/billing").unwrap();
