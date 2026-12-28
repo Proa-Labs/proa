@@ -79,9 +79,30 @@ services:
       start_period: 5s
     ports:
       - "127.0.0.1:3000:3000"
+    stop_grace_period: 35s
 ```
 
+The health check runs `curl` inside the container. The fallback Dockerfile above installs it. The Dockerfile from `--deploy docker` does not, so add `curl` to the `apt-get install` line of its runtime stage.
+
+On SIGTERM the generated server stops accepting connections and gives open requests up to 30 seconds to finish. Docker kills a container after 10 seconds by default, so `stop_grace_period` gives it time to drain.
+
 Bind to `127.0.0.1:3000`, not `0.0.0.0:3000`. Publishing to all interfaces bypasses the host firewall on most Docker installs and exposes the app directly.
+
+### Keep SQLite data
+
+`proa new site` uses the `app` template by default, which stores a SQLite database in `/app/data`. Mount a volume there, or the data is lost when the container is replaced:
+
+```yaml filename="compose.yaml"
+services:
+  web:
+    volumes:
+      - app-data:/app/data
+
+volumes:
+  app-data:
+```
+
+Run one replica with SQLite. For a site without a database, pass `--database none` or `--template marketing`.
 
 ### Beside an existing app
 
@@ -108,7 +129,8 @@ services:
 
 ```caddyfile filename="Caddyfile"
 example.com {
-    handle /rooms/* {
+    @proa path /rooms/* /_proa/*
+    handle @proa {
         reverse_proxy proa:3000
     }
     handle {
@@ -116,6 +138,8 @@ example.com {
     }
 }
 ```
+
+Proa pages load their stylesheets, fonts and browser modules from `/_proa/`, so send that prefix to Proa from the start.
 
 Move one path prefix at a time. The proxy config is the migration progress bar.
 
@@ -144,7 +168,8 @@ Three more things a platform would have handled, in the order they bite:
 
 When `docker compose up -d` recreates a single application container, it does
 not provide a readiness-gated traffic swap. Use parallel containers and a proxy
-cutover when that interruption is unacceptable.
+cutover when that interruption is unacceptable. This runs two containers at once,
+so do not use it with SQLite.
 
 Start the new version alongside, prove it healthy, then move traffic:
 

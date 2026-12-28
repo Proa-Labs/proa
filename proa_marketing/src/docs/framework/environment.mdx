@@ -3,7 +3,9 @@ title: Environment variables
 description: Configure a deployed Proa app without rebuilding the binary.
 ---
 
-One release binary runs in every environment. Read bind address, origin, and secrets once at startup; managed public assets load automatically from `app.assets/` beside the binary:
+One release binary runs in every environment. Read bind address, origin, and secrets once at startup; managed public assets load automatically from `app.assets/` beside the binary.
+
+New sites include `src/config.rs` with a `Config::from_env()` that reads `PROA_HOST`, `PORT` and `PROA_BASE_PATH`. Extend it, or write your own:
 
 ```rust filename="src/config.rs"
 use std::{env, net::{IpAddr, SocketAddr}};
@@ -47,8 +49,9 @@ Keep the contract small and explicit:
 |----------|----------|-----|
 | `PROA_HOST` | No | Bind host (`0.0.0.0` in containers, `127.0.0.1` behind a same-host reverse proxy). `proa start --host` sets this. |
 | `PORT` | No | Bind port. Container platforms often inject this. |
+| `PROA_BASE_PATH` | No | Public URL prefix when a proxy strips it, such as `/apps/demo`. Startup code reads it and passes it to `with_base_path`; generated sites already do. |
 | `PROA_PUBLIC_ASSETS` | No | Overrides where `FrameworkBuilder::try_build()` loads the public asset catalog mounted at `/_proa/immutable` and `/_proa/mutable`. Unset, the server loads `app.assets/` beside its executable. |
-| `PROA_ASSET_PREFIX` | No | URL the bundle's `public/` directory was uploaded to, such as `https://cdn.example.com/site`. When set, `cx.url("public/...")`, font URLs, and bundled RSJS module URLs start with it instead of the base path. Read at startup; ignored under `proa dev`. See [serving assets from a static host](/docs/framework/deployment#serving-assets-from-a-static-host). |
+| `PROA_ASSET_PREFIX` | No | URL the bundle's `public/` directory was uploaded to, such as `https://cdn.example.com/site`. When set, `cx.url("public/...")`, font URLs, and bundled RSJS module URLs start with it instead of the base path. Read at startup; ignored under `proa dev` unless you pass `--no-reload`. See [serving assets from a static host](/docs/framework/deployment#serving-assets-from-a-static-host). |
 | `RUST_LOG` | No | `tracing_subscriber` filter, usually `info` in production. |
 | `PUBLIC_BASE_URL` | Usually | Absolute origin for metadata, canonical URLs, emails, and webhooks. |
 | `TRUSTED_ORIGIN` | If needed | Browser origin allowed to send unsafe cross-origin requests. |
@@ -84,7 +87,7 @@ That config value then travels to exactly one place: the application boundary.
 
 Use runtime config where you build the router. `try_build()` loads `app.assets/` (or `PROA_PUBLIC_ASSETS`) and applies `PROA_ASSET_PREFIX` automatically:
 
-```rust filename="src/app.rs"
+```rust filename="src/app/mod.rs"
 use axum::Router;
 use proa::axum::FrameworkBuilder;
 
@@ -149,7 +152,7 @@ Keep these separate:
 
 | Variable | Phase | Notes |
 |----------|-------|-------|
-| `PROA_VERSION` | Build | Pins the CLI installed by the Dockerfile or CI installer. Public Proa dependencies require no GitHub credential or registry token. |
+| `PROA_CLI_VERSION` | Build | Pins the CLI in the generated Dockerfile and CI workflow. The install script reads `PROA_VERSION` instead. Public Proa dependencies require no GitHub credential or registry token. |
 | `PROA_PUBLIC_ASSETS` | Runtime | Set only for a catalog stored away from the binary. |
 | `DATABASE_URL` | Runtime | App startup or handlers read it. |
 | `PUBLIC_BASE_URL` | Runtime | Safe to expose only if you explicitly render it. |
@@ -163,7 +166,7 @@ Runtime variables stay on the server unless you render them yourself.
 
 Proa never copies environment variables into the browser on your behalf. Whitelist values explicitly:
 
-```rust filename="src/layouts/root.rs"
+```rust filename="src/app/document.rs"
 pub struct PublicConfig {
     pub base_url: &'static str,
     pub analytics_enabled: bool,
@@ -191,7 +194,7 @@ Locally, the same variables come from your shell instead of a platform dashboard
 Use shell exports or a local `.env` loader:
 
 ```bash filename="Terminal"
-HOST=127.0.0.1 PORT=3000 RUST_LOG=debug proa run
+PROA_HOST=127.0.0.1 PORT=3000 RUST_LOG=debug proa run
 ```
 
 ```rust filename="src/main.rs"
@@ -206,9 +209,9 @@ async fn main() -> anyhow::Result<()> {
 }
 ```
 
-Keep `.env` out of git. Generated Proa projects already ignore `.env`.
+Keep `.env` out of git. Generated Proa projects already ignore `.env`. Except for the `origin` template, they also load it at startup in every build, from `Config::from_env()`.
 
-> **Good to know**: `dotenvy::dotenv()` sits behind `#[cfg(debug_assertions)]`, so the `.env` loader compiles out of any build with debug assertions off.
+> **Good to know**: In the sample above, `dotenvy::dotenv()` sits behind `#[cfg(debug_assertions)]`, so the `.env` loader compiles out of any build with debug assertions off.
 
 In production, the platform supplies the same values through the container or the service unit.
 
@@ -219,27 +222,27 @@ Set runtime variables on the container, not in the image:
 ```bash filename="Terminal"
 docker run --rm \
   -p 3000:3000 \
-  -e HOST=0.0.0.0 \
+  -e PROA_HOST=0.0.0.0 \
   -e PORT=3000 \
   -e RUST_LOG=info \
   -e PUBLIC_BASE_URL=https://example.com \
   hello-proa
 ```
 
-For Cloud Run and similar platforms, set `HOST=0.0.0.0`, read the injected `PORT`, and configure secrets through the platform secret manager.
+For Cloud Run and similar platforms, set `PROA_HOST=0.0.0.0`, read the injected `PORT`, and configure secrets through the platform secret manager.
 
 A systemd unit carries the same contract:
 
 ```ini filename="/etc/systemd/system/hello-proa.service"
 [Service]
-Environment=HOST=127.0.0.1
+Environment=PROA_HOST=127.0.0.1
 Environment=PORT=3000
 Environment=RUST_LOG=info
 Environment=PUBLIC_BASE_URL=https://example.com
 ExecStart=/opt/hello-proa/bin/hello-proa
 ```
 
-The server loads `/opt/hello-proa/bin/hello-proa.assets/`, the bundle `proa build` wrote beside the binary, so the unit needs no asset path.
+The server loads `/opt/hello-proa/bin/hello-proa.assets/`, the bundle `proa build --artifact-out` wrote beside the binary, so the unit needs no asset path.
 
 Use `EnvironmentFile=/etc/hello-proa/env` if you manage variables outside the unit file.
 

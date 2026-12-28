@@ -15,7 +15,7 @@ Use this page when you need the complete setup surface in one place. Use [Routin
 use axum::{routing::get, Router};
 use proa::{HeadConfig, HeadUrlPolicy};
 use proa::axum::{FrameworkBuilder, RouteResponse};
-use crate::{layouts::RootDocument, pages::HomePage};
+use crate::app::{document::RootDocument, home::HomePage};
 
 async fn home() -> RouteResponse {
     RouteResponse::ssr(RootDocument { children: HomePage })
@@ -52,17 +52,21 @@ The builder returns an Axum router; bind a TCP listener and pass both to `proa::
 | [`.without_rsjs_assets()`](#frameworkbuilder-base-paths-and-rsjs-assets) | Disable automatic RSJS serving when the app serves its own copies at the canonical paths. |
 | [`.with_public_assets(assets)`](/docs/framework/static-assets#managed-public-assets) | Supply a loaded `PublicAssets` catalog explicitly instead of the one from `PROA_PUBLIC_ASSETS` or beside the executable. |
 | `.with_static_service(router)` | Mount a router under `/static`. |
-| `.with_dynamic_routes(router)` | Merge an Axum router without a metadata map. |
+| `.with_dynamic_routes(router)` | Merge an Axum router, including one with Pages registered through `.page()`. |
 | `.with_dynamic_routes_and_metadata(router, metadata)` | Merge Proa route specs plus computed route metadata. |
 | `.with_body_limit(bytes)` | Override the global request body cap. |
 | `.with_cross_origin_protection(bool)` | Toggle browser cross-origin unsafe request protection. |
 | `.with_trusted_origin(origin)` | Add an exact trusted origin such as `https://admin.example.com`. |
-| `.with_security_headers(config)` | Configure frame policy, HSTS, and CSP. |
+| `.with_security_headers(config)` | Configure frame policy, HSTS, and a static CSP. |
+| [`.with_strict_csp()`](/docs/framework/security-headers) | Send a nonce-based Content Security Policy. Off by default. |
+| [`.with_csp_policy(policy)`](/docs/framework/security-headers#tuning-directives) | Send a nonce-based policy with your own directives, or in report-only mode. |
 | `.with_request_timeout(duration)` | Override the default request timeout. |
 | `.without_request_timeout()` | Disable the timeout layer. Prefer raising the timeout first. |
 | `.with_concurrency_limit(max)` | Add a global in-flight request cap. |
 | `.with_catch_panic(bool)` | Convert panics into plain 500 responses instead of resetting the connection. |
+| `.with_local_stream_executor(config)` | Size the worker pool for renders that are not `Send`. Defaults to one worker per available CPU. |
 | `.try_build()?` | Build the router, loading the public asset catalog from `PROA_PUBLIC_ASSETS` or from beside the executable, and return `FrameworkBuildError` on invalid discovery, public-asset, or RSJS configuration. |
+| `.build()` | Same as `.try_build()`, but panics on invalid configuration. |
 
 ## FrameworkBuilder Base Paths and RSJS Assets
 
@@ -80,7 +84,7 @@ These methods configure separate parts of the application:
 
 For an app exposed at `/apps/demo/` by a prefix-stripping proxy:
 
-```rust filename="src/app.rs"
+```rust filename="src/app/mod.rs"
 use proa::axum::{BasePath, FrameworkBuilder};
 
 let app = FrameworkBuilder::new()
@@ -91,7 +95,7 @@ let app = FrameworkBuilder::new()
 
 Keep routes such as `/docs/start` and `/static/...` unprefixed. Compose
 application links with `cx.url("/docs/start")` and handler redirects
-with `app_url("/")`. Pass the original, unprefixed manifest to the builder.
+with `app_url("/")`.
 
 See [linked island asset serving](/docs/framework/static-assets#serving-linked-island-assets)
 for the installed routes and custom-router alternative. The
@@ -127,17 +131,17 @@ Cross-origin protection, the 1 MiB body limit, and the 30-second request timeout
 
 ## FrameworkBuilder Static Services
 
-Mount generated assets under `/static`:
+Files in `public/` need no mount; the [asset catalog](/docs/framework/static-assets#managed-public-assets) serves them. Mount another directory under `/static`:
 
 ```rust
-use tower_http::services::ServeDir;
-
-let static_router = axum::Router::new().fallback_service(ServeDir::new("public"));
+use proa::axum::{standalone_static_router, FrameworkBuilder};
 
 let app = FrameworkBuilder::new()
-    .with_static_service(static_router)
+    .with_static_service(standalone_static_router("dist"))
     .try_build()?;
 ```
+
+`proa build` does not bundle that directory, so deploy it with the binary. A relative path resolves from the working directory of the running server.
 
 For public directories, keep untrusted writers out of the served tree. `ServeDir` rejects `..` traversal, but deployments should still treat symlinks and generated files deliberately.
 

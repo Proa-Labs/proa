@@ -19,14 +19,16 @@ The preset writes:
 ```proa-filetree filename="my-site/"
 Dockerfile
 .dockerignore
+DEPLOYMENT.md
 coolify.env.example
 COOLIFY.md
 README.md
+src/app/
 src/main.rs
 public/
 ```
 
-The generated server reads `PROA_HOST`, `PORT`, and `RUST_LOG`, and serves managed public assets under `/_proa/immutable` and `/_proa/mutable`. The Dockerfile installs a pinned, checksum-verified Proa CLI, builds with `proa build --locked --artifact-out /out/app`, copies that output directory (the binary and the asset catalog beside it) into the runtime stage, sets `PROA_HOST=0.0.0.0`, and exposes port `3000`. Public Proa dependencies resolve from crates.io without credentials.
+The generated server reads `PROA_HOST`, `PORT`, and `RUST_LOG`, and serves managed public assets under `/_proa/immutable` and `/_proa/mutable`. The Dockerfile installs a pinned Proa CLI (a checksum-verified binary on x86-64, a build from crates.io on ARM64), builds with `proa build --locked --artifact-out /out/app`, copies that output directory (the binary and the asset catalog beside it) into the runtime stage, sets `PROA_HOST=0.0.0.0`, and exposes port `3000`. Public Proa dependencies resolve from crates.io without credentials.
 
 Coolify needs matching application settings before it can build that image.
 
@@ -37,7 +39,7 @@ Coolify needs matching application settings before it can build that image.
 3. Choose the Dockerfile build pack or Dockerfile deployment type.
 4. Set the exposed port to `3000`.
 5. Add runtime variables from `coolify.env.example`.
-6. Set the health check path to `/healthz` for liveness. The generated `/readyz` also probes the database, so use it as the readiness check when one is configured.
+6. Set the health check path to `/healthz` for liveness. The generated `/readyz` also probes the database, so use it as the readiness check when one is configured. Coolify [runs HTTP checks inside the container](https://coolify.io/docs/applications/configuration/health-checks) with `curl` or `wget`, and the generated image has neither. Add `curl` to the `apt-get install` line of the Dockerfile's runtime stage first.
 7. Deploy.
 
 ## Building the image
@@ -105,7 +107,7 @@ Generated Axum sites include a cheap liveness route:
 curl -fsS https://example.com/healthz
 ```
 
-Use `/healthz` for Coolify's container health check. If the app needs database readiness, add a separate `/readyz` route and keep `/healthz` cheap.
+Use `/healthz` for Coolify's container health check. The generated `/readyz` also checks the database when one is configured, so keep `/healthz` cheap.
 
 Where that container gets built, on the VPS or in a pipeline, is the remaining decision.
 
@@ -127,7 +129,7 @@ Either way, run the image locally once before you point Coolify at it.
 
 ## Verifying before you deploy
 
-Before you deploy:
+Run `proa deploy coolify --check` to check the project's Coolify files. Then:
 
 - `proa build`
 - `docker build -t my-site .`

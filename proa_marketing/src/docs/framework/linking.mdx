@@ -1,10 +1,10 @@
 ---
 title: Linking and navigating
-description: Keep shared layouts mounted across Page visits with ordinary links, and choose when to reload the whole document.
-keywords: [cx.url, "cx.url()", base_path, BasePath, AppUrl, link, navigation, "persistent layouts", "data-proa-reload", "proa:render"]
+description: Get SPA-like navigation from ordinary links. Shared layouts stay mounted between Pages, and you choose when to reload the whole document.
+keywords: [cx.url, "cx.url()", base_path, BasePath, AppUrl, link, navigation, SPA, "single-page app", "client-side navigation", "soft navigation", "Navigation API", "persistent layouts", "data-proa-reload", "proa:render"]
 ---
 
-Use an anchor tag.
+Use an anchor tag. When two Pages share a [`.layout()`](/docs/framework/page-router#share-navigation-with-a-layout), the link behaves like one in a single-page app: the layout stays on screen and only the content inside it changes. This is built in. You write no client router, and the server still renders every Page.
 
 ```rust filename="src/components/nav.rs"
 html_sync! {
@@ -17,7 +17,7 @@ html_sync! {
 
 ## Why there is no Link component
 
-Every link has a real URL. It works before JavaScript loads, in a new tab and when a crawler follows it. If both Pages share a [layout](/docs/framework/page-router#share-navigation-with-a-layout), Proa can keep that part of the screen in place.
+Every link has a real URL. It works before JavaScript loads, in a new tab and when a crawler follows it. If both Pages share a layout, Proa can [keep that part of the screen in place](#persistent-layouts).
 
 ## Resolving URLs with `cx.url` under a path prefix
 
@@ -67,7 +67,7 @@ html_sync! {
 }
 ```
 
-`FrameworkBuilder` includes the navigation module on Pages with a layout. In a browser with Navigation API support, following the link requests the destination from the same server. Extractors and access checks still run. The browser compares the layouts in the two server responses, starting at the outside. It replaces the contents of the deepest matching outlet and updates the title and page metadata.
+`FrameworkBuilder` includes the navigation module on Pages with a layout. In a [supported browser](#browser-support), the module intercepts the browser's own [`navigate` event](https://developer.mozilla.org/en-US/docs/Web/API/Navigation/navigate_event) when you follow the link and requests the destination from the same server. Extractors and access checks still run. The browser compares the layouts in the two server responses, starting at the outside. It replaces the contents of the deepest matching outlet and updates the title and page metadata.
 
 | Where you go | What stays mounted |
 |---|---|
@@ -81,6 +81,20 @@ The comparison uses the original layout markup, so edits to a form, an open menu
 Use `aria-current="page"` or `data-active` on links to update the selected item. Keep the rest of each shared layout stable. Put content that should change on every visit inside the outlet. When two accounts can look identical, include an account identifier on the layout, such as `<section data-workspace={account.id}>`, to keep their local state separate.
 
 RSJS disposes islands in the outgoing content and starts the new islands. A visit that needs a different document, a per-Page browser policy, a new seed table or a deferred island loader can require a full reload. Direct visits and browsers without navigation support still receive complete HTML. Layout visits wait for the rendered response. For a Page that needs to [stream its shell immediately](/docs/core/streaming-ssr), use a document visit.
+
+### Browser support
+
+Layout visits use the browser's [Navigation API](https://developer.mozilla.org/en-US/docs/Web/API/Navigation_API), so the browser keeps control of the address bar, history and the Stop button.
+
+| Browser | First version with layout visits |
+|---|---|
+| Chrome and Edge | 135 |
+| Firefox | 147 |
+| Safari on macOS and iOS | 26.2 |
+
+In an older browser the same links load complete documents. You don't need a polyfill or a second code path.
+
+Proa replaces the content as soon as it is ready. It does not animate the change or call the View Transitions API.
 
 ### How a visit works
 
@@ -173,9 +187,9 @@ Proa ignores the contents of these wrappers when comparing the layouts. Changing
 
 The browser handles scrolling to a heading and restoring your place on Back and Forward. If the server returns an error or the layout changes between deployments, the reader loads the destination as a full page. If you stop a Back or Forward request before it receives a response, the current article stays open.
 
-## SPA-like navigation with Turbo Drive
+## Using Turbo Drive instead
 
-[Turbo Drive](https://turbo.hotwired.dev/handbook/drive) is not bundled with Proa. It is a backend-agnostic progressive enhancement that works with Proa's existing HTML responses. It intercepts eligible same-origin links, fetches the destination document, replaces the `<body>`, merges the `<head>`, and updates browser history. The server still owns routing and renders every destination; if JavaScript is unavailable, the anchors continue to perform normal document navigation.
+You don't need another library for SPA-like navigation between Pages that share a layout. If your site already uses [Turbo Drive](https://turbo.hotwired.dev/handbook/drive), or you want similar navigation in older browsers, Turbo works with Proa's existing HTML responses. It is not bundled with Proa. It intercepts eligible same-origin links, fetches the destination document, replaces the `<body>`, merges the `<head>`, and updates browser history. The server still owns routing and renders every destination; if JavaScript is unavailable, the anchors continue to perform normal document navigation.
 
 Install Turbo and import it once from your browser entry module:
 

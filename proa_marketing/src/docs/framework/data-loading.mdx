@@ -65,7 +65,7 @@ pub fn product_key(id: &str) -> LoadKey {
 }
 
 pub fn recommendations_key(id: &str) -> LoadKey {
-    LoadKey::typed("recommendations", id)
+    LoadKey::named("recommendations", id)
 }
 ```
 
@@ -111,7 +111,7 @@ impl<L: DataLoader> WebRender<L> for ProductPage {
 
 </CodeFile>
 
-<CodeFile name="src/routes/products.rs">
+<CodeFile name="src/endpoints/products.rs">
 
 ```rust
 use std::sync::Arc;
@@ -157,6 +157,8 @@ The model draws from [Haxl's](https://simonmar.github.io/bib/papers/haxl-icfp14.
 
 A later request loads the resource again unless the `DataLoader` adds cross-request caching with `StandardDataLoader` or a custom shared cache. `LoadHints` can direct cache policies supported by that loader. Components request values through `WebContext` from inside `WebRender`. See [Data caching](/docs/framework/caching).
 
+Pages registered with `.page()` get their loader from [`PageState`](/docs/framework/page-router#load-data-and-check-access). The handlers on this page pass one to `RouteResponse` directly.
+
 ## Continue The Data Into The Browser
 
 Server and browser caching are separate layers with an explicit handoff. `LoadKey` and `DataResolver` coordinate work while producing the response. If an interactive island needs to keep observing that data, pass the loaded value to `rsjs::query_with_initial(...)`. RSJS serializes it once into the response's query seed table, then installs it in the page-scoped browser cache under a structural `QueryKey`.
@@ -168,7 +170,7 @@ Server and browser caching are separate layers with an explicit handoff. `LoadKe
 | Hydrated page | `QueryKey` through the RSJS query cache | Cached data and one in-flight fetch across islands |
 | Browser mutation | Mutation invalidation keys | Fresh data is refetched for every observer of the affected query |
 
-Keep the same logical namespace and id on both sides—for example, `product` plus `sku_1`—but remember that `LoadKey` and `QueryKey` are different types with different lifetimes. Proa does not expose the server loader to the browser. The `query_with_initial(...)` call is the deliberate bridge.
+Keep the same logical namespace and id on both sides (for example, `product` plus `sku_1`), but remember that `LoadKey` and `QueryKey` are different types with different lifetimes. Proa does not expose the server loader to the browser. The `query_with_initial(...)` call is the deliberate bridge.
 
 <CodeExplorer>
 
@@ -353,7 +355,7 @@ Use a process-local cache only when that matches your deployment model. For hori
 
 ## Streaming Slow Sections
 
-Use `RouteResponse::ssr_stream_with_loader` and `Suspense` when a page has a fast shell plus independent slow sections:
+Use `RouteResponse::ssr_stream_with_loader` and `Suspense` when a page has a fast shell plus independent slow sections. `RouteResponse::ssr_with_loader` streams a `WebRender` page the same way.
 
 ```rust
 use proa::{html, html_sync};
@@ -637,7 +639,7 @@ impl<L: DataLoader> WebRender<L> for VerificationPanel {
 
 </CodeFile>
 
-<CodeFile name="src/routes/documents.rs">
+<CodeFile name="src/endpoints/documents.rs">
 
 ```rust
 use std::sync::Arc;
@@ -665,7 +667,7 @@ pub async fn document(
 
 </CodeFile>
 
-<CodeFile name="src/app.rs">
+<CodeFile name="src/app/mod.rs">
 
 ```rust
 use std::collections::HashMap;
@@ -676,7 +678,7 @@ use axum::Router;
 
 use crate::data::crypto_pipeline::{CryptoPipeline, Verification};
 use crate::data::loader::AppLoader;
-use crate::routes::documents::document;
+use crate::endpoints::documents::document;
 
 pub fn router(documents: HashMap<String, Vec<u8>>) -> Router {
     let parallelism =
@@ -701,7 +703,7 @@ fn verify_signature(input: Vec<u8>) -> Result<Verification, String> {
 
 </CodeExplorer>
 
-`src/app.rs` creates the pipeline once, while `src/routes/documents.rs` creates a fresh request-local `DataResolver` for each response. `DataResolver` deduplicates identical verification keys within that render; the shared pipeline controls concurrency across distinct jobs and requests. Replace the in-memory document map and `verify_signature` body with the application's storage and cryptography implementation.
+`src/app/mod.rs` creates the pipeline once, while `src/endpoints/documents.rs` creates a fresh request-local `DataResolver` for each response. `DataResolver` deduplicates identical verification keys within that render; the shared pipeline controls concurrency across distinct jobs and requests. Replace the in-memory document map and `verify_signature` body with the application's storage and cryptography implementation.
 
 Start known jobs with `PreparedLoader`, or place independent consumers in separate `Suspense` boundaries, so computation overlaps with other data loading and rendering instead of beginning only when the page must await its result.
 

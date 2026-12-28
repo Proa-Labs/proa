@@ -52,8 +52,10 @@ That gives you:
 ```proa-filetree
 Dockerfile
 .dockerignore
+DEPLOYMENT.md
 railway.json
 RAILWAY.md
+src/app/
 src/main.rs
 public/
 ```
@@ -150,6 +152,8 @@ railway link
 railway up
 ```
 
+In a generated site, `proa deploy railway` runs Proa's site check first and then `railway up`.
+
 Or connect the GitHub repository in the Railway dashboard and push. Railway builds on every commit to the linked branch.
 
 Then open **Settings → Networking → Generate Domain** to get a public URL. Without this step the service runs but nothing reaches it.
@@ -166,7 +170,9 @@ Do not set `PORT` or `PROA_HOST`. Railway manages `PORT`, and the Dockerfile set
 
 Railway polls `healthcheckPath` during deployment until it receives a successful `2xx` response, then switches traffic. It does not monitor that endpoint after activation. See [Railway healthchecks](https://docs.railway.com/deployments/healthchecks).
 
-Keep the liveness route cheap:
+The generated `railway.json` polls `/readyz`. With a database, that route runs a query, so a deploy fails if the database stays unavailable past `healthcheckTimeout`. Set `healthcheckPath` to `/healthz` if a deploy should not depend on the database.
+
+Generated sites define both handlers in `src/endpoints/health.rs`. If you wire a server by hand, keep the liveness route cheap:
 
 ```rust filename="src/main.rs"
 async fn healthz() -> &'static str {
@@ -174,7 +180,7 @@ async fn healthz() -> &'static str {
 }
 ```
 
-Checking your database here means a slow database fails your deploy. Put dependency checks on a separate `/readyz` route with `proa::axum::Readiness`, which probes fresh on every request and recovers without a restart.
+Put dependency checks on `/readyz`, for example with `proa::axum::Readiness`. It probes on every request and recovers without a restart.
 
 Railway sends the `Host` header `healthcheck.railway.app`. If you add host filtering later, allowlist it.
 
