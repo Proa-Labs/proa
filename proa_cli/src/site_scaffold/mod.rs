@@ -455,6 +455,7 @@ mod tests {
             }
         }
         assert!(home.contains("async fn render_head("));
+        assert!(home.contains("impl<L: DataLoader + 'static> WebRender<L> for HomePage"));
         assert!(!home.contains("const ROLE"));
         assert!(!home.contains("fn handler"));
         assert!(!home.contains("RouteResponse"));

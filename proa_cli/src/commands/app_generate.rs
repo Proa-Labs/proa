@@ -347,13 +347,8 @@ fn rust_type_name(name: &str) -> String {
 }
 
 fn add_module(source: &mut String, module: &str) {
-    let declaration = format!("pub mod {module};");
     if !scaffold::declares_module(source, module) {
-        if !source.ends_with('\n') {
-            source.push('\n');
-        }
-        source.push_str(&declaration);
-        source.push('\n');
+        scaffold::insert_module_line(source, &format!("pub mod {module};"));
     }
 }
 

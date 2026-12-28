@@ -75,7 +75,7 @@ def first_island_acceptance(cli, work, environment, packages, workspace_dependen
     run([cli, "new", "site", "first-island", "--no-git"], work, environment)
     project = work / "first-island"
     use_workspace(project, packages, workspace_dependencies)
-    inject_first_island(project)
+    inject_first_island(project, suspense=True)
     # Resolve the generated root package against the pinned workspace dependencies.
     run(["cargo", "tree", "--offline", "--depth", "0"], project, environment)
     run([cli, "check", "--root", project, "--locked"], project, environment)

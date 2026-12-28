@@ -472,6 +472,12 @@ fn app_generators_register_pages_layouts_and_endpoints_in_one_router() {
     );
     let source = fs::read_to_string(&router).unwrap();
     assert!(source.contains(r#".page_html("/about", about::AboutPage)"#));
+    let imports = source.find("use axum").unwrap();
+    for name in ["about", "guide_slug", "docs_layout"] {
+        let declaration = format!("pub mod {name};");
+        assert!(source[..imports].contains(&declaration), "{source}");
+        assert_eq!(source.matches(&declaration).count(), 1);
+    }
     assert!(source.contains(r#".page("/guide/{slug}", guide_slug::GuideSlugPage)"#));
     assert!(source.contains(".layout(docs_layout::DocsLayout)"));
     assert!(source.contains("axum::routing::post(endpoints::api_contact::handler)"));

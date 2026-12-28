@@ -126,7 +126,7 @@ impl<L: DataLoader> WebRenderSync<L> for FirstIsland {
 '''
 
 
-def inject_first_island(project: Path) -> None:
+def inject_first_island(project: Path, *, suspense: bool = False) -> None:
     """Make the first interactive edit to the default application.
 
     A site that declared its modules in the binary passed every check until
@@ -138,9 +138,13 @@ def inject_first_island(project: Path) -> None:
     island = "crate::components::first_island::FirstIsland"
     app_router = uses_app_router(project)
     home = project / ("src/app/home.rs" if app_router else "src/pages/home.rs")
-    # The home page is async, so the sync island is lifted into its template.
+    # Keep the older registry starters testable. The workspace starter must
+    # also accept a streaming boundary without editing the page's loader bound.
+    child = f"proa::to_async({island})"
+    if suspense:
+        child = f"proa::Suspense::new({child}, ())"
     source, rendered = re.subn(
-        r"(?m)^( +)<main>\n", lambda main: f"{main[0]}{main[1]}    {{proa::to_async({island})}}\n",
+        r"(?m)^( +)<main>\n", lambda main: f"{main[0]}{main[1]}    {{{child}}}\n",
         home.read_text(encoding="utf-8"), count=1)
     # The Markdown view has no counterpart for a browser-only control.
     source, omitted = re.subn(
