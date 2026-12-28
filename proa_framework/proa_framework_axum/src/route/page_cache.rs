@@ -28,6 +28,8 @@ use bytes::BytesMut;
 use futures::{stream, StreamExt};
 use http_body_util::BodyExt as _;
 use parking_lot::Mutex;
+pub(super) use proa_framework_core::response::set_downstream_cache_policy as downstream_policy;
+use proa_framework_core::VisitKind;
 use sha2::{Digest, Sha256};
 use tokio::{
     sync::{Mutex as AsyncMutex, OwnedMutexGuard},
@@ -727,7 +729,7 @@ where
 pub(super) fn bypass_request(request: &Request<Body>) -> bool {
     !matches!(*request.method(), Method::GET | Method::HEAD)
         // The JSON can omit regions held by one particular open document.
-        || super::navigation::requested(request.headers())
+        || VisitKind::from_headers(request.headers()) == VisitKind::Layout
         || !request.body().is_end_stream()
         || request.extensions().get::<proa_core::CspNonce>().is_some()
         || [
@@ -780,20 +782,6 @@ fn cacheable_head(layer: &PageCacheLayer, response: &Response) -> bool {
                 })
             })
         })
-}
-
-pub(super) fn downstream_policy(headers: &mut HeaderMap, policy: &'static str) {
-    for name in [
-        "cache-control",
-        "cdn-cache-control",
-        "cloudflare-cdn-cache-control",
-        "vercel-cdn-cache-control",
-    ] {
-        headers.insert(name, HeaderValue::from_static(policy));
-    }
-    headers.remove("surrogate-control");
-    headers.remove(header::EXPIRES);
-    headers.remove(header::AGE);
 }
 
 fn bypass(mut response: Response) -> Response {

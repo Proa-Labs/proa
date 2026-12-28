@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { linkedTest } from './linked.mjs';
 
 const moduleSource = readFileSync(new URL(
-    '../../proa_framework/proa_framework_axum/src/route/navigation.js', import.meta.url,
+    '../../proa_framework/proa_framework_core/src/navigation.js', import.meta.url,
 ), 'utf8');
 
 linkedTest('layout-navigation', async ({ page, files }) => {

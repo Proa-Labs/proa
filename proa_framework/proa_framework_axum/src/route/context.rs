@@ -589,12 +589,8 @@ where
 
     fn call(&mut self, mut req: axum::http::Request<Body>) -> Self::Future {
         req.extensions_mut().insert(self.base_path.clone());
-        // Check if this is a client-side navigation request
-        let is_client_request = req
-            .headers()
-            .get("X-Proa-Client")
-            .and_then(|v| v.to_str().ok())
-            .is_some();
+        let is_client_request =
+            proa_framework_core::VisitKind::from_headers(req.headers()).is_client();
         let current_method = req.method().clone();
         let current_headers = req.headers().clone();
         let current_uri = req.uri().clone();

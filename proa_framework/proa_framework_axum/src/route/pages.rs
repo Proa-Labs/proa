@@ -21,6 +21,7 @@ use proa_core::{
     HeadConfig, MdRender, MdRenderSync, NoLoader, RenderOutcome, RouteParam, SyncHeadOperation,
     WebContext, WebRender, WebRenderSync, WriteBuf, WriteError,
 };
+use proa_framework_core::{navigation as visit, VisitKind};
 use proa_macros::html;
 
 use super::cdn_cache::MayStore;
@@ -535,16 +536,16 @@ where
                 .unwrap_or(false);
         // Reject an incompatible client visit before either the layout or
         // the Page can fetch data. A document visit runs every extractor.
-        if navigation::requested(&parts.headers)
+        if VisitKind::from_headers(&parts.headers) == VisitKind::Layout
             && (!navigation
-                || !navigation::matches_shell(
+                || !visit::matches_shell(
                     &parts.headers,
                     document_key,
                     outer.map_or(0, |frame| frame.key),
                 ))
         {
             refuse_storage(parts);
-            return Err(navigation::document_visit());
+            return Err(visit::document_visit());
         }
         let mut index = 0..;
         frames.retain(|f| index.next() == closest || f.slot == Slot::Layout);
@@ -617,13 +618,17 @@ impl<L: DataLoader + 'static> Shell<L> {
         let mut body = page.into_outlet();
         for (key, layout) in self.layouts.into_iter().rev() {
             if self.navigation {
-                body = navigation::outlet(key, body);
+                body = Outlet::new(visit::outlet(key, body));
             }
             body = layout.wrap(body);
         }
         if self.navigation {
             let document = self.document.as_ref().map_or(0, |(key, _)| *key);
-            body = navigation::with_runtime(document, body);
+            body = Outlet::new(visit::with_runtime(
+                document,
+                navigation::PATH.as_str(),
+                body,
+            ));
         }
         let document = match self.document {
             Some((_, document)) => document.wrap(body),
@@ -643,14 +648,8 @@ impl<L: DataLoader + 'static> Shell<L> {
         } else {
             response.buffered().await
         };
-        if navigation
-            && response.status() == StatusCode::OK
-            && !navigation::document_policy(response.headers())
-        {
-            response.headers_mut().insert(
-                "x-proa-navigation",
-                axum::http::HeaderValue::from_static("1"),
-            );
+        if navigation {
+            visit::mark_page(&mut response);
         }
         response
     }

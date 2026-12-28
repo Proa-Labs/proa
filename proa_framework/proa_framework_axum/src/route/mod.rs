@@ -32,12 +32,12 @@ pub use metadata::{
     Metadata, MetadataRef, OpenGraph, OpenGraphImage, OpenGraphMedia, ResolvedMetadata,
     ResolvedOpenGraphImage, ResolvedOpenGraphMedia, TitleOnly,
 };
-pub use navigation::retains_layout_content;
 pub use page_cache::{PageCacheLayer, PageCacheService};
 pub use pages::{
     route_url, MarkdownPage, Outlet, PageLayout, PageRoutes, PageSource, PageState, RenderPage,
     Shell,
 };
+pub use proa_framework_core::retains_layout_content;
 pub use proa_framework_core::{ComputedOpenGraph, ResolvedOpenGraph};
 pub use representation::{
     explicit_markdown, explicit_markdown_async_with_loader, negotiate, negotiate_async_with_loader,
