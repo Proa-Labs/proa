@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { linkedTest } from './linked.mjs';
+import { outletLayout } from './outlet-layout.mjs';
 import { publicLayout } from './public-layout.mjs';
 
 const moduleSource = readFileSync(new URL(
@@ -484,4 +485,5 @@ linkedTest('layout-navigation', async ({ page, files }) => {
     assert.deepEqual(visits.slice(start), ['billing']);
     assert.deepEqual(documents.slice(-3), ['home', 'billing', 'settings']);
     await publicLayout(page);
+    await outletLayout(page);
 });

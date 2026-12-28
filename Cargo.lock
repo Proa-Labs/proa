@@ -3656,6 +3656,7 @@ name = "proa_framework_core"
 version = "0.4.5"
 dependencies = [
  "async-stream",
+ "base16ct",
  "bytes",
  "futures",
  "http",
@@ -3666,6 +3667,7 @@ dependencies = [
  "rsjs",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
  "tokio",
  "tracing",
