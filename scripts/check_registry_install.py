@@ -104,7 +104,9 @@ def generate_additions(proa: Path, project: Path, environment: dict[str, str], t
         run([str(proa), "generate", *command, "--root", str(project)], project, environment)
 
 
-FIRST_ISLAND = '''use proa::rsjs::{rsjs, signal};
+# Older published starters cannot build the client helper or the streaming
+# boundary below. Keep exercising their original counter when testing them.
+LEGACY_FIRST_ISLAND = '''use proa::rsjs::{rsjs, signal};
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
 
 #[derive(Debug, Clone, Copy)]
@@ -126,22 +128,53 @@ impl<L: DataLoader> WebRenderSync<L> for FirstIsland {
 '''
 
 
-def inject_first_island(project: Path, *, suspense: bool = False) -> None:
+FIRST_ISLAND = '''use proa::rsjs::{self, rsjs, signal};
+use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
+
+#[rsjs::client]
+fn lower_label(value: String) -> String {
+    value.to_lowercase()
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct FirstIsland;
+
+#[rsjs(component, client)]
+impl<L: DataLoader> WebRenderSync<L> for FirstIsland {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let count = signal(0_i64);
+        let name = rsjs::signal("all".to_string());
+        let endpoint: rsjs::Signal<String> = rsjs::signal(cx.url("/api/issues").to_string());
+        let label = rsjs::memo(|| lower_label(name.get()));
+        html_sync! {
+            <div data-first-island>
+                <button type="button" on_click={|_| count.update(|c| c + 1)}>"+"</button>
+                <span>{count.get()}</span>
+                <span>{label.get()}{endpoint.get()}</span>
+            </div>
+        }
+        .render(cx)
+    }
+}
+'''
+
+
+def inject_first_island(project: Path) -> None:
     """Make the first interactive edit to the default application.
 
     A site that declared its modules in the binary passed every check until
     this edit, then could not build its integration tests.
     """
-    (project / "src/components/first_island.rs").write_text(FIRST_ISLAND, encoding="utf-8")
+    app_router = uses_app_router(project)
+    component = FIRST_ISLAND if app_router else LEGACY_FIRST_ISLAND
+    (project / "src/components/first_island.rs").write_text(component, encoding="utf-8")
     modules = project / "src/components/mod.rs"
     modules.write_text(modules.read_text(encoding="utf-8") + "pub mod first_island;\n", encoding="utf-8")
     island = "crate::components::first_island::FirstIsland"
-    app_router = uses_app_router(project)
     home = project / ("src/app/home.rs" if app_router else "src/pages/home.rs")
-    # Keep the older registry starters testable. The workspace starter must
-    # also accept a streaming boundary without editing the page's loader bound.
+    # The default async page must accept Suspense without a loader bound edit.
     child = f"proa::to_async({island})"
-    if suspense:
+    if app_router:
         child = f"proa::Suspense::new({child}, ())"
     source, rendered = re.subn(
         r"(?m)^( +)<main>\n", lambda main: f"{main[0]}{main[1]}    {{{child}}}\n",
