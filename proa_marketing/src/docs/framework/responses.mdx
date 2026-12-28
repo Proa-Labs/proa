@@ -21,9 +21,9 @@ pub async fn handler() -> RouteResponse {
 
 Pass a typed loader to `RouteResponse::ssr_with_loader(page, loader)` for the same behavior. A managed document publishes its status and headers once the Page head is ready. Make those decisions in the handler or `render_head`. Work awaited by the handler or by the head hook delays the shell.
 
-`proa new site` and `proa generate page` emit the equivalent `ssr_stream` or `ssr_stream_with_loader` calls so generated handlers also compile against Proa 0.4.3.
+New sites register Pages with `.page()` or `.page_html()` and need no handler. A `WebRender` Page streams, and a `WebRenderSync` Page is sent once it is complete. See [Page router](/docs/framework/page-router). In an older site with `src/routes.rs`, `proa generate page` still writes a handler that calls `RouteResponse::ssr_stream`.
 
-Use `with_render_mode(RenderMode::ChunkedInOrder)` for HTML that arrives in document order. A cache policy can also select in-order delivery for cacheable requests. [Page caching](/docs/framework/page-caching)
+Use `with_render_mode(RenderMode::ChunkedInOrder)` for HTML that arrives in document order. A cache policy can also select in-order delivery for cacheable requests. See [Page caching](/docs/framework/page-caching).
 
 ## Synchronous SSR
 
@@ -52,7 +52,7 @@ Prefer typed loaders when the concrete loader type is known. Use the `*_dyn` con
 
 See [Data loading and streaming](/docs/framework/data-loading) for loader keys, cache hints, request-local dedupe, and preloading.
 
-For streaming Markdown, return `text/markdown` from a handler using `render_md_in_order_to_flusher` or `InOrderMarkdownDriver`. [Streaming Markdown output](/docs/framework/data-loading#streaming-markdown-output)
+For streaming Markdown, return `text/markdown` from a handler using `render_md_in_order_to_flusher` or `InOrderMarkdownDriver`. See [Streaming Markdown output](/docs/framework/data-loading#streaming-markdown-output).
 
 ## Responses outside the render pipeline
 
@@ -69,14 +69,14 @@ pub async fn handler() -> Html<&'static str> {
 If a compile-time HTML fragment must participate in Proa finalization or browser navigation, treat it as a renderable node instead of a response kind:
 
 ```rust
-RouteResponse::ssr_sync(proa::static_html(b"<main>Static fragment</main>"))
+RouteResponse::ssr_sync(proa::static_html("<main>Static fragment</main>"))
 ```
 
 Serve browser-rendered applications through Axum file services and configure their fallback routing explicitly. `RouteResponse` handles deferred server rendering.
 
 ## Rendering without a server
 
-`RouteResponse::render_to_bytes` finalizes a response into one HTML document with no HTTP server, no island manifest, and no async runtime. It applies the same managed head and RSJS runtime tags the Axum adapter would, so static exports, snapshot tests, and plain `fn main` programs render the exact bytes a route serves.
+`RouteResponse::render_to_bytes` finalizes a response into one HTML document with no HTTP server, no island manifest, and no async runtime. It applies the managed head and appends the RSJS tags, so static exports, snapshot tests, and plain `fn main` programs get a complete document.
 
 ```rust filename="src/main.rs"
 use proa::HeadConfig;
@@ -95,6 +95,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - Async plans render buffered. `Suspense` content appears inline rather than as a fallback plus a later swap, and the streaming driver is never involved.
 - There is no request. The base path is the origin root, route parameters are absent, and `render_metadata_head` resolves to nothing. Pages that read those should go through the built router with `tower::ServiceExt::oneshot`.
+- Asset URLs are not the published ones. A page with islands links its modules at `/rsjs-runtime.js` and other unhashed paths. To link the published names, call `render_to_bytes_with_assets(&assets, Some(&rsjs))` on `proa::axum::RouteResponse`.
 - Headers are discarded, and a status outside 2xx is returned as `FrameworkError::StaticStatus` instead of being written out as a page.
 - Call it from synchronous code. Inside async code, await `into_framework_response`; an async plan called from a current-thread tokio runtime returns `FrameworkError::StaticRenderInsideRuntime` rather than deadlocking.
 

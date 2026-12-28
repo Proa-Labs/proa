@@ -224,6 +224,7 @@ Prefer narrow per-route limits over raising the global framework limit.
 | Body limit | Requests cap at 1 MiB unless you override the limit. |
 | Request timeout | Handlers must produce a response within 30 seconds by default. |
 | Security headers | Every response gets baseline hardening headers unless the handler already set them. |
+| Health checks | `/healthz` and `/readyz` get `Cache-Control: no-store` unless the handler sets a policy. |
 
 For browser-facing mutations, keep using normal same-origin forms or same-origin `fetch`. For cross-origin API clients, configure trusted origins deliberately. The alternative is mounting a separately configured Axum router outside the framework builder.
 

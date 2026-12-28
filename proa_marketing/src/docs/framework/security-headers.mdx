@@ -7,7 +7,7 @@ keywords: [CSP, Content-Security-Policy, nonce, HSTS]
 Framework responses get baseline hardening headers automatically, including a `DENY` frame policy. HSTS and CSP are configured here but off by default, because each deployment needs its own.
 
 ```rust filename="src/main.rs"
-use proa::axum::{FrameOptions, SecurityHeadersConfig};
+use proa::axum::{FrameOptions, FrameworkBuilder, SecurityHeadersConfig};
 
 let security = SecurityHeadersConfig::new()
     .with_frame_options(FrameOptions::SameOrigin)
@@ -44,7 +44,7 @@ style-src 'self' 'unsafe-inline'
 
 Directives are emitted in alphabetical order, so a captured header reads exactly like this.
 
-Proa applies the same nonce to framework-emitted state, import-map, bootstrap, client-shell, and boundary-swap tags. So `script-src` needs no `'unsafe-inline'` and no host allowlist. The RSJS script and `modulepreload` tags emitted by `FrameworkBuilder` carry the nonce too, along with an `integrity="sha384-..."` attribute for the content-hashed module they name.
+Proa applies the same nonce to the script tags it emits: RSJS state and runtime tags, the streaming bootstrap, boundary swaps, and the layout navigation module. So `script-src` needs no `'unsafe-inline'` and no host allowlist. The RSJS script and `modulepreload` tags emitted by `FrameworkBuilder` carry the nonce too, along with an `integrity="sha384-..."` attribute for the content-hashed module they name.
 
 Pairing the nonce with `'strict-dynamic'` means a script loaded by an already-trusted script inherits trust. That is what makes bundler-emitted chunks work without enumerating CDN hosts.
 
@@ -71,17 +71,19 @@ let app = FrameworkBuilder::new()
 
 `report_only(true)` sends `Content-Security-Policy-Report-Only`, which is how to roll a strict policy onto a live app. Violations are reported but nothing is blocked. Switch it off once the report stream is clean.
 
+`with_directive` cannot set `script-src` or `script-src-elem`, because that would drop the nonce. It logs a warning and leaves the policy unchanged. Use `CspPolicy::allow_script_source(...)` to add a source such as `'wasm-unsafe-eval'`.
+
 Style policy is separate from script policy. The default keeps `style-src 'unsafe-inline'` because inline `style` attributes are common and cannot execute code. Tighten it to `'self'` once those styles live in classes.
 
 ## Assets on another origin
 
-When [`PROA_ASSET_PREFIX`](/docs/framework/deployment#serving-assets-from-a-static-host) names another origin and a nonce policy is installed (`with_strict_csp()` or `with_csp_policy(...)`), `FrameworkBuilder` appends that origin to `style-src`, `img-src`, `font-src`, `media-src`, and `connect-src`. This also applies to directives you set with `with_directive`; a directive set to `'none'` stays closed. `script-src` is unchanged, because the nonce plus `'strict-dynamic'` already covers scripts on any host.
+When [`PROA_ASSET_PREFIX`](/docs/framework/deployment#serving-assets-from-a-static-host) names another origin and a nonce policy is installed (`with_strict_csp()` or `with_csp_policy(...)`), `FrameworkBuilder` appends that origin to `style-src`, `img-src`, `font-src`, `media-src`, `connect-src`, and `manifest-src`. It extends `style-src-elem` only if you set it. This also applies to directives you set with `with_directive`; a directive set to `'none'` stays closed. `script-src` is unchanged, because the nonce plus `'strict-dynamic'` already covers scripts on any host.
 
 ## Conflicts the builder warns about
 
 The layer never overwrites a `Content-Security-Policy` header a handler already set, so a single route can opt out of the global policy.
 
-Two combinations produce a startup warning:
+Two combinations produce a startup warning, unless the policy is report-only:
 
 - **`with_strict_csp()` together with `with_security_headers(..with_content_security_policy(..))`.** The static policy wins and the nonce directives are dropped. Pick one.
 - **`FrameOptions::SameOrigin` or `FrameOptions::Disabled` while CSP still sends `frame-ancestors 'none'`.** Relaxing `X-Frame-Options` for embedding does nothing if `frame-ancestors` still blocks framing. Replace the directive with one naming the allowed embedders.

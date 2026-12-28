@@ -142,7 +142,7 @@ At the canonical URL, `.page()` selects explicitly requested Markdown when its q
 
 ## Negotiate inside a handler
 
-Keep an existing handler if you need a different Markdown URL, custom negotiation or compatibility with generated routes. The starter's `proa add representation markdown` and `proa generate page` commands still use handler helpers. Preserve the starter's public URLs when migrating, especially a capture with a `.md` suffix.
+Keep an existing handler if you need a different Markdown URL or custom negotiation. In a site with `src/app/mod.rs`, `proa generate page` registers `.page()` or `.page_html()`. In an older site with `src/routes.rs`, it still writes a handler that calls these helpers. Preserve that site's public URLs when migrating, especially a capture with a `.md` suffix.
 
 ### The API
 

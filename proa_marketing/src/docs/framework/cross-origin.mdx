@@ -13,7 +13,7 @@ let app = FrameworkBuilder::new()
     .try_build()?;
 ```
 
-Add a trusted origin when a browser on another origin legitimately needs to write to your app.
+Add a trusted origin when a browser on another origin legitimately needs to write to your app. The value must match the browser's `Origin` header exactly: scheme, host and optional port, with no trailing slash. A sibling subdomain counts as cross-origin, so list each one that needs to write.
 
 ## What else is on by default
 
@@ -25,6 +25,8 @@ The same outer hardening applies to pages and endpoints alike:
 | Body limit | Requests capped at 1 MiB unless overridden |
 | Request timeout | Handlers must respond within 30 seconds by default |
 | Security headers | Framework responses get baseline hardening headers |
+
+`proa::axum::serve` adds two connection limits. A client has 15 seconds to send its request headers, and the server holds at most 10,000 connections at once. They do not apply if you serve the router another way.
 
 Raise the body limit deliberately, per route, when a handler accepts file uploads. A global raise removes the protection everywhere.
 

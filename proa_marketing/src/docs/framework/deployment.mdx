@@ -50,7 +50,7 @@ A platform is roughly ten features in a trench coat. Take it away and you own al
 | Secret injection | Tokens end up in a `.env` on the box |
 | Log shipping and retention | `docker logs` is your only forensics, until the container is removed |
 | Metrics and alerting | You learn about outages from users |
-| Restart-on-crash policy | One panic ends the deployment |
+| Restart-on-crash policy | A process that exits stays down |
 | Image garbage collection | The disk fills, quietly, around week six |
 | Preview environments | Reviewers test on `main` |
 
@@ -116,13 +116,15 @@ The server serves everything in the bundle itself, so this step is optional. To 
 
 Finish the upload before the new server version takes traffic. Keeping old files under `immutable/` lets pages from the previous deploy keep working during a rollout. The host must send CORS headers (`Access-Control-Allow-Origin`), because module scripts and fonts are fetched in CORS mode.
 
+On the app's own domain, send only those two directories to the static host, not all of `/_proa/`. The app server itself answers `/_proa/visit` and `/_proa/navigation.<hash>.js`, which are not in the bundle.
+
 Then set `PROA_ASSET_PREFIX` to the URL the bundle's `public/` directory was uploaded to, such as `https://cdn.example.com/site`, or to a root-relative path such as `/static-host`:
 
 ```bash
 PROA_ASSET_PREFIX=https://cdn.example.com/site ./app
 ```
 
-The variable is read at startup and ignored under `proa dev`. With it set, every `cx.url("public/...")` URL, every font URL from `Font::head`, and (when the bundle holds them) every RSJS module URL starts with that prefix instead of the base path. Application routes such as `cx.url("/pricing")` keep using `PROA_BASE_PATH`. RSJS script and preload tags get `crossorigin`. The root icons (`/favicon.ico` and the Apple touch icons) are always answered by the app server.
+The variable is read at startup and ignored under `proa dev` unless you pass `--no-reload`. With it set, every `cx.url("public/...")` URL, every font URL from `Font::head`, and (when the bundle holds them) every RSJS module URL starts with that prefix instead of the base path. Application routes such as `cx.url("/pricing")` keep using `PROA_BASE_PATH`. RSJS script and preload tags get `crossorigin`. The root icons (`/favicon.ico` and the Apple touch icons) are always answered by the app server.
 
 The server keeps serving the same files itself, so the prefix can be removed at any time. With a nonce CSP, the builder adds the asset origin to the policy for you; see [Headers and CSP](/docs/framework/security-headers#assets-on-another-origin). Code that builds its own router can use `proa::axum::AssetPrefix::new(...)` with `PublicAssets::load_hosted(output, &base_path, Some(&prefix))`.
 
@@ -163,9 +165,9 @@ Runtime scripts, preloads, query runtime, dependency modules, and deferred islan
 loading use the same prefix, including islands arriving in streamed boundaries.
 HTML responses remain streamed.
 
-For a custom Axum router, call `proa::axum::RsjsAssets::prepare()?`, merge its
-`router()`, and apply
-`RouteContextLayer::new(metadata).with_base_path(base_path).with_rsjs_assets(&rsjs)`.
+For a custom Axum router, follow
+[Serving linked island assets](/docs/framework/static-assets#serving-linked-island-assets)
+to merge the module routes and wrap the router in a `RouteContextLayer`.
 Custom asset pipelines that serve their own copies at the canonical paths
 (`/rsjs-runtime.js` and so on) can retain their handlers and call
 `rsjs::rewrite_runtime_import_specifiers` with the two public runtime URLs.
@@ -208,9 +210,8 @@ attribute value without allocating an intermediate string. External URLs and
 fragment/query-only references pass through. Treat URL input with the same
 validation policy you would use without this helper.
 
-The framework's CSS manifest URLs, React manifest URLs, and Markdown alternate
-links also follow the configured prefix. The basic Axum site (including its
-docs/blog shell), application scaffold, and ORIGIN template read `PROA_BASE_PATH`.
+Markdown alternate links also follow the configured prefix. Every
+`proa new site` template reads `PROA_BASE_PATH` at startup.
 
 `proa_fonts::Font::head(cx)` uses the request prefix (or `PROA_ASSET_PREFIX`,
 when set) for both preload links and the generated `@font-face` URLs. It writes CSS segments directly without
@@ -220,7 +221,7 @@ from a context without the deployment setting.
 
 `proa_docs::DocsShell` uses the request context for its brand, navigation,
 section-menu, and pager links. For custom docs handlers, pass the deployment
-mount to the adapter (the generated docs/blog handlers already do this):
+mount to the adapter:
 
 ```rust
 proa_docs::adapter::axum::response_with_base_path(&DOCS, "/docs/start", &base_path)

@@ -141,7 +141,7 @@ Registered Pages get a document and managed head by default. Use `.document(...)
 
 `proa new site` puts the router in `src/app/mod.rs`. Run `proa generate page about` to create `src/app/about.rs` and register `/about`. If you create the file yourself, declare the module and register the URL in the router.
 
-Earlier starters use `src/routes.rs`. You can keep those registrations while you [move one section at a time](/docs/framework/page-router#migrate-one-section-at-a-time).
+Earlier starters, including those from CLI 0.2.5, use `src/routes.rs`. You can keep those registrations while you [move one section at a time](/docs/framework/page-router#migrate-one-section-at-a-time).
 
 ### Route specifications
 
@@ -158,7 +158,7 @@ let (starter, metadata) = router_from_spec(vec![
 
 `router_from_spec` produces a router and a metadata table. To keep its policies, pass both to `FrameworkBuilder::with_dynamic_routes_and_metadata`. For instance, `.with_dynamic_routes_and_metadata(starter.merge(app::routes()), metadata)` adds the shop if `app::routes()` only mounts `/shop`. Register each URL only once. If both routers have a home page, choose which one owns `/` before merging them.
 
-The generator uses the `proa:route-specs` comments to insert endpoints and the `proa:explicit-routes` comments to insert Markdown URLs. Keep those markers when using [`proa generate page`](/docs/cli/generators#pages). `proa site routes` reads the starter registrations. Test hand-written Page routes against the running app.
+The generator uses the `proa:route-specs` comments to insert endpoints and the `proa:explicit-routes` comments to insert Markdown URLs. Keep those markers when using [`proa generate page`](/docs/cli/generators#pages). [`proa site routes`](/docs/cli/site#routes) reads these specifications, or the literal `.page`, `.page_html` and `.route` calls in `src/app/mod.rs`. It does not follow a router nested from another module, such as `shop::routes()`. Test those URLs against the running app.
 
 Route specifications are useful for route modes, static paths and existing cache policies. `Route::layout` and `Route::page` in a specification describe [route metadata](/docs/framework/metadata#existing-metadata-code). Use `.layout()` on the router for shared HTML.
 

@@ -29,7 +29,8 @@ the providers your application uses. `Script` is available without features.
 use proa_third_party::google::GoogleAnalytics;
 
 let analytics = GoogleAnalytics::new("G-XXXXXXXXXX")?;
-// Compose {analytics} into your shared html_sync! document layout.
+// In src/app/document.rs (html!): {proa::to_async(analytics)}
+// In an html_sync! component: {analytics}
 ```
 
 In Markdown, `GoogleAnalytics` implements both `MdRenderSync` and `MdRender`
@@ -104,9 +105,16 @@ for player compatibility, and receives focus when inserted. Autoplay is
 requested only after activation and remains subject to browser policy.
 
 The default thumbnail comes from `i.ytimg.com`, which can receive a request
-before playback. Use `.poster("/images/my-video.webp")?` for a locally hosted
-poster and no YouTube request before activation. A privacy-enhanced iframe is
-still a third-party connection once the visitor plays the video.
+before playback. To avoid that request, host the poster in `public/` and pass
+its published URL:
+
+```rust
+let poster = cx.url("public/images/my-video.webp").try_to_string()?;
+let video = video.poster(&poster)?;
+```
+
+A privacy-enhanced iframe is still a third-party connection once the visitor
+plays the video.
 
 The supplied CSS reserves a 16:9 frame with a minimum height of 200px. It does
 not require Tailwind. Styles are inline by default; use `.inline_styles(false)`
@@ -134,7 +142,8 @@ let widget = Script::new("https://cdn.example.com/widget.js")?
 ```
 
 Only use script URLs whose code you trust. HTTPS and root-relative URLs are
-accepted. `.integrity("sha384-...")` enables Subresource Integrity and anonymous
+accepted and used as written. For a file in `public/`, or an app under a base
+path, pass the string from `cx.url(...).try_to_string()?`. `.integrity("sha384-...")` enables Subresource Integrity and anonymous
 CORS. The loader deduplicates resolved URLs within this API; it does not adopt
 unrelated script tags inserted by other libraries. The first declaration's
 options win. Failed requests dispatch `proa:script-error`; calling
@@ -144,8 +153,11 @@ retry loop. Do not initialize GA both here and through a separate tag manager.
 
 ## CSP
 
-Install the response nonce on `WebContext`. Components copy it to their inline
-bootstrap and any scripts they create. Use a matching nonce-based `script-src`
+`FrameworkBuilder::with_strict_csp()` and `.with_csp_policy(...)` create the
+response nonce for you. A custom Axum stack sets it with
+`WebContext::with_csp_nonce`. Components copy it to their inline bootstrap and
+any scripts they create. Add the sources below with
+`CspPolicy::strict().with_directive(...)`. Use a matching nonce-based `script-src`
 policy; `strict-dynamic` permits scripts subsequently loaded by the trusted SDK.
 Configure `connect-src`/`img-src` for the GA destinations you enable. YouTube
 needs `frame-src https://www.youtube-nocookie.com` and, for default posters,

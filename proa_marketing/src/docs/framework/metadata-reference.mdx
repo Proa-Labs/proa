@@ -102,7 +102,7 @@ cx.head_mut().canonical("/products/trail-jacket")?;
 <link rel="canonical" href="https://shop.example/products/trail-jacket">
 ```
 
-Pass paths relative to the configured public mount. Do not first prefix them with `cx.url(...)`.
+Pass a path relative to the configured public mount, or the value [`cx.url(...)`](#application-url-composition) returns.
 
 ### title_template
 
@@ -626,42 +626,37 @@ With application base path `/shop`, this produces:
 
 Plain URL strings in templates stay unchanged. Absolute URLs, protocol-relative URLs, document-relative paths, queries, and fragments pass through `cx.url(...)` without adding the base path. Pass an unprefixed application path to avoid applying the prefix twice. `cx.request()` remains the accessor for incoming request metadata, including headers, location, and route parameters.
 
-Metadata URL setters currently accept strings and resolve them using the separately configured `HeadUrlPolicy` below. Do not convert a `cx.url(...)` value to a string and then feed it through a metadata policy that applies the same mount again.
+Metadata setters accept the value `cx.url(...)` returns. They resolve its path with the `HeadUrlPolicy` below, so the mount is applied once. Take the URL first, since `cx.url(...)` and `cx.head_mut()` both borrow the context.
 
-### Planned dynamic segments and metadata URLs
-
-Appending dynamic values with `.segment(...)` and passing the resulting typed value directly to `canonical(...)` are proposed and are not yet implemented. `cx.url(path)` itself is available today.
-
-The proposed segment API builds on the context helper. For a dynamic product ID:
-
-```rust filename="Proposed render_head API (not yet implemented)"
-let product_url = cx.url("/products").segment(self.id);
+```rust filename="render_head"
+let product_url = cx.url("/products/42");
 cx.head_mut().canonical(product_url)?;
 ```
 
-With public origin `https://shop.example`, application base path `/shop`, and `self.id = 42`, the expected output is:
-
-```html filename="Expected HTML once implemented"
-<link rel="canonical" href="https://shop.example/shop/products/42">
+```html filename="Generated HTML"
+<link rel="canonical" href="https://shop.example/products/42">
 ```
 
-`.segment(value)` would append and percent-encode one path segment. For example, `.segment("red/blue")` would append `red%2Fblue`, preserving the slash as part of the slug. Fixed paths would use `cx.url("/products/42")` directly.
+Pass the value itself. A string made from it already contains the base path, and the head policy would add its mount again.
 
-The same typed value is intended to work in ordinary URL attributes:
+### Dynamic segments
 
-```rust filename="Proposed template API (not yet implemented)"
-let product_url = cx.url("/products").segment(self.id);
+On a Page registered at `/products/{id}`, `route_url` fills the capture from the current request. It percent-encodes each value and returns the same type as `cx.url(...)`, so it works in an `href` and in the head.
 
-html_sync! {
-    <a href={product_url}>"View product"</a>
-}
+```rust filename="render_head"
+use proa::axum::route_url;
+
+let product_url = route_url(cx, "/products/{id}")?;
+cx.head_mut().canonical(product_url)?;
 ```
 
-```html filename="Expected HTML once implemented"
-<a href="/shop/products/42">View product</a>
+A request for `/products/42` produces:
+
+```html
+<link rel="canonical" href="https://shop.example/products/42">
 ```
 
-Dynamic segment composition is intended to preserve the direct-buffer approach, with URL validation, segment encoding, and allocation tests. Metadata retains an owned, validated URL, so its storage can still allocate. A composed application URL would carry its prefix through to metadata without applying the mount a second time.
+An ID of `red/blue` becomes `red%2Fblue`, which keeps the slash inside one segment. `route_url` returns an error if the current request has no capture with that name. To link to a different product, build the path and pass it to `cx.url(&path)`. Percent-encode text such as a slug before you add it to the path.
 
 ### URL base and mount
 

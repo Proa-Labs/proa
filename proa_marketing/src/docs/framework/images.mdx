@@ -3,15 +3,18 @@ title: Images
 description: Serve responsive images from static assets, without a build pipeline.
 ---
 
-Proa has no image optimization pipeline. It renders the `<img>` tag you write, with typed attribute support for `srcset`, `sizes`, `imagesrcset`, and `imagesizes`, and serves the files from your static directory.
+Proa has no image optimization pipeline. It renders the `<img>` tag you write, with typed attribute support for `srcset`, `sizes`, `imagesrcset`, and `imagesizes`, and serves the files you put in `public/`.
 
 ```rust filename="src/components/hero.rs"
 html_sync! {
     <img
-        src="/static/images/hero-800.avif"
-        srcset="/static/images/hero-400.avif 400w,
-                /static/images/hero-800.avif 800w,
-                /static/images/hero-1600.avif 1600w"
+        src={cx.url("public/images/hero-800.avif")}
+        srcset={text!(
+            "{} 400w, {} 800w, {} 1600w",
+            cx.url("public/images/hero-400.avif"),
+            cx.url("public/images/hero-800.avif"),
+            cx.url("public/images/hero-1600.avif"),
+        )}
         sizes="(max-width: 640px) 100vw, 800px"
         width="800"
         height="450"
@@ -20,6 +23,7 @@ html_sync! {
         decoding="async"
     />
 }
+.render(cx)
 ```
 
 That is the whole API. What follows is how to make it fast.
@@ -52,34 +56,36 @@ Prefer AVIF, then WebP, then JPEG. If you need per-format fallbacks rather than 
 ```rust filename="src/components/hero.rs"
 html_sync! {
     <picture>
-        <source srcset="/static/images/hero.avif" type="image/avif" />
-        <source srcset="/static/images/hero.webp" type="image/webp" />
-        <img src="/static/images/hero.jpg" width="800" height="450" alt="Coastal cliffs" />
+        <source srcset={cx.url("public/images/hero.avif")} type="image/avif" />
+        <source srcset={cx.url("public/images/hero.webp")} type="image/webp" />
+        <img
+            src={cx.url("public/images/hero.jpg")}
+            width="800"
+            height="450"
+            alt="Coastal cliffs"
+        />
     </picture>
 }
+.render(cx)
 ```
 
 ## Hosting responsive variants outside the application
 
-For bundled images, export the immutable files alongside the release and configure `PROA_ASSET_PREFIX` to point at the bucket or CDN that serves them. Upload the entire immutable tree before switching HTML traffic, and retain earlier hashes while old pages can still reference them. [Serving assets from a static host](/docs/framework/deployment#serving-assets-from-a-static-host)
+For bundled images, export the immutable files alongside the release and configure `PROA_ASSET_PREFIX` to point at the bucket or CDN that serves them. Upload the entire immutable tree before switching HTML traffic, and retain earlier hashes while old pages can still reference them. See [Serving assets from a static host](/docs/framework/deployment#serving-assets-from-a-static-host).
 
-For user uploads, keep object identifiers in your database and generate delivery URLs from a server-owned host and approved variant sizes. Create 400, 800, and 1600 pixel variants on upload in S3 or R2, or request those widths through a service such as Cloudflare Images. Render the corresponding absolute HTTPS URLs in `srcset`, provide the intrinsic width and height, and set `sizes` to the actual layout width. For private media, issue short-lived signed delivery URLs only after checking access. [Cloudflare image transformations](https://developers.cloudflare.com/images/transform-images/transform-via-url/)
+For user uploads, keep object identifiers in your database and generate delivery URLs from a server-owned host and approved variant sizes. Create 400, 800, and 1600 pixel variants on upload in S3 or R2, or request those widths through a service such as Cloudflare Images. Render the corresponding absolute HTTPS URLs in `srcset`, provide the intrinsic width and height, and set `sizes` to the actual layout width. For private media, issue short-lived signed delivery URLs only after checking access. See [Cloudflare image transformations](https://developers.cloudflare.com/images/transform-images/transform-via-url/).
 
 ## Serving them
 
-Images live under the directory your static service points at, `public/` in scaffolded sites. See [Static assets](/docs/framework/static-assets) for mounting and cache headers.
+Put images in `public/`. `cx.url("public/images/...")` resolves the published URL, and rendering fails if the file does not exist. See [Static assets](/docs/framework/static-assets) for cache headers.
 
-Give generated filenames a content hash and a long `max-age`. Stable names such as `hero.avif` need a revalidation policy or a versioned URL so updates reach browsers.
+A published image has a content hash in its file name and a one-year immutable cache header. An edited image gets a new URL, so browsers fetch it right away.
 
-In MDX content, `MdxImageConfig` rewrites authored paths at build time, so `/images/hero.avif` in a Markdown file can resolve to `/static/images/hero.avif` in the output:
-
-```rust filename="build.rs"
-.images(MdxImageConfig::new().rewrite_prefix("/images/", "/static/images/"))
-```
+In `proa_docs` content, `MdxImageConfig` turns a one-line `<img ... />` tag into a text link and can rewrite its path prefix. It does not change `![alt](src)` images. See [MdxImageConfig](/docs/proa-docs/configuration#mdximageconfig).
 
 ## Open Graph images
 
-Social preview images can be shared static files or generated per page. The optional `proa_og` crate can render images with WPE WebKit on Linux and requires its native libraries; it is separate from the metadata API. Metadata points to an existing image URL and does not invoke a renderer. See [Metadata and OG images](/docs/framework/metadata).
+Social preview images can be shared static files or generated per page. The optional `proa_og` crate can render images with WebKitGTK on Linux and requires its native libraries; it is separate from the metadata API. Metadata points to an existing image URL and does not invoke a renderer. See [Metadata and OG images](/docs/framework/metadata).
 
 ## Next steps
 
