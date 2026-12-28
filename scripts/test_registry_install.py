@@ -2,6 +2,7 @@
 # Copyright Proa Labs, Inc.
 # SPDX-License-Identifier: Apache-2.0
 
+import base64
 from contextlib import chdir, redirect_stderr, redirect_stdout
 import io
 import os
@@ -12,7 +13,43 @@ import tomllib
 import unittest
 from unittest.mock import call, patch
 
-from check_registry_install import generate_additions, main, registry_environment, registry_metadata
+from check_registry_install import (
+    generate_additions, main, registry_environment, registry_metadata, verify_first_island,
+)
+
+
+class FirstIslandResponseTests(unittest.TestCase):
+    control = b'<rsjs-island data-rsjs-island-root="owner"><div data-first-island></div></rsjs-island>'
+
+    @staticmethod
+    def frame(boundary, content):
+        return (f'<template id="proa-tpl-{boundary}" data-proa-encoding="base64-v1">'.encode()
+                + base64.b64encode(content) + b'</template>')
+
+    def test_older_starters_render_inline(self):
+        verify_first_island(b'<main>' + self.control + b'</main>')
+
+    def test_suspense_can_deliver_the_island_after_the_page_and_another_boundary(self):
+        body = (b'<main><!--proa:start:7--><!--proa:end:7--></main></body></html>'
+                + self.frame(1, b'<p>Ready</p>') + self.frame(7, self.control)
+                + b'<script>$proaBatch([1,7]);</script>')
+        self.assertNotIn(b'<rsjs-island', body)
+        verify_first_island(body)
+
+    def test_an_unrelated_island_or_encoded_text_cannot_pass(self):
+        for body in (
+            b'<rsjs-island></rsjs-island><div data-first-island></div>',
+            self.frame(1, self.control.replace(b'first-island', b'first-island-other')),
+            self.frame(1, self.control).replace(b'base64-v1', b'unknown'),
+            b'<template>' + base64.b64encode(self.control) + b'</template>',
+        ):
+            with self.subTest(body=body), self.assertRaisesRegex(AssertionError, 'did not render'):
+                verify_first_island(body)
+
+    def test_corrupt_frame_identifies_the_boundary(self):
+        frame = self.frame(8, self.control).replace(b'</template>', b'!</template>')
+        with self.assertRaisesRegex(AssertionError, 'invalid Base64 in proa-tpl-8'):
+            verify_first_island(frame)
 
 
 class RegistryEnvironmentTests(unittest.TestCase):
