@@ -634,7 +634,7 @@ cx.head_mut().canonical(product_url)?;
 ```
 
 ```html filename="Generated HTML"
-<link rel="canonical" href="https://shop.example/products/42">
+<link rel="canonical" href="https://shop.example/shop/products/42">
 ```
 
 Pass the value itself. A string made from it already contains the base path, and the head policy would add its mount again.
@@ -650,10 +650,10 @@ let product_url = route_url(cx, "/products/{id}")?;
 cx.head_mut().canonical(product_url)?;
 ```
 
-A request for `/products/42` produces:
+With the same `/shop` mount, a request for `/products/42` produces:
 
 ```html
-<link rel="canonical" href="https://shop.example/products/42">
+<link rel="canonical" href="https://shop.example/shop/products/42">
 ```
 
 An ID of `red/blue` becomes `red%2Fblue`, which keeps the slash inside one segment. `route_url` returns an error if the current request has no capture with that name. To link to a different product, build the path and pass it to `cx.url(&path)`. Percent-encode text such as a slug before you add it to the path.
