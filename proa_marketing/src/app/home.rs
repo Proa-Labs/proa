@@ -2340,6 +2340,8 @@ impl<L: DataLoader, B: WriteBuf> MdRenderSync<L, B> for InterfaceLayerHero {
         md_sync! { r###"
             # {TrustedMarkdown(self.title)}
 
+            [Documentation index]({Url(routes::DOCS_INDEX)}) · [Quickstart in Markdown]({Url(routes::DOCS_ROOT_MARKDOWN)})
+
             {self.lead_prefix}[{self.performance_label}]({Url(self.benchmarks_url)}){TrustedMarkdown(self.lead_suffix)}
 
             - [{self.start_label}]({Url(self.start_url)})
