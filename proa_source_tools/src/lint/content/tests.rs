@@ -379,6 +379,33 @@ fn adapter_and_actual_sink_initializer_are_supported() {
     assert!(lint(&src).is_empty());
 }
 #[test]
+fn taking_or_borrowing_a_collection_keeps_the_same_item_coverage() {
+    let html = r#"html_sync! { <ul>{for item in self.items {
+        html_sync! { <li>{item.title}</li> }
+    }}</ul> }.render(cx)"#;
+    for md in [
+        r##"md_sync! { r#"{for item in &self.items {
+            md_sync! { "- {item.title}\n" }
+        }}"# }.render_md(cx)"##,
+        r#"for item in &self.items { md_sync! { "- {item.title}\n" }.render_md(cx)?; } Ok(())"#,
+    ] {
+        let result = lint(&fixture(html, md));
+        assert!(result.is_empty(), "{md}: {result:#?}");
+        let missing = lint(&fixture(html, &md.replace("{item.title}", "placeholder")));
+        assert_eq!(code(&missing, "render/content-coverage"), 1, "{missing:#?}");
+    }
+    let conditional = r#"if self.stock > 0 {
+        for item in &self.items { md_sync! { "- {item.title}\n" }.render_md(cx)?; }
+    } Ok(())"#;
+    let result = lint(&fixture(html, conditional));
+    assert_eq!(
+        code(&result, "render/content-coverage-unchecked"),
+        1,
+        "{result:#?}"
+    );
+}
+
+#[test]
 fn loop_elements_are_not_a_collection_length() {
     let src = fixture(
         "html_sync! {{for item in self.items {html_sync! {{item}}}}}.render(cx)",

@@ -8303,10 +8303,6 @@ fn express_route_syntax_stays_quiet_without_proof_of_an_axum_0_8_panic() {
             "fn menu(nav: Nav) -> Nav { nav.route(\"/issues/:id\", item()) }".to_owned(),
         ),
         (
-            "Axum of an unknown version, outside a Proa package",
-            "use axum::{routing::get, Router};\nfn app() -> Router { Router::new().route(\"/issues/:id\", get(show)) }".to_owned(),
-        ),
-        (
             "the author opted out of the check",
             format!("{proa}fn app() -> Router {{ Router::new().without_v07_checks().route(\"/:literal\", get(show)) }}"),
         ),
@@ -8347,6 +8343,43 @@ fn express_route_syntax_stays_quiet_without_proof_of_an_axum_0_8_panic() {
         route_path_diagnostics(Path::new("/nowhere/src/routes.rs"), &test_file).len(),
         1
     );
+}
+
+#[test]
+fn standalone_axum_prefixes_warn_without_rewriting_until_the_version_is_known() {
+    use crate::diagnostic::SuggestionApplicability;
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("router.rs");
+    let source = r#"use axum::Router;
+fn routes() -> Router {
+    Router::new()
+        .nest("/orgs/:org", Router::new())
+        .nest_service("/orgs/:org/files", files())
+        .route("/issues/:id", get(show))
+}"#;
+    std::fs::write(&path, source).unwrap();
+    let standalone = route_path_diagnostics(&path, source);
+    assert_eq!(standalone.len(), 3, "{standalone:#?}");
+    for diag in standalone {
+        assert_eq!(diag.severity, Severity::Warning);
+        assert_eq!(
+            diag.suggestions[0].applicability,
+            SuggestionApplicability::MaybeIncorrect
+        );
+    }
+    let manifest = tmp.path().join("Cargo.toml");
+    std::fs::write(&manifest, "[dependencies]\naxum = { version = \"0.7\" }").unwrap();
+    assert!(route_path_diagnostics(&path, source).is_empty());
+    std::fs::write(&manifest, "[dependencies]\naxum = { version = \"0.8.9\" }").unwrap();
+    let current = route_path_diagnostics(&path, source);
+    assert_eq!(current.len(), 3);
+    for diag in current {
+        assert_eq!(diag.severity, Severity::Error);
+        assert_eq!(
+            diag.suggestions[0].applicability,
+            SuggestionApplicability::MachineApplicable
+        );
+    }
 }
 
 #[test]
@@ -8393,7 +8426,10 @@ fn express_route_syntax_uses_the_package_to_prove_axum_0_8() {
     let templates_only =
         "[dependencies]\nproa = \"0.4\"\naxum = { version = \"0.7.5\", features = [\"macros\"] }\n";
     assert_eq!(lint_in(&[("Cargo.toml", templates_only)]), 0);
-    assert_eq!(lint_in(&[]), 0);
+    assert_eq!(
+        lint_in(&[("Cargo.toml", "[dependencies]\naxum = \"0\"\n")]),
+        0
+    );
 }
 
 #[test]

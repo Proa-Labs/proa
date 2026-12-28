@@ -10,7 +10,9 @@
 //! path argument of `route`, `route_service`, `nest`, `nest_service`, `page`
 //! or `page_html`, in a file where the receiver can be traced to an Axum
 //! router. The check targets the Axum version used by Proa.
-//! The file goes through `proa::axum`, or its package depends on `proa`.
+//! The file goes through `proa::axum`, or its package uses Proa or Axum 0.8.
+//! A standalone snippet has no manifest to confirm the version, so it
+//! receives a conditional warning without an automatic rewrite.
 //! A package whose `axum` requirement is below 0.8, its own or the one it
 //! inherits from its workspace, builds its own routers with that older Axum,
 //! which accepts `:name`, so those are not reported. A router returned by
@@ -73,17 +75,21 @@ pub(super) fn lint_route_paths(
     }
     // The package decides for the routers it builds itself. A Proa router is
     // Axum 0.8 even in a package that also depends on an older Axum.
-    let package_targets_0_8 = targets_axum_0_8(path, usage.proa_axum);
-    calls
-        .found
-        .retain(|(_, _, origin)| package_targets_0_8 || *origin == Origin::Proa);
+    let package_severity = route_severity(path, usage.proa_axum);
     // A method chain is visited outermost call first; report in source order.
     calls.found.sort_by_key(|(literal, _, _)| {
         let start = literal.span().start();
         (start.line, start.column)
     });
-    for (literal, kind, _) in calls.found {
-        diagnostics.push(diagnostic(display, source, &literal, kind));
+    for (literal, kind, origin) in calls.found {
+        let severity = match origin {
+            Origin::Proa => Severity::Error,
+            Origin::Package => match package_severity {
+                Some(severity) => severity,
+                None => continue,
+            },
+        };
+        diagnostics.push(diagnostic(display, source, &literal, kind, severity));
     }
 }
 
@@ -603,7 +609,13 @@ fn corrected_path(path: &str, nested: bool) -> Result<(String, bool), &'static s
     Ok((corrected, named))
 }
 
-fn diagnostic(path: &Path, source: &str, literal: &syn::LitStr, kind: RouteKind) -> Diagnostic {
+fn diagnostic(
+    path: &Path,
+    source: &str,
+    literal: &syn::LitStr,
+    kind: RouteKind,
+    severity: Severity,
+) -> Diagnostic {
     let nested = kind == RouteKind::Nest;
     let value = literal.value();
     let (offset, segment) = express_segments(&value)[0];
@@ -649,12 +661,16 @@ fn diagnostic(path: &Path, source: &str, literal: &syn::LitStr, kind: RouteKind)
         path,
         range.line,
         range.column,
-        Severity::Error,
+        severity,
         "route/express-path-syntax",
         message,
     )
-    .with_label(SourceLabel::new(range, source, label, true))
-    .with_note(format!("Axum 0.8 panics while the router is built (\"Path segments must not start with `{sigil}`\"), so the server exits at startup instead of serving requests"));
+    .with_label(SourceLabel::new(range, source, label, true));
+    let diagnostic = if severity == Severity::Warning {
+        diagnostic.with_note("No project manifest was found. Check your Axum version before changing this path. Axum 0.7 accepts the old syntax.")
+    } else {
+        diagnostic.with_note(format!("Axum 0.8 panics while the router is built (\"Path segments must not start with `{sigil}`\"), so the server exits at startup instead of serving requests"))
+    };
     match corrected_path(&value, nested) {
         Ok((corrected, _)) if kind == RouteKind::Page && corrected.contains("/{*") => diagnostic.with_help(
             format!(
@@ -669,7 +685,7 @@ fn diagnostic(path: &Path, source: &str, literal: &syn::LitStr, kind: RouteKind)
             },
             range: whole,
             replacement: quote::ToTokens::to_token_stream(&syn::LitStr::new(&corrected, literal.span())).to_string(),
-            applicability: if named {
+            applicability: if named && severity == Severity::Error {
                 SuggestionApplicability::MachineApplicable
             } else {
                 SuggestionApplicability::MaybeIncorrect
@@ -679,23 +695,34 @@ fn diagnostic(path: &Path, source: &str, literal: &syn::LitStr, kind: RouteKind)
     }
 }
 
-/// Whether the file builds on Axum 0.8: it goes through Proa's Axum adapter
-/// (`proa_axum`) or its package builds on Proa, and the package does not
-/// require an older `axum`.
-fn targets_axum_0_8(path: &Path, proa_axum: bool) -> bool {
+fn route_severity(path: &Path, proa_axum: bool) -> Option<Severity> {
     let absolute = content::absolute(path);
-    let root = absolute.parent().and_then(asset_urls::package_scope);
-    let manifest = root
-        .as_ref()
-        .and_then(|root| std::fs::read_to_string(root.join("Cargo.toml")).ok());
-    if let (Some(root), Some(manifest)) = (root.as_deref(), manifest.as_deref()) {
-        if package_requires_axum_before_0_8(root, manifest) {
-            return false;
-        }
+    let Some(root) = absolute.parent().and_then(asset_urls::package_scope) else {
+        return Some(if proa_axum {
+            Severity::Error
+        } else {
+            Severity::Warning
+        });
+    };
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap_or_default();
+    let mut entries = axum_entries(&manifest, dependency_table);
+    let workspace = entries
+        .contains(&AxumEntry::Inherited)
+        .then(|| workspace_manifest(&root))
+        .flatten();
+    if let Some(workspace) = &workspace {
+        entries.extend(axum_entries(workspace, |table| {
+            table == "workspace.dependencies"
+        }));
     }
-    proa_axum
-        || root.is_some_and(|root| root.join("proa.config.rs").is_file())
-        || manifest.as_deref().is_some_and(manifest_depends_on_proa)
+    if entries.iter().any(AxumEntry::before_0_8) {
+        return None;
+    }
+    (proa_axum
+        || root.join("proa.config.rs").is_file()
+        || manifest_depends_on_proa(&manifest)
+        || entries.iter().any(|entry| entry.minor() == Some(8)))
+    .then_some(Severity::Error)
 }
 
 /// The name of a `[...]` table header line.
@@ -729,25 +756,23 @@ enum AxumEntry<'a> {
 
 impl AxumEntry<'_> {
     fn before_0_8(&self) -> bool {
-        matches!(self, Self::Requirement(requirement) if requirement_before_0_8(requirement))
+        self.minor().is_some_and(|minor| minor < 8)
     }
-}
 
-/// Whether the package requires an `axum` clearly below 0.8, either itself or
-/// through a `workspace = true` entry whose workspace pins one. A requirement
-/// this cannot read, or an inherited one with no workspace root to read it
-/// from, proves nothing.
-fn package_requires_axum_before_0_8(root: &Path, manifest: &str) -> bool {
-    let entries = axum_entries(manifest, dependency_table);
-    if entries.iter().any(AxumEntry::before_0_8) {
-        return true;
+    fn minor(&self) -> Option<u64> {
+        let Self::Requirement(requirement) = self else {
+            return None;
+        };
+        let version = requirement
+            .trim()
+            .trim_start_matches(['^', '~', '='])
+            .trim_start();
+        let mut parts = version.strip_prefix("0.")?.split('.');
+        let minor = parts.next()?.parse().ok()?;
+        parts
+            .all(|part| part == "*" || part.parse::<u64>().is_ok())
+            .then_some(minor)
     }
-    entries.contains(&AxumEntry::Inherited)
-        && workspace_manifest(root).is_some_and(|workspace| {
-            axum_entries(&workspace, |table| table == "workspace.dependencies")
-                .iter()
-                .any(AxumEntry::before_0_8)
-        })
 }
 
 /// The manifest of the nearest directory, from the package root up, that
@@ -825,23 +850,6 @@ fn key_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
 fn quoted(value: &str) -> Option<&str> {
     let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
     value[1..].split(quote).next()
-}
-
-/// `0.7`, `^0.7.5`, `~0.6`, `=0.7.9`, or `0.7.*`. Ranges and bare `0` allow
-/// 0.8, so they are not.
-fn requirement_before_0_8(requirement: &str) -> bool {
-    let version = requirement.trim();
-    let version = version
-        .strip_prefix(['^', '~', '='])
-        .unwrap_or(version)
-        .trim_start();
-    let mut parts = version.split('.');
-    parts.next() == Some("0")
-        && parts
-            .next()
-            .and_then(|minor| minor.parse::<u64>().ok())
-            .is_some_and(|minor| minor < 8)
-        && parts.all(|part| part == "*" || part.parse::<u64>().is_ok())
 }
 
 /// A `proa` or `proa_framework_axum` key in one of the package's dependency
