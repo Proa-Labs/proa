@@ -659,10 +659,12 @@ fn expand_rsjs(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
                 },
             )
             .map_err(|error| {
-                syn::Error::new(
-                    proc_macro2::Span::call_site(),
-                    format!("rsjs/final-helper-emission: {error}"),
-                )
+                helper_argument_diagnostic(&error, &direct_helper_edges).unwrap_or_else(|| {
+                    syn::Error::new(
+                        proc_macro2::Span::call_site(),
+                        format!("rsjs/final-helper-emission: {error}"),
+                    )
+                })
             })?
         } else {
             rsjs_ir::emit_js::emit_fragment(&island, &asset_id)
@@ -1790,6 +1792,53 @@ fn direct_component_server_node_ref_ids(
             _ => None,
         })
         .collect()
+}
+
+/// Rust resolves a standalone helper's signature at link time. Keep the source
+/// edge until then so a server-local argument can be reported at its use.
+fn helper_argument_diagnostic(
+    error: &rsjs_ir::emit_js::LinkedFragmentEmitError,
+    edges: &[analyze::DirectHelperSourceEdge],
+) -> Option<syn::Error> {
+    use rsjs_ir::{
+        emit_js::LinkedFragmentEmitError, ClientHelperBodyTypeError, ClientHelperInferredType,
+        ClientHelperTypeSite, ClientType, LinkedHelperEmitError,
+    };
+    let LinkedFragmentEmitError::HelperEmission(LinkedHelperEmitError::InvalidRootType(source)) =
+        error
+    else {
+        return None;
+    };
+    let ClientHelperBodyTypeError::TypeMismatch {
+        site: ClientHelperTypeSite::HelperArgument { edge, index },
+        expected,
+        actual: ClientHelperInferredType::Exact(ClientType::Unknown),
+    } = source.as_ref()
+    else {
+        return None;
+    };
+    let call = edges.iter().find(|call| call.local_id == edge.index())?;
+    let argument = call.argument_spans.get(*index)?;
+    let helper = parse::path_to_canonical_string(&call.helper_path);
+    let expected = match expected {
+        ClientType::String => "text (`String` or `&str`)",
+        ClientType::Bool => "`bool`",
+        ClientType::I32 => "`i32`",
+        ClientType::U32 => "`u32`",
+        ClientType::I64 => "`i64`",
+        ClientType::U64 => "`u64`",
+        ClientType::F32 => "`f32`",
+        ClientType::F64 => "`f64`",
+        _ => "a value with a known client type",
+    };
+    Some(syn::Error::new(
+        *argument,
+        format!(
+            "rsjs/helper-argument-type: argument {} of `{helper}` expects {expected}, but RSJS cannot infer its client type\n  \
+             help: for a loop value, write the helper logic inline in the reactive expression. For changing data, pass a read from a typed signal",
+            index + 1
+        ),
+    ))
 }
 
 /// Emit a fixed relocation record for every browser-reachable helper call.
@@ -5682,6 +5731,7 @@ mod tests {
             local_id: 3,
             helper_path: syn::parse_quote!(ImportedAlias),
             arguments: vec![syn::parse_quote!(0); 2],
+            argument_spans: vec![proc_macro2::Span::call_site(); 2],
             expected_return_domain: Some(rsjs_ir::IntegerDomain::U32),
         }];
         let tokens = emit_helper_edge_records(
@@ -5800,12 +5850,14 @@ mod tests {
                 local_id: 0,
                 helper_path: syn::parse_quote!(dead_server_helper),
                 arguments: vec![],
+                argument_spans: vec![],
                 expected_return_domain: None,
             },
             analyze::DirectHelperSourceEdge {
                 local_id: 1,
                 helper_path: syn::parse_quote!(labels::pluralize),
                 arguments: vec![syn::parse_quote!(0); 1],
+                argument_spans: vec![proc_macro2::Span::call_site(); 1],
                 expected_return_domain: None,
             },
         ];
@@ -5995,6 +6047,7 @@ mod tests {
             local_id: 2,
             helper_path: syn::parse_quote!(labels::normalize),
             arguments: vec![syn::parse_quote!(0); 1],
+            argument_spans: vec![proc_macro2::Span::call_site(); 1],
             expected_return_domain: None,
         }];
         let value = analyze::DirectPayloadHandlerValue {
