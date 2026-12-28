@@ -28,6 +28,31 @@ order. A sync-only root takes the synchronous path. For a root implementing
 both traits, select `ssr_sync` or `ssr_stream`. Use `ssr_with_loader` to
 stream with a typed loader and `.buffered()` to finish before delivery.
 
+## Layout navigation in a server adapter
+
+Use `navigation::VisitKind` to select the representation before rendering. Ordinary requests get a document. Older JSON clients still see linked scripts in the HTML. A layout visit receives the linked module plan separately.
+
+```rust
+use http::{HeaderMap, Response};
+use proa_framework_core::{navigation, VisitKind};
+
+fn check_route(headers: &HeaderMap, registered_page: bool) -> Result<VisitKind, Response<()>> {
+    let kind = VisitKind::from_headers(headers);
+    if kind == VisitKind::Layout && !registered_page {
+        return Err(navigation::document_visit());
+    }
+    Ok(kind)
+}
+```
+
+An adapter owns routing, state extraction, authorization, middleware and delivery. It answers `HEAD /_proa/visit` with `navigation::probe_response` after a route-table lookup. A positive answer says only that the path names a Page. Match the actual request again and run the same access checks as a full visit.
+
+1. Verify `navigation::matches_shell` with the document and outer layout identifiers before running loaders for a layout visit.
+2. Wrap each child with `navigation::outlet` and append `navigation::with_runtime` inside the document. Publish `navigation::browser_module(navigation::BROWSER_SOURCE)` beside the probe. An adapter may minify the source before assembly. Hash the resulting bytes when choosing the module URL.
+3. Call `navigation::mark_page` on the rendered Page response. Call `navigation::finalize_headers` after route middleware so a new browser policy can still require a full document and the correct cache headers reach the client.
+
+Application authors can keep using `proa_framework_axum::retains_layout_content`. An adapter can import the same helper from `proa_framework_core`.
+
 ## `Send` policy and runtime portability
 
 This is an intentional contract decision:

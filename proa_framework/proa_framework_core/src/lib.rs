@@ -15,6 +15,7 @@ pub mod discovery;
 pub mod managed_response;
 pub mod markdown;
 pub mod metadata;
+pub mod navigation;
 pub mod response;
 pub mod route_snapshot;
 pub mod route_spec;
@@ -31,6 +32,7 @@ pub use metadata::{
     OpenGraph, OpenGraphImage, OpenGraphMedia, ResolvedMetadata, ResolvedOpenGraph,
     ResolvedOpenGraphImage, ResolvedOpenGraphMedia, TitleOnly,
 };
+pub use navigation::{retains_layout_content, VisitKind};
 pub use response::{
     add_default_security_headers, build_dyn_in_order_loader_handle,
     build_dyn_request_loader_handle, finalize_route_response, finalize_route_response_deferred,

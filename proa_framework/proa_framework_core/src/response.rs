@@ -783,13 +783,25 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
     }
 }
 
-/// Whether this request asks for the layout-navigation representation.
-/// This header is a rendering hint only. Always run the same access checks.
-pub fn is_layout_navigation(request: &RequestContext) -> bool {
-    request
-        .headers()
-        .get("x-proa-client")
-        .is_some_and(|value| value == "layout")
+pub use crate::navigation::is_layout_navigation;
+
+/// Set the same downstream policy on the browser and CDN cache headers.
+/// Remove stale expiry and age information when replacing the policy.
+///
+/// # Panics
+/// Panics if `policy` is not a valid static HTTP header value.
+pub fn set_downstream_cache_policy(headers: &mut HeaderMap, policy: &'static str) {
+    for name in [
+        "cache-control",
+        "cdn-cache-control",
+        "cloudflare-cdn-cache-control",
+        "vercel-cdn-cache-control",
+    ] {
+        headers.insert(name, HeaderValue::from_static(policy));
+    }
+    headers.remove("surrogate-control");
+    headers.remove(header::EXPIRES);
+    headers.remove(header::AGE);
 }
 
 #[derive(Default)]
