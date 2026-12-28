@@ -19,6 +19,13 @@ pub(crate) fn docs() -> &'static Docs {
     DOCS.published()
 }
 
+/// True when a documentation or blog page should appear in public indexes
+/// (llms indexes, `/llms-full.txt`, sitemap, and `/api/v1/docs`). Retired
+/// stubs carry `search: false` and remain readable at their direct URLs.
+pub(crate) fn is_indexed(page: &proa_docs::DocPage) -> bool {
+    !page.frontmatter.hidden && page.frontmatter.search != Some(false)
+}
+
 pub(super) fn routes() -> Router {
     let docs = docs();
     let mut router = Router::new();
@@ -140,9 +147,10 @@ impl<L: DataLoader, B: WriteBuf> MdRenderSync<L, B> for DocumentationIndex<'_> {
             ## Pages
 
             {for page in self.pages.iter().filter(|page| {
-                !page.frontmatter.hidden && self.section.is_none_or(|(_, prefix)| {
-                    page.route_path == prefix || page.route_path.strip_prefix(prefix).is_some_and(|tail| tail.starts_with('/'))
-                })
+                is_indexed(page)
+                    && self.section.is_none_or(|(_, prefix)| {
+                        page.route_path == prefix || page.route_path.strip_prefix(prefix).is_some_and(|tail| tail.starts_with('/'))
+                    })
             }) {
                 let description = page.description.unwrap_or("Proa documentation");
                 md_sync! { "- [{page.title}]({Url(self.origin)}{Url(page.markdown_path)}): {description}\n" }

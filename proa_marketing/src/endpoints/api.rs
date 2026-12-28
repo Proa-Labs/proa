@@ -209,7 +209,7 @@ pub fn list(pagination: Pagination) -> Result<DocumentList, ApiError> {
         docs::docs()
             .pages
             .iter()
-            .filter(|page| !page.frontmatter.hidden),
+            .filter(|page| docs::is_indexed(page)),
         pagination,
     )
 }
@@ -290,12 +290,13 @@ pub async fn search_handler(
     search(query(input)?).map(Json)
 }
 
-/// List public documentation with stable paths and Markdown URLs.
+/// List indexed public documentation with stable paths and Markdown URLs.
 ///
-/// Includes public pages excluded from search. Use next_cursor to continue
-/// reading this deployment's registry. Hidden pages are never listed.
+/// Uses next_cursor to continue reading this deployment's indexed registry.
+/// Hidden and search-excluded retired pages are omitted from the list while
+/// retired pages remain directly readable through `getDoc`.
 #[utoipa::path(get, path = routes::API_DOCS, operation_id = "listDocs",
-    params(Pagination), responses((status = 200, description = "A page of public document summaries.", body = DocumentList), ApiError))]
+    params(Pagination), responses((status = 200, description = "A page of indexed public document summaries.", body = DocumentList), ApiError))]
 pub async fn list_handler(
     input: Result<Query<Pagination>, QueryRejection>,
 ) -> Result<Json<DocumentList>, ApiError> {
@@ -420,7 +421,7 @@ mod tests {
     }
 
     #[test]
-    fn pagination_visits_every_public_document_once() {
+    fn pagination_visits_each_indexed_document_once_and_retired_pages_stay_readable() {
         let mut cursor = None;
         let mut paths = std::collections::HashSet::new();
         loop {
@@ -438,14 +439,24 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(
-            paths.len(),
-            docs::docs()
-                .pages
-                .iter()
-                .filter(|p| !p.frontmatter.hidden)
-                .count()
-        );
+        let expected: std::collections::HashSet<&str> = docs::docs()
+            .pages
+            .iter()
+            .filter(|p| !p.frontmatter.hidden && p.frontmatter.search != Some(false))
+            .map(|p| p.route_path)
+            .collect();
+        assert_eq!(paths, expected);
+        for retired in docs::docs()
+            .pages
+            .iter()
+            .filter(|p| !p.frontmatter.hidden && p.frontmatter.search == Some(false))
+        {
+            assert!(!paths.contains(retired.route_path));
+            assert_eq!(
+                page(retired.route_path).unwrap().route_path,
+                retired.route_path
+            );
+        }
     }
 
     #[tokio::test]

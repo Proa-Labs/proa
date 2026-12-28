@@ -12,12 +12,12 @@ use crate::app::docs;
 
 static LLMS_FULL_TEXT: OnceLock<String> = OnceLock::new();
 
-/// Read the complete public Proa documentation corpus.
+/// Read the indexed public Proa documentation corpus.
 ///
-/// Returns all public documentation in one response. Use /docs/llms.txt to
+/// Returns all indexed public documentation in one response. Use /docs/llms.txt to
 /// find a focused page when the entire corpus is unnecessary.
 #[utoipa::path(get, path = routes::DOCS_CORPUS, operation_id = "getDocumentationCorpus",
-    responses((status = 200, description = "Complete public documentation corpus.", body = String, content_type = "text/plain")))]
+    responses((status = 200, description = "Indexed public documentation corpus.", body = String, content_type = "text/plain")))]
 pub async fn site_handler() -> impl axum::response::IntoResponse {
     let body = corpus();
     (
@@ -45,7 +45,7 @@ fn build_llms_full_text(collections: &[(&str, &'static Docs)]) -> String {
 
     for (label, docs) in collections {
         for page in docs.pages {
-            if page.frontmatter.hidden {
+            if !docs::is_indexed(page) {
                 continue;
             }
             push_page(&mut body, label, page);
