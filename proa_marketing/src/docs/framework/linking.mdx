@@ -47,6 +47,37 @@ This also works in streamed components. In an Axum handler, use
 application-root redirect. See [URL prefix deployments](/docs/framework/deployment#serving-behind-a-url-path-prefix)
 for startup configuration and island asset serving.
 
+## Link to another record
+
+**Using `proa` 0.4.5?** That release predates `.segment()`. Prepare the path
+when you load each row and pass it to `cx.url(&item.path)` in the template.
+
+On a list of issues, each row has its own ID. In the row's `WebRenderSync`
+implementation, use `.segment()` to append that ID to the path. This keeps
+the base path and avoids building a temporary `String` with `format!` for
+every row.
+
+```rust filename="src/app/issues.rs"
+let href = cx.url("/issues").segment(item.id)?;
+html_sync! { <a href={href}>{item.title}</a> }.render(cx)
+```
+
+Use the same URL builder in the row's `MdRenderSync` implementation.
+
+```rust filename="src/app/issues.rs"
+let href = cx.url("/issues").segment(item.id)?;
+md_sync! { "[{item.title}]({href})" }.render_md(cx)
+```
+
+For a site mounted at `/tracker`, issue 42 links to `/tracker/issues/42`.
+Pass the ID or slug as plain text. A slug like `a/b` becomes `a%2Fb` and
+stays in one segment. Empty values, `.` and `..` return a render error.
+You can chain segments, as in `cx.url("/teams").segment(team.id)?.segment(issue.id)?`.
+The first 128 bytes of the URL fit inline. Longer paths grow as needed.
+
+To reuse parameters from the current request, such as the organization in
+`/w/{org}/billing`, use `route_url` as shown below.
+
 ## Persistent layouts
 
 Imagine scrolling down a long list of projects, opening a folder and selecting a file. A full page load builds a fresh sidebar. You lose the open folder and have to scroll back to the file. Put the sidebar in a layout and the file in its child `Outlet`. Proa can then change the file while keeping the sidebar you are using.

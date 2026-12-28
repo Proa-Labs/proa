@@ -110,7 +110,7 @@ pub use shared::write_buf::{
 };
 pub use web::base_path::{
     AppUrl, BasePath, FrameworkAsset, FrameworkAssets, InvalidBasePath, PublicAssetUrls,
-    TryIntoHeadUrl,
+    SegmentUrl, TryIntoHeadUrl,
 };
 pub use web::base_path_html::BasePathHtml;
 pub use web::{csp_nonce_attr, CspNonce, CspNonceAttr, InvalidCspNonce};

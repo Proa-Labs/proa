@@ -30,31 +30,7 @@ impl BasePath {
         if uri.path() != path || uri.authority().is_some() || uri.scheme().is_some() {
             return Err(InvalidBasePath);
         }
-        for segment in path[1..].split('/') {
-            if segment.is_empty() {
-                return Err(InvalidBasePath);
-            }
-            // Reject literal and percent-encoded dot segments and separators:
-            // browsers/proxies would normalize those into a different mount.
-            let mut decoded = Vec::with_capacity(segment.len());
-            let mut bytes = segment.bytes();
-            while let Some(byte) = bytes.next() {
-                let byte = if byte == b'%' {
-                    let high = bytes.next().and_then(hex).ok_or(InvalidBasePath)?;
-                    let low = bytes.next().and_then(hex).ok_or(InvalidBasePath)?;
-                    high * 16 + low
-                } else {
-                    byte
-                };
-                if byte < b' ' || byte == 127 || byte == b'/' || byte == b'\\' {
-                    return Err(InvalidBasePath);
-                }
-                decoded.push(byte);
-            }
-            if decoded == b"." || decoded == b".." {
-                return Err(InvalidBasePath);
-            }
-        }
+        validate_segments(path)?;
         Ok(Self(Some(Arc::from(path))))
     }
 
@@ -81,6 +57,35 @@ impl BasePath {
 
 fn hex(byte: u8) -> Option<u8> {
     (byte as char).to_digit(16).map(|value| value as u8)
+}
+
+// Reject dot segments and separators even when percent-encoded. Count dots
+// while scanning so checking a link prefix never allocates a decoded copy.
+fn validate_segments(path: &str) -> Result<(), InvalidBasePath> {
+    let relative = path.strip_prefix('/').ok_or(InvalidBasePath)?;
+    for segment in relative.split('/') {
+        let mut all_dots = true;
+        let mut len = 0usize;
+        let mut bytes = segment.bytes();
+        while let Some(byte) = bytes.next() {
+            let byte = if byte == b'%' {
+                let high = bytes.next().and_then(hex).ok_or(InvalidBasePath)?;
+                let low = bytes.next().and_then(hex).ok_or(InvalidBasePath)?;
+                high * 16 + low
+            } else {
+                byte
+            };
+            if byte.is_ascii_control() || matches!(byte, b'/' | b'\\') {
+                return Err(InvalidBasePath);
+            }
+            all_dots &= byte == b'.';
+            len += 1;
+        }
+        if all_dots && len <= 2 {
+            return Err(InvalidBasePath);
+        }
+    }
+    Ok(())
 }
 
 /// Browser URLs prepared by a framework adapter for one public asset catalog.
@@ -214,6 +219,40 @@ enum UrlKind<'a> {
 }
 
 impl AppUrl<'_> {
+    /// Append one percent-encoded record ID or slug to an application path.
+    /// The value can be any `Display` type. Pass it unescaped.
+    ///
+    /// ```
+    /// # use proa_core::{BasePath, WriteError};
+    /// let base = BasePath::new("/tracker").unwrap();
+    /// let link = base.url("/issues").segment(42)?;
+    /// assert_eq!(link.as_str(), "/tracker/issues/42");
+    /// # Ok::<(), WriteError>(())
+    /// ```
+    ///
+    /// Supply a root-relative path without a query or fragment. The prefix
+    /// is copied as written, so use `/my%20docs` for a prefix with a space.
+    /// Only the appended value is encoded.
+    /// Empty segments and the special names `.` and `..` are rejected.
+    pub fn segment(self, value: impl fmt::Display) -> Result<SegmentUrl, WriteError> {
+        let UrlKind::Path(base, path) = self.0 else {
+            return Err(WriteError::render(
+                "cannot append a segment to a public asset",
+            ));
+        };
+        let prefix = path.strip_suffix('/').unwrap_or(&path);
+        if path != "/" && (prefix.contains(['?', '#']) || validate_segments(prefix).is_err()) {
+            return Err(WriteError::render("expected a root-relative application path without a query, fragment or dot segments"));
+        }
+        let mut url = SegmentUrl {
+            bytes: crate::SmallBuf::new(),
+            mount_len: base.as_str().len(),
+        };
+        url.bytes.extend_str(base.as_str())?;
+        url.bytes.extend_str(prefix)?;
+        url.segment(value)
+    }
+
     fn segments(&self) -> Result<(&str, &str), &str> {
         match &self.0 {
             UrlKind::Path(base_path, path) => {
@@ -238,6 +277,123 @@ impl AppUrl<'_> {
     pub fn try_to_string(&self) -> Result<String, WriteError> {
         let (prefix, path) = self.render_segments()?;
         Ok([prefix, path].concat())
+    }
+}
+
+/// An application URL with one or more encoded path segments. The first
+/// 128 bytes fit inline. Longer URLs spill to a growable buffer.
+pub struct SegmentUrl {
+    bytes: SegmentBuffer,
+    mount_len: usize,
+}
+
+impl SegmentUrl {
+    /// Append another record ID or slug, treating any slashes as data.
+    pub fn segment(mut self, value: impl fmt::Display) -> Result<Self, WriteError> {
+        use fmt::Write;
+        self.bytes.extend_str("/")?;
+        let start = self.bytes.len();
+        write!(SegmentWriter(&mut self.bytes), "{value}")
+            .map_err(|_| WriteError::render("could not format the URL segment"))?;
+        if matches!(&self.bytes.as_slice()[start..], b"" | b"." | b"..") {
+            return Err(WriteError::render(
+                "expected a nonempty URL segment other than . or ..",
+            ));
+        }
+        Ok(self)
+    }
+
+    /// The mounted path with its appended segments percent-encoded.
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(self.bytes.as_slice()).expect("URL built from UTF-8 and ASCII escapes")
+    }
+}
+
+type SegmentBuffer = crate::SmallBuf<128>;
+
+/// Percent-encode one path segment, including any `/` inside it.
+///
+/// Adapters use the same encoding for captured route parameters and
+/// alternate links as [`AppUrl::segment`] uses for record IDs. This only
+/// encodes bytes. Use `segment` to also check for empty and dot segments.
+pub fn encode_path_segment(value: &str) -> impl Iterator<Item = &str> + fmt::Display {
+    use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+    const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'.')
+        .remove(b'_')
+        .remove(b'~');
+    utf8_percent_encode(value, SEGMENT)
+}
+
+struct SegmentWriter<'a>(&'a mut SegmentBuffer);
+
+impl fmt::Write for SegmentWriter<'_> {
+    fn write_str(&mut self, value: &str) -> fmt::Result {
+        for part in encode_path_segment(value) {
+            self.0.extend_str(part).map_err(|_| fmt::Error)?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for SegmentUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("SegmentUrl").field(&self.as_str()).finish()
+    }
+}
+
+impl fmt::Display for SegmentUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl AttrValue for SegmentUrl {
+    fn should_render(&self) -> bool {
+        true
+    }
+
+    fn url_str(&self) -> Option<&str> {
+        Some(self.as_str())
+    }
+
+    fn render_attr_value<B: WriteBuf, L: DataLoader>(
+        &self,
+        cx: &mut WebContext<L, B>,
+    ) -> Result<(), WriteError> {
+        self.as_str().render_attr_value(cx)
+    }
+}
+
+impl<L: DataLoader, B: WriteBuf> crate::MdRenderSync<L, B> for SegmentUrl {
+    fn render_md(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+        crate::MdRenderSync::render_md(self.as_str(), cx)
+    }
+}
+
+impl<L: DataLoader, B: WriteBuf> crate::MdRender<L, B> for SegmentUrl {
+    fn render_md(
+        self,
+        cx: &mut WebContext<L, B>,
+    ) -> crate::RenderOutcome<impl std::future::Future<Output = Result<(), WriteError>>> {
+        crate::RenderOutcome::<std::future::Ready<Result<(), WriteError>>>::Done(
+            crate::MdRenderSync::render_md(self, cx),
+        )
+    }
+}
+
+impl<'a> TryIntoHeadUrl for &'a SegmentUrl {
+    type Url = &'a str;
+    fn try_into_head_url(self) -> Result<Self::Url, WriteError> {
+        Ok(&self.as_str()[self.mount_len..])
+    }
+}
+
+impl TryIntoHeadUrl for SegmentUrl {
+    type Url = String;
+    fn try_into_head_url(self) -> Result<Self::Url, WriteError> {
+        Ok((&self).try_into_head_url()?.to_owned())
     }
 }
 
@@ -442,6 +598,61 @@ mod tests {
         ] {
             assert!(BasePath::new(path).is_err(), "accepted {path:?}");
         }
+    }
+
+    #[test]
+    fn record_links_encode_each_segment_and_keep_the_mount_out_of_head_fields() {
+        let base = BasePath::new("/tracker").unwrap();
+        let link = base
+            .url("/issues/")
+            .segment(42)
+            .unwrap()
+            .segment("a/b ?#%\\雪-_.~")
+            .unwrap();
+        let path = "/issues/42/a%2Fb%20%3F%23%25%5C%E9%9B%AA-_.~";
+        assert_eq!(link.as_str(), format!("/tracker{path}"));
+        assert_eq!((&link).try_into_head_url().unwrap(), path);
+        assert_eq!(link.try_into_head_url().unwrap(), path);
+        assert_eq!(
+            base.url("/").segment("/other").unwrap().as_str(),
+            "/tracker/%2Fother"
+        );
+        assert_eq!(
+            base.url("/").segment("%2e%2e").unwrap().as_str(),
+            "/tracker/%252e%252e"
+        );
+        assert_eq!(
+            base.url("/my%20docs").segment("a b").unwrap().as_str(),
+            "/tracker/my%20docs/a%20b"
+        );
+        let slug = "x".repeat(300);
+        let long = base.url("/issues").segment(&slug).unwrap();
+        assert_eq!(long.as_str(), format!("/tracker/issues/{slug}"));
+    }
+
+    #[test]
+    fn record_links_reject_invalid_prefixes_and_special_path_segments() {
+        let base = BasePath::default();
+        for prefix in [
+            "",
+            "a",
+            "https://host",
+            "//host",
+            "/\\host",
+            "/x?y",
+            "/x#y",
+            "/a//",
+            "/a/..",
+            "/%2E.",
+            "/x%2fy",
+            "/\t",
+        ] {
+            assert!(base.url(prefix).segment("ok").is_err(), "{prefix:?}");
+        }
+        for segment in ["", ".", ".."] {
+            assert!(base.url("/issues").segment(segment).is_err());
+        }
+        assert!(WebContext::new().url("public/logo.svg").segment(1).is_err());
     }
 
     #[test]
