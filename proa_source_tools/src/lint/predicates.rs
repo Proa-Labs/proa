@@ -186,16 +186,6 @@ pub(crate) fn tokens_mention_ident(tokens: &proc_macro2::TokenStream, names: &[&
     })
 }
 
-/// `md!` template bodies are a single raw string literal, so slot expressions
-/// never reach the token stream as idents. Peek inside literals for `.await`.
-pub(crate) fn tokens_contain_await_in_literal(tokens: &proc_macro2::TokenStream) -> bool {
-    tokens.clone().into_iter().any(|tree| match tree {
-        proc_macro2::TokenTree::Literal(literal) => literal.to_string().contains(".await"),
-        proc_macro2::TokenTree::Group(group) => tokens_contain_await_in_literal(&group.stream()),
-        _ => false,
-    })
-}
-
 pub(crate) fn block_contains_await(block: &Block) -> bool {
     struct Finder {
         found: bool,
@@ -207,11 +197,7 @@ pub(crate) fn block_contains_await(block: &Block) -> bool {
         }
 
         fn visit_macro(&mut self, node: &'ast syn::Macro) {
-            if tokens_mention_ident(&node.tokens, &["await"])
-                || tokens_contain_await_in_literal(&node.tokens)
-            {
-                self.found = true;
-            }
+            self.found |= super::async_templates::macro_uses_async(node);
             visit::visit_macro(self, node);
         }
     }
@@ -256,39 +242,6 @@ pub(crate) fn block_contains_async_render_marker(block: &Block) -> bool {
 
 pub(crate) fn block_contains_md_async_render_marker(block: &Block) -> bool {
     block_mentions_any_ident(block, MD_ASYNC_RENDER_MARKERS)
-}
-
-/// A bare unit-struct component child: `{StreamingPanels}`.
-///
-/// This is deliberately separate from [`expr_constructs_uppercase_component`].
-/// `render/sync-child-in-async` already *presumes* that a call or struct-literal
-/// child (`{Badge { label: "ok" }}`) is a sync component that merely forgot its
-/// `to_async(..)` wrapper. A bare unit-struct path carries no such signal, and
-/// in practice names a deferred/streaming component, so it is the one shape
-/// that must block a "this could be synchronous" suggestion.
-///
-/// `SCREAMING_SNAKE_CASE` is excluded: `{MAX_ITEMS}` interpolates a const, and
-/// treating it as an opaque child would silence both rules on any template that
-/// uses one. That mis-sorts an all-caps component name such as `UI`, which is
-/// the recoverable direction (the rule fires and can be suppressed) rather than
-/// silent under-reporting.
-pub(crate) fn expr_is_bare_uppercase_path(expr: &Expr) -> bool {
-    match expr {
-        Expr::Path(path) => {
-            path.path.segments.len() == 1
-                && path_last_ident(&path.path).is_some_and(|name| {
-                    ident_starts_uppercase(&name) && name.chars().any(char::is_lowercase)
-                })
-        }
-        Expr::Group(group) => expr_is_bare_uppercase_path(&group.expr),
-        Expr::Paren(paren) => expr_is_bare_uppercase_path(&paren.expr),
-        _ => false,
-    }
-}
-
-/// Any component-like child: a call, a struct literal, or a bare path.
-pub(crate) fn expr_references_uppercase_component(expr: &Expr) -> bool {
-    expr_is_bare_uppercase_path(expr) || expr_constructs_uppercase_component(expr)
 }
 
 /// True when the body hands back a `RenderOutcome` produced somewhere else.
@@ -456,22 +409,6 @@ pub(crate) fn expr_leaf_ident(expr: &Expr) -> Option<String> {
         Expr::Paren(paren) => expr_leaf_ident(&paren.expr),
         Expr::Reference(reference) => expr_leaf_ident(&reference.expr),
         _ => None,
-    }
-}
-
-pub(crate) fn expr_is_async_render_wrapper(expr: &Expr) -> bool {
-    match expr {
-        Expr::Call(call) => {
-            let Expr::Path(path) = call.func.as_ref() else {
-                return false;
-            };
-            path_last_ident(&path.path).is_some_and(|name| {
-                matches!(name.as_str(), "to_async" | "await_component" | "perf_ok")
-            })
-        }
-        Expr::Group(group) => expr_is_async_render_wrapper(&group.expr),
-        Expr::Paren(paren) => expr_is_async_render_wrapper(&paren.expr),
-        _ => false,
     }
 }
 

@@ -27,6 +27,7 @@ use crate::source::{
 };
 
 mod asset_urls;
+mod async_templates;
 pub mod content;
 mod head_lifecycle;
 pub mod live;
@@ -654,8 +655,7 @@ fn lint_render_impl_items(
 ) {
     let helpers = HelperIndex::new(items);
     let markdown_helpers = MarkdownHelperIndex::new(items);
-    let render_names = render_component_type_names(items);
-    let structs = StructIndex::new(items, &render_names);
+    let structs = StructIndex::new(items);
 
     for item in items {
         match item {
@@ -675,6 +675,7 @@ fn lint_render_impl_items(
                     path,
                     item_impl,
                     &markdown_helpers,
+                    &structs,
                     suppressions,
                     ignored_ranges,
                     diagnostics,
@@ -733,7 +734,7 @@ fn lint_render_impl(
             true,
             in_rsjs_item,
         );
-        check_render_api_perf(path, item_impl, method, suppressions, diagnostics);
+        check_render_api_perf(path, item_impl, method, structs, suppressions, diagnostics);
         check_owned_view_model_perf(path, &method.block, structs, suppressions, diagnostics);
         check_large_render_clone_perf(path, &method.block, suppressions, diagnostics);
         check_direct_helper_perf(
@@ -752,6 +753,7 @@ fn lint_markdown_render_impl(
     path: &Path,
     item_impl: &ItemImpl,
     helpers: &MarkdownHelperIndex<'_>,
+    structs: &StructIndex,
     suppressions: &SuppressionComments,
     ignored_ranges: &[RangeInclusive<usize>],
     diagnostics: &mut Vec<Diagnostic>,
@@ -775,7 +777,7 @@ fn lint_markdown_render_impl(
             continue;
         }
 
-        check_markdown_render_api_perf(path, item_impl, method, suppressions, diagnostics);
+        check_markdown_render_api_perf(path, item_impl, method, structs, suppressions, diagnostics);
 
         let mut visited = HashSet::new();
         check_markdown_block_writes(
@@ -798,6 +800,7 @@ fn check_markdown_render_api_perf(
     path: &Path,
     item_impl: &ItemImpl,
     method: &syn::ImplItemFn,
+    structs: &StructIndex,
     suppressions: &SuppressionComments,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -814,11 +817,13 @@ fn check_markdown_render_api_perf(
         return;
     }
 
+    let templates =
+        async_templates::analyze(&method.block, structs, async_templates::Format::Markdown);
     if !block_completes_render_outcome_done(&method.block)
         && !block_forwards_foreign_render_outcome(&method.block)
         && !block_contains_await(&method.block)
         && !block_contains_md_async_render_marker(&method.block)
-        && !block_has_possibly_async_md_template_child(&method.block)
+        && !templates.requires_async
     {
         push_expr_diag(
             path,
@@ -832,153 +837,18 @@ fn check_markdown_render_api_perf(
         );
     }
 
-    check_async_md_static_body(path, &method.block, suppressions, diagnostics);
-}
-
-/// Flag `md!` invocations with no async work in the body.
-///
-/// `md!` template bodies are one raw string literal, so slot expressions never
-/// reach the token stream as idents; the literal itself is scanned for
-/// `.await` as well.
-fn check_async_md_static_body(
-    path: &Path,
-    block: &Block,
-    suppressions: &SuppressionComments,
-    diagnostics: &mut Vec<Diagnostic>,
-) {
-    struct Visitor<'a> {
-        path: &'a Path,
-        suppressions: &'a SuppressionComments,
-        diagnostics: &'a mut Vec<Diagnostic>,
+    for template in templates.static_templates {
+        push_expr_diag(
+            path,
+            SpanOrigin::File,
+            diagnostics,
+            suppressions,
+            template.path.span(),
+            "perf/async-md-static-subtree",
+            "async md! template has no async interpolation",
+            "use md_sync! here; wrap the result with proa::to_md_async(...) if it is composed into an async tree",
+        );
     }
-
-    impl<'ast> Visit<'ast> for Visitor<'_> {
-        fn visit_expr_macro(&mut self, node: &'ast ExprMacro) {
-            if macro_path_ends(node, "md") && !md_tokens_have_async_work(&node.mac.tokens) {
-                push_expr_diag(
-                    self.path,
-                    SpanOrigin::File,
-                    self.diagnostics,
-                    self.suppressions,
-                    node.mac.path.span(),
-                    "perf/async-md-static-subtree",
-                    "async md! template has no async interpolation",
-                    "use md_sync! here; wrap the result with proa::to_md_async(...) if it is composed into an async tree",
-                );
-            }
-            visit::visit_expr_macro(self, node);
-        }
-    }
-
-    let mut visitor = Visitor {
-        path,
-        suppressions,
-        diagnostics,
-    };
-    visitor.visit_block(block);
-}
-
-/// True when a `md!` template's tokens contain async work: an `.await`, an
-/// explicit async marker, or a child that may itself render asynchronously.
-fn md_tokens_have_async_work(tokens: &proc_macro2::TokenStream) -> bool {
-    tokens_mention_ident(tokens, &["await"])
-        || tokens_mention_ident(tokens, MD_ASYNC_RENDER_MARKERS)
-        || tokens_contain_await_in_literal(tokens)
-        || md_tokens_have_possibly_async_child(tokens)
-}
-
-/// True when any slot of a `md!` template renders an opaque unit-struct child.
-fn md_tokens_have_possibly_async_child(tokens: &proc_macro2::TokenStream) -> bool {
-    use proa_dsl::md::{MdTemplateInput, TplNode};
-    syn::parse2::<MdTemplateInput>(tokens.clone()).is_ok_and(|input| {
-        input.parse_nodes().is_ok_and(|nodes| {
-            input
-                .args
-                .iter()
-                .any(|arg| md_slot_has_possibly_async_child(&arg.value))
-                || nodes.iter().any(|node| match node {
-                    TplNode::Expr(value) => md_slot_has_possibly_async_child(&value.expr),
-                    TplNode::Text(_) => false,
-                })
-        })
-    })
-}
-
-/// True when a slot expression renders an opaque unit-struct child.
-///
-/// A slot is one Rust expression, so control flow is walked down to every
-/// rendered tail: `{if ready { DatabaseBadge }}` keeps the template async
-/// exactly as a top-level `{DatabaseBadge}` does. A nested `md!` counts when
-/// it has async work of its own.
-fn md_slot_has_possibly_async_child(expr: &Expr) -> bool {
-    fn rendered_block(block: &Block) -> bool {
-        match block.stmts.last() {
-            Some(syn::Stmt::Expr(expr, None)) => md_slot_has_possibly_async_child(expr),
-            Some(syn::Stmt::Macro(stmt)) if stmt.semi_token.is_none() => nested_template(&stmt.mac),
-            _ => false,
-        }
-    }
-    fn nested_template(mac: &syn::Macro) -> bool {
-        mac.path
-            .segments
-            .last()
-            .is_some_and(|segment| segment.ident == "md")
-            && md_tokens_have_async_work(&mac.tokens)
-    }
-    match expr {
-        Expr::If(expr) => {
-            rendered_block(&expr.then_branch)
-                || expr
-                    .else_branch
-                    .as_ref()
-                    .is_some_and(|(_, tail)| md_slot_has_possibly_async_child(tail))
-        }
-        Expr::ForLoop(expr) => rendered_block(&expr.body),
-        Expr::While(expr) => rendered_block(&expr.body),
-        Expr::Loop(expr) => {
-            // A loop also renders its final `break value`. Conservatively
-            // inspect early exits, including exits nested in branch bodies.
-            struct BreakValues(bool);
-            impl<'ast> Visit<'ast> for BreakValues {
-                fn visit_expr_break(&mut self, expr: &'ast syn::ExprBreak) {
-                    self.0 |= expr
-                        .expr
-                        .as_deref()
-                        .is_some_and(md_slot_has_possibly_async_child);
-                    visit::visit_expr_break(self, expr);
-                }
-            }
-            let mut exits = BreakValues(false);
-            exits.visit_block(&expr.body);
-            rendered_block(&expr.body) || exits.0
-        }
-        Expr::Match(expr) => expr
-            .arms
-            .iter()
-            .any(|arm| md_slot_has_possibly_async_child(&arm.body)),
-        Expr::Block(expr) => rendered_block(&expr.block),
-        Expr::Unsafe(expr) => rendered_block(&expr.block),
-        Expr::Group(expr) => md_slot_has_possibly_async_child(&expr.expr),
-        Expr::Paren(expr) => md_slot_has_possibly_async_child(&expr.expr),
-        Expr::Macro(expr) => nested_template(&expr.mac),
-        _ => expr_is_bare_uppercase_path(expr),
-    }
-}
-
-fn block_has_possibly_async_md_template_child(block: &Block) -> bool {
-    struct Visitor(bool);
-    impl<'ast> Visit<'ast> for Visitor {
-        fn visit_expr_macro(&mut self, node: &'ast ExprMacro) {
-            if macro_path_ends(node, "md") && md_tokens_have_possibly_async_child(&node.mac.tokens)
-            {
-                self.0 = true;
-            }
-            visit::visit_expr_macro(self, node);
-        }
-    }
-    let mut visitor = Visitor(false);
-    visitor.visit_block(block);
-    visitor.0
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3433,31 +3303,77 @@ struct StructIndex {
     structs: HashMap<String, StructInfo>,
 }
 
+#[derive(Default)]
 struct StructInfo {
     owned_fields: usize,
     is_render_component: bool,
+    variants: Vec<String>,
+    html: RenderImpls,
+    markdown: RenderImpls,
+}
+
+#[derive(Clone, Copy, Default)]
+struct RenderImpls {
+    sync: bool,
+    asynchronous: bool,
+    constrained: bool,
 }
 
 impl StructIndex {
-    fn new(items: &[Item], render_names: &HashSet<String>) -> Self {
-        let mut structs = HashMap::new();
+    fn new(items: &[Item]) -> Self {
+        let mut structs = HashMap::<String, StructInfo>::new();
         for item in items {
-            if let Item::Struct(item_struct) = item {
-                let name = item_struct.ident.to_string();
-                let owned_fields = item_struct
-                    .fields
-                    .iter()
-                    .filter(|field| {
-                        type_contains_owned_string(&field.ty) || type_contains_vec(&field.ty)
-                    })
-                    .count();
-                structs.insert(
-                    name.clone(),
-                    StructInfo {
-                        owned_fields,
-                        is_render_component: render_names.contains(&name),
-                    },
-                );
+            match item {
+                Item::Struct(item) => {
+                    structs
+                        .entry(item.ident.to_string())
+                        .or_default()
+                        .owned_fields = item
+                        .fields
+                        .iter()
+                        .filter(|field| {
+                            type_contains_owned_string(&field.ty) || type_contains_vec(&field.ty)
+                        })
+                        .count();
+                }
+                Item::Enum(item) => {
+                    structs.entry(item.ident.to_string()).or_default().variants =
+                        item.variants.iter().map(|v| v.ident.to_string()).collect();
+                }
+                Item::Impl(item) => {
+                    // Keep the view-model exclusion for render impls on
+                    // references and qualified paths. Only a direct local
+                    // impl can prove that a child value is synchronous.
+                    if let Some(name) = render_impl_self_name(item) {
+                        structs.entry(name).or_default().is_render_component = true;
+                    }
+                    let (Some((path, _)), Type::Path(ty)) = (&item.trait_, &*item.self_ty) else {
+                        continue;
+                    };
+                    let Some(name) = async_templates::local_name(&ty.path) else {
+                        continue;
+                    };
+                    let slot = if is_render_trait(path) {
+                        &mut structs.entry(name).or_default().html
+                    } else if is_markdown_render_trait(path) {
+                        &mut structs.entry(name).or_default().markdown
+                    } else {
+                        continue;
+                    };
+                    let render = path.segments.last().unwrap();
+                    if render.ident.to_string().ends_with("Sync") {
+                        slot.sync = true;
+                    } else {
+                        slot.asynchronous = true;
+                    }
+                    // A bridge to the async trait does not preclude sync
+                    // rendering, unless the impls can apply to different
+                    // type arguments or loader/writer combinations.
+                    slot.constrained |= !item.generics.params.is_empty()
+                        || !render.arguments.is_empty()
+                        || !ty.path.segments.last().unwrap().arguments.is_empty();
+                }
+                _ => {}
             }
         }
         Self { structs }
@@ -3481,6 +3397,7 @@ fn check_render_api_perf(
     path: &Path,
     item_impl: &ItemImpl,
     method: &syn::ImplItemFn,
+    structs: &StructIndex,
     suppressions: &SuppressionComments,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -3504,11 +3421,12 @@ fn check_render_api_perf(
             if hook.sig.ident == "render_head" && block_contains_await(&hook.block))
     });
 
+    let templates = async_templates::analyze(&method.block, structs, async_templates::Format::Html);
     if !has_async_child_bound
         && !has_async_head
         && !block_completes_render_outcome_done(&method.block)
         && !block_forwards_foreign_render_outcome(&method.block)
-        && !block_has_possibly_async_template_child(&method.block)
+        && !templates.requires_async
         && !block_contains_await(&method.block)
         && !block_contains_async_render_marker(&method.block)
     {
@@ -3528,85 +3446,26 @@ fn check_render_api_perf(
         let rsjs_tail = has_attr(&item_impl.attrs, &["rsjs"])
             .then(|| rsjs_pending_tail_template(&method.block))
             .flatten()
-            .map(|(prelude, template)| RsjsAsyncTail {
-                template,
-                requires_async: stmts_await_outside_nested_futures(prelude)
-                    || stmts_declare_rsjs_mutation(prelude),
+            .map(|(prelude, template)| {
+                (
+                    template,
+                    stmts_await_outside_nested_futures(prelude)
+                        || stmts_declare_rsjs_mutation(prelude),
+                )
             });
-        check_async_html_static_subtree(path, &method.block, rsjs_tail, suppressions, diagnostics);
-    }
-
-    check_sync_child_in_async_template(path, &method.block, suppressions, diagnostics);
-}
-
-/// The analyzed tail template of an async `#[rsjs(...)]` island.
-#[derive(Clone, Copy)]
-struct RsjsAsyncTail<'a> {
-    template: &'a syn::Macro,
-    /// The island awaits server work before its template (for example an
-    /// awaited `query_with_initial` value) or declares a mutation.
-    requires_async: bool,
-}
-
-/// Flag `html!` invocations whose whole subtree is synchronous.
-///
-/// Both async and sync macro output is monomorphized and unboxed. Prefer
-/// `html_sync!` when no child needs to await, keeping the synchronous contract
-/// explicit and avoiding unnecessary future construction.
-///
-/// RSJS requires `html!` as the tail of an async island, so that template is
-/// reported only when the island itself could implement `WebRenderSync`.
-fn check_async_html_static_subtree(
-    path: &Path,
-    block: &Block,
-    rsjs_tail: Option<RsjsAsyncTail<'_>>,
-    suppressions: &SuppressionComments,
-    diagnostics: &mut Vec<Diagnostic>,
-) {
-    struct Visitor<'a> {
-        path: &'a Path,
-        rsjs_tail: Option<RsjsAsyncTail<'a>>,
-        suppressions: &'a SuppressionComments,
-        diagnostics: &'a mut Vec<Diagnostic>,
-    }
-
-    impl<'ast> Visit<'ast> for Visitor<'_> {
-        fn visit_expr_macro(&mut self, node: &'ast ExprMacro) {
-            if macro_path_ends(node, "html") {
-                self.check_macro(node);
-            }
-            visit::visit_expr_macro(self, node);
-        }
-    }
-
-    impl Visitor<'_> {
-        fn check_macro(&mut self, node: &ExprMacro) {
-            let tokens = &node.mac.tokens;
-            if tokens_mention_ident(tokens, &["await"])
-                || tokens_mention_ident(tokens, ASYNC_RENDER_MARKERS)
-            {
-                return;
-            }
-            let Ok(root) = syn::parse2::<HtmlRoot>(tokens.clone()) else {
-                return;
-            };
-            if root.nodes.iter().any(html_node_has_async_child) {
-                return;
-            }
-            let rsjs_tail = self
-                .rsjs_tail
-                .filter(|tail| std::ptr::eq(tail.template, &node.mac));
-            let help = match rsjs_tail {
-                Some(tail) if tail.requires_async => return,
+        for template in templates.static_templates {
+            let tail = rsjs_tail.filter(|(mac, _)| std::ptr::eq(*mac, template));
+            let help = match tail {
+                Some((_, true)) => continue,
                 Some(_) => "this RSJS island neither awaits nor declares a mutation; implement WebRenderSync and render with html_sync!, because RSJS requires html! in a WebRender island",
                 None => "use html_sync! here; wrap the result with proa::to_async(...) if it is composed into an async tree",
             };
             push_expr_diag(
-                self.path,
+                path,
                 SpanOrigin::File,
-                self.diagnostics,
-                self.suppressions,
-                node.mac.path.span(),
+                diagnostics,
+                suppressions,
+                template.path.span(),
                 "perf/async-html-static-subtree",
                 "async html! template has no async children",
                 help,
@@ -3614,77 +3473,19 @@ fn check_async_html_static_subtree(
         }
     }
 
-    let mut visitor = Visitor {
-        path,
-        rsjs_tail,
-        suppressions,
-        diagnostics,
-    };
-    visitor.visit_block(block);
-}
-
-/// Walk a template node, testing every interpolated slot with `matches`.
-fn html_node_any_slot(node: &Node, matches: &impl Fn(&Expr) -> bool) -> bool {
-    match node {
-        Node::Element(el) => {
-            el.attrs.iter().any(|attr| match attr {
-                Attribute::Dynamic { value, .. } => matches(value),
-                _ => false,
-            }) || el
-                .children
-                .iter()
-                .any(|child| html_node_any_slot(child, matches))
-        }
-        Node::Fragment(children) => children
-            .iter()
-            .any(|child| html_node_any_slot(child, matches)),
-        Node::Block(expr) => matches(expr),
-        Node::Text(_) | Node::Doctype(_) | Node::XmlDeclaration(_) => false,
+    for span in templates.sync_candidates {
+        push_expr_diag_with_severity(
+            path,
+            SpanOrigin::File,
+            diagnostics,
+            suppressions,
+            span,
+            Severity::Info,
+            "render/sync-child-in-async",
+            "component-like child is embedded directly in async html! output",
+            "wrap sync children with proa::to_async(...) when composing inside async html!",
+        );
     }
-}
-
-/// Any component-like child that is not `to_async(..)`-wrapped keeps the
-/// template async: until it is wrapped, its own trait impl decides.
-fn html_node_has_async_child(node: &Node) -> bool {
-    html_node_any_slot(node, &|expr| {
-        !expr_is_async_render_wrapper(expr) && expr_references_uppercase_component(expr)
-    })
-}
-
-/// Only a bare unit-struct child blocks the *impl-level* suggestion.
-///
-/// A call or struct-literal child is already presumed sync by
-/// `render/sync-child-in-async`, which tells the author to wrap it in
-/// `to_async(..)`. Treating it as async here would contradict that rule and
-/// silence `render/async-unneeded` on exactly the components it targets.
-fn html_node_has_opaque_child(node: &Node) -> bool {
-    html_node_any_slot(node, &|expr| {
-        !expr_is_async_render_wrapper(expr) && expr_is_bare_uppercase_path(expr)
-    })
-}
-
-/// True when any `html!` in the block interpolates an opaque unit-struct child.
-fn block_has_possibly_async_template_child(block: &Block) -> bool {
-    struct Visitor {
-        found: bool,
-    }
-
-    impl<'ast> Visit<'ast> for Visitor {
-        fn visit_expr_macro(&mut self, node: &'ast ExprMacro) {
-            if macro_path_ends(node, "html") {
-                if let Ok(root) = syn::parse2::<HtmlRoot>(node.mac.tokens.clone()) {
-                    if root.nodes.iter().any(html_node_has_opaque_child) {
-                        self.found = true;
-                    }
-                }
-            }
-            visit::visit_expr_macro(self, node);
-        }
-    }
-
-    let mut visitor = Visitor { found: false };
-    visitor.visit_block(block);
-    visitor.found
 }
 
 fn check_owned_view_model_perf(
@@ -3777,84 +3578,6 @@ fn check_large_render_clone_perf(
                 );
             }
             visit::visit_expr_method_call(self, node);
-        }
-    }
-
-    let mut visitor = Visitor {
-        path,
-        suppressions,
-        diagnostics,
-    };
-    visitor.visit_block(block);
-}
-
-fn check_sync_child_in_async_template(
-    path: &Path,
-    block: &Block,
-    suppressions: &SuppressionComments,
-    diagnostics: &mut Vec<Diagnostic>,
-) {
-    struct Visitor<'a> {
-        path: &'a Path,
-        suppressions: &'a SuppressionComments,
-        diagnostics: &'a mut Vec<Diagnostic>,
-    }
-
-    impl<'ast> Visit<'ast> for Visitor<'_> {
-        fn visit_expr_macro(&mut self, node: &'ast ExprMacro) {
-            if macro_path_ends(node, "html") {
-                let Ok(root) = syn::parse2::<HtmlRoot>(node.mac.tokens.clone()) else {
-                    visit::visit_expr_macro(self, node);
-                    return;
-                };
-                for child in &root.nodes {
-                    self.check_template_node(child);
-                }
-            }
-            visit::visit_expr_macro(self, node);
-        }
-    }
-
-    impl Visitor<'_> {
-        fn check_template_node(&mut self, node: &Node) {
-            match node {
-                Node::Element(el) => {
-                    for attr in &el.attrs {
-                        if let Attribute::Dynamic { value, .. } = attr {
-                            self.check_template_expr(value);
-                        }
-                    }
-                    for child in &el.children {
-                        self.check_template_node(child);
-                    }
-                }
-                Node::Fragment(children) => {
-                    for child in children {
-                        self.check_template_node(child);
-                    }
-                }
-                Node::Block(expr) => self.check_template_expr(expr),
-                Node::Text(_) | Node::Doctype(_) | Node::XmlDeclaration(_) => {}
-            }
-        }
-
-        fn check_template_expr(&mut self, expr: &Expr) {
-            if expr_is_async_render_wrapper(expr) {
-                return;
-            }
-            if expr_constructs_uppercase_component(expr) {
-                push_expr_diag_with_severity(
-                    self.path,
-                    SpanOrigin::File,
-                    self.diagnostics,
-                    self.suppressions,
-                    expr.span(),
-                    Severity::Info,
-                    "render/sync-child-in-async",
-                    "component-like child is embedded directly in async html! output",
-                    "wrap sync children with proa::to_async(...) when composing inside async html!",
-                );
-            }
         }
     }
 
