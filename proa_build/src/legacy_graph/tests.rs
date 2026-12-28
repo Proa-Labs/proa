@@ -395,6 +395,84 @@ fn parses_sparse_ids_and_recomputes_dependencies() {
 }
 
 #[test]
+fn untyped_inbound_values_require_a_signal_type_only_at_typed_helper_arguments() {
+    let mut descriptor = base_descriptor();
+    descriptor["signals"][0]["ty"] = type_json(&ClientType::Unknown);
+    descriptor["signals"][0]["source_name"] = json!("amount");
+    descriptor["signals"][0]["source_anchor"] = json!({"start_line": 12, "start_column": 21});
+    let parse = |descriptor: &Map<String, Value>| {
+        parse_legacy_client_graph_with_inbound_signals(
+            descriptor,
+            &BTreeSet::from([4]),
+            &BTreeSet::from([2]),
+            &BTreeSet::new(),
+        )
+        .unwrap()
+        .unsupported_shapes
+    };
+    let call = |arg| {
+        ClientExpr::call(
+            ClientFunctionRef::Helper {
+                edge: HelperCallEdgeId::new(4),
+                authored_path: "identity_f64".to_owned(),
+                name: "identity_f64".to_owned(),
+            },
+            vec![arg],
+        )
+    };
+    let amount = ClientExpr::SignalRead(SignalId(2));
+    // Merely reading or testing a server seed does not cross a typed boundary.
+    assert!(parse(&descriptor).is_empty());
+    descriptor["exprs"][0]["expr"] = expression_json(&call(ClientExpr::Conditional {
+        condition: Box::new(amount.clone()),
+        then_expr: Box::new(ClientExpr::int(1)),
+        else_expr: Box::new(ClientExpr::int(2)),
+    }));
+    assert!(parse(&descriptor).is_empty());
+    let read = call(amount);
+    descriptor["exprs"][0]["expr"] = expression_json(&read);
+    let shapes = parse(&descriptor);
+    assert_eq!(shapes.len(), 1, "{shapes:?}");
+    assert!(shapes[0].construct.contains("signal `amount`"));
+    assert!(shapes[0].help.contains("let amount: rsjs::Signal<T>"));
+    assert_eq!(shapes[0].source_anchor, anchor(12, 21));
+
+    let body = block_json(&ClientBlock::from_stmts(vec![ClientStmt::signal_set(
+        SignalId(7),
+        read,
+    )]));
+    descriptor["handlers"][0]["body_ir"] = body.clone();
+    assert_eq!(parse(&descriptor), shapes);
+    descriptor["exprs"][0]["expr"] = expression_json(&ClientExpr::int(1));
+    assert_eq!(parse(&descriptor), shapes);
+    // Untyped handler-local aliases preserve the source of the missing type.
+    // An explicitly typed local gives the helper a concrete input on its own.
+    for ty in [ClientType::Unknown, ClientType::F64] {
+        let first = ClientLocalId(0);
+        let second = ClientLocalId(1);
+        let handler = ClientBlock::from_stmts(vec![
+            ClientStmt::let_value(first, "a", ty.clone(), ClientExpr::SignalRead(SignalId(2))),
+            ClientStmt::Block(ClientBlock::from_stmts(vec![
+                ClientStmt::let_value(second, "b", ClientType::Unknown, ClientExpr::Local(first)),
+                ClientStmt::signal_set(SignalId(7), call(ClientExpr::Local(second))),
+            ])),
+        ]);
+        descriptor["handlers"][0]["body_ir"] = block_json(&handler);
+        assert_eq!(parse(&descriptor).is_empty(), !ty.is_unknown());
+    }
+    descriptor["handlers"][0]["body_ir"] = body.clone();
+    descriptor["bindings"]["events"] = json!([]);
+    assert!(parse(&descriptor).is_empty());
+    descriptor.insert(
+        "intervals".to_owned(),
+        json!([{"body_ir_version": CLIENT_IR_SCHEMA, "body_ir": body, "ms": 250}]),
+    );
+    assert_eq!(parse(&descriptor), shapes);
+    descriptor["signals"][0]["ty"] = type_json(&ClientType::F64);
+    assert!(parse(&descriptor).is_empty());
+}
+
+#[test]
 fn unknown_local_signal_outside_authenticated_inbound_set_stays_unsupported() {
     let mut descriptor = base_descriptor();
     descriptor["signals"][0]["ty"] = type_json(&ClientType::Unknown);

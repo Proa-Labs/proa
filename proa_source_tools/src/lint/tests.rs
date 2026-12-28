@@ -2547,6 +2547,105 @@ impl<L: DataLoader> WebRenderSync<L> for WorkbenchPage {
 }
 
 #[test]
+fn rsjs_memo_helpers_can_return_owned_display_strings() {
+    let source = r#"
+#[rsjs::client]
+fn lower_label(value: String) -> String { value.to_lowercase() }
+
+#[rsjs(component, client)]
+impl<L: DataLoader> WebRenderSync<L> for Lab {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let name: rsjs::Signal<String> = rsjs::signal(self.name);
+        let label = rsjs::memo(|| lower_label(name.get()));
+        html_sync! { <p>{label.get()}</p> }.render(cx)
+    }
+}
+"#;
+    for attr in ["#[rsjs::client]", "#[proa::rsjs::client]", "#[client]"] {
+        let diagnostics = blocking_diagnostics(&source.replace("#[rsjs::client]", attr));
+        assert!(diagnostics.is_empty(), "{attr}: {diagnostics:#?}");
+    }
+    let nested = source
+        .replace("fn lower_label", "fn display_label(value: String) -> String { lower_label(value) }\n\n#[rsjs::client]\nfn lower_label")
+        .replace("|| lower_label", "|| display_label");
+    let diagnostics = blocking_diagnostics(&nested);
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+    let server = source.replace("#[rsjs::client]", "");
+    let plain = source
+        .replace("#[rsjs(component, client)]", "")
+        .replace(
+            "rsjs::memo(|| lower_label(name.get()))",
+            "lower_label(name.get())",
+        )
+        .replace("{label.get()}", "{label}");
+    assert!(has_code(
+        &blocking_diagnostics(&plain),
+        "render/string-display-helper"
+    ));
+    assert!(has_code(
+        &blocking_diagnostics(&server),
+        "render/string-display-helper"
+    ));
+    let expensive = nested.replace("value.to_lowercase()", "format!(\"{value}\")");
+    assert!(has_code(&blocking_diagnostics(&expensive), "perf/format"));
+}
+
+#[test]
+fn only_the_outer_string_signal_conversion_is_exempt_in_an_island() {
+    let source = r#"
+#[rsjs(component, client)]
+impl<L: DataLoader> WebRenderSync<L> for Panel {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let filter = rsjs::signal("all".to_string());
+        let url: rsjs::Signal<String> = rsjs::signal(cx.url("/api/key/").to_string());
+        let sort = signal::<String>("new".to_owned());
+        let mode = ::rsjs::signal(String::from("list"));
+        let id = signal(parse::<u64>(raw).to_string());
+        let ids = signal(convert::<A, Vec<B>>(raw).to_string());
+        let name = signal(env!("NAME").to_string());
+        let title = rsjs::signal(<Self as Named>::NAME.to_string());
+        html_sync! { <p>{filter.get()}{url.get()}{sort.get()}{mode.get()}</p> }.render(cx)
+    }
+}
+"#;
+    let diagnostics = blocking_diagnostics(source);
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+    for (expr, code) in [
+        (
+            r#"rsjs::signal(prefix + &self.id.to_string())"#,
+            "perf/to-string",
+        ),
+        (
+            r#"state::signal("all".to_string())"#,
+            "render/static-string-to-string",
+        ),
+        (
+            r#"self.signal("all".to_string())"#,
+            "render/static-string-to-string",
+        ),
+        (
+            r#"rsjs::signal(clean("all".to_string()))"#,
+            "render/static-string-to-string",
+        ),
+        (
+            r#"rsjs::signal(cx.url(&format!("/{}", id)).to_string())"#,
+            "perf/format",
+        ),
+        (
+            r#"rsjs::signal(parse(self.id.to_string()).to_string())"#,
+            "perf/to-string",
+        ),
+    ] {
+        let changed = source.replace(r#"rsjs::signal("all".to_string())"#, expr);
+        let diagnostics = blocking_diagnostics(&changed);
+        assert!(has_code(&diagnostics, code), "{expr}: {diagnostics:#?}");
+    }
+    let server = blocking_diagnostics(&source.replace("#[rsjs(component, client)]", ""));
+    assert!(has_code(&server, "render/static-string-to-string"));
+    assert!(has_code(&server, "perf/to-string"));
+}
+
+#[test]
 fn empty_owned_signal_seeds_are_not_render_allocations() {
     let source = r#"
 impl<L: DataLoader> WebRenderSync<L> for Form {

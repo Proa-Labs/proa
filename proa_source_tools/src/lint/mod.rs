@@ -653,7 +653,7 @@ fn lint_render_impl_items(
     rsjs_ranges: &[RangeInclusive<usize>],
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let helpers = HelperIndex::new(items);
+    let helpers = HelperIndex::new(items, rsjs_ranges);
     let markdown_helpers = MarkdownHelperIndex::new(items);
     let structs = StructIndex::new(items);
 
@@ -1374,7 +1374,7 @@ fn lint_render_function_items(
     rsjs_ranges: &[RangeInclusive<usize>],
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let helpers = HelperIndex::new(items);
+    let helpers = HelperIndex::new(items, rsjs_ranges);
     for item in items {
         match item {
             Item::Fn(item_fn) if function_is_standalone_render_entry(item_fn) => {
@@ -3591,15 +3591,17 @@ fn check_large_render_clone_perf(
 
 struct HelperIndex<'a> {
     functions: HashMap<String, HelperFunction<'a>>,
+    rsjs_ranges: &'a [RangeInclusive<usize>],
 }
 
 struct HelperFunction<'a> {
     block: &'a Block,
     output: &'a syn::ReturnType,
+    rsjs_client: bool,
 }
 
 impl<'a> HelperIndex<'a> {
-    fn new(items: &'a [Item]) -> Self {
+    fn new(items: &'a [Item], rsjs_ranges: &'a [RangeInclusive<usize>]) -> Self {
         let mut functions = HashMap::new();
         for item in items {
             if let Item::Fn(item_fn) = item {
@@ -3608,11 +3610,19 @@ impl<'a> HelperIndex<'a> {
                     HelperFunction {
                         block: item_fn.block.as_ref(),
                         output: &item_fn.sig.output,
+                        rsjs_client: has_attr(&item_fn.attrs, &["rsjs", "client"])
+                            || item_fn
+                                .attrs
+                                .iter()
+                                .any(|attr| attr.path().is_ident("client")),
                     },
                 );
             }
         }
-        Self { functions }
+        Self {
+            functions,
+            rsjs_ranges,
+        }
     }
 
     fn get(&self, name: &str) -> Option<&HelperFunction<'a>> {
@@ -3721,9 +3731,14 @@ fn check_direct_helper_perf_inner(
         if html {
             check_manual_escape_helper_perf(path, &helper_call, helper, suppressions, diagnostics);
         }
-        check_string_display_helper_perf(path, &helper_call, helper, suppressions, diagnostics);
-        // RSJS analyzes only the item it is attached to, never a helper the
-        // item calls.
+        // A client helper's String crosses the RSJS boundary when called
+        // from an island. Plain server callers still have the wrapper option.
+        if !helper.rsjs_client
+            || !line_in_ranges(helper_call.span.start().line, helpers.rsjs_ranges)
+        {
+            check_string_display_helper_perf(path, &helper_call, helper, suppressions, diagnostics);
+        }
+        // A memo can run on the server. Keep checking the helper body.
         check_render_block_perf(path, helper.block, suppressions, diagnostics, html, false);
         check_direct_helper_perf_inner(
             path,
@@ -5277,6 +5292,22 @@ impl<'ast> Visit<'ast> for PerfVisitor<'_> {
             return;
         }
 
+        if self.in_rsjs_item && call_path_is_rsjs_dialect(node, &["signal"]) && node.args.len() == 1
+        {
+            // A mutable string signal owns its seed. Only the final conversion
+            // is required, so still check work such as format! in the receiver.
+            let seed = &node.args[0];
+            if expr_is_owned_literal_or_empty_seed(seed) {
+                return;
+            }
+            if let Expr::MethodCall(method) = seed {
+                if method.args.is_empty() && method.method == "to_string" {
+                    visit::visit_expr_method_call(self, method);
+                    return;
+                }
+            }
+        }
+
         if let Some(seed) = rsjs_signal_empty_owned_seed(node) {
             let start = seed.span().start();
             self.handled_spans.insert((start.line, start.column));
@@ -5461,7 +5492,7 @@ impl<'ast> Visit<'ast> for PerfVisitor<'_> {
                     node.span(),
                     "perf/format",
                     "format!() in a Proa render path allocates a String on every render",
-                    "for text, render adjacent pieces like `\"$\"{price}\" / night\"`; for attrs, precompute or use `text!(...)`",
+                    "render adjacent text like `\"$\"{price}\" / night\"`, build links with `cx.url(\"/issues\").segment(id)?`, or precompute other attributes",
                 ),
                 "vec" => push_expr_diag(
                     self.path,
@@ -5678,7 +5709,7 @@ impl PerfVisitor<'_> {
                     self.visit_expr(rest);
                 }
             }
-            expr if expr_is_shared_state_owned_seed(expr) => {}
+            expr if expr_is_owned_literal_or_empty_seed(expr) => {}
             expr => self.visit_expr(expr),
         }
     }

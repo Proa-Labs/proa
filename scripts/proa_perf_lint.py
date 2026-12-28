@@ -59,7 +59,7 @@ RULES = [
         "format",
         re.compile(r"\bformat!\s*\("),
         "format! allocates a String in the render path",
-        'split text into static and dynamic segments, for example: "$"{price}" / night"',
+        'render adjacent text like "$"{price}" / night" or build links with cx.url("/issues").segment(id)?',
     ),
     Rule(
         "serde-json-to-string",
@@ -506,8 +506,8 @@ def seed_string_literal(delimiter: str) -> str:
     return rf"(?:{STRING_LITERAL}|{raw})"
 
 
-# A struct field initialized with an owned literal or empty value, matching
-# `expr_is_shared_state_owned_seed` in `proa_source_tools`.
+# A signal or struct field initialized with an owned literal or empty value,
+# matching `expr_is_owned_literal_or_empty_seed` in `proa_source_tools`.
 OWNED_SEED_VALUE = re.compile(
     r"\s*("
     + r"(?:(?:::)?std::string::)?String::(?:new|default)\s*\(\s*\)"
@@ -520,6 +520,56 @@ OWNED_SEED_VALUE = re.compile(
     + r"\s*\.\s*to_(?:string|owned)\s*\(\s*\)"
     + r")\s*"
 )
+
+SIGNAL_OPEN = re.compile(RSJS_CALL_PREFIX + r"signal\s*(?:::\s*<[^;{}]*?>\s*)?\(")
+SIGNAL_STRING_END = re.compile(r"\.\s*to_string\s*\(\s*\)\s*,?\s*$")
+SIGNAL_TRAILING_COMMA = re.compile(r",\s*\)")
+# Treat a macro name and its bang as one token, distinct from unary negation.
+SIGNAL_TOKEN = re.compile(r"::\s*<|\b\w+\s*!(?=\s*[(\[{])|[][(){}+*/%&|^!<=>,-]")
+
+
+def signal_string_spans(lines: list[str], code_lines: list[str]) -> list[tuple[int, int]]:
+    """Exempt the final owned seed conversion, keeping its receiver lintable."""
+    text = "\n".join(code_lines)
+    source = "\n".join(lines)
+    rsjs_items = rsjs_item_spans(code_lines)
+    spans: list[tuple[int, int]] = []
+    for call in SIGNAL_OPEN.finditer(text):
+        if not any(start <= call.start() < end for start, end in rsjs_items):
+            continue
+        depth = 1
+        type_depth = 0
+        outer_conversion = True
+        for token in SIGNAL_TOKEN.finditer(text, call.end()):
+            index, symbol = token.start(), token.group()
+            if symbol in "([{":
+                depth += 1
+            elif symbol in ")]}":
+                depth -= 1
+                if depth == 0:
+                    owned = OWNED_SEED_VALUE.match(source, call.end(), index)
+                    if owned and source[owned.end():index].strip() in ("", ","):
+                        spans.append(owned.span(1))
+                    elif outer_conversion:
+                        conversion = SIGNAL_STRING_END.search(text, call.end(), index)
+                        if conversion:
+                            spans.append(conversion.span())
+                    break
+            elif depth == 1:
+                # Ignore commas and brackets in a receiver like parse::<A, Vec<B>>(s).
+                if symbol.startswith("::") or (
+                    symbol == "<" and (type_depth or not text[call.end():index].strip())
+                ):
+                    type_depth += 1
+                elif type_depth:
+                    type_depth -= int(symbol == ">")
+                elif symbol == "," and not SIGNAL_TRAILING_COMMA.match(text, index):
+                    break
+                elif symbol in "+-*/%&|^!<=>":
+                    # The conversion belongs to an operand in prefix + &id.to_string().
+                    outer_conversion = False
+    return spans
+
 
 SEED_STRUCT_OPEN = re.compile(
     r"\s*(?:::)?(?:r#)?[A-Za-z_]\w*(?:\s*::\s*(?:r#)?[A-Za-z_]\w*)*"
@@ -706,6 +756,7 @@ def scan_file(path: pathlib.Path, include_tests: bool) -> list[Finding]:
     exempt_spans = (
         client_closure_call_spans(code_lines)
         + shared_state_seed_spans(lines, code_lines)
+        + signal_string_spans(lines, code_lines)
         + empty_signal_seed_spans(code_lines)
     )
     line_starts = [0]

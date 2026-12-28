@@ -157,6 +157,33 @@ path it prints after `component`, such as
 `my_site::components::search::Search`. Other feature names, such as
 `client_imports`, also refer to the component named in the diagnostic.
 
+Suppose a client helper calculates a sale price from a server field.
+Rust knows the type of `self.amount`, but the RSJS linker may only see
+that the initial value came from the server.
+
+```rust
+#[rsjs::client]
+fn half_price(amount: f64) -> f64 {
+    amount * 0.5
+}
+```
+
+If `proa check` says the signal has no client type, annotate the binding
+it points to. Use the type the helper expects.
+
+```rust
+let amount: rsjs::Signal<f64> = rsjs::signal(self.amount);
+let price = rsjs::memo(|| half_price(amount.get()));
+```
+
+For a signal that owns a string, create the value when you initialize it.
+The URL below includes the application's configured base path.
+
+```rust
+let filter = rsjs::signal("all".to_string());
+let endpoint: rsjs::Signal<String> = rsjs::signal(cx.url("/api/issues").to_string());
+```
+
 Some constructs fail earlier during plain `cargo check`. Resolve these
 errors before retrying the linked build.
 

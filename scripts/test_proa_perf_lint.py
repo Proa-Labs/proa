@@ -162,6 +162,35 @@ class ScanFixtureTest(unittest.TestCase):
         )
         self.assertEqual(findings, [])
 
+    def test_owned_signal_conversions_are_limited_to_analyzed_outer_seeds(self):
+        seeds = [
+            'let filter = rsjs::signal("all".to_string());',
+            'let url = signal::<String>(cx.url("/api/key/").to_string(),);',
+            'let sort = ::rsjs::signal("new".to_owned());',
+            'let mode = rsjs::signal(String::from("list"));',
+            'let id = signal(parse::<u64>(raw).to_string());',
+            'let ids = signal(convert::<A, Vec<B>>(raw).to_string());',
+            'let name = signal(env!("NAME").to_string());',
+            'let title = rsjs::signal(<Self as Named>::NAME.to_string());',
+        ]
+        self.assertEqual(self.codes(seeds, rsjs=True), [])
+        self.assertEqual(self.codes(seeds).count("to-string"), 6)
+        costs = self.codes(
+            [
+                'let a = self.signal("a".to_string());',
+                'let b = other::signal("b".to_string());',
+                'let c = signal(clean("c".to_string()));',
+                'let d = signal(cx.url(&format!("/{}", id)).to_string());',
+                'let e = signal(parse(self.id.to_string()).to_string());',
+                'let f = signal(prefix + &self.id.to_string());',
+                'let g = signal(first, self.id.to_string());',
+                'let h = signal(!self.id.to_string());',
+            ],
+            rsjs=True,
+        )
+        self.assertEqual(costs.count("to-string"), 7)
+        self.assertEqual(costs.count("format"), 1)
+
     def test_other_empty_constructors_are_still_flagged(self):
         codes = self.codes(
             [
