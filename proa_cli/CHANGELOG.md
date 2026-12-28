@@ -30,7 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `proa site inspect --json` now returns `"unmeasured"` for `clientJavaScript`.
+- `proa site inspect / --json` now returns `"unmeasured"` for `clientJavaScript`.
   Scripts matching `"none"` should handle the new value. The route registry
   alone cannot determine which JavaScript a browser loads.
 

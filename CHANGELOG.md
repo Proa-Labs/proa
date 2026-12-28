@@ -6,6 +6,22 @@ For release highlights and upgrade steps, see the [Proa 0.4.0 overview](docs/rel
 
 ## Unreleased
 
+## 0.4.6
+
+- CLI 0.2.6 creates sites with the [page router](https://proa.so/docs/framework/page-router)
+  in `src/app/`. Existing projects can keep their route tables and move one
+  section at a time.
+- On eligible visits, shared layouts keep a sidebar mounted and preserve its
+  scroll position while the page changes.
+- RSJS 0.4.1 keeps large integer IDs exact and prevents late query responses
+  from overwriting newer results.
+- The CLI accepts owned string signals, points missing types back to their
+  declarations and can run an exported server outside the project.
+- If you parse `proa site inspect / --json`, handle `"unmeasured"` for
+  `clientJavaScript` where CLI 0.2.5 returned `"none"`.
+
+See the [upgrade notes](proa/CHANGELOG.md) for existing sites.
+
 ## 0.4.5
 
 **This patch release includes source-breaking changes.** Cargo can select it

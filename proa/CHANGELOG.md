@@ -7,6 +7,40 @@ with exceptions to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) ca
 
 ## [Unreleased]
 
+## [0.4.6](https://github.com/Proa-Labs/proa/compare/proa-v0.4.5...proa-v0.4.6) - 2026-12-28
+
+### Routing and upgrades
+
+Use CLI 0.2.6 with Proa 0.4.6. All five starters put the router
+in `src/app/mod.rs`. With the `axum` feature enabled, import
+`proa::axum::PageRoutes` to register a page and its shared layout.
+
+```rust
+let router = Router::new()
+    .page("/", home::HomePage)
+    .layout(layout::SiteLayout)
+    .document(document::SiteDocument);
+```
+
+The router assigns roles for these registrations. If you build a document
+by hand, keep the explicit roles on components that provide head metadata.
+Sites using `src/routes.rs` can keep generating pages in `src/pages/` and
+[migrate one section at a time](https://proa.so/docs/framework/page-router#migrate-one-section-at-a-time).
+
+Use `cx.url("/issues").segment(item.id)?` for a link to a record. It keeps
+the site's base path and encodes slashes in the ID as part of the value.
+
+### Existing sites
+
+- Cargo updates project dependencies separately from the installed CLI. If
+  your site uses RSJS, including through Proa's default features, install
+  CLI 0.2.6 and rebuild with `proa build`. Align direct RSJS dependencies
+  with 0.4.1.
+- Update scripts that parse `proa site inspect / --json`. The
+  `clientJavaScript` field changed from `"none"` to `"unmeasured"` because
+  a route registration alone cannot tell how much JavaScript a browser
+  loads. Use `proa rsjs bytes capture.har` to inspect recorded responses.
+
 ## [0.4.5](https://github.com/Proa-Labs/proa/compare/proa-v0.4.4...proa-v0.4.5) - 2026-12-25
 
 ### Breaking changes
