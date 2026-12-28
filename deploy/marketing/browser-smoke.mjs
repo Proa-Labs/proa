@@ -180,6 +180,54 @@ try {
   await assertDocsNavigation(page, mobile);
   assert.equal(await isDark(), !wasDark);
 
+  // Deferred syntax spans must reserve the same height as visible code.
+  await page.goto(`${base}/docs/framework/metadata-reference`, { waitUntil: "networkidle" });
+  const example = page.locator("article [data-code-block]:not([data-code-lines]) pre code[data-code-line-count]").last();
+  assert.equal(await example.evaluate(code => getComputedStyle(code).contentVisibility), "auto");
+  const height = await page.evaluate(() => document.documentElement.scrollHeight);
+  const forceVisible = await page.addStyleTag({
+    content: "article pre code { content-visibility: visible !important }",
+  });
+  assert.ok(Math.abs(await page.evaluate(() => document.documentElement.scrollHeight) - height) <= 2);
+  // A narrow fence must keep both ends of long lines reachable, even
+  // after scrolling far enough for Chrome to skip the syntax spans.
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const fence = await page.evaluateHandle(() => Array.from(document.querySelectorAll(
+    "article [data-code-block]:not([data-code-lines]) pre",
+  )).find(pre => pre.querySelector("code span") && pre.scrollWidth > pre.clientWidth + 100));
+  assert.ok(fence.asElement(), "Expected a horizontally scrollable example");
+  const fullWidth = await fence.evaluate(pre => pre.scrollWidth);
+  await forceVisible.evaluate(style => style.remove());
+  const showFence = async () => {
+    await fence.evaluate(pre => pre.scrollIntoView({ behavior: "instant", block: "center" }));
+    await page.waitForFunction(pre => pre.scrollWidth > pre.clientWidth, fence);
+    assert.equal(await fence.evaluate(pre => pre.scrollWidth), fullWidth);
+  };
+  await showFence();
+  await fence.evaluate(pre => { pre.scrollLeft = 47; });
+  await page.evaluate(() => {
+    window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" });
+    return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+  });
+  await page.waitForFunction(pre => !pre.querySelector("code span").checkVisibility({
+    contentVisibilityAuto: true,
+  }), fence);
+  await showFence();
+  assert.equal(await fence.evaluate(pre => pre.scrollLeft), 47);
+  await fence.dispose();
+  await page.setViewportSize(viewport);
+  await page.emulateMedia({ media: "print" });
+  assert.equal(await example.evaluate(code => getComputedStyle(code).contentVisibility), "visible");
+  await page.emulateMedia({ media: "screen" });
+  await page.goto(`${base}/docs/framework/robots`);
+  const highlighted = page.locator("article [data-highlighted-line]").first();
+  assert.equal(await highlighted.evaluate(line => {
+    const code = line.closest("code");
+    return line.getBoundingClientRect().left < code.getBoundingClientRect().left &&
+      getComputedStyle(code).contentVisibility === "visible";
+  }), true, "Line highlights must be free to extend into the gutter");
+
   // The brand kit and blog share the editorial layout. Following a link
   // inside its persistent drawer must uncover the destination.
   await mobile.goto(`${base}/brand`);
@@ -264,6 +312,11 @@ async function assertDocsNavigation(page, mobile) {
   assert.equal(await page.locator("script[data-proa-navigation]").count(), 1);
   const rail = page.locator("main .docs-sidebar-content");
   const link = rail.locator(`a[href="${billing}"]`);
+  const probes = [];
+  const watchProbe = request => {
+    if (request.method() === "HEAD") probes.push(request.headers()["x-proa-path"]);
+  };
+  page.on("request", watchProbe);
   await link.scrollIntoViewIfNeeded();
   const original = await link.evaluateHandle(async link => {
     await document.fonts.ready;
@@ -290,6 +343,13 @@ async function assertDocsNavigation(page, mobile) {
   await link.click();
   assert.equal((await visit).headers()["x-proa-navigation"], "1");
   await check(billing, 0, 2);
+  page.off("request", watchProbe);
+  const revision = await page.locator("main[data-docs-root]").getAttribute("data-docs-revision");
+  if (process.argv[3]) assert.equal(revision, process.argv[3]);
+  if (revision) {
+    assert.equal(await page.locator("main [data-proa-pages]").getAttribute("data-proa-pages"), revision);
+    assert.ok(!probes.includes(billing), "A known sidebar link must skip the route probe");
+  }
   await page.goBack();
   await check(email, 420, 0);
   assert.equal(new URL(page.url()).search, "?ref=docs");

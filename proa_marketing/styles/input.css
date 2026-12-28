@@ -1351,6 +1351,29 @@ rsjs-island {
   padding: 0;
 }
 
+/* Skip offscreen syntax spans only when we can reserve their exact line
+   boxes. Leave headers, padding, horizontal scrolling and print layout alone. */
+@supports (contain-intrinsic-block-size: auto calc(attr(data-code-line-count type(<number>)) * 1lh)) {
+  @media screen {
+    /* Highlighted rows intentionally extend into the pre padding. */
+    .docs-body .docs-article.prose [data-code-block]:not([data-code-lines]) pre code[data-code-line-count] {
+      /* Paint containment clips overflow. Let the code span the longest
+         line and remember that width when skipped so pre keeps scrollLeft. */
+      width: max-content;
+      min-width: 100%;
+      content-visibility: auto;
+      contain-intrinsic-inline-size: auto 0px;
+      contain-intrinsic-block-size: auto calc(attr(data-code-line-count type(<number>)) * 1lh);
+    }
+  }
+}
+
+.docs-body a[data-proa-pending] {
+  cursor: progress;
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+}
+
 .docs-body .prose [data-code-block] {
   position: relative;
   overflow: hidden;

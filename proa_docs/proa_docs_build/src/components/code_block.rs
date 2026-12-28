@@ -90,6 +90,15 @@ impl<'a> CodeBlock<'a> {
             let _ = write!(html, " class=\"language-{language}");
             html.push('"');
         }
+        if self.pipeline.code_highlight.enabled {
+            // One visual line per source line under white-space: pre. Consumers
+            // can reserve space without measuring offscreen syntax spans.
+            let _ = write!(
+                html,
+                " data-code-line-count=\"{}\"",
+                self.code.lines().count()
+            );
+        }
         html.push('>');
         let highlighted = self.highlighted_lines(language);
         if let Some(line_highlights) = fence.line_highlights.as_ref() {

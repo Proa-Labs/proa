@@ -23,6 +23,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsSidebar<'_> {
             <div
                 data-component="docs-sidebar"
                 data-proa-static={self.root}
+                data-proa-pages={crate::endpoints::health::build_revision()}
                 class="docs-sidebar-inner"
             >
                 {if !retained {

@@ -98,11 +98,35 @@ Proa replaces the content as soon as it is ready. It does not animate the change
 
 ### How a visit works
 
-The browser checks whether a new path belongs to a Page. It sends `HEAD /_proa/visit` with the path in `X-Proa-Path`. That check can start when you focus a link or press down on it. It uses the route table without calling the destination handler. The browser remembers recent answers for this document. It waits until you follow the link to request the Page. A link to an ordinary endpoint takes the normal browser path, so a download or an invitation handler runs only once.
+The browser checks whether a new path belongs to a Page. It sends `HEAD /_proa/visit` with the path in `X-Proa-Path`. That check can start when you pause over a link, focus it or press down on it. It uses the route table without calling the destination handler. The browser remembers recent answers for this document. It waits until you follow the link to request the Page. A link to an ordinary endpoint takes the normal browser path, so a download or an invitation handler runs only once.
 
 For a Page, the browser requests the destination with `X-Proa-Client: layout`. The server still renders the Page for this request. The response is private and may omit parts the browser already has. [Configure a CDN](/docs/framework/page-caching#caching-static-pages) to bypass these requests, preserve `Server-Timing: proa-layout` on eligible HTML responses and forward the `X-Proa-*` headers. If the module cannot see the server signal or the browser lacks the necessary APIs, the links work as document visits.
 
 `FrameworkBuilder` installs this support. Merge your routers before calling `.with_dynamic_routes(...)` on one builder. Combining two finished applications at the same URL prefix creates overlapping framework routes. If you mount Proa by hand, call `context.wrap(routes)` once on the combined router, where `context` is your `RouteContextLayer`. Installing only `.layer(context)` leaves links as document visits. Reserve `/_proa/visit`, `/_proa/navigation.*.js` and the internal child paths `.proa-layout` and `.proa-layout-catchall`.
+
+### Skipping the route check for a known menu
+
+If your server builds a menu from the same Pages it registers, you already know where those links go. Give the menu `data-proa-pages` with the current deployment revision. The browser can request the Page on the first click without waiting for a separate `HEAD` response.
+
+```rust
+html_sync! {
+    <nav data-proa-pages={revision}>
+        <a href={cx.url("/reports")}>"Reports"</a>
+        <a href={cx.url("/reports/billing")}>"Billing"</a>
+    </nav>
+}
+```
+
+Use a nonempty revision that changes with every deployment. Only mark menus whose links all go to registered Pages in this router. Keep downloads, redirects, ordinary handlers and links from users outside the menu. The hint covers the original links and their exact destinations. A new or edited link takes the usual path check. The server still matches the route and runs the normal access checks.
+
+When a visit takes more than 120 ms, Proa adds `data-proa-pending` to the link until the response is ready or the visit is canceled. The current page stays usable.
+
+```css
+a[data-proa-pending] {
+  cursor: progress;
+  text-decoration: underline;
+}
+```
 
 ## Choosing a full document visit
 
@@ -160,7 +184,7 @@ The browser may ignore this hint. It can reuse the HTML for a document visit if 
 
 Open [Transactional email](/docs/guides/transactional-email), scroll the sidebar a little, then select [Subscription billing with Stripe](/docs/guides/billing). The article and its outline change. The sidebar stays where you left it, and the highlight moves to the new guide.
 
-The docs use the same `.layout()` behavior as Desk. After the path check, the framework requests the URL from the link. The layout identifier below is an example. Proa generates it.
+The docs use the same `.layout()` behavior as Desk. The deployed sidebar marks its links with `data-proa-pages` so the framework can request the URL directly. The layout identifier below is an example. Proa generates it.
 
 ```http
 GET /docs/guides/billing HTTP/1.1
