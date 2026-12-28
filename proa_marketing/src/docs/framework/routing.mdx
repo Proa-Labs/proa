@@ -78,7 +78,11 @@ impl WebRenderSync for ProductPage {
 | `/blog/{slug}` | `/blog/red-shoes` | `slug` is `red-shoes` |
 | `/files/{*rest}` | `/files/images/boat.svg` | `rest` is `images/boat.svg` |
 
-Use braces with Axum 0.8. A pattern such as `/products/:id` panics when an ordinary Axum router is built. Older [route specifications](#route-specifications) accept colon syntax for compatibility.
+Use braces with Axum 0.8. A pattern such as `/products/:id` panics when an ordinary Axum router is built. This also applies to nested routers and services, as in `.nest("/orgs/{org}", org_routes)`. Older [route specifications](#route-specifications) accept colon syntax for compatibility.
+
+`proa lint` checks nested paths against the project's Axum version. When
+checking a standalone file without a manifest, it warns about the old
+syntax and leaves the decision to you. Axum 0.7 accepts colon captures.
 
 ## Read route parameters from cx
 

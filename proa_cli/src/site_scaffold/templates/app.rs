@@ -564,7 +564,7 @@ pub fn home_rs(
         })"
     };
     let render_impl = if async_page {
-        r#"impl<L: DataLoader> WebRender<L> for HomePage {
+        r#"impl<L: DataLoader + 'static> WebRender<L> for HomePage {
     async fn render_head(&self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         __HEAD__
     }

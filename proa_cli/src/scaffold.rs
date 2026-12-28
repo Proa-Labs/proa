@@ -1099,11 +1099,7 @@ fn apply_operations(
                     .any(|existing| existing.trim() == line.trim())
                 {
                     journal.push((path.clone(), fs::read_to_string(path).ok()));
-                    if !current.is_empty() && !current.ends_with('\n') {
-                        current.push('\n');
-                    }
-                    current.push_str(line);
-                    current.push('\n');
+                    insert_module_line(&mut current, line);
                     fs::write(path, current)
                         .with_context(|| format!("update {}", path.display()))?;
                 }
@@ -1216,6 +1212,62 @@ impl ModuleTarget {
         }
         Ok(target)
     }
+}
+
+/// Keep generated pages and layouts with their sibling file modules. Use the
+/// parsed top-level items so comments, inline modules and test code cannot
+/// supply a spurious insertion point. Leave the rest of the file untouched.
+pub(crate) fn insert_module_line(source: &mut String, line: &str) {
+    use syn::spanned::Spanned;
+    let newline = if source.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    // syn strips the BOM and shebang before assigning byte offsets.
+    let bom = usize::from(source.starts_with('\u{feff}')) * '\u{feff}'.len_utf8();
+    let mut offset = source.len();
+    if let Ok(file) = syn::parse_file(source) {
+        let prefix = bom + file.shebang.as_ref().map_or(0, String::len);
+        if let Some(first) = file.items.first() {
+            offset = prefix + first.span().byte_range().start;
+            // syn includes attributes in the span but skips ordinary line
+            // comments. Keep an attached comment or lint suppression with
+            // the first item when there is no module group to insert after.
+            let before = source[prefix..offset].trim_end_matches([' ', '\t']);
+            offset = prefix + before.len();
+            for line in before.split_inclusive('\n').rev() {
+                let comment = line.trim_start();
+                if !comment.starts_with("//")
+                    || comment.starts_with("//!")
+                    || comment.contains("*/")
+                {
+                    break;
+                }
+                offset -= line.len();
+            }
+        }
+        for item in &file.items {
+            match item {
+                syn::Item::Mod(module) if module.semi.is_some() => {
+                    offset = prefix + module.span().byte_range().end;
+                    let rest = &source[offset..];
+                    let tail = rest.split_once('\n').map_or(rest, |(line, _)| line);
+                    if tail.trim().is_empty() || tail.trim_start().starts_with("//") {
+                        offset += tail.len() + usize::from(tail.len() < rest.len());
+                    }
+                }
+                syn::Item::Fn(_) => break,
+                _ => {}
+            }
+        }
+    }
+    let separator = if offset == bom || source[..offset].ends_with('\n') {
+        ""
+    } else {
+        newline
+    };
+    source.insert_str(offset, &format!("{separator}{line}{newline}"));
 }
 
 pub(crate) fn declares_module(source: &str, name: &str) -> bool {
@@ -1760,6 +1812,47 @@ mod tests {
         site_check_with_config(root.into(), &Default::default())
             .unwrap()
             .errors
+    }
+
+    #[test]
+    fn module_insertion_preserves_line_endings_and_ignores_nested_declarations() {
+        for preamble in [
+            "\u{feff}",
+            "#!/usr/bin/env rust-script\n",
+            "\u{feff}#!/bin/rust\n",
+        ] {
+            for modules in ["", "mod café;\n"] {
+                let mut source = format!("{preamble}{modules}fn router() {{}}\n");
+                insert_module_line(&mut source, "pub mod about;");
+                assert_eq!(
+                    source,
+                    format!("{preamble}{modules}pub mod about;\nfn router() {{}}\n")
+                );
+            }
+        }
+        let mut router =
+            "// café\r\nmod home; // entry\r\n\r\nfn router() {}\r\nmod tests { mod inner; }\r\n"
+                .to_owned();
+        insert_module_line(&mut router, "pub mod about;");
+        assert_eq!(router, "// café\r\nmod home; // entry\r\npub mod about;\r\n\r\nfn router() {}\r\nmod tests { mod inner; }\r\n");
+        let mut empty = String::new();
+        insert_module_line(&mut empty, "pub mod about;");
+        assert_eq!(empty, "pub mod about;\n");
+        let mut custom = "#![allow(dead_code)]\n#[cfg(unix)]\nfn router() {}".to_owned();
+        insert_module_line(&mut custom, "pub mod about;");
+        assert!(custom.starts_with("#![allow(dead_code)]\npub mod about;\n#[cfg(unix)]"));
+        let item =
+            "// Required by the router macro.\r\n// Keep this import.\r\nuse axum::Router;\r\n";
+        for header in [
+            "",
+            "//! Site routes\r\n",
+            "// Copyright\r\n\r\n",
+            "#![allow(dead_code)]\r\n",
+        ] {
+            let mut source = format!("{header}{item}");
+            insert_module_line(&mut source, "pub mod about;");
+            assert_eq!(source, format!("{header}pub mod about;\r\n{item}"));
+        }
     }
 
     #[test]

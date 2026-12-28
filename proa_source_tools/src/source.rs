@@ -169,11 +169,17 @@ pub fn find_rust_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
             continue;
         }
 
-        // Package indexing starts at an absolute Cargo root, which can
-        // itself live in a hidden worktree. Still prune ignored subtrees
-        // inside the package with is_visible_entry.
-        if in_ignored_directory(&root) && !root.join("Cargo.toml").is_file() {
-            continue;
+        // Project checks pass an absolute <package>/src. Ignore worktree
+        // ancestors above the package, but keep pruning generated directories
+        // inside it, including when one was passed as the search root.
+        if in_ignored_directory(&root) {
+            let relative = root
+                .ancestors()
+                .find(|dir| dir.join("Cargo.toml").is_file())
+                .and_then(|package| root.strip_prefix(package).ok());
+            if relative.is_none_or(in_ignored_directory) {
+                continue;
+            }
         }
         for entry in WalkDir::new(&root)
             .into_iter()
@@ -986,6 +992,31 @@ mod tests {
             find_rust_files(std::slice::from_ref(&root)).unwrap(),
             [root.join("src/lib.rs")]
         );
+    }
+
+    #[test]
+    fn absolute_src_paths_in_worktrees_are_scanned_relative_to_the_package() {
+        let tmp = tempfile::tempdir().unwrap();
+        for parent in [".codex/worktrees", ".claude/worktrees", ".worktrees"] {
+            let package = tmp.path().join(parent).join("site");
+            let src = package.join("src/app");
+            std::fs::create_dir_all(&src).unwrap();
+            std::fs::write(package.join("Cargo.toml"), "[package]").unwrap();
+            let page = src.join("page.rs");
+            std::fs::write(&page, "").unwrap();
+            for dir in ["target", ".codex", "node_modules", "dist"] {
+                let ignored = src.join(dir);
+                std::fs::create_dir_all(&ignored).unwrap();
+                std::fs::write(ignored.join("generated.rs"), "").unwrap();
+                assert!(find_rust_files(&[ignored]).unwrap().is_empty());
+            }
+            for root in [package.join("src"), src] {
+                assert_eq!(
+                    find_rust_files(&[root]).unwrap(),
+                    std::slice::from_ref(&page)
+                );
+            }
+        }
     }
 
     #[test]

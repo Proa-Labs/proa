@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Result};
+use anyhow::{Context, Result};
 
 use crate::config;
 
@@ -15,27 +15,27 @@ pub(crate) fn cargo_package_name(root: &Path) -> Option<String> {
     Some(manifest.get("package")?.get("name")?.as_str()?.to_owned())
 }
 
-pub(crate) fn resolve_config_root(root: Option<PathBuf>) -> Result<PathBuf> {
-    if let Some(root) = root {
-        return Ok(root);
-    }
+pub(crate) const PROJECT_REQUIRED: &str =
+    "could not find a Proa project root or proa.config.rs (pass --root)";
 
-    resolve_config_root_from(std::env::current_dir()?)
+pub(crate) fn resolve_config_root(root: Option<PathBuf>) -> Result<PathBuf> {
+    find_config_root(root)?.context(PROJECT_REQUIRED)
 }
 
-fn resolve_config_root_from(mut current: PathBuf) -> Result<PathBuf> {
-    loop {
-        // A virtual Cargo workspace deliberately has no `src/` directory,
-        // but it still owns the shared target directory where RSJS strategy
-        // sidecars are emitted. Treat every Cargo manifest as a valid nearest
-        // project boundary; package manifests continue to work as before.
-        if config::project_config_path(&current).is_some() || current.join("Cargo.toml").is_file() {
-            return Ok(current);
-        }
-        if !current.pop() {
-            bail!("could not find a Proa project root or proa.config.rs (pass --root)");
-        }
+pub(crate) fn find_config_root(root: Option<PathBuf>) -> Result<Option<PathBuf>> {
+    if root.is_some() {
+        return Ok(root);
     }
+    Ok(resolve_config_root_from(&std::env::current_dir()?))
+}
+
+fn resolve_config_root_from(current: &Path) -> Option<PathBuf> {
+    // A virtual Cargo workspace owns the shared target directory even if
+    // it has no src/ directory or project configuration of its own.
+    current
+        .ancestors()
+        .find(|dir| config::project_config_path(dir).is_some() || dir.join("Cargo.toml").is_file())
+        .map(Path::to_owned)
 }
 
 #[cfg(test)]
@@ -50,7 +50,7 @@ mod tests {
         std::fs::create_dir_all(&nested).unwrap();
 
         assert_eq!(
-            resolve_config_root_from(nested).unwrap(),
+            resolve_config_root_from(&nested).unwrap(),
             temp.path().to_path_buf()
         );
     }

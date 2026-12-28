@@ -1322,17 +1322,17 @@ pub(crate) fn stmts_await_outside_nested_futures(stmts: &[syn::Stmt]) -> bool {
     finder.found
 }
 
-/// An owned literal or empty seed for a `#[derive(rsjs::SharedState)]` field:
+/// An owned literal or empty seed for an RSJS signal or shared state field:
 /// `String::new()`, `String::default()`, `String::from("lit")`,
 /// `"lit".to_string()`, `"lit".to_owned()`, or `Vec::new()`.
 ///
 /// The derive rejects borrowed fields, so a literal or empty seed has to be
 /// spelled as one of these owned values. Any other expression in a provider
 /// seed is ordinary per-render server work.
-pub(crate) fn expr_is_shared_state_owned_seed(expr: &Expr) -> bool {
+pub(crate) fn expr_is_owned_literal_or_empty_seed(expr: &Expr) -> bool {
     match expr {
-        Expr::Group(group) => expr_is_shared_state_owned_seed(&group.expr),
-        Expr::Paren(paren) => expr_is_shared_state_owned_seed(&paren.expr),
+        Expr::Group(group) => expr_is_owned_literal_or_empty_seed(&group.expr),
+        Expr::Paren(paren) => expr_is_owned_literal_or_empty_seed(&paren.expr),
         Expr::Call(call) if call.args.is_empty() => {
             call_path_ends(call, &["String", "new"])
                 || call_path_ends(call, &["String", "default"])

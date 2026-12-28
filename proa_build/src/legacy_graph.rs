@@ -14,8 +14,8 @@ use rsjs_ir::{
     collect_client_expr_external_dependencies, parse_client_block_json, parse_client_expr_json,
     parse_client_type_json, walk_client_block, walk_client_expr, write_client_type_json,
     ClientBlock, ClientBlockExternalDependencies, ClientBrowserEffect, ClientBrowserRead,
-    ClientExpr, ClientNodeRefEffect, ClientStmt, ClientType, MutationAccessor, QueryAccessor,
-    SourceAnchor,
+    ClientExpr, ClientLocalId, ClientNodeRefEffect, ClientStmt, ClientType, MutationAccessor,
+    QueryAccessor, SourceAnchor,
 };
 use serde_json::{Map, Value};
 
@@ -672,6 +672,15 @@ pub(crate) fn parse_legacy_client_graph_with_inbound_signals(
         mutations: &mutations,
     };
     for expression in &expressions {
+        if !unsupported.untyped_inputs.is_empty()
+            && !expression.dependencies.helper_edges.is_empty()
+            && resource_reachability.expressions.contains(&expression.id)
+        {
+            let mut locals = BTreeSet::new();
+            walk_client_expr(&expression.expression, &mut |expr| {
+                unsupported.helper_inputs(expr, &mut locals)
+            });
+        }
         record_nested_client_operations(
             &ShapeOwner::template_expression(),
             &expression.client_operations,
@@ -681,6 +690,12 @@ pub(crate) fn parse_legacy_client_graph_with_inbound_signals(
         );
     }
     for handler in &handlers {
+        if !unsupported.untyped_inputs.is_empty()
+            && !handler.dependencies.helper_edges.is_empty()
+            && bound_handlers.contains(&handler.id)
+        {
+            unsupported.helper_block(&handler.body);
+        }
         record_nested_client_operations(
             &ShapeOwner::handler(handler),
             &handler.client_operations,
@@ -1164,22 +1179,18 @@ fn parse_signals(
                 )
                 .at(source_anchor),
             );
-        } else if is_unknown_client_type(ty) && !authenticated_inbound_signals.contains(&id) {
-            unsupported.shape(
-                UnsupportedClientShape::new(
-                    format!(
-                        "{} is initialized from a server expression and has no client type",
-                        authored("signal", source_name)
-                    ),
-                    // proa-perf-ok: compiler help prints a Rust type annotation
-                    format!(
-                        "annotate the binding as `let {}: rsjs::Signal<T> = rsjs::signal(...);` \
-                         and replace `T` with the initial value's type",
-                        source_name.unwrap_or("value")
-                    ),
-                )
-                .at(source_anchor),
-            );
+        } else if is_unknown_client_type(ty) {
+            let input = UntypedInput {
+                name: source_name.map(str::to_owned),
+                source_anchor,
+            };
+            if authenticated_inbound_signals.contains(&id) {
+                // An inbound value may be copied to the browser without knowing
+                // its type. Defer the error until a typed helper consumes it.
+                unsupported.untyped_inputs.insert(id, input);
+            } else {
+                unsupported.shape(input.diagnostic());
+            }
         }
         if let Some(domain) = signal.get("integer_domain") {
             match domain.as_str() {
@@ -3269,6 +3280,9 @@ fn parse_intervals(
         let dependencies = collect_client_block_external_dependencies(&body)
             .map_err(|error| format!("interval {index} is not dependency-closed: {error:?}"))?;
         let owner = ShapeOwner::interval(ms);
+        if !unsupported.untyped_inputs.is_empty() && !dependencies.helper_edges.is_empty() {
+            unsupported.helper_block(&body);
+        }
         validate_external_dependencies(
             &format!("interval {index}"),
             &owner,
@@ -4258,9 +4272,109 @@ fn parse_canonical_block(value: &Value, label: &str) -> Result<ClientBlock, Stri
 struct UnsupportedFeatures {
     values: BTreeSet<&'static str>,
     shapes: Vec<UnsupportedClientShape>,
+    untyped_inputs: BTreeMap<u32, UntypedInput>,
+}
+
+struct UntypedInput {
+    name: Option<String>,
+    source_anchor: Option<SourceAnchor>,
+}
+
+impl UntypedInput {
+    fn diagnostic(self) -> UnsupportedClientShape {
+        let name = self.name.as_deref();
+        UnsupportedClientShape::new(
+            format!(
+                "{} is initialized from a server expression and has no client type",
+                authored("signal", name)
+            ),
+            // proa-perf-ok: compiler help prints a Rust type annotation
+            format!(
+                "annotate the binding as `let {}: rsjs::Signal<T> = rsjs::signal(...);` \
+                 and replace `T` with the initial value's type",
+                name.unwrap_or("value")
+            ),
+        )
+        .at(self.source_anchor)
+    }
 }
 
 impl UnsupportedFeatures {
+    fn helper_block(&mut self, block: &ClientBlock) {
+        let mut locals = BTreeSet::new();
+        walk_client_block(block, &mut |expr| self.helper_inputs(expr, &mut locals));
+        self.helper_bindings(block, &mut locals);
+    }
+
+    // Client local IDs are unique within a handler. Walk declarations in
+    // reverse so a chain of aliases resolves in one pass. An explicit local
+    // type already gives the helper verifier the information it needs.
+    fn helper_bindings(&mut self, block: &ClientBlock, locals: &mut BTreeSet<ClientLocalId>) {
+        for stmt in block.stmts.iter().rev() {
+            if locals.is_empty() {
+                break;
+            }
+            match stmt {
+                ClientStmt::Let {
+                    local,
+                    ty,
+                    value: Some(value),
+                    ..
+                } if locals.remove(local) && ty.is_unknown() => self.helper_value(value, locals),
+                ClientStmt::Block(block) | ClientStmt::ForRange { body: block, .. } => {
+                    self.helper_bindings(block, locals)
+                }
+                ClientStmt::If {
+                    then_block,
+                    else_block,
+                    ..
+                } => {
+                    self.helper_bindings(then_block, locals);
+                    if let Some(block) = else_block {
+                        self.helper_bindings(block, locals);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Only check the argument value. Reading an untyped signal inside a
+    /// conversion or condition does not imply that the result is untyped.
+    fn helper_inputs(&mut self, expr: &ClientExpr, locals: &mut BTreeSet<ClientLocalId>) {
+        if let ClientExpr::Call {
+            function: rsjs_ir::ClientFunctionRef::Helper { .. },
+            args,
+        } = expr
+        {
+            for arg in args {
+                self.helper_value(arg, locals);
+            }
+        }
+    }
+
+    fn helper_value(&mut self, value: &ClientExpr, locals: &mut BTreeSet<ClientLocalId>) {
+        match value {
+            ClientExpr::Local(local) => {
+                locals.insert(*local);
+            }
+            ClientExpr::SignalRead(id) => {
+                if let Some(input) = self.untyped_inputs.remove(&id.0) {
+                    self.shape(input.diagnostic());
+                }
+            }
+            ClientExpr::Conditional {
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                self.helper_value(then_expr, locals);
+                self.helper_value(else_expr, locals);
+            }
+            _ => {}
+        }
+    }
+
     fn insert(&mut self, feature: &'static str) {
         debug_assert!(UNSUPPORTED_FEATURE_ORDER.contains(&feature));
         debug_assert!(

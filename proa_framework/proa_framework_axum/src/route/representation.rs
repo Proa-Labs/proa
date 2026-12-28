@@ -13,7 +13,7 @@ use axum::http::{
 };
 use axum::response::IntoResponse;
 use futures::FutureExt as _;
-use proa_core::{DataLoader, MdRenderSync, WriteError};
+use proa_core::{web::base_path::encode_path_segment, DataLoader, MdRenderSync, WriteError};
 use proa_framework_core::{
     render_sync_markdown_response, FrameworkError, FrameworkRequestContext, FrameworkResponse,
     MarkdownResponse, RouteFinalization,
@@ -590,17 +590,6 @@ where
     response
 }
 
-/// Percent-encode one path segment, including any `/` inside it.
-pub(super) fn encode_segment(value: &str) -> percent_encoding::PercentEncode<'_> {
-    use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
-    const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
-        .remove(b'-')
-        .remove(b'.')
-        .remove(b'_')
-        .remove(b'~');
-    utf8_percent_encode(value, SEGMENT)
-}
-
 fn alternate_link(alternate: MarkdownAlternate) -> HeaderValue {
     use std::borrow::Cow;
     let mut path = Cow::Borrowed(alternate.path());
@@ -610,7 +599,7 @@ fn alternate_link(alternate: MarkdownAlternate) -> HeaderValue {
                 let capture = format!("{{{}}}", param.key());
                 if path.contains(&capture) {
                     path = Cow::Owned(
-                        path.replace(&capture, &encode_segment(param.value()).to_string()),
+                        path.replace(&capture, &encode_path_segment(param.value()).to_string()),
                     );
                 }
             }

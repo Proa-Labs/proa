@@ -7,8 +7,10 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::{cell::Cell, collections::BTreeMap};
 
 use proa_core::stack::WriteCursor;
-use proa_core::{BasePath, PublicAssetUrls, SendWebContext, WebContext, WebRenderSync, WriteBuf};
-use proa_macros::html_sync;
+use proa_core::{
+    BasePath, MdRenderSync, PublicAssetUrls, SendWebContext, WebContext, WebRenderSync, WriteBuf,
+};
+use proa_macros::{html_sync, md_sync};
 
 struct ThreadCountingAllocator;
 
@@ -78,6 +80,53 @@ fn context_urls_render_without_intermediate_allocations() {
     assert_eq!(allocations, 0);
     drop(cx);
     assert_eq!(cursor.as_slice(), br#"<link rel="stylesheet" href="/user/demo/proxy/3000/static/styles.css?v=1&amp;mode=dark">"#);
+}
+
+#[test]
+fn record_links_do_not_allocate_in_html_or_markdown_loops() {
+    let mut backing = [0u8; 512];
+    let mut cursor = WriteCursor::new(&mut backing);
+    let mut cx = WebContext::with_buffer(&mut cursor);
+    cx.request_mut()
+        .set_base_path(BasePath::new("/user/demo").unwrap());
+    let items = [42_u64, 87_u64];
+    start_counting();
+    for id in items {
+        let link = cx.url("/issues").segment(id).unwrap();
+        html_sync! {
+            <a href={link}>{id}</a>
+        }
+        .render(&mut cx)
+        .unwrap();
+    }
+    for id in &items {
+        let link = cx.url("/issues").segment(id).unwrap();
+        md_sync! { "[{id}]({link})\n" }.render_md(&mut cx).unwrap();
+    }
+    let allocations = stop_counting();
+    assert_eq!(allocations, 0);
+    drop(cx);
+    assert_eq!(cursor.as_slice(), b"<a href=\"/user/demo/issues/42\">42</a><a href=\"/user/demo/issues/87\">87</a>[42](/user/demo/issues/42)\n[87](/user/demo/issues/87)\n");
+}
+
+#[test]
+fn record_link_segments_stay_inside_the_attribute_or_markdown_destination() {
+    let mut cx = WebContext::new();
+    cx.request_mut()
+        .set_base_path(BasePath::new("/a&b").unwrap());
+    let slug = "a/1?\")#";
+    let html = cx.url("/tags").segment(slug).unwrap();
+    html_sync! {
+        <a href={html}>"tag"</a>
+    }
+    .render(&mut cx)
+    .unwrap();
+    let md = cx.url("/tags").segment(slug).unwrap();
+    md_sync! { "[tag]({md})" }.render_md(&mut cx).unwrap();
+    assert_eq!(
+        cx.into_output().into_string(),
+        r#"<a href="/a&amp;b/tags/a%2F1%3F%22%29%23">tag</a>[tag](/a&b/tags/a%2F1%3F%22%29%23)"#
+    );
 }
 
 #[test]

@@ -623,6 +623,73 @@ fn main() {
         "{message}"
     );
 
+    // A field seed may stay untyped until a client helper needs its value.
+    // Report the signal binding before the final emitter sees an unknown type.
+    let helper_input = r#"
+use proa_core::{DataLoader, WebContext, WebRenderSync, WriteError};
+use rsjs::rsjs;
+
+#[rsjs::client]
+fn lower_label(value: String) -> String { value.to_lowercase() }
+
+#[rsjs::client]
+fn identity_f64(value: f64) -> f64 { value }
+
+struct Price { amount: f64 }
+
+#[rsjs(component, client)]
+impl<L: DataLoader> WebRenderSync<L> for Price {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let filter = rsjs::signal("all".to_string());
+        let url: rsjs::Signal<String> = rsjs::signal(cx.url("/api/issues").to_string());
+        let label = rsjs::memo(|| lower_label(filter.get()));
+        let amount = rsjs::signal(self.amount);
+        let price = rsjs::memo(|| identity_f64(amount.get()));
+        proa_macros::html_sync! {
+            <p>{label.get()}{url.get()}{price.get()}</p>
+        }
+        .render(cx)
+    }
+}
+
+fn main() {
+    let _ = Price { amount: 7.0 };
+}
+"#;
+    let (line, binding) = helper_input
+        .lines()
+        .enumerate()
+        .find(|(_, text)| text.contains("let amount ="))
+        .unwrap();
+    let column = binding.find("rsjs::signal").unwrap() + 1;
+    fs::write(&source, helper_input).unwrap();
+    // Check the actual memo and owned signal seeds with warnings denied,
+    // independently of the allow-warnings flag in the linked test harness.
+    assert_success(
+        &Command::new(env!("CARGO_BIN_EXE_cargo-proa"))
+            .current_dir(temp.path())
+            .args(["check", "--source-only"])
+            .output()
+            .unwrap(),
+    );
+    let failed = run_check(temp.path(), &target);
+    let message = String::from_utf8_lossy(&failed.stderr).replace('\\', "/");
+    assert!(
+        !failed.status.success()
+            && message.contains(&format!("src/main.rs:{}:{column}:", line + 1))
+            && message.contains("signal `amount`")
+            && message.contains("let amount: rsjs::Signal<T>")
+            && !message.contains("HelperArgument")
+            && !message.contains("final-helper-emission"),
+        "{message}"
+    );
+    fs::write(
+        &source,
+        helper_input.replace("let amount =", "let amount: rsjs::Signal<f64> ="),
+    )
+    .unwrap();
+    assert_success(&run_check(temp.path(), &target));
+
     let supported = initial_source.replace(
         "on_input={update()}",
         "on_input={rsjs::debounce(|event| value.set(event.value()), 300)}",

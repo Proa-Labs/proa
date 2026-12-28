@@ -17,6 +17,11 @@ which can take several minutes. Build stages appear in the terminal, and
 `--open` opens the browser URL reported by the server when it is ready.
 Custom servers that only bind a socket use the configured HTTP address.
 
+**If you installed `proa-cli` 0.2.5**, open `src/routes.rs` and
+`src/pages/home.rs`. That starter uses a route table. Run
+`proa generate page about` to add `src/pages/about.rs` and register it.
+The `src/app/` examples below use the newer [page router](/docs/framework/page-router).
+
 To study a complete production-shaped application, scaffold ORIGIN:
 
 ```bash
@@ -172,7 +177,7 @@ What each directory holds:
 
 Run `proa generate page about` to add `/about`. The generator declares the module and registers it in `src/app/mod.rs`. The [page router](/docs/framework/page-router) assigns roles to pages, layouts and documents. Creating a file by hand leaves it private until you register it.
 
-If an earlier CLI created `src/routes.rs`, the generators keep using the existing route table. You can [migrate a section at a time](/docs/framework/page-router#migrate-one-section-at-a-time).
+Generators keep existing route tables in `src/routes.rs` working. You can [migrate a section at a time](/docs/framework/page-router#migrate-one-section-at-a-time).
 
 `proa.config.rs` controls the `proa run dev` and `proa run build` scripts
 and records component registry aliases. `proa.lock.json` records the scaffold

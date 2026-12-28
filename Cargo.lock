@@ -3447,6 +3447,7 @@ dependencies = [
  "itoa_lut",
  "markup5ever_rcdom",
  "memchr",
+ "percent-encoding",
  "pin-project-lite",
  "proa_html_policy",
  "proa_ir",

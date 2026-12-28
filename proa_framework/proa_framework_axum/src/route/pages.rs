@@ -17,9 +17,10 @@ use axum::routing::get;
 use axum::Router;
 use futures::future::{BoxFuture, LocalBoxFuture};
 use proa_core::{
-    managed_head::ProviderGuard, to_md_async, AppUrl, BoxedWebRender, ComponentRole, DataLoader,
-    HeadConfig, MdRender, MdRenderSync, NoLoader, RenderOutcome, RouteParam, SyncHeadOperation,
-    WebContext, WebRender, WebRenderSync, WriteBuf, WriteError,
+    managed_head::ProviderGuard, to_md_async, web::base_path::encode_path_segment, AppUrl,
+    BoxedWebRender, ComponentRole, DataLoader, HeadConfig, MdRender, MdRenderSync, NoLoader,
+    RenderOutcome, RouteParam, SyncHeadOperation, WebContext, WebRender, WebRenderSync, WriteBuf,
+    WriteError,
 };
 use proa_framework_core::{navigation as visit, VisitKind};
 use proa_macros::html;
@@ -29,8 +30,7 @@ use super::context::ROUTE_CONTEXT;
 use super::navigation;
 use super::page_cache::downstream_policy;
 use super::representation::{
-    advertise_markdown, asks_for_markdown, encode_segment, markdown_page,
-    reading_agent_accepts_markdown,
+    advertise_markdown, asks_for_markdown, markdown_page, reading_agent_accepts_markdown,
 };
 use super::RouteResponse;
 
@@ -1024,17 +1024,17 @@ pub fn route_url<L: DataLoader, B: WriteBuf>(
             let value = capture(name)?;
             if has_dot_segment(value) {
                 // Arrived as `..%2Flogout`. A plain `/` would make it a step up.
-                path.extend(encode_segment(value));
+                path.extend(encode_path_segment(value));
             } else {
                 for (index, segment) in value.split('/').enumerate() {
                     if index > 0 {
                         path.push('/');
                     }
-                    path.extend(encode_segment(segment));
+                    path.extend(encode_path_segment(segment));
                 }
             }
         } else {
-            path.extend(encode_segment(capture(name)?));
+            path.extend(encode_path_segment(capture(name)?));
         }
         rest = after;
     }

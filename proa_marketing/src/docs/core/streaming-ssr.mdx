@@ -6,19 +6,38 @@ keywords: [Suspense, streaming, out-of-order]
 
 Streaming sends the parts of a page that are ready before the parts that are not. The reader sees the shell immediately; a slow section arrives when its data resolves.
 
-Wrap the slow part in `Suspense` and give it a fallback:
+Wrap the slow part in `Suspense` and give it a fallback. A product page can
+show its heading while it waits for reviews.
 
-```rust filename="src/pages/product.rs"
-html! {
-    <main>
-        <h1>{self.product.name}</h1>
-        {Suspense::new(
-            Reviews { id: self.product.id },
-            html_sync! { <div class="skeleton" /> },
-        )}
-    </main>
+```rust filename="src/app/product.rs"
+use std::future::Future;
+use proa::{html, html_sync, DataLoader, RenderOutcome, Suspense, WebContext, WebRender, WriteError};
+
+impl<L: DataLoader + 'static> WebRender<L> for ProductPage {
+    fn render(
+        self,
+        cx: &mut WebContext<L>,
+    ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+        html! {
+            <main>
+                <h1>"Product "{self.id}</h1>
+                {Suspense::new(
+                    Reviews { id: self.id },
+                    html_sync! { <div class="skeleton" /> },
+                )}
+            </main>
+        }
+        .render(cx)
+    }
 }
 ```
+
+If Rust reports `E0310` on an existing page, add `+ 'static` to the page's
+`L: DataLoader` bound. The reviews can finish after the page's render
+function returns. The loader and child must own the data they need or
+share it through a type like `Arc`. They are freed when the work ends.
+For a synchronous page, switch to `WebRender` and `html!` before adding
+`Suspense`.
 
 Ready shell bytes can flush while the boundary remains pending. If the child suspends in out-of-order mode, the fallback appears until its content arrives. Managed documents first complete their metadata preparation.
 
@@ -39,9 +58,11 @@ With managed metadata enabled, Proa runs layout and Page head hooks before publi
 
 ## Returning a streaming response
 
-Return the async page from its handler. Streaming is the default for a `WebRender` root.
+Register the async Page with the [page router](/docs/framework/page-router).
+Streaming is the default for a `WebRender` root. In a custom handler,
+return the Page with `RouteResponse::ssr`.
 
-```rust filename="src/pages/product.rs"
+```rust filename="src/app/product.rs"
 use proa::axum::RouteResponse;
 
 RouteResponse::ssr(ProductPage { id })
@@ -53,7 +74,7 @@ The framework installs the stream recorder and the chunk flusher, then renders t
 
 Two boundaries on one page, one slow and one fast:
 
-```rust filename="src/pages/product.rs"
+```rust filename="src/app/product.rs"
 html! {
     <main>
         <h1>"Product"</h1>
@@ -113,7 +134,7 @@ No markers, no templates, no script. That is the whole response.
 
 Out-of-order is the default for `ssr_stream`. Ask for the other one explicitly:
 
-```rust filename="src/pages/product.rs"
+```rust filename="src/app/product.rs"
 use proa::RenderMode;
 
 RouteResponse::ssr(ProductPage { id })
@@ -128,7 +149,7 @@ For generated `text/markdown`, the choice does not arise: Markdown is always in-
 
 `Suspense` carries two scheduling options. Both are struct fields:
 
-```rust filename="src/pages/product.rs"
+```rust filename="src/app/product.rs"
 use std::time::Duration;
 use proa::Priority;
 use proa::stream::Suspense;
@@ -151,7 +172,7 @@ Both are out-of-order features. In-order, static, and Markdown renders ignore th
 
 This page is about delivery. Getting the data into a boundary is [Data loading and streaming](/docs/framework/data-loading), and the two meet at one constructor:
 
-```rust filename="src/pages/product.rs"
+```rust filename="src/app/product.rs"
 RouteResponse::ssr_stream_with_loader(ProductPage { id }, loader)
 ```
 

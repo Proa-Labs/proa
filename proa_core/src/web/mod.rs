@@ -24,6 +24,6 @@ pub use csp::{csp_nonce_attr, CspNonce, CspNonceAttr, InvalidCspNonce};
 pub use send_context::{SendWebContext, SendWebContextParts};
 
 pub use base_path::{
-    AppUrl, BasePath, FrameworkAsset, FrameworkAssets, InvalidBasePath, PublicAssetUrls,
+    AppUrl, BasePath, FrameworkAsset, FrameworkAssets, InvalidBasePath, PublicAssetUrls, SegmentUrl,
 };
 pub use base_path_html::BasePathHtml;
