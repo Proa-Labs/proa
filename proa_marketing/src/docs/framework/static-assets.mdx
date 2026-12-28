@@ -6,7 +6,7 @@ keywords: [cx.url, "cx.url()", public assets, fingerprint, AppUrl, MdRender, sta
 
 Proa supports both managed public assets published by the CLI under `/_proa/immutable` and `/_proa/mutable` and custom static routers nested at `/static` through `FrameworkBuilder`. Reference a managed file in a template by its logical `public/...` path with `cx.url(...)`:
 
-```rust filename="src/layouts/root.rs"
+```rust filename="src/app/document.rs"
 let favicon = cx.url("public/favicon.svg");
 let stylesheet = cx.url("public/styles.css");
 
@@ -26,7 +26,7 @@ Templates reference those files by logical path, as in the example at the top of
 
 The same `cx.url(...)` call works directly inside Markdown (`MdRenderSync` / `MdRender` with `md_sync!` / `md!`) and preserves query strings, fragments, and deployment base paths:
 
-```rust filename="src/pages/home.rs"
+```rust filename="src/app/home.rs"
 md_sync! { r###"
     ![Brand]({cx.url("public/images/brand.svg")})
     "###
@@ -61,7 +61,7 @@ References that cannot follow are reported as build warnings: a relative URL tha
 
 ### Hand-written public JavaScript
 
-Published files are served byte for byte as built, under every base path. Public JS keeps its name under `/_proa/mutable/` and is not rewritten. Pass it what it needs from the page: render the URL of a hashed file into a `data-` attribute with `cx.url("public/...")` instead of hard-coding a path, and read the base path from the page as shown in [coverage and limitations](/docs/framework/deployment#coverage-and-limitations).
+Published files are served byte for byte as built, under every base path. Public JS keeps its name under `/_proa/mutable/` and is not rewritten. Pass it what it needs from the page: render the URL of a hashed file into a `data-` attribute with `cx.url("public/...")` instead of hard-coding a path. Render any application URL it needs the same way, as shown in [coverage and limitations](/docs/framework/deployment#coverage-and-limitations).
 
 ### Serving published files from a static host
 
@@ -71,7 +71,7 @@ Set `PROA_ASSET_PREFIX` to link published files from a static host or CDN instea
 
 Use `tower_http::services::ServeDir` for files built into a directory:
 
-```rust filename="src/app.rs"
+```rust filename="src/app/mod.rs"
 use axum::Router;
 use tower::ServiceBuilder;
 use tower_http::services::ServeDir;
@@ -99,8 +99,7 @@ let app = FrameworkBuilder::new()
 
 The final URL for the nested example is `/static/assets/...`. When deployed
 under a public prefix, configure `FrameworkBuilder::with_base_path` and use
-`cx.url("/static/assets/...")` in templates. The manifest CSS link is
-prefixed automatically. See [URL prefix deployments](/docs/framework/deployment#serving-behind-a-url-path-prefix).
+`cx.url("/static/assets/...")` in templates. See [URL prefix deployments](/docs/framework/deployment#serving-behind-a-url-path-prefix).
 
 When `with_base_path(...)` is configured, the `/static` service also composes
 recognized URLs inside CSS and JS/MJS files. CSS `url(...)`/`image-set(...)`/`@import`, module
@@ -127,7 +126,7 @@ A single-binary deploy skips the directory entirely and carries the files inside
 
 Use `EmbeddedStaticService` when `include_dir` compiles assets into the binary.
 
-```rust filename="src/app.rs"
+```rust filename="src/app/mod.rs"
 use axum::Router;
 use include_dir::{include_dir, Dir};
 use proa::axum::EmbeddedStaticService;
@@ -148,7 +147,7 @@ Either service can host the stylesheet, but the page still needs a link to it.
 RSJS embeds its runtimes and generated module sources in the linked binary.
 `FrameworkBuilder` serves them by default:
 
-```rust filename="src/app.rs"
+```rust filename="src/app/mod.rs"
 use proa::axum::FrameworkBuilder;
 
 let app = FrameworkBuilder::new()
@@ -181,19 +180,20 @@ the same value to the context layer so pages link the names it serves:
 ```rust
 use proa::axum::{RouteContextLayer, RsjsAssets};
 
-let rsjs = RsjsAssets::prepare()?;
-let app = router
-    .merge(rsjs.router())
-    .layer(
-        RouteContextLayer::new(metadata)
-            .with_base_path(base_path)
-            .with_rsjs_assets(&rsjs),
-    );
+let rsjs = RsjsAssets::load(Some(&public_assets))?;
+let context = RouteContextLayer::new(metadata)
+    .with_base_path(base_path)
+    .with_rsjs_assets(&rsjs);
+let app = context.wrap(router.merge(rsjs.router()));
 ```
 
+`wrap` also serves the module that keeps shared Page layouts mounted. A plain
+`.layer(context)` is enough for server-only rendering.
+
 `proa build --artifact-out` stores the same modules in the bundle beside the
-executable. A server that finds them there reads them from disk and does not
-parse, rewrite, or minify any module at startup.
+executable. `RsjsAssets::load` reads them from that `PublicAssets` catalog and
+does not parse, rewrite, or minify any module at startup. Without a catalog,
+call `RsjsAssets::prepare()`.
 
 Call `without_rsjs_assets()` if an application serves its own copies at the
 canonical paths instead.
@@ -211,7 +211,7 @@ and hydration.
 
 Write the link in the document layout. `cx.url("public/...")` resolves the hashed stylesheet and applies the configured base path or `PROA_ASSET_PREFIX`:
 
-```rust filename="src/layouts/root.rs"
+```rust filename="src/app/document.rs"
 let stylesheet = cx.url("public/styles.css");
 html_sync! {
     <link rel="stylesheet" href={stylesheet} />

@@ -46,6 +46,8 @@ database: Some(DatabaseConfig {
 ```
 
 Import `DatabaseConfig` and `DatabaseDriver` from `proa::config`.
+To purge a CDN after a deployment, set `deploy.cdn` as shown in
+[Deploying with your CDN](/docs/framework/page-caching#deploying-with-your-cdn).
 `Config` accepts string literals directly, including in path fields.
 For a computed path, return `Config<&'static str, String>` and move the
 computed string into the path field. Use `PathBuf` as the second type
@@ -81,6 +83,7 @@ In `scripts/dev.sh`, pass `--watch public-dir.txt` to the linked watcher.
 Proa publishes `public/` through the public asset catalog by default. Set
 `paths.public` to choose a different directory, or set it to `None` to disable
 publication. If `public/` is absent after the build, Proa skips publication.
+A missing custom directory is an error.
 The `components` and `assets` paths are install destinations for
 `proa ui add`. They default to `src/components` and `public/proa`.
 

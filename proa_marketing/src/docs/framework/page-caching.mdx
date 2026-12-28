@@ -39,6 +39,10 @@ pub fn routes() -> std::io::Result<Router> {
 
 Keep the shop's module declarations and component imports. Pass `app::routes()?` to `FrameworkBuilder::with_dynamic_routes` at startup. Like `.layout()`, `.layer(cache)` covers the routes above it. A copy lives in that process until eviction, refresh or restart. Browsers can revalidate a stored response using its ETag. To refresh it hourly, add `.revalidate(std::time::Duration::from_secs(3600))` to the cache.
 
+The cache holds 128 responses of up to 256 KiB each and drops the oldest when it is full. A larger page is served but never stored. Change both limits with `.with_limits(entries, bytes)`. It waits up to 30 seconds for a render; change that with `.with_timeout(...)`.
+
+Read the `x-proa-page-cache` response header to see what happened: `HIT`, `MISS`, `STALE` or `BYPASS`. Requests with a `Cookie` or `Authorization` header always bypass the cache. The Markdown version of a Page is stored separately from its HTML.
+
 A hit skips the Page's extractors as well as its render code. Run access checks outside the cache. Proa declines storage when the layout needs an extractor, but keep personalized routes out of the cached group in the first place.
 
 ### Cache public HTML at a CDN
@@ -80,9 +84,11 @@ A [layout visit](/docs/framework/linking#persistent-layouts) can skip a menu the
 
 Proa excludes private requests, non-HTML responses, responses that set cookies and per-request CSP nonces from CDN caching. Configure bypass rules at the CDN too. A cache hit there never reaches Proa's checks.
 
-On a route with a cache policy, a request the CDN may store renders an `ssr_stream` document in order. It still streams, and its complete body is the same HTML as a buffered render, without Suspense fallbacks or swap scripts, so the CDN stores the complete page. Requests that bypass the cache, such as those with a `Cookie`, keep the route's render mode. A stream that fails partway ends the connection early, and a CDN does not store an incomplete response.
+`with_strict_csp()` and `with_csp_policy(...)` put a new nonce in every page, so neither cache stores any page while one of them is on.
 
-An origin `PageCacheLayer` renders cacheable `ssr_stream` requests in order too. It sends the stream at once, without an ETag, and stores the page if its body ends within the layer's size limit and timeout. A larger or slower page is still delivered in full, but it is not stored.
+On a route with a cache policy, a request the CDN may store renders a streaming document in order. It still streams, and its complete body is the same HTML as a buffered render, without Suspense fallbacks or swap scripts, so the CDN stores the complete page. Requests that bypass the cache, such as those with a `Cookie`, keep the route's render mode. A stream that fails partway ends the connection early, and a CDN does not store an incomplete response.
+
+An origin `PageCacheLayer` renders cacheable streaming pages in order too. It sends the stream at once, without an ETag, and stores the page if its body ends within the layer's size limit and timeout. A larger or slower page is still delivered in full, but it is not stored.
 
 The first request without a cached copy reaches Proa. The CDN stores the rendered HTML near visitors and serves subsequent requests without contacting your server.
 
@@ -222,7 +228,7 @@ Success means the provider accepted the request or its configured command succee
 
 A bare build, restart, or deployment outside this workflow does not invoke Proa's invalidation integration. Without an integration, pages can remain cached until expiry or eviction.
 
-Page invalidation is separate from JavaScript bundle versioning. When managed public assets are attached to the router, `PageCacheLayer` automatically includes `PublicAssets::cache_key()` in its cache key so a catalog replacement does not serve stale HTML asset URLs. The key also covers the base path and `PROA_ASSET_PREFIX`.
+Page invalidation is separate from JavaScript bundle versioning. On the router you pass to `with_dynamic_routes`, `PageCacheLayer` automatically includes `PublicAssets::cache_key()` in its cache key so a catalog replacement does not serve stale HTML asset URLs. The key also covers the base path and `PROA_ASSET_PREFIX`.
 
 ## What an uncached page sends
 
@@ -252,4 +258,4 @@ Keep previous bundles available for already-open tabs. New HTML references the n
 ## Next steps
 
 - [Routing](/docs/framework/routing): Register pages and compose routers.
-- [Streaming SSR](/docs/core/streaming-ssr): Stream responses instead of caching complete HTML pages.
+- [Streaming SSR](/docs/core/streaming-ssr): Send the page shell before slow sections finish.

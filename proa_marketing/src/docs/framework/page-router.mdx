@@ -1,7 +1,7 @@
 ---
 title: Page router
 description: Register Pages on an Axum router, share a layout across a section, and serve HTML and Markdown from one component.
-keywords: [PageRoutes, "src/app", ".page()", ".page_html()", ".layout()", ".document()", Outlet, PageState, Shell, route_url, "app router", "persistent layouts", without_layout_navigation]
+keywords: [PageRoutes, "src/app", ".page()", ".page_html()", ".layout()", ".document()", Outlet, PageState, Shell, route_url, "app router", SPA, "client-side navigation", "persistent layouts", without_layout_navigation]
 ---
 
 Suppose a project has a web page and a Markdown version. If you add a navigation bar, every project page should pick it up. If you restrict access, the same rule needs to protect both versions. With `PageRoutes`, you register the project once and put the shared behavior on the router that owns it.
@@ -162,7 +162,7 @@ impl<C: WebRender> WebRender for Projects<C> {
 
 The router supplies an `Outlet` as the child. It can contain a synchronous or streaming Page, so a router layout implements `WebRender`. In this example the layout supplies a title template, the Page supplies `atlas`, and the resulting browser title is `atlas | Projects`.
 
-Open Atlas and select Orbit. In a browser that supports the Navigation API, the same `<nav>` stays on screen while the project and title change. The browser replaces the content inside `Projects` at `{self.0}`. All projects goes to `/`, which sits outside this layout and loads a new document.
+Open Atlas and select Orbit. In a [browser that supports the Navigation API](/docs/framework/linking#browser-support), the same `<nav>` stays on screen while the project and title change. The browser replaces the content inside `Projects` at `{self.0}`. All projects goes to `/`, which sits outside this layout and loads a new document.
 
 With `FrameworkBuilder`, `.layout()` supplies this behavior automatically. If you assemble a custom Axum stack, apply `context.wrap(routes)` once to the combined Page router, where `context` is your `RouteContextLayer`. This also serves the versioned navigation module. A plain `routes.layer(context)` keeps ordinary document visits.
 

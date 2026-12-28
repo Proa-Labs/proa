@@ -25,7 +25,18 @@ The macro performs no I/O; it expands to a reference to a `FONT_<id>` const that
 
 ## Wire the build
 
-Two pieces of boilerplate. The `origin` site template (`proa new site my-site --template origin`) ships both; the other templates need them added by hand. A `build.rs` that runs the collector:
+The `origin` site template (`proa new site my-site --template origin`) ships this setup; add it by hand to the other templates. Start with the crates:
+
+```toml filename="Cargo.toml"
+[dependencies]
+proa_fonts = "0.2"
+proa_fonts_macros = "0.2"
+
+[build-dependencies]
+proa_fonts_build = "0.2"
+```
+
+Then run the collector from `build.rs`. A site with a SQLite database already has this file, so add these lines to its `main`:
 
 ```rust
 // build.rs
@@ -110,7 +121,7 @@ Both macros take a family name literal followed by `key = value` options. List e
 A generated `Font` renders everything it needs into the document `<head>` with one call on the static you declared. Assign the font on `<html>` by class name (direct `font-family`) or by referencing its CSS variable:
 
 ```rust
-use proa::{WebContext, WebRenderSync, WriteError};
+use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
 use proa_fonts::Font;
 use proa_fonts_macros::google_font;
 use proa::html_sync;
@@ -118,8 +129,10 @@ use proa::html_sync;
 static SANS: Font = google_font!("Geist", subsets = [latin], weights = [400, 700], variable = "--font-sans");
 static MONO: Font = google_font!("Geist Mono", variable_font = true, generic = mono, variable = "--font-mono");
 
-impl WebRenderSync for DocumentHead {
-    fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
+struct DocumentHead;
+
+impl<L: DataLoader> WebRenderSync<L> for DocumentHead {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         // Preload hints + <style> with @font-face, the metric-matched
         // fallback, and the utility rules.
         SANS.head(cx)?;
@@ -140,7 +153,8 @@ html_sync! { <html class={SANS.class_name()}> /* ... */ </html> }
 `head()` is allocation-free, writes into the buffer owned by the context, and
 is generic over the loader and output buffer. Render this component inside
 the document's `<head>` using the page's context, including when that context
-has a loader or a runtime base path. It emits the
+has a loader or a runtime base path. In a generated site, that is
+`{proa::to_async(DocumentHead)}` in `src/app/document.rs`. It emits the
 stylesheet via `StaticRaw` (developer-controlled generated content), never
 re-escaping it.
 

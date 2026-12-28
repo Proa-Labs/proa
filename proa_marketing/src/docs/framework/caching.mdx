@@ -61,7 +61,7 @@ pub async fn product_handler() -> impl axum::response::IntoResponse {
 }
 ```
 
-This is a per-render optimization. It does not persist values across requests.
+This is a per-render optimization. It does not persist values across requests. The first result for a key is kept for the whole render, so load hints on a later request for the same key have no effect.
 
 ## Cross-Request Data Cache
 
@@ -87,6 +87,8 @@ use proa::LoadKey;
 cached_loader.invalidate(&LoadKey::named("product", "sku_1"));
 cached_loader.clear();
 ```
+
+It keeps at most 10,000 entries and evicts one when full. Change the limit with `.with_max_entries(n)`; `0` disables storage. Concurrent misses from different requests each reach the upstream loader.
 
 Use a process-local cache only when each instance can safely have its own copy. For horizontally scaled apps, put shared cache state in Redis, your database, your CDN, or the upstream service.
 
@@ -136,7 +138,10 @@ When data changes through a form or API mutation, invalidate the server cache be
 If that data appears in cached HTML, invalidate the affected CDN pages too. Clearing a loader cache does not remove an already rendered edge response. See [Page caching](/docs/framework/page-caching#running-deployment-and-invalidation).
 
 ```rust
-pub async fn update_product(Form(form): Form<ProductForm>) -> Redirect {
+pub async fn update_product(
+    State(cached_loader): State<Arc<StandardDataLoader>>,
+    Form(form): Form<ProductForm>,
+) -> Redirect {
     save_product(&form).await;
     cached_loader.invalidate(&LoadKey::named("product", form.id.as_str()));
 

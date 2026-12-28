@@ -5,7 +5,7 @@ description: Connect SQLx, Diesel, or Toasty to a Proa DataLoader and render typ
 
 Proa is database and ORM agnostic: the framework crates ship no driver and no query builder. The shortest path queries in the handler and renders the row as a component:
 
-```rust filename="src/pages/product.rs"
+```rust filename="src/app/product.rs"
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use proa::axum::RouteResponse;
@@ -39,11 +39,13 @@ pub async fn product(
 
 Register the route with the pool as its state, then mount it through `FrameworkBuilder`, which installs the route context `RouteResponse` renders in. On a bare `Router`, the response is a 500:
 
-```rust filename="src/routes.rs"
+```rust filename="src/app/mod.rs"
+mod product;
+
 use axum::{routing::get, Router};
 use proa::axum::FrameworkBuilder;
+use product::product;
 use sqlx::SqlitePool;
-use crate::pages::product::product;
 
 pub fn router(pool: SqlitePool) -> Result<Router, Box<dyn std::error::Error>> {
     let routes = Router::new()
@@ -61,6 +63,10 @@ proa generate model product name:text
 proa db migrate
 ```
 
+`proa add database sqlite` does not edit your router. Declare the `db` module, call `db::connect(&database_url)` at startup and pass the pool as router state. A new site created with a database already does this.
+
+`proa db rollback`, `reset` and `drop` need `--yes`. They refuse to run when `PROA_ENV`, `APP_ENV` or `RUST_ENV` is `production`, or when the database file is outside the project.
+
 `DataLoader` is the seam when components load their own data. It is a trait you implement, not a driver Proa ships, and its one required method returns a future, so anything you can await composes behind one key: a pool checkout, an ORM query, an HTTP call, a cache read, or all four.
 
 This page connects [SQLx](https://github.com/launchbadge/sqlx), [Diesel](https://diesel.rs), and [Toasty](https://github.com/tokio-rs/toasty) to that trait. Everything above the loader is the same in all three, which is the point; each loader exports the same `Product` and `product_key` interface while its model and connection setup vary. Installing and configuring each library is its own documentation; this page starts once you have a pool.
@@ -74,7 +80,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use proa::{DataLoader, RenderOutcome, WebContext, WebRender, WriteError};
-use proa::{html, text};
+use proa::html;
 
 use crate::data::loader::{product_key, Product};
 
@@ -113,11 +119,11 @@ impl<L: DataLoader> WebRender<L> for ProductPage {
 Two details decide whether a loader can answer a key at all:
 
 - **`LoadKey::named("product", id)` renders as `product:42`**, which a loader can parse. `LoadKey::typed` hashes its input into `product#1e9f73…`, so use the named form whenever the loader needs the id back.
-- **Request-local dedupe is keyed on that string.** Two components asking for `product:42` in one request produce one query.
+- **Request-local dedupe is keyed on the `LoadKey`.** Two components asking for `product:42` in one request produce one query.
 
 Application-wide handles are shared the same way regardless of library. `FrameworkBuilder` is intentionally not generic over an application state type, so the loader goes through the response:
 
-```rust filename="src/app.rs"
+```rust filename="src/app/mod.rs"
 use std::sync::Arc;
 
 use axum::{extract::Extension, routing::get, Router};
@@ -135,6 +141,20 @@ let app = FrameworkBuilder::new()
     .try_build()?
     .layer(Extension(loader));
 ```
+
+Pages registered with `.page()` need no handler. Implement `PageState` for your router state, and Proa asks it for a loader on each request. A site generated with a database does this in `src/app/state.rs`:
+
+```rust filename="src/app/state.rs"
+impl PageState for AppState {
+    type Loader = DataResolver<AppLoader>;
+
+    fn loader(&self, _: &Parts) -> Arc<Self::Loader> {
+        DataResolver::request_scope(self.loader.clone())
+    }
+}
+```
+
+See [Load data and check access](/docs/framework/page-router#load-data-and-check-access) for the complete example.
 
 See [Route handlers](/docs/framework/route-handlers#sharing-application-state) for the broader state pattern, and [Data loading and streaming](/docs/framework/data-loading) for cache hints, dedupe, and streaming boundaries.
 
@@ -225,7 +245,7 @@ impl DataLoader for AppLoader {
 
 </CodeFile>
 
-<CodeFile name="src/routes/products.rs">
+<CodeFile name="src/endpoints/products.rs">
 
 ```rust
 use std::sync::Arc;
@@ -248,7 +268,7 @@ pub async fn product(
 
 </CodeFile>
 
-<CodeFile name="src/routes/update_price.rs">
+<CodeFile name="src/data/update_price.rs">
 
 ```rust
 use sqlx::SqlitePool;
@@ -271,13 +291,13 @@ pub async fn update_price(db: &SqlitePool, id: i64, price_cents: i64) -> sqlx::R
 
 </CodeExplorer>
 
-**`src/db.rs`** — A SQLx pool is cheap to clone and every clone points at the same shared pool, so the loader holds one by value. Running migrations at startup suits a single instance; in a horizontally scaled deployment run them once as a release command instead of having every replica race.
+**`src/db.rs`**: A SQLx pool is cheap to clone and every clone points at the same shared pool, so the loader holds one by value. Running migrations at startup suits a single instance; in a horizontally scaled deployment run them once as a release command instead of having every replica race.
 
-**`src/data/loader.rs`** — `.bind(...)` sends the id as a query parameter rather than interpolating it into the SQL. `fetch_optional` keeps a missing row distinct from a database failure.
+**`src/data/loader.rs`**: `.bind(...)` sends the id as a query parameter rather than interpolating it into the SQL. `fetch_optional` keeps a missing row distinct from a database failure.
 
-**`src/routes/products.rs`** — The handler wraps the shared loader in a request-scoped `DataResolver`, hands it to the response, and returns. It runs no query itself: the component asks for what it needs while rendering, and two components asking for the same key share one query because the resolver deduplicates within the request. Passing the bare `Arc<AppLoader>` also works, but then each component that asks runs its own query.
+**`src/endpoints/products.rs`**: The handler wraps the shared loader in a request-scoped `DataResolver`, hands it to the response, and returns. It runs no query itself: the component asks for what it needs while rendering, and two components asking for the same key share one query because the resolver deduplicates within the request. Passing the bare `Arc<AppLoader>` also works, but then each component that asks runs its own query.
 
-**`src/routes/update_price.rs`** — Writes own their transaction and commit before a response is constructed.
+**`src/data/update_price.rs`**: Writes own their transaction and commit before a response is constructed.
 
 ## Diesel
 
@@ -380,7 +400,7 @@ impl DataLoader for AppLoader {
 
 </CodeFile>
 
-<CodeFile name="src/routes/update_price.rs">
+<CodeFile name="src/data/update_price.rs">
 
 ```rust
 use diesel::prelude::*;
@@ -410,21 +430,20 @@ pub async fn update_price(db: &Pool, id: i64, price_cents: i64) -> anyhow::Resul
 
 </CodeExplorer>
 
-**`src/db.rs`** — `diesel-async` re-exports its pool backends, so `bb8` comes from `diesel_async::pooled_connection::bb8` rather than a direct dependency.
+**`src/db.rs`**: `diesel-async` re-exports its pool backends, so `bb8` comes from `diesel_async::pooled_connection::bb8` rather than a direct dependency.
 
-**`src/data/schema.rs`** — `diesel_cli` normally generates this from your migrations; it is inline here so the example stands alone. `#[derive(HasQuery)]` gives you `Product::query()` and proves the result can be loaded into this type.
+**`src/data/schema.rs`**: `diesel_cli` normally generates this from your migrations; it is inline here so the example stands alone. `#[derive(HasQuery)]` gives you `Product::query()` and proves the result can be loaded into this type.
 
-**`src/data/loader.rs`** — `.filter(products::id.eq(id))` is a bound parameter, not string interpolation. `.optional()` comes from `OptionalExtension` in `diesel::prelude` and turns a "no rows" error into `Ok(None)`, which keeps a missing row distinct from a failed query.
+**`src/data/loader.rs`**: `.filter(products::id.eq(id))` is a bound parameter, not string interpolation. `.optional()` comes from `OptionalExtension` in `diesel::prelude` and turns a "no rows" error into `Ok(None)`, which keeps a missing row distinct from a failed query.
 
-**`src/routes/update_price.rs`** — `diesel-async` takes an async closure and commits when it returns `Ok`.
+**`src/data/update_price.rs`**: `diesel-async` takes an async closure and commits when it returns `Ok`.
 
 ## Toasty
 
 [Toasty](https://tokio.rs/blog/2026-04-03-toasty-released) is the Tokio project's async ORM. You define models as plain Rust structs and it infers the schema, generating the query, create, and update builders so you write no SQL. It targets SQLite, PostgreSQL, MySQL, Turso, and DynamoDB from one model definition.
 
-The Toasty examples target 0.11 and require Rust 1.95 or newer, independently
-of Proa's minimum Rust version. Enable the driver feature for your database,
-such as `sqlite`. Toasty is pre-1.0; pin a minor version and check its migration
+The Toasty examples target 0.11. Proa's minimum Rust version already covers
+Toasty's. Enable the driver feature for your database, such as `sqlite`. Toasty is pre-1.0; pin a minor version and check its migration
 guide before upgrading.
 
 <CodeExplorer>
@@ -513,7 +532,7 @@ impl DataLoader for AppLoader {
 
 </CodeFile>
 
-<CodeFile name="src/routes/update_price.rs">
+<CodeFile name="src/data/update_price.rs">
 
 ```rust
 use crate::data::model::Product;
@@ -537,13 +556,13 @@ pub async fn update_price(
 
 </CodeExplorer>
 
-**`src/data/model.rs`** — `#[key]` marks the primary key and `#[auto]` fills it on insert, which for a `Uuid` means a time-ordered UUID v7. The attributes drive the generated API: `#[unique]` on a field is what makes `Product::get_by_<field>` exist at all.
+**`src/data/model.rs`**: `#[key]` marks the primary key and `#[auto]` fills it on insert, which for a `Uuid` means a time-ordered UUID v7. The attributes drive the generated API: `#[unique]` on a field is what makes `Product::get_by_<field>` exist at all.
 
-**`src/db.rs`** — `toasty::models!` discovers every `#[derive(Model)]` in the crate, so models are not listed by hand. A fresh database has no tables; `db.push_schema().await?` creates them straight from the models, which is the quick path for demos and tests. Use migrations for anything with data you care about.
+**`src/db.rs`**: `toasty::models!` discovers every `#[derive(Model)]` in the crate, so models are not listed by hand. A fresh database has no tables; `db.push_schema().await?` creates them straight from the models, which is the quick path for demos and tests. Use migrations for anything with data you care about.
 
-**`src/data/loader.rs`** — `filter_by_*` builds a lazy query and the terminal decides the result shape: `.first().exec(&mut db)` yields `Option`, `.exec(&mut db)` on the unfiltered query yields `Vec`, and `.get(&mut db)` expects exactly one row and errors otherwise.
+**`src/data/loader.rs`**: `filter_by_*` builds a lazy query and the terminal decides the result shape: `.first().exec(&mut db)` yields `Option`, `.exec(&mut db)` on the unfiltered query yields `Vec`, and `.get(&mut db)` expects exactly one row and errors otherwise.
 
-**`src/routes/update_price.rs`** — An interactive Toasty transaction borrows the
+**`src/data/update_price.rs`**: An interactive Toasty transaction borrows the
 `Db` mutably. Pass `&mut tx` to its queries; dropping it rolls back. This example
 requires a SQL backend: DynamoDB does not support interactive transactions.
 

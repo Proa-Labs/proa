@@ -195,6 +195,8 @@ The framework protects the response shape for infrastructure failures:
 | Render, bootstrap, or invariant error | `500` with a terse body such as `render error` |
 | Encoding error | `500 encoding error` |
 | Default request timeout | `408 Request Timeout` |
+| Managed head past a [`ManagedPreparationTimeout`](/docs/framework/metadata#metadata-and-streaming) shorter than the request timeout | `504 render timeout` |
+| Streaming executor at its admission limit | `503 server busy` |
 | Rejected cross-origin unsafe browser request | `403 Forbidden` |
 | Missing embedded static asset | `404 Not Found` |
 
