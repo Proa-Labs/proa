@@ -56,6 +56,9 @@ RUN set -eu; \
     echo "${tailwind_sha256}  /usr/local/bin/tailwindcss" | sha256sum --check --strict; \
     chmod 0755 /usr/local/bin/tailwindcss
 
+COPY deploy/marketing/install-esbuild.sh /tmp/install-esbuild.sh
+RUN bash /tmp/install-esbuild.sh && rm /tmp/install-esbuild.sh
+
 COPY . .
 
 # Remote builders receive a fresh checkout for every revision. Generate
@@ -71,6 +74,7 @@ RUN --mount=type=cache,id=s/8a6d0a70-bfd2-4e6e-bf87-048c563a7044-/workspace/sour
     TAILWIND_BIN=/usr/local/bin/tailwindcss \
         PROA_MARKETING_BUILD_CSS_ONLY=1 \
         bash /incoming/scripts/watch-marketing.sh \
+    && bash /incoming/deploy/marketing/minify.sh \
     && python3 /incoming/scripts/sync_build_context.py /incoming /workspace/source \
     && cd /workspace/source \
     && rm -rf /out \

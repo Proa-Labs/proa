@@ -102,14 +102,44 @@ pub(super) fn registration() -> usize {
 
 // Build and fingerprint the asset once. The client can recognize the exact
 // inline loader emitted by this build without maintaining a second JS copy.
-static MODULE: LazyLock<String> = LazyLock::new(|| {
+static MODULE: LazyLock<String> = LazyLock::new(|| module(crate::rsjs_assets::minify()));
+
+fn module(minify: bool) -> String {
     let tag = serde_json::to_string(proa_stream::inline_runtime_tag())
         .expect("a static script tag is JSON serializable");
-    format!(
-        "const streamRuntimeTag = {tag};\n{}",
-        include_str!("navigation.js")
-    )
-});
+    // Treat the marker as data even when compressing the module. The client
+    // compares it byte for byte with the inline script in a streamed page.
+    let source = include_str!("navigation.js");
+    let compact = minify.then(|| {
+        crate::rsjs_assets::minify_module(source).expect("built-in navigation module must parse")
+    });
+    let body = compact.as_deref().unwrap_or(source);
+    format!("const streamRuntimeTag = {tag};\n{body}")
+}
+
+#[test]
+fn navigation_builds_with_and_without_compression() {
+    for minify in [false, true] {
+        let source = module(minify);
+        let (declaration, body) = source.split_once('\n').unwrap();
+        let tag = declaration
+            .strip_prefix("const streamRuntimeTag = ")
+            .unwrap()
+            .strip_suffix(';')
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<String>(tag).unwrap(),
+            proa_stream::inline_runtime_tag()
+        );
+        let original = include_str!("navigation.js");
+        if minify {
+            assert!(body.len() < original.len());
+            assert!(body.contains("streamRuntimeTag"));
+        } else {
+            assert_eq!(body, original);
+        }
+    }
+}
 
 static PATH: LazyLock<String> = LazyLock::new(|| {
     let digest = proa_assets::sha256(MODULE.as_bytes());

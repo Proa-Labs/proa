@@ -15,7 +15,7 @@ use axum::{
 };
 use proa_assets::build::OutputStore;
 use proa_core::{BasePath, RequestContext};
-use proa_framework_axum::PublicAssets;
+use proa_framework_axum::{PublicAssets, RsjsAssets};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 static ASSETS: LazyLock<anyhow::Result<PublicAssets>> = LazyLock::new(|| {
@@ -40,29 +40,45 @@ static ASSETS: LazyLock<anyhow::Result<PublicAssets>> = LazyLock::new(|| {
         .with_context(|| format!("load marketing public assets from {}", directory.display()))
 });
 
-pub(super) fn load() -> anyhow::Result<&'static PublicAssets> {
+// Resolve the linked asset graph once for this generation. Both the HTML
+// renderer and the HTTP router must use precisely the same publication.
+static RSJS: LazyLock<anyhow::Result<RsjsAssets>> =
+    LazyLock::new(|| RsjsAssets::load(Some(public()?)).context("load marketing RSJS assets"));
+
+pub(super) fn load() -> anyhow::Result<&'static RsjsAssets> {
+    RSJS.as_ref().map_err(|error| anyhow::anyhow!("{error:#}"))
+}
+
+pub(super) fn rsjs() -> &'static RsjsAssets {
+    load().expect("the marketing RSJS asset catalog must be available")
+}
+
+fn public() -> anyhow::Result<&'static PublicAssets> {
     ASSETS
         .as_ref()
         .map_err(|error| anyhow::anyhow!("{error:#}"))
 }
 
 pub(super) fn get() -> &'static PublicAssets {
-    load().expect("the marketing public asset catalog must be available")
+    public().expect("the marketing public asset catalog must be available")
 }
 
 pub(super) fn router() -> Router {
     // Preserve the catalog's cache lifetime while asking intermediaries to
     // keep the same byte offsets as the uncompressed origin response.
-    get().router().layer(SetResponseHeaderLayer::appending(
-        CACHE_CONTROL,
-        |response: &Response| {
-            response
-                .headers()
-                .get(CONTENT_TYPE)
-                .filter(|mime| mime.as_bytes().starts_with(b"video/"))
-                .map(|_| HeaderValue::from_static("no-transform"))
-        },
-    ))
+    get()
+        .router()
+        .merge(rsjs().router())
+        .layer(SetResponseHeaderLayer::appending(
+            CACHE_CONTROL,
+            |response: &Response| {
+                response
+                    .headers()
+                    .get(CONTENT_TYPE)
+                    .filter(|mime| mime.as_bytes().starts_with(b"video/"))
+                    .map(|_| HeaderValue::from_static("no-transform"))
+            },
+        ))
 }
 
 pub(super) fn request() -> RequestContext {

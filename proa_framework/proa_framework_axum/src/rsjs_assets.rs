@@ -41,7 +41,7 @@ pub struct RsjsAssetsError {
 }
 
 /// The setting `cargo proa` compiled this executable with.
-fn minify() -> bool {
+pub(crate) fn minify() -> bool {
     matches!(option_env!("PROA_RSJS_MINIFY"), Some("1"))
 }
 
@@ -577,7 +577,7 @@ fn import_groups(modules: &[Module<'_>]) -> Vec<Vec<usize>> {
     state.groups
 }
 
-fn minify_module(source: &str) -> Result<String, String> {
+pub(crate) fn minify_module(source: &str) -> Result<String, String> {
     let allocator = Allocator::default();
     let mut parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();
     if parsed.fatal_error || !parsed.diagnostics.is_empty() {
@@ -1127,7 +1127,10 @@ mod tests {
         impl WebRenderSync for IslandPage {
             fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
                 cx.rsjs_island_used("hosted_fixture");
-                html_sync! { <main>"Island"</main> }.render(cx)
+                html_sync! {
+                    <main>"Island"</main>
+                }
+                .render(cx)
             }
         }
 

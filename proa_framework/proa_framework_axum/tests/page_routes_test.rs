@@ -1183,17 +1183,11 @@ async fn navigation_module_respects_mount_nonce_and_http_method() {
             "public, max-age=31536000, immutable"
         );
         let bytes = text(asset).await;
-        let (declaration, source) = bytes.split_once('\n').unwrap();
-        let tag = declaration
-            .strip_prefix("const streamRuntimeTag = ")
-            .unwrap()
-            .strip_suffix(';')
-            .unwrap();
+        let digest = proa_assets::sha256(bytes.as_bytes());
         assert_eq!(
-            serde_json::from_str::<String>(tag).unwrap(),
-            proa_stream::inline_runtime_tag()
+            src,
+            format!("/prefix/_proa/navigation.{}.js", &digest[..16])
         );
-        assert_eq!(source, include_str!("../src/route/navigation.js"));
         let head = app
             .clone()
             .oneshot(Request::head(local).body(Body::empty()).unwrap())

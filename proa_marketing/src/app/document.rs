@@ -123,8 +123,7 @@ static READING_MONO: Font = local_font!(
     variable = "--font-mono",
     license = "OFL-1.1"
 );
-const SOCIAL_IMAGE_ALT: &str =
-    "Proa: a person and a robot in a boat with an orange sail, traveling through streams of HTML and Markdown.";
+const SOCIAL_IMAGE_ALT: &str = "Proa: a person and a robot in a boat with an orange sail, traveling through streams of HTML and Markdown.";
 const SOCIAL_IMAGE_PATH: &str = "public/og.jpg";
 /// iOS fills transparent touch icons with black, so this PNG is opaque.
 const APPLE_TOUCH_ICON_PATH: &str = "public/apple-touch-icon.png";
@@ -182,7 +181,6 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for SiteMetadata<'_> {
                             <script type="application/ld+json">{raw_text_ok(data)}</script>
                         }
                     }}
-                <script type="module" src={cx.url("public/agent-tools.mjs")}></script>
                 {google_analytics()}
             },
             cx,
@@ -307,6 +305,8 @@ mod tests {
         );
 
         let app = crate::app::routes();
+        let published = static_assets::rsjs().published();
+        let runtime = published.get(rsjs::manifest::RUNTIME_PATH).unwrap();
         for (path, mono, article_tools) in [
             (routes::HOME, false, false),
             (routes::DOCS, true, true),
@@ -345,8 +345,11 @@ mod tests {
                 assert_eq!(html.contains(font.family_stack()), expected);
             }
             assert_eq!(
-                html.matches(r#"<script type="module" src="/rsjs-runtime.js""#)
-                    .count(),
+                html.matches(&format!(
+                    r#"<script type="module" src="/{}" integrity="{}""#,
+                    runtime.path, runtime.integrity
+                ))
+                .count(),
                 1,
                 "{path}"
             );
@@ -360,11 +363,13 @@ mod tests {
                 "{path}"
             );
             for asset in &search_assets {
+                let logical = rsjs::RsjsAssetRef::Island { asset_id: asset }.canonical_path();
+                let path = published
+                    .get(&logical)
+                    .map_or(logical.as_str(), |file| &file.path);
                 assert_eq!(
-                    html.matches(&format!(
-                        r#"<script type="module" src="/rsjs/island/{asset}.js""#
-                    ))
-                    .count(),
+                    html.matches(&format!(r#"<script type="module" src="/{path}""#))
+                        .count(),
                     1,
                     "{path}"
                 );

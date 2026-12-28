@@ -17,6 +17,17 @@
 // The ranking itself lives in ./search-index.mjs so scripts/search_battery.mjs
 // can score it in Node without a browser.
 
+// Every page with the site header loads this entry point. WebMCP is an
+// optional browser API outside the RSJS bindings. A denied API or failed
+// registration must leave ordinary search usable.
+async function enableAgentTools() {
+  const context = document.modelContext || globalThis.navigator?.modelContext;
+  if (typeof context?.registerTool !== 'function') return;
+  const { registerAgentTools } = await import('./agent-tools.mjs');
+  await registerAgentTools(context);
+}
+void enableAgentTools().catch(() => {});
+
 const MANIFEST_URL = '/docs/_search/manifest.json';
 const DEBOUNCE_MS = 60;
 

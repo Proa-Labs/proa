@@ -8,6 +8,7 @@ unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 export CARGO_TARGET_DIR=/cache/target CARGO_HOME=/cache/cargo CARGO_TERM_COLOR=never
 export TAILWIND_BIN=/usr/local/bin/tailwindcss PROA_MARKETING_BUILD_CSS_ONLY=1
 bash scripts/watch-marketing.sh
+bash deploy/marketing/minify.sh
 python3 scripts/sync_build_context.py /workspace /cache/source
 mkdir -p /release/artifacts /release/report /cache/target
 touch /cache/.compile-start

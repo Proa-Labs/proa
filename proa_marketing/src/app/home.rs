@@ -828,9 +828,11 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for FullSizeChartLink {
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for BenchmarkHighlights {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         let title = self.title;
-        let render_title = self.render.title;
-        let http_title = self.http.title;
-        let load_title = self.load.title;
+        // These labels never change when a tab is selected. A live field
+        // projection would import the query client just to read three strings.
+        let render_title = rsjs::server_only(self.render.title);
+        let http_title = rsjs::server_only(self.http.title);
+        let load_title = rsjs::server_only(self.load.title);
         let environment = self.environment;
         let scroll_hint = self.scroll_hint;
         let link_label = self.link_label;
