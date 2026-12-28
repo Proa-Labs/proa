@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.6](https://github.com/Proa-Labs/proa/compare/proa_framework_axum-v0.4.5...proa_framework_axum-v0.4.6) - 2026-12-28
+
+### Other
+
+- Build mounted record links from individual path segments
+- Skip verified public layout bytes when rendering a different article
+- Reuse verified public layout responses and prepare likely visits
+- Share the layout navigation contract across server adapters
+- Skip redundant route probes for known Pages and bound layout link scans
+- Serve fingerprinted RSJS on marketing pages and trim first-load scripts
+- Keep layouts mounted after streaming and fix RSJS memo and query updates ([#227](https://github.com/Proa-Labs/proa/pull/227))
+- Keep the docs sidebar in place when a CDN appends a script ([#226](https://github.com/Proa-Labs/proa/pull/226))
+- Let the router assign page and layout roles automatically ([#223](https://github.com/Proa-Labs/proa/pull/223))
+- Keep shared layouts mounted between Pages and update the routing guides ([#222](https://github.com/Proa-Labs/proa/pull/222))
+- Register Pages and layouts on Axum routers and migrate the Proa website ([#221](https://github.com/Proa-Labs/proa/pull/221))
+
 ## [0.4.5](https://github.com/Proa-Labs/proa/compare/proa_framework_axum-v0.4.4...proa_framework_axum-v0.4.5) - 2026-12-25
 
 ### Other

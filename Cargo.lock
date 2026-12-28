@@ -3289,7 +3289,7 @@ dependencies = [
 
 [[package]]
 name = "proa"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "proa_actions",
  "proa_core",
@@ -3305,7 +3305,7 @@ dependencies = [
 
 [[package]]
 name = "proa-cli"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "base16ct",
@@ -3353,7 +3353,7 @@ dependencies = [
 
 [[package]]
 name = "proa_actions"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "proa_macros",
  "serde",
@@ -3398,7 +3398,7 @@ dependencies = [
 
 [[package]]
 name = "proa_build"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "object",
  "rayon",
@@ -3434,7 +3434,7 @@ dependencies = [
 
 [[package]]
 name = "proa_core"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "arrayvec",
  "bytes",
@@ -3502,7 +3502,7 @@ dependencies = [
 
 [[package]]
 name = "proa_docs"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "axum",
  "base16ct",
@@ -3515,7 +3515,7 @@ dependencies = [
 
 [[package]]
 name = "proa_docs_build"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "base16ct",
  "latex2mathml",
@@ -3557,14 +3557,14 @@ dependencies = [
 
 [[package]]
 name = "proa_fonts"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "proa_core",
 ]
 
 [[package]]
 name = "proa_fonts_build"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "brotli",
  "byteorder",
@@ -3582,7 +3582,7 @@ dependencies = [
 
 [[package]]
 name = "proa_fonts_macros"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "proa_fonts",
  "proa_fonts_parse",
@@ -3593,7 +3593,7 @@ dependencies = [
 
 [[package]]
 name = "proa_fonts_parse"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "proa_fonts",
  "proc-macro2",
@@ -3603,7 +3603,7 @@ dependencies = [
 
 [[package]]
 name = "proa_framework_axum"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -3654,7 +3654,7 @@ dependencies = [
 
 [[package]]
 name = "proa_framework_core"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "async-stream",
  "base16ct",
@@ -3707,7 +3707,7 @@ dependencies = [
 
 [[package]]
 name = "proa_macros"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "proa_actions",
  "proa_core",
@@ -3799,7 +3799,7 @@ dependencies = [
 
 [[package]]
 name = "proa_source_tools"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "pathdiff",
@@ -3820,7 +3820,7 @@ dependencies = [
 
 [[package]]
 name = "proa_stream"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -3855,7 +3855,7 @@ dependencies = [
 
 [[package]]
 name = "proa_third_party"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "http",
  "proa_core",
@@ -4287,7 +4287,7 @@ dependencies = [
 
 [[package]]
 name = "rsjs"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "base64 0.23.1",
  "linkme",
@@ -4306,7 +4306,7 @@ dependencies = [
 
 [[package]]
 name = "rsjs_ir"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "rsjs_web",
  "serde",
@@ -4316,7 +4316,7 @@ dependencies = [
 
 [[package]]
 name = "rsjs_macros"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "bytes",
  "prettyplease",
@@ -4337,7 +4337,7 @@ dependencies = [
 
 [[package]]
 name = "rsjs_transport"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "object",
  "rsjs_ir",
@@ -4349,7 +4349,7 @@ dependencies = [
 
 [[package]]
 name = "rsjs_web"
-version = "0.4.0"
+version = "0.4.1"
 
 [[package]]
 name = "rustc-hash"

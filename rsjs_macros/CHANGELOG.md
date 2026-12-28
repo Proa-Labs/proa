@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1](https://github.com/Proa-Labs/proa/compare/rsjs_macros-v0.4.0...rsjs_macros-v0.4.1) - 2026-12-28
+
+### Other
+
+- Keep layouts mounted after streaming and fix RSJS memo and query updates ([#227](https://github.com/Proa-Labs/proa/pull/227))
+- Explain RSJS components from the last successful linked build ([#217](https://github.com/Proa-Labs/proa/pull/217))
+- Link RSJS intervals and debounced event handlers ([#213](https://github.com/Proa-Labs/proa/pull/213))
+- Wait for derived values before rebinding RSJS query keys ([#211](https://github.com/Proa-Labs/proa/pull/211))
+- Keep RSJS integer inputs, radio groups and form resets in sync ([#210](https://github.com/Proa-Labs/proa/pull/210))
+- Keep RSJS integer IDs exact across signals, queries and mutations ([#206](https://github.com/Proa-Labs/proa/pull/206))
+- Preserve Rust float precision across RSJS hydration and updates ([#62](https://github.com/Proa-Labs/proa/pull/62))
+
 ## [0.4.0](https://github.com/Proa-Labs/proa/compare/rsjs_macros-v0.3.4...rsjs_macros-v0.4.0) - 2026-12-25
 
 ### Other

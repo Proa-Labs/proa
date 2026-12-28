@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.6](https://github.com/Proa-Labs/proa/compare/proa-cli-v0.2.5...proa-cli-v0.2.6) - 2026-12-28
+
+### Other
+
+- Start exported binaries from directories without a Proa project
+- Keep generated modules together and make the async starter ready for Suspense
+- Accept owned RSJS signals and point missing helper types to their declarations
+- Keep layouts mounted after streaming and fix RSJS memo and query updates ([#227](https://github.com/Proa-Labs/proa/pull/227))
+- Use the app/ page router in every new Proa site ([#224](https://github.com/Proa-Labs/proa/pull/224))
+- Register Pages and layouts on Axum routers and migrate the Proa website ([#221](https://github.com/Proa-Labs/proa/pull/221))
+- Report RSJS module requests and response sizes by route from a local HAR ([#219](https://github.com/Proa-Labs/proa/pull/219))
+- Explain RSJS components from the last successful linked build ([#217](https://github.com/Proa-Labs/proa/pull/217))
+- Link RSJS intervals and debounced event handlers ([#213](https://github.com/Proa-Labs/proa/pull/213))
+- Isolate linked Cargo artifacts across workspaces sharing a target directory ([#218](https://github.com/Proa-Labs/proa/pull/218))
+- Preserve Rust float precision across RSJS hydration and updates ([#62](https://github.com/Proa-Labs/proa/pull/62))
+
 ### Added
 
 - `proa rsjs bytes <capture.har>` reports recorded RSJS response sizes per
@@ -14,7 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `proa site inspect --json` now returns `"unmeasured"` for `clientJavaScript`.
+- `proa site inspect / --json` now returns `"unmeasured"` for `clientJavaScript`.
   Scripts matching `"none"` should handle the new value. The route registry
   alone cannot determine which JavaScript a browser loads.
 
