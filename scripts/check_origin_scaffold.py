@@ -18,7 +18,7 @@ import tomllib
 import urllib.error
 import urllib.request
 
-from check_registry_install import generate_additions, inject_first_island
+from check_registry_install import generate_additions, inject_first_island, smoke_http
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -83,7 +83,11 @@ def first_island_acceptance(cli, work, environment, packages, workspace_dependen
     # own first so RSJS records the binary's exact artifact set. Otherwise a
     # subsequent build sees fresh artifacts but no matching descriptor snapshot
     # and has to rebuild the entire shared descriptor target.
-    run([cli, "build", "--root", project, "--locked", "--profile", "dev"], project, environment)
+    artifact = work / ("first-island-server.exe" if os.name == "nt" else "first-island-server")
+    run([cli, "build", "--root", project, "--locked", "--profile", "dev",
+         "--artifact-out", artifact], project, environment)
+    # Exercise the release check before publication, using just the starter routes.
+    smoke_http(artifact, project, environment, "app", generated_routes=False)
     run([cli, "test", "--root", project, "--locked"], project, environment)
 
 
