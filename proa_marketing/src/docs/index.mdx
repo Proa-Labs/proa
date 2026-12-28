@@ -46,6 +46,12 @@ A minimal Axum-backed application with the core boundaries in place:
 proa new site hello-proa
 ```
 
+**Using `proa-cli` 0.2.5?** That version creates `src/routes.rs` and
+`src/pages/`. Use `src/pages/home.rs` for the edit in step 4 and the same
+generator command in step 5. It preserves that project's structure.
+
+Newer starters put the router in `src/app/mod.rs`.
+
 ```proa-filetree
 Cargo.toml
 proa.config.rs
@@ -70,11 +76,6 @@ styles/
   input.css
 tests/
 ```
-
-Open `src/app/mod.rs` to see which component serves each URL. If your installed
-CLI created `src/routes.rs` and `src/pages/`, you have the earlier starter.
-Use `src/pages/home.rs` for the edit in step 4 and the same generator
-command in step 5. It preserves that project's structure.
 
 </Tab>
 

@@ -6,6 +6,10 @@ keywords: [PageRoutes, "src/app", ".page()", ".page_html()", ".layout()", ".docu
 
 Suppose a project has a web page and a Markdown version. If you add a navigation bar, every project page should pick it up. If you restrict access, the same rule needs to protect both versions. With `PageRoutes`, you register the project once and put the shared behavior on the router that owns it.
 
+**Using `proa` 0.4.5?** That release predates `PageRoutes`. Keep using your
+[route table](/docs/framework/routing#route-specifications) in `src/routes.rs`
+or [run this example from a source checkout](#organize-the-app).
+
 ```rust filename="src/app/mod.rs" check="app/mod"
 mod document;
 mod layout;
@@ -40,7 +44,7 @@ Follow a request for `/projects/atlas`. Axum captures `atlas` and passes it to `
 
 ## Organize the app
 
-The `proa` 0.4.5 release predates `PageRoutes`. To run this example from source, create `examples/projects/` in a [Proa checkout](https://github.com/Proa-Labs/proa) that contains this guide. Save the manifest there and put the five Rust files under `examples/projects/src/`. The documentation tests compile those files together using this manifest.
+To run this example from source, create `examples/projects/` in a [Proa checkout](https://github.com/Proa-Labs/proa) that contains this guide. Save the manifest there and put the five Rust files under `examples/projects/src/`. The documentation tests compile those files together using this manifest.
 
 ```toml filename="Cargo.toml" check="manifest"
 [workspace]
