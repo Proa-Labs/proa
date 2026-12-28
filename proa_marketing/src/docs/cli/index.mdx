@@ -229,7 +229,20 @@ proa start --bin target/dist/server
 ```
 
 Copy `server` and its `server.assets` directory together when deploying.
+In the directory containing those two files, you can run the executable
+directly or use the CLI to set the host and port.
+
+```bash
+proa start --bin ./server --host 127.0.0.1 --port 3000
+```
+
+Outside a Proa project, `--bin` works without `proa.config.rs` or Cargo.
+Relative paths for `--bin` and `--public-assets` start at the current
+directory there. Inside a project, they start at the project root.
 Use `--public-assets <dir>` only if you store the catalog separately.
+Running `proa start` without `--bin` still requires a project.
+With `proa-cli` 0.2.5, run `./server` directly outside the project.
+
 For shortcuts such as `proa build:prod`, define a
 [custom command](/docs/framework/project-config#custom-commands) in `proa.config.rs`.
 

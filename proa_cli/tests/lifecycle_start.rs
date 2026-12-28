@@ -3,7 +3,7 @@
 
 mod support;
 
-use std::{env, fs, process::Command};
+use std::{env, fs, path::Path, process::Command};
 
 #[test]
 fn run_scripts_chain_commands_and_use_the_cli_that_launched_them() {
@@ -494,6 +494,47 @@ pub async fn config() -> Result<Config> {{
             }
         );
     }
+
+    // Copy only the export and its assets. No config, Cargo.toml or Cargo
+    // target directory should be needed at the destination.
+    let deployed = tempfile::tempdir().unwrap();
+    let name = explicit.file_name().unwrap();
+    let binary = deployed.path().join(name);
+    fs::copy(&explicit, &binary).unwrap();
+    fs::rename(&catalog, deployed.path().join("assets")).unwrap();
+    for path in [Path::new(name), binary.as_path()] {
+        let mut command = support::cli(env!("CARGO_BIN_EXE_proa"));
+        command
+            .current_dir(deployed.path())
+            .env_remove("PROA_PUBLIC_ASSETS")
+            .args(["start", "--host", "127.0.0.3", "--port", "8124", "--bin"])
+            .arg(path);
+        let copied = path.is_relative();
+        if copied {
+            command.args(["--public-assets", "assets"]);
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            if copied {
+                "127.0.0.3|8124|assets"
+            } else {
+                "127.0.0.3|8124|"
+            }
+        );
+    }
+    let output = support::cli(env!("CARGO_BIN_EXE_proa"))
+        .current_dir(deployed.path())
+        .arg("start")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("project root"));
 }
 
 #[test]

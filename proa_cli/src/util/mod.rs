@@ -9,7 +9,9 @@ mod executable;
 mod project;
 
 pub(crate) use executable::{current_executable, external_path};
-pub(crate) use project::{cargo_package_name, resolve_config_root};
+pub(crate) use project::{
+    cargo_package_name, find_config_root, resolve_config_root, PROJECT_REQUIRED,
+};
 
 pub(crate) fn quote_cli_path(path: &Path) -> String {
     let text = path.to_string_lossy();

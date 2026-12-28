@@ -13,7 +13,10 @@ use anyhow::{bail, Context, Result};
 use clap::Args;
 use proa_assets::{MANIFEST_FILE, OUTPUT_ENV};
 
-use crate::{config, lifecycle, util::resolve_config_root};
+use crate::{
+    config, lifecycle,
+    util::{find_config_root, PROJECT_REQUIRED},
+};
 
 #[derive(Debug, Args)]
 pub(crate) struct StartArgs {
@@ -21,7 +24,7 @@ pub(crate) struct StartArgs {
     #[arg(long)]
     root: Option<PathBuf>,
     /// Run an executable exported with `proa build --artifact-out <PATH>`.
-    /// Omit to run the default release. Relative paths resolve from the project root.
+    /// Relative paths use the project root or, outside a project, the current directory.
     #[arg(long, value_name = "PATH")]
     bin: Option<PathBuf>,
     /// Use a separate public asset catalog. By default Proa finds the build's assets.
@@ -90,13 +93,20 @@ fn paths_match(left: &Path, right: &Path) -> bool {
 }
 
 pub(crate) fn run(args: StartArgs) -> Result<()> {
-    let root = std::path::absolute(resolve_config_root(args.root)?)
+    let project = find_config_root(args.root)?;
+    let root = std::path::absolute(project.as_deref().unwrap_or(Path::new(".")))
         .context("resolve the release project root")?;
-    let target_dir = resolve_target_dir(&root);
-    let recorded = lifecycle::load_start_manifest(&target_dir);
+    // A relocated export carries its own adjacent asset catalog. Do not
+    // consult Cargo or unrelated build manifests when no project exists.
+    let target_dir = project.map(|_| resolve_target_dir(&root));
+    let recorded = target_dir
+        .as_deref()
+        .map(lifecycle::load_start_manifest)
+        .unwrap_or_default();
     let executable = if let Some(path) = &args.bin {
         root.join(path)
     } else {
+        let target_dir = target_dir.context(PROJECT_REQUIRED)?;
         let project = config::load_project_config(&root)?;
         let configured_binary = lifecycle::start_binary(&root, &project);
         let mut filename = std::ffi::OsString::from(&configured_binary);
