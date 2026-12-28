@@ -64,6 +64,8 @@ let site = FrameworkBuilder::new()
     .try_build()?;
 ```
 
+Both `"/"` and the empty string returned by `BasePath::default().as_str()` select the site root. For a site mounted at `/shop`, pass `"/shop"` instead. Call `.with_urls(...)` before `.with_defaults(...)` so Proa can resolve URLs as it applies the defaults.
+
 Proa takes the origin from configuration. Keep it independent of request headers. If you already return a `RouteResponse` from a custom handler, `.with_head(head)` can also configure that response.
 
 ### Place the head outlet

@@ -41,7 +41,7 @@ fn resolve(
     policy: Option<&HeadUrlPolicy>,
 ) -> Result<(), WriteError> {
     *value = policy
-        .ok_or_else(|| WriteError::render("missing trusted URL policy"))?
+        .ok_or_else(super::missing_url_policy)?
         .resolve(value, false)?
         .into();
     Ok(())
@@ -268,7 +268,7 @@ impl HeadFields {
                     }
                 }
                 if let HeadValue::Set(image) = &mut patch.image {
-                    image.resolve(policy.ok_or_else(invalid)?)?;
+                    image.resolve(policy.ok_or_else(super::missing_url_policy)?)?;
                 }
                 let twitter = extra
                     .twitter
