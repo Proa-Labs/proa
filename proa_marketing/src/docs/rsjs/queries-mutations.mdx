@@ -236,7 +236,7 @@ value must be a literal:
 | Field | Default | Effect |
 |-------|---------|--------|
 | `interval_ms: Option<u32>` | `None` | Poll: refetch in the background every N milliseconds while the query has an active observer. A tick is skipped while a request is in flight. |
-| `stale_time_ms: u32` | `0` | How long fetched data counts as fresh. `0` makes it stale immediately. |
+| `stale_time_ms: u32` | `0` | How long fetched data counts as fresh. At `0` the browser reuses server data on mount and can refetch on the first enabled focus or reconnect event. Client fetches are immediately stale at `0`. |
 | `refetch_on_focus: bool` | `false` | Refetch when the window regains focus and the data is stale. |
 | `retry_count: u32` | `0` | Extra attempts after a failed fetch, with increasing delay. |
 | `download_progress: bool` | `false` | Track `download_loaded()`, `download_total()`, and `download_percent()`. |

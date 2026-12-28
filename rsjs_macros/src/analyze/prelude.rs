@@ -147,8 +147,23 @@ impl Analyzer {
         self.node_refs.remove(name);
         self.handlers.remove(name);
         self.client_prelude_locals.remove(name);
+        self.replay_aliases.remove(name);
         self.f32_prelude_aliases.remove(name);
         self.unsupported_client_prelude_locals.remove(name);
+    }
+
+    // The client IR inlines ordinary aliases. Expand their syntax in the
+    // same lexical scope, before rebinding a name, so the server can see
+    // erased Some/None constructors and literal widths. Only the lowered
+    // IR supplies live reads. This syntax never goes into the descriptor.
+    pub(super) fn replay_source(&self, expr: &Expr) -> Expr {
+        if self.replay_aliases.is_empty() {
+            return expr.clone();
+        }
+        ServerPreludeLocalSubstitution {
+            locals: &self.replay_aliases,
+        }
+        .fold_expr(expr.clone())
     }
 
     fn prelude_client_binding_env(&self) -> PreludeClientBindingEnv {
@@ -159,6 +174,7 @@ impl Analyzer {
             node_refs: self.node_refs.clone(),
             handlers: self.handlers.clone(),
             client_prelude_locals: self.client_prelude_locals.clone(),
+            replay_aliases: self.replay_aliases.clone(),
             f32_prelude_aliases: self.f32_prelude_aliases.clone(),
             unsupported_client_prelude_locals: self.unsupported_client_prelude_locals.clone(),
         }
@@ -176,6 +192,7 @@ impl Analyzer {
         self.node_refs = env.node_refs.clone();
         self.handlers = env.handlers.clone();
         self.client_prelude_locals = env.client_prelude_locals.clone();
+        self.replay_aliases = env.replay_aliases.clone();
         self.f32_prelude_aliases = env.f32_prelude_aliases.clone();
         self.unsupported_client_prelude_locals = env.unsupported_client_prelude_locals.clone();
         let result = lower(self);
@@ -185,6 +202,7 @@ impl Analyzer {
         self.node_refs = saved.node_refs;
         self.handlers = saved.handlers;
         self.client_prelude_locals = saved.client_prelude_locals;
+        self.replay_aliases = saved.replay_aliases;
         self.f32_prelude_aliases = saved.f32_prelude_aliases;
         self.unsupported_client_prelude_locals = saved.unsupported_client_prelude_locals;
         result
@@ -414,16 +432,53 @@ impl Analyzer {
         if let Some((name, call)) = memo_local_call(local) {
             let body = self.lower_memo_body(call)?;
             let body_id = self.alloc_expr(body, call.span())?;
+            // A memo is evaluated before node refs exist and subscribes
+            // only to signal cells. Indirect reads inside helpers count too.
+            let mut unsupported = None;
+            rsjs_ir::walk_client_expr(
+                self.builder.expr_arena().client_expr(body_id),
+                &mut |expr| {
+                    use rsjs_ir::ClientExpr;
+                    let kind = match expr {
+                        ClientExpr::QueryRead { .. } => "a query handle",
+                        ClientExpr::MutationRead { .. } => "a mutation handle",
+                        ClientExpr::NodeRefRead { .. }
+                        | ClientExpr::DomRead { .. }
+                        | ClientExpr::NodePayload { .. } => "the DOM or a node ref",
+                        _ => return,
+                    };
+                    unsupported.get_or_insert(kind);
+                },
+            );
+            if let Some(kind) = unsupported {
+                return Err(syn::Error::new(
+                    call.span(),
+                    format!(
+                        "rsjs/memo-unsupported-dependency: `rsjs::memo(...)` cannot read {kind}; \
+                         memos only subscribe to signals and earlier memos\nhelp: read handles \
+                         in the template or copy DOM values into a signal in an event handler"
+                    ),
+                ));
+            }
             let id = self.builder.memo(body_id);
-            // Backfill the derived cell's declared type from its
-            // body. Rust scoping guarantees the body only reads
-            // earlier prelude declarations, so the typing pass
-            // already has everything it needs.
-            let ty = self.type_env(&[]).signal_type(id);
+            let name_str = name.to_string();
+            self.builder.set_signal_source(
+                id,
+                Some(name_str.clone()),
+                Some(super::rsjs_source_anchor(name.span())),
+            );
+            let source = memo_source(local).map(|expr| self.replay_source(expr));
+            let ty = memo_type(
+                source.as_ref(),
+                self.builder.expr_arena().client_expr(body_id),
+                &self.type_env(&[]),
+            );
+            if let Some(source) = source {
+                self.memo_sources.push((id, source));
+            }
             self.builder.set_signal_ty(id, ty);
-            let name = name.to_string();
-            self.shadow_prelude_binding(&name);
-            self.signals.insert(name, id);
+            self.shadow_prelude_binding(&name_str);
+            self.signals.insert(name_str, id);
             self.prelude_signal_ids.insert(index, id);
             self.memo_cells.insert(id);
             return Ok(true);
@@ -652,7 +707,7 @@ impl Analyzer {
         }
         let key_expr = match self.lower_query_key_expr(&call.args[0]) {
             Ok(key_expr) => {
-                validate_live_query_key_expr(&key_expr).map_err(|reason| {
+                validate_live_query_key_expr(&key_expr, &self.builder).map_err(|reason| {
                     syn::Error::new(
                         call.args[0].span(),
                         format!(
@@ -699,7 +754,7 @@ impl Analyzer {
                 .lower_reactive_expr(&call.args[2])
                 .map_err(|_| static_err)?,
         };
-        validate_live_query_key_expr(&client_fetcher).map_err(|reason| {
+        validate_live_query_key_expr(&client_fetcher, &self.builder).map_err(|reason| {
             syn::Error::new(
                 call.args[2].span(),
                 format!(
@@ -934,6 +989,12 @@ impl Analyzer {
                 .and_then(|init| self.first_client_prelude_dependency_mention(&init.expr)),
         };
         // Inspect the initializer before shadowing a possible earlier alias.
+        let replay = match (&lowered, &local.init) {
+            (Some(Ok(expr)), Some(init)) if frontend_expr_has_client_dependency(expr) => {
+                Some(self.replay_source(&init.expr))
+            }
+            _ => None,
+        };
         let f32_alias = matches!(&local.pat, Pat::Type(pat) if rust_type_leaf_name(&pat.ty).as_deref() == Some("f32"))
             || local
                 .init
@@ -970,7 +1031,8 @@ impl Analyzer {
                 return Ok(());
             }
         };
-        if frontend_expr_has_client_dependency(&lowered) {
+        if let Some(source) = replay {
+            self.replay_aliases.insert(name.clone(), source);
             if f32_alias {
                 self.f32_prelude_aliases.insert(name.clone());
             }
@@ -1171,23 +1233,56 @@ fn frontend_expr_signal_deps(
     Ok(rsjs_ir::analysis::collect_client_expr_reactive_deps(&client).signals)
 }
 
-fn validate_live_query_key_expr(expr: &FrontendExpr) -> Result<(), &'static str> {
-    match expr {
-        FrontendExpr::Literal(_) | FrontendExpr::ArrayLit(_) | FrontendExpr::SignalRead(_) => {
-            Ok(())
+/// The query reuses the server's cache key and request snapshot. A location
+/// or storage read hidden behind one or more memos is still browser-only.
+fn memo_reads_browser(id: SignalId, builder: &rsjs_ir::builder::IslandBuilder) -> bool {
+    let mut pending = vec![id];
+    let mut seen = HashSet::new();
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id) {
+            continue;
         }
+        let Some(body) = builder.signal_decls()[id.0 as usize].derived else {
+            continue;
+        };
+        let mut browser = false;
+        rsjs_ir::walk_client_expr(
+            builder.expr_arena().client_expr(body),
+            &mut |node| match node {
+                rsjs_ir::ClientExpr::BrowserRead(_) => browser = true,
+                rsjs_ir::ClientExpr::SignalRead(dep) => pending.push(*dep),
+                _ => {}
+            },
+        );
+        if browser {
+            return true;
+        }
+    }
+    false
+}
+
+fn validate_live_query_key_expr(
+    expr: &FrontendExpr,
+    builder: &rsjs_ir::builder::IslandBuilder,
+) -> Result<(), &'static str> {
+    let validate = |expr| validate_live_query_key_expr(expr, builder);
+    match expr {
+        FrontendExpr::SignalRead(id) if memo_reads_browser(*id, builder) => {
+            Err("browser reads inside memos are not deterministic synchronous query-key inputs")
+        }
+        FrontendExpr::Literal(_) | FrontendExpr::ArrayLit(_) | FrontendExpr::SignalRead(_) => Ok(()),
         FrontendExpr::BinaryOp { lhs, rhs, .. } => {
-            validate_live_query_key_expr(lhs)?;
-            validate_live_query_key_expr(rhs)
+            validate(lhs)?;
+            validate(rhs)
         }
         FrontendExpr::Conditional {
             condition,
             then_expr,
             else_expr,
         } => {
-            validate_live_query_key_expr(condition)?;
-            validate_live_query_key_expr(then_expr)?;
-            validate_live_query_key_expr(else_expr)
+            validate(condition)?;
+            validate(then_expr)?;
+            validate(else_expr)
         }
         FrontendExpr::IsNonEmpty { target }
         | FrontendExpr::UnaryNeg { expr: target, .. }
@@ -1199,23 +1294,23 @@ fn validate_live_query_key_expr(expr: &FrontendExpr) -> Result<(), &'static str>
         | FrontendExpr::IsPresent { target }
         | FrontendExpr::Eq { target, .. }
         | FrontendExpr::Neq { target, .. }
-        | FrontendExpr::Coalesce { target, .. } => validate_live_query_key_expr(target),
+        | FrontendExpr::Coalesce { target, .. } => validate(target),
         FrontendExpr::StringContains { haystack, needle }
         | FrontendExpr::StringPredicate {
             haystack, needle, ..
         } => {
-            validate_live_query_key_expr(haystack)?;
-            validate_live_query_key_expr(needle)
+            validate(haystack)?;
+            validate(needle)
         }
         FrontendExpr::QueryKey(parts) => {
             for part in parts {
-                validate_live_query_key_expr(part)?;
+                validate(part)?;
             }
             Ok(())
         }
         FrontendExpr::ClientCall { args, .. } | FrontendExpr::Text { args, .. } => {
             for arg in args {
-                validate_live_query_key_expr(arg)?;
+                validate(arg)?;
             }
             Ok(())
         }
@@ -3093,6 +3188,81 @@ pub(super) fn memo_local_call(local: &Local) -> Option<(syn::Ident, &ExprCall)> 
         return None;
     }
     Some((name, call))
+}
+
+/// The analyzer already validated this closure. Keep its authored value
+/// available for the server emitter without cloning it into the IR.
+fn memo_source(local: &Local) -> Option<&Expr> {
+    let (_, call) = memo_local_call(local)?;
+    let Expr::Closure(closure) = call.args.first()? else {
+        return None;
+    };
+    Some(value_source(&closure.body))
+}
+
+fn value_source(mut expr: &Expr) -> &Expr {
+    loop {
+        expr = match expr {
+            Expr::Block(block) => match block.block.stmts.last() {
+                Some(Stmt::Expr(tail, None)) => tail,
+                _ => return expr,
+            },
+            Expr::Paren(p) => &p.expr,
+            Expr::Group(g) => &g.expr,
+            _ => return expr,
+        };
+    }
+}
+
+// Some is transparent in the browser IR, but affects the Rust type used for
+// text, attributes and calls on the server. Follow value arms as well as the
+// outer constructor. Leave unknown helpers to the linker.
+fn memo_type(source: Option<&Expr>, value: &rsjs_ir::ClientExpr, env: &TypeEnv<'_>) -> ClientType {
+    use rsjs_ir::ClientExpr;
+    match (source.map(value_source), value) {
+        (Some(Expr::Call(call)), _) if Analyzer::is_some_constructor(call) => {
+            let inner = memo_type(call.args.first(), value, env);
+            if inner.is_unknown() {
+                inner
+            } else {
+                ClientType::option(inner)
+            }
+        }
+        (
+            Some(Expr::If(branch)),
+            ClientExpr::Conditional {
+                then_expr,
+                else_expr,
+                ..
+            },
+        ) => {
+            let yes = match branch.then_branch.stmts.last() {
+                Some(Stmt::Expr(expr, None)) => Some(expr),
+                _ => None,
+            };
+            let no = branch.else_branch.as_ref().map(|(_, expr)| expr.as_ref());
+            let left = memo_type(yes, then_expr, env);
+            let right = memo_type(no, else_expr, env);
+            if left == right || matches!(else_expr.as_ref(), ClientExpr::Literal(Value::Null)) {
+                left
+            } else if matches!(then_expr.as_ref(), ClientExpr::Literal(Value::Null)) {
+                right
+            } else {
+                let joined = env.type_of(value);
+                // A typed f32 arm can supply the literal width of another
+                // arm. One Some proves both arms are optional, even
+                // when a prop's type is opaque to the macro.
+                if (matches!(left, ClientType::Option(_)) || matches!(right, ClientType::Option(_)))
+                    && matches!(joined, ClientType::F32 | ClientType::F64)
+                {
+                    ClientType::option(joined)
+                } else {
+                    joined
+                }
+            }
+        }
+        _ => env.type_of(value),
+    }
 }
 
 pub(super) fn memo_body_error(span: proc_macro2::Span) -> syn::Error {

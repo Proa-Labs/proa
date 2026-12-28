@@ -504,8 +504,9 @@ pub(crate) fn parse_legacy_client_graph(
 /// `SeedOnce` signal may carry `ClientType::Unknown`. The transport field
 /// relocation plus generated Rust crossing/codec checks authenticate that
 /// value path; type-sensitive client operations remain responsible for
-/// requiring a concrete Client IR type. Unknown types anywhere else stay
-/// fail-closed.
+/// requiring a concrete Client IR type. A memo can also depend on a helper
+/// signature that is only available during final linking. Check the actual
+/// expression dependencies before deferring that case.
 pub(crate) fn parse_legacy_client_graph_with_inbound_signals(
     descriptor: &Map<String, Value>,
     reachable_helper_ordinals: &BTreeSet<u32>,
@@ -517,10 +518,12 @@ pub(crate) fn parse_legacy_client_graph_with_inbound_signals(
     let mut unsupported = UnsupportedFeatures::default();
     let shared_stores = parse_shared_stores(descriptor)?;
     let shared_store_ids = shared_stores.iter().map(|store| store.id).collect();
+    let mut untyped_memos = BTreeMap::new();
     let signals = parse_signals(
         descriptor,
         &shared_store_ids,
         authenticated_inbound_signals,
+        &mut untyped_memos,
         &mut unsupported,
     )?;
     let shared_fields = signals
@@ -564,6 +567,31 @@ pub(crate) fn parse_legacy_client_graph_with_inbound_signals(
                 expression,
                 &format!("signal {} derived expression", signal.id),
             )?;
+        }
+    }
+
+    if !untyped_memos.is_empty() {
+        // The macro declares each memo after its inputs. The descriptor
+        // arrays are sorted by ID, but can be sparse after pruning.
+        let mut linked = BTreeSet::new();
+        for signal in &signals {
+            let Some(id) = signal.derived_expression else {
+                continue;
+            };
+            let index = expressions
+                .binary_search_by_key(&id, |expr| expr.id)
+                .expect("derived expression validated above");
+            let deps = &expressions[index].dependencies;
+            if !deps.helper_edges.is_empty()
+                || deps
+                    .signal_reads
+                    .iter()
+                    .any(|input| linked.contains(&input.0))
+            {
+                linked.insert(signal.id);
+            } else if let Some(shape) = untyped_memos.remove(&signal.id) {
+                unsupported.shape(shape);
+            }
         }
     }
 
@@ -1077,6 +1105,7 @@ fn parse_signals(
     descriptor: &Map<String, Value>,
     shared_store_ids: &BTreeSet<u32>,
     authenticated_inbound_signals: &BTreeSet<u32>,
+    untyped_memos: &mut BTreeMap<u32, UnsupportedClientShape>,
     unsupported: &mut UnsupportedFeatures,
 ) -> Result<Vec<LegacySignal>, String> {
     let mut signals = Vec::new();
@@ -1121,11 +1150,21 @@ fn parse_signals(
                 .at(source_anchor),
             );
         }
+        let derived_expression = optional_u32(signal, "derived")?;
         let ty = signal
             .get("ty")
             .ok_or_else(|| format!("signal {id} is missing `ty`"))?;
         parse_canonical_client_type(ty, &format!("signal {id} type"))?;
-        if is_unknown_client_type(ty) && !authenticated_inbound_signals.contains(&id) {
+        if derived_expression.is_some() && is_unknown_client_type(ty) {
+            untyped_memos.insert(
+                id,
+                UnsupportedClientShape::new(
+                    format!("{} has no client type", authored("memo", source_name)),
+                    "use a typed signal or a #[rsjs::client] helper with an explicit return type",
+                )
+                .at(source_anchor),
+            );
+        } else if is_unknown_client_type(ty) && !authenticated_inbound_signals.contains(&id) {
             unsupported.shape(
                 UnsupportedClientShape::new(
                     format!(
@@ -1153,7 +1192,6 @@ fn parse_signals(
                 None => return Err(format!("signal {id} integer_domain must be a string")),
             }
         }
-        let derived_expression = optional_u32(signal, "derived")?;
         let shared_field = match signal.get("shared") {
             None => None,
             Some(value) => {

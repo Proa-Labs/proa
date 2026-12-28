@@ -21,6 +21,7 @@ fn test_analyzer() -> Analyzer {
         handlers: HashMap::new(),
         server_prelude_locals: HashSet::new(),
         client_prelude_locals: HashMap::new(),
+        replay_aliases: HashMap::new(),
         f32_prelude_aliases: HashSet::new(),
         unsupported_client_prelude_locals: HashMap::new(),
         hir_sidecar: HirSidecar::default(),
@@ -33,6 +34,7 @@ fn test_analyzer() -> Analyzer {
         direct_component_edges: Vec::new(),
         shared_state_provider_sites: Vec::new(),
         direct_helper_edges: Vec::new(),
+        memo_sources: Vec::new(),
         server_expressions: HashMap::new(),
         direct_component_site_nodes: HashMap::new(),
         inbound_inputs: InboundInputMetadata::default(),
@@ -3268,7 +3270,7 @@ fn client_helper_calls_retain_authored_alias_and_reexport_paths() {
     assert_eq!(a.direct_helper_edges.len(), authored.len());
     for (expected_edge, edge) in a.direct_helper_edges.iter().enumerate() {
         assert_eq!(edge.local_id, expected_edge as u32);
-        assert_eq!(edge.argument_count, 1);
+        assert_eq!(edge.arguments.len(), 1);
         assert_eq!(edge.expected_return_domain, None);
         assert_eq!(
             crate::parse::path_to_canonical_string(&edge.helper_path),
@@ -3336,7 +3338,7 @@ fn typed_boundary_contextualizes_direct_client_helper_return() {
         Some(IntegerDomain::U32)
     );
     assert_eq!(a.direct_helper_edges.len(), 1);
-    assert_eq!(a.direct_helper_edges[0].argument_count, 1);
+    assert_eq!(a.direct_helper_edges[0].arguments.len(), 1);
     assert_eq!(
         a.direct_helper_edges[0].expected_return_domain,
         Some(IntegerDomain::U32)
@@ -5818,5 +5820,95 @@ fn reactive_text_rejects_small_integer_radix_instead_of_widening() {
                 .contains("rsjs/integer-domain-unsupported"),
             "{ty}: {error}"
         );
+    }
+}
+
+#[test]
+fn memo_records_source_name_and_anchor_and_rejects_query_reads() {
+    let (statements, lets) = prelude_from_block(syn::parse_quote! {{
+        let count = signal(1_i32);
+        let matching = rsjs::memo(|| count.get() + 1_i32);
+    }});
+    let mut analyzer = test_analyzer();
+    analyzer
+        .collect_prelude_bindings(&statements, &lets)
+        .expect("signal-backed memo should analyze");
+    let island = analyzer.builder.build();
+    let memo_sig = island
+        .signals
+        .iter()
+        .find(|sig| sig.derived.is_some())
+        .expect("derived memo signal");
+    assert_eq!(memo_sig.source_name.as_deref(), Some("matching"));
+    assert!(
+        memo_sig.source_anchor.is_some(),
+        "memo signal must record a source anchor"
+    );
+
+    let (query_stmts, query_lets) = prelude_from_block(syn::parse_quote! {{
+        let q = rsjs::query_with_initial(
+            rsjs::QueryKey::new("items"),
+            0_i32,
+            rsjs::FetchRequest { url: "/api/items", ..Default::default() },
+            rsjs::QueryOptions::default(),
+        );
+        let derived = rsjs::memo(|| q.is_success());
+    }});
+    let mut q_analyzer = test_analyzer();
+    let err = q_analyzer
+        .collect_prelude_bindings(&query_stmts, &query_lets)
+        .expect_err("memo reading query handle must fail");
+    assert!(
+        err.to_string().contains("rsjs/memo-unsupported-dependency"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn memo_rejects_mutation_reads_nested_in_helper_arguments() {
+    let (statements, lets) = prelude_from_block(syn::parse_quote! {{
+        let save = rsjs::mutation(rsjs::QueryKey::new("save"), "/save", []);
+        let pending = rsjs::memo(|| invert(save.is_pending()));
+    }});
+    let mut analyzer = test_analyzer();
+    analyzer.is_async = true;
+    let err = analyzer
+        .collect_prelude_bindings(&statements, &lets)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("rsjs/memo-unsupported-dependency") && err.contains("mutation handle"),
+        "{err}"
+    );
+}
+
+#[test]
+fn browser_dependent_memos_cannot_name_a_query_or_its_request() {
+    for (key, request, code) in [
+        (
+            quote::quote!(alias.get()),
+            quote::quote!("/items"),
+            "rsjs/query-key-not-synchronous",
+        ),
+        (
+            quote::quote!("items"),
+            quote::quote!(alias.get()),
+            "rsjs/query-request-not-synchronous",
+        ),
+    ] {
+        let (statements, lets) = prelude_from_block(syn::parse_quote! {{
+            let path = rsjs::memo(|| rsjs::location::pathname());
+            let alias = rsjs::memo(|| lower_label(path.get()));
+            let q = rsjs::query_with_initial(
+                rsjs::QueryKey::new(("page", #key)), 1_i64, #request, rsjs::QueryOptions::default()
+            );
+        }});
+        let mut analyzer = test_analyzer();
+        analyzer.is_async = true;
+        let err = analyzer
+            .collect_prelude_bindings(&statements, &lets)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(code) && err.contains("browser reads"), "{err}");
     }
 }

@@ -75,11 +75,85 @@ async fn legacy_search_limits_get_and_post_by_unicode_characters() {
 
 #[tokio::test]
 async fn documentation_corpus_has_plain_text_and_public_caching() {
-    let (status, headers, body) = fetch(&super::app(), "/llms-full.txt", "text/plain").await;
+    let app = super::app();
+    let (status, headers, body) = fetch(&app, "/llms-full.txt", "text/plain").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers[header::CONTENT_TYPE], "text/plain; charset=utf-8");
     assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=300");
-    assert!(!body.is_empty());
+    let (status, _, docs_index) = fetch(&app, "/docs/llms.txt", "text/plain").await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, sitemap) = fetch(&app, "/sitemap.xml", "*/*").await;
+    assert_eq!(status, StatusCode::OK);
+    let pages = super::app::docs::docs().pages;
+    let public = pages.iter().filter(|page| !page.frontmatter.hidden);
+    let mut indexed = 0;
+    let mut retired = 0;
+    let records: std::collections::HashSet<_> = body
+        .lines()
+        .filter_map(|line| line.strip_prefix("URL: "))
+        .collect();
+    for page in public {
+        let listed = page.frontmatter.search != Some(false);
+        assert_eq!(
+            records.contains(page.route_path),
+            listed,
+            "corpus {}",
+            page.route_path
+        );
+        assert_eq!(
+            docs_index.contains(&format!("{})", page.markdown_path)),
+            listed,
+            "index {}",
+            page.markdown_path
+        );
+        assert_eq!(
+            sitemap.contains(&format!("{}</loc>", page.route_path)),
+            listed,
+            "sitemap {}",
+            page.route_path
+        );
+        if listed {
+            indexed += 1;
+        } else {
+            retired += 1;
+            assert_eq!(
+                fetch(&app, page.markdown_path, "*/*").await.0,
+                StatusCode::OK,
+                "direct {}",
+                page.markdown_path
+            );
+        }
+    }
+    assert!(
+        indexed > 0 && retired > 0,
+        "exercise active and retired pages"
+    );
+}
+
+#[tokio::test]
+async fn collection_markdown_aliases_always_serve_the_markdown_index() {
+    let app = super::app();
+    for (alias, canonical) in [
+        ("/docs.md", "/docs/index.md"),
+        ("/blog.md", "/blog/index.md"),
+    ] {
+        let (canonical_status, _, canonical_body) = fetch(&app, canonical, "text/markdown").await;
+        assert_eq!(canonical_status, StatusCode::OK, "{canonical}");
+        assert!(!canonical_body.is_empty(), "{canonical}");
+        for accept in ["text/html", "*/*", "text/markdown"] {
+            let (alias_status, alias_headers, alias_body) = fetch(&app, alias, accept).await;
+            assert_eq!(alias_status, StatusCode::OK, "{alias} ({accept})");
+            assert!(
+                alias_headers[header::CONTENT_TYPE]
+                    .to_str()
+                    .unwrap()
+                    .starts_with("text/markdown"),
+                "{alias} ({accept}) returned {:?}",
+                alias_headers[header::CONTENT_TYPE]
+            );
+            assert_eq!(alias_body, canonical_body, "{alias} ({accept})");
+        }
+    }
 }
 
 #[tokio::test]
@@ -433,7 +507,10 @@ async fn blog_links_compiled_posts_and_negotiates_their_representations() {
         let href = format!("href=\"{}\"", page.route_path);
         assert!(archive.contains(&href));
         assert!(archive_markdown.contains(&format!("]({})", page.route_path)));
-        assert!(sitemap.contains(&format!("{}</loc>", page.route_path)));
+        assert_eq!(
+            sitemap.contains(&format!("{}</loc>", page.route_path)),
+            page.frontmatter.search != Some(false)
+        );
 
         let (status, headers, article) = fetch(&app, page.route_path, "text/html").await;
         assert_eq!(status, StatusCode::OK);
@@ -544,6 +621,7 @@ async fn section_indexes_only_link_their_public_documentation() {
         assert_eq!(status, StatusCode::OK);
         let expected = crate::app::docs::docs().pages.iter().filter(|page| {
             !page.frontmatter.hidden
+                && page.frontmatter.search != Some(false)
                 && (page.route_path == prefix
                     || page
                         .route_path

@@ -25,6 +25,8 @@ for (const file of ['rust-toolchain.toml', 'Cargo.lock']) {
 const dependencies = ['rsjs', 'proa_core', 'proa_macros'].map(
     crate => `${crate} = { path = ${JSON.stringify(join(repo, crate))} }`,
 );
+// The navigation fixture exports real out-of-order stream frames.
+dependencies.push(`proa_stream = { path = ${JSON.stringify(join(repo, 'proa_stream'))}, default-features = false }`);
 const binary = source => `rsjs_${source.replaceAll('-', '_')}`;
 const bins = [];
 for (const file of readdirSync(new URL('.', import.meta.url)).filter(name => name.endsWith('.rs')).sort()) {
@@ -114,7 +116,7 @@ export function linkedTest(source, check) {
                         if (!ids.size) throw new Error('missing linked owner');
                         await Promise.all([...ids].map(id => import(`/${id}.js`)));
                     });
-                    await check({ page, hydrate, errors });
+                    await check({ page, hydrate, errors, files });
                     assert.deepEqual(errors, []);
                 } finally {
                     await browser.close();

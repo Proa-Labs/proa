@@ -43,6 +43,16 @@ pub(crate) struct SharedStateInitializer {
     pub expected_type_key: Option<TokenStream>,
 }
 
+/// Source-only information for replaying linked expressions as Rust.
+/// Helper paths are occurrence-specific, just like their argument shapes.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ServerSources<'a> {
+    pub queries: &'a [QueryInitializer],
+    pub helpers: &'a [crate::analyze::DirectHelperSourceEdge],
+    pub signals: &'a [rsjs_ir::SignalDecl],
+    pub memos: &'a [(SignalId, syn::Expr)],
+}
+
 #[derive(Clone)]
 pub(crate) struct QueryInitializer {
     pub id: QueryId,
@@ -165,7 +175,12 @@ pub fn emit_rust_with_prelude_and_asset_id(
         .map(|local| quote! { #local })
         .collect();
     let rust_signal_ids = rust_signal_initializer_ids(island, &reachable_signal_ids);
-    let signal_lets = emit_signal_initializers(island, signal_initializers, &rust_signal_ids);
+    let signal_lets = emit_signal_initializers(
+        island,
+        ServerSources::default(),
+        signal_initializers,
+        &rust_signal_ids,
+    );
     // Shared stores are recovered from the IR rather than handed in: this entry
     // point has no analyzer output to thread through. Without them a shared
     // island would reference an undeclared handle local and the seed writer
@@ -259,7 +274,11 @@ pub fn emit_rust_with_prelude_and_asset_id(
     let cond_branches = compute_conditional_branch_metadata(
         island,
         signal_initializers,
-        query_initializers,
+        ServerSources {
+            queries: query_initializers,
+            signals: &island.signals,
+            ..Default::default()
+        },
         &fragment_marker_aliases,
     );
 
@@ -273,7 +292,11 @@ pub fn emit_rust_with_prelude_and_asset_id(
             &fragment_marker_aliases,
             &reachable_payload_attrs,
             signal_initializers,
-            query_initializers,
+            ServerSources {
+                queries: query_initializers,
+                signals: &island.signals,
+                ..Default::default()
+            },
             None,
             None,
             None,
@@ -550,7 +573,12 @@ fn emit_render_body(
         context_ident,
         None,
     );
-    let signal_lets = emit_signal_initializers(island, signal_initializers, &rust_signal_ids);
+    let signal_lets = emit_signal_initializers(
+        island,
+        ServerSources::default(),
+        signal_initializers,
+        &rust_signal_ids,
+    );
     let query_value_lets =
         emit_query_initial_value_locals(island, query_initializers, &reachable_query_ids);
     let init_state_json = emit_init_state_json(
@@ -604,7 +632,11 @@ fn emit_render_body(
     let cond_branches = compute_conditional_branch_metadata(
         island,
         signal_initializers,
-        query_initializers,
+        ServerSources {
+            queries: query_initializers,
+            signals: &island.signals,
+            ..Default::default()
+        },
         &fragment_marker_aliases,
     );
 
@@ -618,7 +650,11 @@ fn emit_render_body(
             &fragment_marker_aliases,
             &reachable_payload_attrs,
             signal_initializers,
-            query_initializers,
+            ServerSources {
+                queries: query_initializers,
+                signals: &island.signals,
+                ..Default::default()
+            },
             None,
             None,
             None,
@@ -800,7 +836,7 @@ pub(crate) fn emit_lossless_render_site(
     asset_id: &str,
     signal_initializers: &[SignalInitializer],
     shared_state_initializers: &[SharedStateInitializer],
-    query_initializers: &[QueryInitializer],
+    sources: ServerSources<'_>,
     mutation_initializers: &[MutationInitializer],
     prepared_signal_ids: &HashSet<SignalId>,
     required_server_signal_ids: &HashSet<SignalId>,
@@ -814,6 +850,7 @@ pub(crate) fn emit_lossless_render_site(
     direct_component_site_nodes: &HashMap<NodeId, u32>,
     linked_site_ident: Option<&syn::Ident>,
 ) -> LosslessRenderSite {
+    let query_initializers = sources.queries;
     let proa_core = proa_dsl::paths::runtime("proa_core");
     let proa_macros = proa_dsl::paths::runtime("proa_macros");
     let strategy_analysis = rsjs_ir::classify_render_strategy(island);
@@ -857,7 +894,8 @@ pub(crate) fn emit_lossless_render_site(
         context_ident,
         linked_site_ident,
     );
-    let signal_lets = emit_signal_initializers(island, signal_initializers, &remaining_signal_ids);
+    let signal_lets =
+        emit_signal_initializers(island, sources, signal_initializers, &remaining_signal_ids);
     let query_value_lets = emit_query_initial_value_locals(
         island,
         &remaining_query_initializers,
@@ -916,7 +954,7 @@ pub(crate) fn emit_lossless_render_site(
     let cond_branches = compute_conditional_branch_metadata(
         island,
         signal_initializers,
-        query_initializers,
+        sources,
         &fragment_marker_aliases,
     );
     let view_tokens = match island.view_tree.root() {
@@ -929,7 +967,7 @@ pub(crate) fn emit_lossless_render_site(
             &fragment_marker_aliases,
             &reachable_payload_attrs,
             signal_initializers,
-            query_initializers,
+            sources,
             Some(server_expressions),
             Some(direct_component_site_nodes),
             linked_site_ident,
@@ -1106,6 +1144,7 @@ pub(crate) fn lossless_rust_signal_ids(island: &Island) -> Vec<SignalId> {
 /// exact lexical position of its authored declaration.
 pub(crate) fn emit_lossless_signal_declaration(
     island: &Island,
+    sources: ServerSources<'_>,
     signal_initializers: &[SignalInitializer],
     id: SignalId,
     required_ids: &[SignalId],
@@ -1113,7 +1152,7 @@ pub(crate) fn emit_lossless_signal_declaration(
     if !required_ids.contains(&id) {
         return TokenStream::new();
     }
-    emit_signal_initializers(island, signal_initializers, &[id])
+    emit_signal_initializers(island, sources, signal_initializers, &[id])
 }
 
 /// Emit one SharedState acquisition at its authored lexical position.
@@ -1140,6 +1179,7 @@ pub(crate) fn emit_lossless_shared_state_declaration(
 /// Emit one query's server initial value at its authored lexical position.
 pub(crate) fn emit_lossless_query_declaration(
     island: &Island,
+    sources: ServerSources<'_>,
     query_initializer: &QueryInitializer,
     id: QueryId,
     reachable_query_ids: &[QueryId],
@@ -1152,7 +1192,7 @@ pub(crate) fn emit_lossless_query_declaration(
     }
     let key = query_initializer.key_expr.as_ref().map(|key_expr| {
         let key_expr =
-            live_query_key_server_expr(island, id).unwrap_or_else(|| quote! { #key_expr });
+            live_query_key_server_expr(island, id, sources).unwrap_or_else(|| quote! { #key_expr });
         let key_json = query_key_json_local_ident(id);
         quote! {
             let #key_json =
@@ -1203,7 +1243,11 @@ pub(crate) fn emit_lossless_query_declaration(
 /// use the matching `__rsjs_initial_signal_<id>` locals for the SSR key and
 /// adjacent dehydrated-state identity. Server-only key expressions keep their
 /// authored Rust spelling through the `None` fallback above.
-fn live_query_key_server_expr(island: &Island, id: QueryId) -> Option<TokenStream> {
+fn live_query_key_server_expr(
+    island: &Island,
+    id: QueryId,
+    sources: ServerSources<'_>,
+) -> Option<TokenStream> {
     let query = island.queries.iter().find(|query| query.id == id)?;
     if rsjs_ir::analysis::collect_deps(&island.exprs, query.key_expr).is_empty() {
         return None;
@@ -1213,18 +1257,21 @@ fn live_query_key_server_expr(island: &Island, id: QueryId) -> Option<TokenStrea
         ClientExpr::QueryKey(parts) => {
             let parts = parts
                 .iter()
-                .map(live_query_key_part_server_expr)
+                .map(|part| live_query_key_part_server_expr(part, sources))
                 .collect::<Option<Vec<_>>>()?;
             Some(quote! { (#(#parts),*,) })
         }
         expr => {
-            let expr = live_query_key_part_server_expr(expr)?;
+            let expr = live_query_key_part_server_expr(expr, sources)?;
             Some(quote! { (#expr,) })
         }
     }
 }
 
-fn live_query_key_part_server_expr(expr: &ClientExpr) -> Option<TokenStream> {
+fn live_query_key_part_server_expr(
+    expr: &ClientExpr,
+    sources: ServerSources<'_>,
+) -> Option<TokenStream> {
     if let ClientExpr::SignalRead(signal) = expr {
         let local = signal_local_ident(*signal);
         // Query-key serialization only borrows the value. Keeping direct
@@ -1233,7 +1280,7 @@ fn live_query_key_part_server_expr(expr: &ClientExpr) -> Option<TokenStream> {
         // the same compiler-owned local.
         return Some(quote! { &#local });
     }
-    emit_expr_as_rust(expr, &[])
+    emit_expr_as_rust(expr, sources)
 }
 
 pub(crate) fn query_initial_requires_typed_value(island: &Island, id: QueryId) -> bool {
@@ -1524,6 +1571,7 @@ fn shared_scope_local_ident(id: SharedStoreId) -> syn::Ident {
 /// referenced from inside the `html_sync!` body by signal index.
 fn emit_signal_initializers(
     island: &Island,
+    sources: ServerSources<'_>,
     signal_initializers: &[SignalInitializer],
     reachable_signal_ids: &[SignalId],
 ) -> TokenStream {
@@ -1568,22 +1616,36 @@ fn emit_signal_initializers(
             // body can only read names declared before it), so SSR
             // shows the derived value evaluated over signal initials.
             let body = island.exprs.client_expr(body);
-            let expr = if types.float_width_proven(body) {
-                emit_contextual_float_as_rust(body, &[])
+            let expr = if matches!(sig.ty, rsjs_ir::ClientType::Dyn)
+                && matches!(
+                    body,
+                    ClientExpr::SignalRead(_) | ClientExpr::Conditional { .. }
+                ) {
+                // Keep shared strings borrowed through both direct aliases
+                // and choices. The generated shared accessor decides which
+                // fields are borrowed and which are owned.
+                emit_snapshot_value(body, sources)
+            } else if !matches!(sig.ty, rsjs_ir::ClientType::Option(_))
+                && types.float_width_proven(body)
+            {
+                emit_contextual_float_as_rust(body, sources)
+                    .or_else(|| emit_expr_as_rust(body, sources))
             } else {
-                emit_expr_as_rust(body, &[])
+                // A memo owns its result. Direct and conditional signal
+                // reads may still be needed by later bindings.
+                let source = sources
+                    .memos
+                    .iter()
+                    .find(|(id, _)| *id == sig.id)
+                    .map(|(_, expr)| expr);
+                emit_owned_value(body, source, sources, false)
             };
-            match expr {
-                Some(expr) => out.extend(quote! {
-                    let #name = #expr;
-                }),
-                None => {
-                    let (ty, lit) = render_value_as_rust(&sig.init);
-                    out.extend(quote! {
-                        let #name: #ty = #lit;
-                    });
-                }
-            }
+            let expr = expr.unwrap_or_else(|| quote! {
+                ::core::compile_error!("rsjs: cannot evaluate this memo on the server; use a signal or a #[rsjs::client] helper")
+            });
+            out.extend(quote! {
+                let #name = #expr;
+            });
             continue;
         }
         if let Some(init) = signal_initializer_for(signal_initializers, sig.id) {
@@ -3022,7 +3084,7 @@ fn marker_id_for(node: NodeId, fragment_marker_aliases: &HashMap<NodeId, NodeId>
 fn compute_conditional_branch_metadata(
     island: &Island,
     signal_initializers: &[SignalInitializer],
-    query_initializers: &[QueryInitializer],
+    sources: ServerSources<'_>,
     fragment_marker_aliases: &HashMap<NodeId, NodeId>,
 ) -> HashMap<NodeId, CondBranchInfo> {
     let mut out: HashMap<NodeId, CondBranchInfo> = HashMap::new();
@@ -3040,7 +3102,7 @@ fn compute_conditional_branch_metadata(
                 });
             let predicate_runtime = predicate_initial
                 .is_none()
-                .then(|| emit_expr_as_bool_rust(predicate_expr, query_initializers))
+                .then(|| emit_expr_as_bool_rust(predicate_expr, sources))
                 .flatten();
 
             for (idx, child) in section.then_children.iter().enumerate() {
@@ -3257,30 +3319,54 @@ fn value_to_string(v: &Value) -> String {
     }
 }
 
-fn emit_expr_as_rust(
-    expr: &ClientExpr,
-    query_initializers: &[QueryInitializer],
-) -> Option<TokenStream> {
-    match emit_server_expr(expr, query_initializers)? {
+fn emit_expr_as_rust(expr: &ClientExpr, sources: ServerSources<'_>) -> Option<TokenStream> {
+    match emit_server_expr(expr, sources)? {
         ServerExpr::Rust(tokens) => Some(tokens),
         ServerExpr::Json(tokens) => Some(quote! { ::rsjs::__private::json_text(&(#tokens)) }),
     }
 }
 
-fn emit_expr_as_bool_rust(
-    expr: &ClientExpr,
-    query_initializers: &[QueryInitializer],
-) -> Option<TokenStream> {
-    match emit_server_expr(expr, query_initializers)? {
+fn emit_expr_as_bool_rust(expr: &ClientExpr, sources: ServerSources<'_>) -> Option<TokenStream> {
+    match emit_server_expr(expr, sources)? {
         ServerExpr::Rust(tokens) => Some(tokens),
         ServerExpr::Json(tokens) => Some(quote! { ::rsjs::__private::json_as_bool(&(#tokens)) }),
     }
 }
 
-fn emit_server_expr(
-    expr: &ClientExpr,
-    query_initializers: &[QueryInitializer],
-) -> Option<ServerExpr> {
+// Plain template choices and browser fallbacks need a readable value,
+// not an owned memo. Cloning a shared snapshot copies a reference for
+// strings and vectors, but preserves a non-Copy seed like Option<String>.
+fn emit_snapshot_value(expr: &ClientExpr, sources: ServerSources<'_>) -> Option<TokenStream> {
+    if let ClientExpr::SignalRead(id) = expr {
+        let local = signal_local_ident(*id);
+        if let Some(signal) = sources.signals.get(id.0 as usize) {
+            if signal.ty == rsjs_ir::ClientType::String {
+                return Some(quote! { ::core::convert::AsRef::<str>::as_ref(&#local) });
+            }
+        }
+        return Some(quote! { ::core::clone::Clone::clone(&#local) });
+    }
+    emit_expr_as_rust(expr, sources)
+}
+
+// One known string arm supplies the context for a shared field or helper
+// on the other side. Literal-only nested choices remain borrowed throughout.
+fn string_switch(expr: &ClientExpr, sources: ServerSources<'_>) -> bool {
+    fn string_arm(expr: &ClientExpr, env: &TypeEnv<'_>) -> bool {
+        match expr {
+            ClientExpr::Conditional {
+                then_expr,
+                else_expr,
+                ..
+            } => string_arm(then_expr, env) || string_arm(else_expr, env),
+            _ => env.type_of(expr) == rsjs_ir::ClientType::String,
+        }
+    }
+    matches!(expr, ClientExpr::Conditional { .. })
+        && string_arm(expr, &TypeEnv::new(sources.signals, None))
+}
+
+fn emit_server_expr(expr: &ClientExpr, sources: ServerSources<'_>) -> Option<ServerExpr> {
     let proa_core = proa_dsl::paths::runtime("proa_core");
     match expr {
         ClientExpr::Literal(value) => {
@@ -3291,18 +3377,17 @@ fn emit_server_expr(
             let local = signal_local_ident(*sig);
             Some(ServerExpr::Rust(quote! { #local }))
         }
-        ClientExpr::BrowserRead(read) => Some(ServerExpr::Rust(emit_browser_read_as_rust(
-            read,
-            query_initializers,
-        ))),
+        ClientExpr::BrowserRead(read) => {
+            Some(ServerExpr::Rust(emit_browser_read_as_rust(read, sources)))
+        }
         ClientExpr::NodePayload { tokens, .. } => {
             let parsed = tokens.parse::<TokenStream>().ok()?;
             Some(ServerExpr::Rust(quote! { #parsed }))
         }
         ClientExpr::Binary { op, left, right } => {
             if let ClientBinaryOp::Checked { op, domain } = op {
-                let lhs = emit_checked_integer_operand_as_rust(left, *domain, query_initializers)?;
-                let rhs = emit_checked_integer_operand_as_rust(right, *domain, query_initializers)?;
+                let lhs = emit_checked_integer_operand_as_rust(left, *domain, sources)?;
+                let rhs = emit_checked_integer_operand_as_rust(right, *domain, sources)?;
                 let method = match op {
                     rsjs_ir::CheckedIntegerOp::Add => format_ident!("checked_add"),
                     rsjs_ir::CheckedIntegerOp::Sub => format_ident!("checked_sub"),
@@ -3328,6 +3413,27 @@ fn emit_server_expr(
                     quote! { (#lhs).#method(#rhs).expect(#message) },
                 ));
             }
+            // A string choice can yield a Cow while an inbound alias
+            // replays as &String. Compare their slices, without moving a
+            // signal or allocating to reconcile different storage types.
+            if matches!(
+                op,
+                ClientBinaryOp::Eq
+                    | ClientBinaryOp::Ne
+                    | ClientBinaryOp::DynEq
+                    | ClientBinaryOp::DynNe
+                    | ClientBinaryOp::Lt
+                    | ClientBinaryOp::Le
+                    | ClientBinaryOp::Gt
+                    | ClientBinaryOp::Ge
+            ) && (string_switch(left, sources) || string_switch(right, sources))
+            {
+                let lhs = emit_expr_as_rust(left, sources)?;
+                let rhs = emit_expr_as_rust(right, sources)?;
+                let lhs = quote! { ::core::convert::AsRef::<str>::as_ref(&(#lhs)) };
+                let rhs = quote! { ::core::convert::AsRef::<str>::as_ref(&(#rhs)) };
+                return Some(ServerExpr::Rust(emit_binary_as_rust(*op, lhs, rhs)));
+            }
             let bool_context = matches!(op, ClientBinaryOp::And | ClientBinaryOp::Or)
                 || (matches!(op, ClientBinaryOp::Eq | ClientBinaryOp::Ne)
                     && (matches!(left.as_ref(), ClientExpr::Literal(Value::Bool(_)))
@@ -3346,14 +3452,14 @@ fn emit_server_expr(
                 || !matches!(left.as_ref(), ClientExpr::Literal(_))
                 || !matches!(right.as_ref(), ClientExpr::Literal(_));
             let lhs = if bool_context {
-                emit_expr_as_bool_rust(left, query_initializers)?
+                emit_expr_as_bool_rust(left, sources)?
             } else {
-                emit_numeric_operand_as_rust(left, query_initializers, unsuffixed)?
+                emit_numeric_operand_as_rust(left, sources, unsuffixed)?
             };
             let rhs = if bool_context {
-                emit_expr_as_bool_rust(right, query_initializers)?
+                emit_expr_as_bool_rust(right, sources)?
             } else {
-                emit_numeric_operand_as_rust(right, query_initializers, unsuffixed)?
+                emit_numeric_operand_as_rust(right, sources, unsuffixed)?
             };
             Some(ServerExpr::Rust(emit_binary_as_rust(*op, lhs, rhs)))
         }
@@ -3362,20 +3468,33 @@ fn emit_server_expr(
             then_expr,
             else_expr,
         } => {
-            let condition = emit_expr_as_bool_rust(condition, query_initializers)?;
-            let then_expr = emit_expr_as_rust(then_expr, query_initializers)?;
-            let else_expr = emit_expr_as_rust(else_expr, query_initializers)?;
+            if string_switch(expr, sources) {
+                return Some(ServerExpr::Rust(emit_text_string_as_cow(expr, sources)));
+            }
+            let condition = emit_expr_as_bool_rust(condition, sources)?;
+            // A shared snapshot's concrete type is known only to rustc.
+            // Infer None from its peer instead of pinning it to Option<()>.
+            let arm = |value: &ClientExpr, peer: &ClientExpr| {
+                if matches!(value, ClientExpr::Literal(Value::Null))
+                    && !matches!(peer, ClientExpr::Literal(Value::Null))
+                {
+                    Some(quote! { ::core::option::Option::None })
+                } else {
+                    emit_snapshot_value(value, sources)
+                }
+            };
+            let (then_expr, else_expr) = (arm(then_expr, else_expr)?, arm(else_expr, then_expr)?);
             Some(ServerExpr::Rust(
                 quote! { if (#condition) { #then_expr } else { #else_expr } },
             ))
         }
         ClientExpr::Unary { op, expr } => match op {
             ClientUnaryOp::Not => {
-                let expr = emit_expr_as_bool_rust(expr, query_initializers)?;
+                let expr = emit_expr_as_bool_rust(expr, sources)?;
                 Some(ServerExpr::Rust(quote! { !(#expr) }))
             }
             ClientUnaryOp::CheckedNeg(domain) => {
-                let expr = emit_checked_integer_operand_as_rust(expr, *domain, query_initializers)?;
+                let expr = emit_checked_integer_operand_as_rust(expr, *domain, sources)?;
                 let message = syn::LitStr::new(
                     &format!("rsjs checked {} negation failed", domain.as_str()),
                     proc_macro2::Span::call_site(),
@@ -3385,29 +3504,29 @@ fn emit_server_expr(
                 ))
             }
             ClientUnaryOp::Neg => {
-                let expr = emit_expr_as_rust(expr, query_initializers)?;
+                let expr = emit_expr_as_rust(expr, sources)?;
                 let op = unary_op_rust(*op);
                 Some(ServerExpr::Rust(quote! { (#op #expr) }))
             }
         },
         ClientExpr::IsNonEmpty { target } => {
-            let target = emit_expr_as_rust(target, query_initializers)?;
+            let target = emit_expr_as_rust(target, sources)?;
             Some(ServerExpr::Rust(quote! { !(#target).is_empty() }))
         }
         ClientExpr::StringToLowercase { target } => {
-            let target = emit_expr_as_rust(target, query_initializers)?;
+            let target = emit_expr_as_rust(target, sources)?;
             Some(ServerExpr::Rust(quote! { (#target).to_lowercase() }))
         }
         ClientExpr::StringContains { haystack, needle } => {
-            let haystack = emit_expr_as_rust(haystack, query_initializers)?;
-            let needle = emit_expr_as_rust(needle, query_initializers)?;
+            let haystack = emit_expr_as_rust(haystack, sources)?;
+            let needle = emit_expr_as_rust(needle, sources)?;
             Some(ServerExpr::Rust(quote! {{
-                let __rsjs_needle = #needle;
-                (#haystack).contains(::core::convert::AsRef::<str>::as_ref(&__rsjs_needle))
+                let __rsjs_needle = &(#needle);
+                (#haystack).contains(::core::convert::AsRef::<str>::as_ref(__rsjs_needle))
             }}))
         }
         ClientExpr::StringTransform { op, target } => {
-            let target = emit_expr_as_rust(target, query_initializers)?;
+            let target = emit_expr_as_rust(target, sources)?;
             let tokens = match op {
                 StringTransformOp::ToUppercase => quote! { (#target).to_uppercase() },
                 // Rust `trim` returns a borrowed `&str`; convert to an
@@ -3428,32 +3547,34 @@ fn emit_server_expr(
             haystack,
             needle,
         } => {
-            let haystack = emit_expr_as_rust(haystack, query_initializers)?;
-            let needle = emit_expr_as_rust(needle, query_initializers)?;
+            let haystack = emit_expr_as_rust(haystack, sources)?;
+            let needle = emit_expr_as_rust(needle, sources)?;
             let method = match op {
                 StringPredicateOp::StartsWith => quote! { starts_with },
                 StringPredicateOp::EndsWith => quote! { ends_with },
                 _ => return None,
             };
             Some(ServerExpr::Rust(quote! {{
-                let __rsjs_needle = #needle;
-                (#haystack).#method(::core::convert::AsRef::<str>::as_ref(&__rsjs_needle))
+                let __rsjs_needle = &(#needle);
+                (#haystack).#method(::core::convert::AsRef::<str>::as_ref(__rsjs_needle))
             }}))
         }
         ClientExpr::Encoding { op, value } => {
-            let value = emit_expr_as_rust(value, query_initializers)?;
-            Some(ServerExpr::Rust(emit_encoding_as_rust(*op, value)))
+            let mut operand = emit_expr_as_rust(value, sources)?;
+            if string_switch(value, sources) {
+                // str implements both AsRef<str> and AsRef<[u8]>. Cow<str>
+                // only implements the former. Borrow the selected text.
+                operand = quote! { ::core::convert::AsRef::<str>::as_ref(&(#operand)) };
+            }
+            Some(ServerExpr::Rust(emit_encoding_as_rust(*op, operand)))
         }
-        ClientExpr::Call { .. } => Some(ServerExpr::Rust(emit_client_call_as_rust(
-            expr,
-            query_initializers,
-        ))),
+        ClientExpr::Call { .. } => Some(ServerExpr::Rust(emit_client_call_as_rust(expr, sources))),
         ClientExpr::QueryRead { id, accessor } => {
-            emit_query_read_as_server_expr(*id, *accessor, query_initializers)
+            emit_query_read_as_server_expr(*id, *accessor, sources)
         }
         ClientExpr::MutationRead { accessor, .. } => emit_mutation_read_as_server_expr(*accessor),
         ClientExpr::Project { target, path } => {
-            let target = emit_expr_as_json_value(target, query_initializers)
+            let target = emit_expr_as_json_value(target, sources)
                 .or_else(|| signal_read_as_json_value(target))?;
             let pointer = syn::LitStr::new(path.as_str(), proc_macro2::Span::call_site());
             Some(ServerExpr::Json(quote! {
@@ -3462,42 +3583,42 @@ fn emit_server_expr(
         }
         ClientExpr::AsType { target, ty } => {
             if matches!(ty, AsType::F64FromInt) {
-                let target = emit_expr_as_rust(target, query_initializers)?;
+                let target = emit_expr_as_rust(target, sources)?;
                 return Some(ServerExpr::Rust(quote! {
                     ::core::primitive::f64::from(#target)
                 }));
             }
-            let target = emit_expr_as_json_value(target, query_initializers)?;
+            let target = emit_expr_as_json_value(target, sources)?;
             Some(ServerExpr::Rust(emit_json_as_type(*ty, target)))
         }
         ClientExpr::IsPresent { target } => {
-            let target = emit_expr_as_json_value(target, query_initializers)?;
+            let target = emit_expr_as_json_value(target, sources)?;
             Some(ServerExpr::Rust(quote! {
                 ::rsjs::__private::json_is_present(&(#target))
             }))
         }
         ClientExpr::Eq { target, value } => {
-            let target = emit_expr_as_json_value(target, query_initializers)?;
+            let target = emit_expr_as_json_value(target, sources)?;
             let value = json_value_tokens(value);
             Some(ServerExpr::Rust(quote! {
                 ::rsjs::__private::json_eq_value(&(#target), &(#value))
             }))
         }
         ClientExpr::Neq { target, value } => {
-            let target = emit_expr_as_json_value(target, query_initializers)?;
+            let target = emit_expr_as_json_value(target, sources)?;
             let value = json_value_tokens(value);
             Some(ServerExpr::Rust(quote! {
                 !::rsjs::__private::json_eq_value(&(#target), &(#value))
             }))
         }
         ClientExpr::Coalesce { target, fallback } => {
-            if let Some(target) = emit_expr_as_json_value(target, query_initializers) {
+            if let Some(target) = emit_expr_as_json_value(target, sources) {
                 let fallback = json_value_tokens(fallback);
                 Some(ServerExpr::Json(quote! {
                     ::rsjs::__private::json_coalesce(&(#target), #fallback)
                 }))
             } else {
-                let target = emit_expr_as_rust(target, query_initializers)?;
+                let target = emit_expr_as_rust(target, sources)?;
                 Some(ServerExpr::Rust(target))
             }
         }
@@ -3516,15 +3637,17 @@ fn emit_server_expr(
 /// `amount > (if flag { 0.1 + 0.2 } else { previous })`.
 fn emit_numeric_operand_as_rust(
     expr: &ClientExpr,
-    query_initializers: &[QueryInitializer],
+    sources: ServerSources<'_>,
     unsuffixed: bool,
 ) -> Option<TokenStream> {
-    if !unsuffixed {
-        return emit_expr_as_rust(expr, query_initializers);
+    // Rust comparisons borrow their operands. Let a direct read stay
+    // a place expression, even when the signal's type is opaque here.
+    if !unsuffixed || matches!(expr, ClientExpr::SignalRead(_)) || string_switch(expr, sources) {
+        return emit_expr_as_rust(expr, sources);
     }
-    emit_contextual_float_as_rust(expr, query_initializers)
+    emit_contextual_float_as_rust(expr, sources)
         .or_else(|| emit_unsuffixed_integer_arithmetic(expr))
-        .or_else(|| emit_expr_as_rust(expr, query_initializers))
+        .or_else(|| emit_expr_as_rust(expr, sources))
 }
 
 fn emit_unsuffixed_integer_arithmetic(expr: &ClientExpr) -> Option<TokenStream> {
@@ -3556,13 +3679,13 @@ fn emit_unsuffixed_integer_arithmetic(expr: &ClientExpr) -> Option<TokenStream> 
 fn emit_checked_integer_operand_as_rust(
     expr: &ClientExpr,
     domain: rsjs_ir::IntegerDomain,
-    query_initializers: &[QueryInitializer],
+    sources: ServerSources<'_>,
 ) -> Option<TokenStream> {
     if let ClientExpr::Literal(value) = expr {
         let (_, literal) = render_integer_value_as_rust(domain, value)?;
         return Some(literal);
     }
-    let expr = emit_expr_as_rust(expr, query_initializers)?;
+    let expr = emit_expr_as_rust(expr, sources)?;
     let ty = integer_domain_rust_type_tokens(domain);
     // Checked Client IR is also a source-type assertion. In particular,
     // `rsjs::div_int::<i32>(shared_u64.get(), ...)` must not replay on the
@@ -3583,17 +3706,14 @@ fn integer_domain_rust_type_tokens(domain: rsjs_ir::IntegerDomain) -> TokenStrea
     }
 }
 
-fn emit_expr_as_json_value(
-    expr: &ClientExpr,
-    query_initializers: &[QueryInitializer],
-) -> Option<TokenStream> {
+fn emit_expr_as_json_value(expr: &ClientExpr, sources: ServerSources<'_>) -> Option<TokenStream> {
     match expr {
         ClientExpr::Literal(value) => Some(json_value_tokens(value)),
         ClientExpr::QueryRead {
             id,
             accessor: QueryAccessor::Data,
         } => {
-            query_initializer_for(query_initializers, *id)?;
+            query_initializer_for(sources.queries, *id)?;
             let local = query_initial_value_local_ident(*id);
             Some(quote! { #local.clone() })
         }
@@ -3606,13 +3726,13 @@ fn emit_expr_as_json_value(
             ..
         } => Some(quote! { ::rsjs::__private::serde_json::Value::Null }),
         ClientExpr::Project { target, path } => {
-            let target = emit_expr_as_json_value(target, query_initializers)
+            let target = emit_expr_as_json_value(target, sources)
                 .or_else(|| signal_read_as_json_value(target))?;
             let pointer = syn::LitStr::new(path.as_str(), proc_macro2::Span::call_site());
             Some(quote! { ::rsjs::__private::json_project(&(#target), #pointer) })
         }
         ClientExpr::Coalesce { target, fallback } => {
-            let target = emit_expr_as_json_value(target, query_initializers)?;
+            let target = emit_expr_as_json_value(target, sources)?;
             let fallback = json_value_tokens(fallback);
             Some(quote! { ::rsjs::__private::json_coalesce(&(#target), #fallback) })
         }
@@ -3670,10 +3790,10 @@ fn emit_mutation_read_as_server_expr(accessor: MutationAccessor) -> Option<Serve
 fn emit_query_read_as_server_expr(
     id: QueryId,
     accessor: QueryAccessor,
-    query_initializers: &[QueryInitializer],
+    sources: ServerSources<'_>,
 ) -> Option<ServerExpr> {
     let proa_core = proa_dsl::paths::runtime("proa_core");
-    query_initializer_for(query_initializers, id)?;
+    query_initializer_for(sources.queries, id)?;
     let local = query_initial_value_local_ident(id);
     let expr = match accessor {
         QueryAccessor::Data => {
@@ -3766,13 +3886,10 @@ fn emit_encoding_as_rust(op: EncodingOp, value: TokenStream) -> TokenStream {
         EncodingOp::Base64UrlDecode => format_ident!("base64url_decode"),
         _ => format_ident!("utf8_string"),
     };
-    quote! { ::rsjs::encoding::#fn_name(#value) }
+    quote! { ::rsjs::encoding::#fn_name(&(#value)) }
 }
 
-fn emit_browser_read_as_rust(
-    read: &ClientBrowserRead,
-    query_initializers: &[QueryInitializer],
-) -> TokenStream {
+fn emit_browser_read_as_rust(read: &ClientBrowserRead, sources: ServerSources<'_>) -> TokenStream {
     fn perf_ok(tokens: TokenStream) -> TokenStream {
         let proa_core = proa_dsl::paths::runtime("proa_core");
         quote! { #proa_core::perf_ok(#tokens) }
@@ -3787,9 +3904,7 @@ fn emit_browser_read_as_rust(
         ClientBrowserRead::Storage {
             fallback: Some(fallback),
             ..
-        } => perf_ok(
-            emit_expr_as_rust(fallback, query_initializers).unwrap_or_else(|| quote! { "" }),
-        ),
+        } => perf_ok(emit_snapshot_value(fallback, sources).unwrap_or_else(|| quote! { "" })),
         ClientBrowserRead::Storage {
             value_type,
             fallback: None,
@@ -3807,9 +3922,7 @@ fn emit_browser_read_as_rust(
         ClientBrowserRead::UrlSearchParam {
             fallback: Some(fallback),
             ..
-        } => perf_ok(
-            emit_expr_as_rust(fallback, query_initializers).unwrap_or_else(|| quote! { "" }),
-        ),
+        } => perf_ok(emit_snapshot_value(fallback, sources).unwrap_or_else(|| quote! { "" })),
         ClientBrowserRead::UrlSearchParam { fallback: None, .. } => perf_ok(quote! { "" }),
         // Registry-declared reads SSR-render the type-appropriate
         // empty value; the JS template's own SSR guard returns the
@@ -4038,7 +4151,7 @@ fn emit_view_node(
     fragment_marker_aliases: &HashMap<NodeId, NodeId>,
     reachable_payload_attrs: &[(NodeId, String)],
     signal_initializers: &[SignalInitializer],
-    query_initializers: &[QueryInitializer],
+    sources: ServerSources<'_>,
     server_expressions: Option<&HashMap<NodeId, syn::Expr>>,
     direct_component_site_nodes: Option<&HashMap<NodeId, u32>>,
     linked_site_ident: Option<&syn::Ident>,
@@ -4098,7 +4211,7 @@ fn emit_view_node(
                 emit_static_marker_attr(attr_marker_name.clone(), lit, linked_site_ident)
             });
             let attr_initials =
-                emit_attr_initial_attrs(node_id, island, signal_initializers, query_initializers);
+                emit_attr_initial_attrs(node_id, island, signal_initializers, sources);
 
             let ref_marker = island.bindings.node_ref_bindings.get(&node_id).map(|_| {
                 let lit = syn::LitStr::new(
@@ -4210,7 +4323,7 @@ fn emit_view_node(
                             expr_id,
                             island,
                             signal_initializers,
-                            query_initializers,
+                            sources,
                         )
                     });
 
@@ -4226,7 +4339,7 @@ fn emit_view_node(
                         fragment_marker_aliases,
                         reachable_payload_attrs,
                         signal_initializers,
-                        query_initializers,
+                        sources,
                         server_expressions,
                         direct_component_site_nodes,
                         linked_site_ident,
@@ -4355,12 +4468,8 @@ fn emit_view_node(
                 proc_macro2::Span::call_site(),
             );
             let bind_name = attr_name_tokens(MARKER_BIND);
-            let initial = emit_text_binding_initial_value(
-                expr_id,
-                island,
-                signal_initializers,
-                query_initializers,
-            );
+            let initial =
+                emit_text_binding_initial_value(expr_id, island, signal_initializers, sources);
             match linked_site_ident {
                 Some(site) => quote! {
                     {
@@ -4407,7 +4516,7 @@ fn emit_view_node(
                         fragment_marker_aliases,
                         reachable_payload_attrs,
                         signal_initializers,
-                        query_initializers,
+                        sources,
                         server_expressions,
                         direct_component_site_nodes,
                         linked_site_ident,
@@ -4534,7 +4643,7 @@ fn emit_attr_initial_attrs(
     node_id: NodeId,
     island: &Island,
     _signal_initializers: &[SignalInitializer],
-    query_initializers: &[QueryInitializer],
+    sources: ServerSources<'_>,
 ) -> Vec<TokenStream> {
     let proa_core = proa_dsl::paths::runtime("proa_core");
     let mut bindings: Vec<_> = island
@@ -4552,14 +4661,21 @@ fn emit_attr_initial_attrs(
             let expr = island.exprs.client_expr(binding.expr);
             Some(match binding.kind {
                 AttrBindingKind::Boolean => {
-                    let rust_expr = emit_expr_as_bool_rust(expr, query_initializers)?;
+                    let rust_expr = emit_expr_as_bool_rust(expr, sources)?;
                     quote! { #attr_name={#rust_expr} }
                 }
                 AttrBindingKind::Value | AttrBindingKind::Url => {
-                    let rust_expr = emit_expr_as_rust(expr, query_initializers)?;
-                    if matches!(expr, ClientExpr::Call { function: ClientFunctionRef::Runtime(name), .. } if name == "format_text" || name == "format_text_attr") {
-                        return Some(quote! { #attr_name={#rust_expr} });
+                    if let ClientExpr::SignalRead(id) = expr {
+                        if island.signals.get(id.0 as usize).is_some_and(needs_borrowed_text) {
+                            let local = signal_local_ident(*id);
+                            return Some(quote! { #attr_name={::rsjs::__private::BorrowText::borrow_attr(&#local)} });
+                        }
                     }
+                    if let Some(args) = text_intrinsic_args(expr) {
+                        let value = emit_text_intrinsic(args, sources, TextOutput::Render);
+                        return Some(quote! { #attr_name={#value} });
+                    }
+                    let rust_expr = emit_expr_as_rust(expr, sources)?;
                     quote! {
                         #attr_name={
                             #proa_core::shared::attr_value::display_attr(
@@ -4586,7 +4702,7 @@ fn emit_text_binding_initial_value(
     expr_id: ExprId,
     island: &Island,
     signal_initializers: &[SignalInitializer],
-    query_initializers: &[QueryInitializer],
+    sources: ServerSources<'_>,
 ) -> TokenStream {
     let expr = island.exprs.client_expr(expr_id);
     match expr {
@@ -4595,13 +4711,34 @@ fn emit_text_binding_initial_value(
             let (_, lit) = render_value_as_rust(value);
             text_binding_value_tokens(quote! { #lit }, false)
         }
+        other if string_switch(other, sources) => {
+            let value = emit_text_string_as_cow(other, sources);
+            text_binding_value_tokens(
+                quote! { ::rsjs::__private::TextString(#value) },
+                island.is_async,
+            )
+        }
         other => {
-            if let Some(rust_expr) = emit_expr_as_rust(other, query_initializers) {
+            if let Some(args) = text_intrinsic_args(other) {
+                let value = emit_text_intrinsic(args, sources, TextOutput::Render);
+                return text_binding_value_tokens(value, island.is_async);
+            }
+            if let Some(rust_expr) = emit_expr_as_rust(other, sources) {
                 return text_binding_value_tokens(rust_expr, island.is_async);
             }
             emit_text_binding_default(other)
         }
     }
+}
+
+fn needs_borrowed_text(signal: &rsjs_ir::SignalDecl) -> bool {
+    signal.derived.is_some()
+        && matches!(
+            signal.ty,
+            rsjs_ir::ClientType::Unknown
+                | rsjs_ir::ClientType::Dyn
+                | rsjs_ir::ClientType::Option(_)
+        )
 }
 
 fn signal_text_value_tokens(
@@ -4623,6 +4760,11 @@ fn signal_text_value_tokens(
         // cannot know which one it is (see
         // `Analyzer::shared_field_client_type`) and does not need to.
         quote! { #local }
+    } else if signal.is_some_and(needs_borrowed_text) {
+        // Derived memos whose concrete Rust type is not known to the proc macro
+        // (for example, calling a `#[rsjs::client]` helper returning `String`)
+        // borrow the local so repeated `{memo.get()}` reads never move or clone.
+        quote! { ::rsjs::__private::BorrowText::borrow_text(&#local) }
     } else if signal_initializer_for(signal_initializers, sig).is_some() {
         // TODO(rsjs-live-read-borrow): synthetic inbound LiveRead
         // signals currently share the local-state initializer
@@ -4655,52 +4797,97 @@ fn emit_text_binding_default(expr: &ClientExpr) -> TokenStream {
     quote! { { #proa_core::perf_ok("") } }
 }
 
+fn text_intrinsic_args(expr: &ClientExpr) -> Option<&[ClientExpr]> {
+    match expr {
+        ClientExpr::Call {
+            function: ClientFunctionRef::Runtime(name),
+            args,
+        } if name == "format_text" || name == "format_text_attr" => Some(args),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TextOutput {
+    Render,
+    String,
+}
+
+// Template slots stream directly into the output buffer. A memo, nested
+// expression or helper argument needs a raw string to compute with first.
+fn emit_text_intrinsic(
+    args: &[ClientExpr],
+    sources: ServerSources<'_>,
+    output: TextOutput,
+) -> TokenStream {
+    let Some(ClientExpr::Literal(Value::String(template))) = args.first() else {
+        return quote! { ::core::compile_error!("invalid text! intrinsic template") };
+    };
+    let template = syn::LitStr::new(template, proc_macro2::Span::call_site());
+    let Some(ClientExpr::Literal(Value::String(plan))) = args.get(1) else {
+        return quote! { ::core::compile_error!("invalid text! intrinsic plan") };
+    };
+    let parts: Vec<serde_json::Value> =
+        serde_json::from_str(plan).expect("compiler text plan is a JSON array");
+    // The shared text parser assigns one argument per placeholder, in
+    // order. Walk the plan once, skipping literal text between arguments.
+    let mut slots = parts.iter().filter(|part| part.get("arg").is_some());
+    let values = args.iter().skip(2).enumerate().map(|(index, arg)| {
+        let Some(part) = slots
+            .next()
+            .filter(|p| p["arg"].as_u64() == Some(index as u64))
+        else {
+            return quote! { ::core::compile_error!("invalid text! intrinsic argument") };
+        };
+        let bare = part.get("kind").is_none();
+        let is_string = part["string"].as_bool() == Some(true);
+        if bare && matches!(output, TextOutput::String) {
+            let value = match arg {
+                ClientExpr::SignalRead(id) => {
+                    let local = signal_local_ident(*id);
+                    quote! { #local }
+                }
+                _ => emit_text_arg_as_rust(arg, is_string, sources),
+            };
+            return quote! { ::rsjs::__private::BareText(&(#value)) };
+        }
+        if !bare && part["float"].as_bool() == Some(true) {
+            if let Some(value) = emit_contextual_float_as_rust(arg, sources) {
+                return value;
+            }
+        }
+        if let ClientExpr::SignalRead(id) = arg {
+            if sources
+                .signals
+                .get(id.0 as usize)
+                .is_some_and(needs_borrowed_text)
+            {
+                let local = signal_local_ident(*id);
+                return quote! { ::rsjs::__private::BorrowText::borrow_text(&#local) };
+            }
+        }
+        emit_text_arg_as_rust(arg, is_string, sources)
+    });
+    match output {
+        TextOutput::Render => {
+            let proa_macros = proa_dsl::paths::runtime("proa_macros");
+            quote! { #proa_macros::text!(#template, #(#values),*) }
+        }
+        TextOutput::String => quote! { ::std::format!(#template, #(#values),*) },
+    }
+}
+
 /// Lower a client-helper [`ClientExpr::Call`] to a Rust call expression.
 ///
 /// New helper edges replay the exact authored path so rustc resolves ordinary
 /// imports, renamed imports, and re-exports. Legacy client-module imports keep
 /// their `<module>::<name>` reconstruction for descriptor compatibility.
-fn emit_client_call_as_rust(
-    expr: &ClientExpr,
-    query_initializers: &[QueryInitializer],
-) -> TokenStream {
-    let proa_macros = proa_dsl::paths::runtime("proa_macros");
+fn emit_client_call_as_rust(expr: &ClientExpr, sources: ServerSources<'_>) -> TokenStream {
     let ClientExpr::Call { function, args } = expr else {
         return quote! { Default::default() };
     };
-    if matches!(function, ClientFunctionRef::Runtime(name) if name == "format_text" || name == "format_text_attr")
-    {
-        let Some(ClientExpr::Literal(Value::String(template))) = args.first() else {
-            return quote! { ::core::compile_error!("invalid text! intrinsic template") };
-        };
-        let template = syn::LitStr::new(template, proc_macro2::Span::call_site());
-        let Some(ClientExpr::Literal(Value::String(plan))) = args.get(1) else {
-            return quote! { ::core::compile_error!("invalid text! intrinsic plan") };
-        };
-        let parts: Vec<serde_json::Value> =
-            serde_json::from_str(plan).expect("compiler text plan is a JSON array");
-        let values: Vec<_> = args
-            .iter()
-            .skip(2)
-            .enumerate()
-            .map(|(index, arg)| {
-                let parts_for_arg = || {
-                    parts
-                        .iter()
-                        .filter(|part| part["arg"].as_u64() == Some(index as u64))
-                };
-                if parts_for_arg()
-                    .any(|part| part["float"].as_bool() == Some(true) && part.get("kind").is_some())
-                {
-                    if let Some(value) = emit_contextual_float_as_rust(arg, query_initializers) {
-                        return value;
-                    }
-                }
-                let is_string = parts_for_arg().any(|part| part["string"].as_bool() == Some(true));
-                emit_text_arg_as_rust(arg, is_string, query_initializers)
-            })
-            .collect();
-        return quote! { #proa_macros::text!(#template, #(#values),*) };
+    if let Some(args) = text_intrinsic_args(expr) {
+        return emit_text_intrinsic(args, sources, TextOutput::String);
     }
     let callee = match function {
         ClientFunctionRef::Import { module, name } => {
@@ -4717,10 +4904,14 @@ fn emit_client_call_as_rust(
         }
         _ => return quote! { Default::default() },
     };
-    let arg_tokens: Vec<TokenStream> = args
-        .iter()
-        .map(|a| emit_client_call_arg_as_rust(a, query_initializers))
-        .collect();
+    let authored = match function {
+        ClientFunctionRef::Helper { edge, .. } => sources.helpers.get(edge.index() as usize),
+        _ => None,
+    };
+    let arg_tokens = args.iter().enumerate().map(|(index, arg)| {
+        let source = authored.and_then(|call| call.arguments.get(index));
+        emit_client_call_arg_as_rust(arg, source, sources)
+    });
     quote! { #callee( #( #arg_tokens ),* ) }
 }
 
@@ -4740,7 +4931,13 @@ pub(crate) fn text_arg_can_be_native_bool(
                 || text_arg_can_be_native_bool(else_expr, query_initializers)
         }
         _ => !matches!(
-            emit_server_expr(expr, query_initializers),
+            emit_server_expr(
+                expr,
+                ServerSources {
+                    queries: query_initializers,
+                    ..Default::default()
+                }
+            ),
             Some(ServerExpr::Json(_))
         ),
     }
@@ -4751,7 +4948,7 @@ pub(crate) fn text_arg_can_be_native_bool(
 /// Conditions have their own type context, independent of their value arms.
 fn emit_contextual_float_as_rust(
     expr: &ClientExpr,
-    query_initializers: &[QueryInitializer],
+    sources: ServerSources<'_>,
 ) -> Option<TokenStream> {
     match expr {
         ClientExpr::Literal(Value::Float(value)) => {
@@ -4759,8 +4956,8 @@ fn emit_contextual_float_as_rust(
             Some(quote! { #literal })
         }
         ClientExpr::Binary { op, left, right } if op.is_float_arithmetic() => {
-            let left = emit_contextual_float_as_rust(left, query_initializers)?;
-            let right = emit_contextual_float_as_rust(right, query_initializers)?;
+            let left = emit_contextual_float_as_rust(left, sources)?;
+            let right = emit_contextual_float_as_rust(right, sources)?;
             Some(emit_binary_as_rust(*op, left, right))
         }
         ClientExpr::Conditional {
@@ -4770,19 +4967,19 @@ fn emit_contextual_float_as_rust(
         } => {
             // Check the value arms first so non-float operands can fall back
             // without replaying their condition twice.
-            let then_expr = emit_contextual_float_as_rust(then_expr, query_initializers)?;
-            let else_expr = emit_contextual_float_as_rust(else_expr, query_initializers)?;
-            let condition = emit_expr_as_bool_rust(condition, query_initializers)?;
+            let then_expr = emit_contextual_float_as_rust(then_expr, sources)?;
+            let else_expr = emit_contextual_float_as_rust(else_expr, sources)?;
+            let condition = emit_expr_as_bool_rust(condition, sources)?;
             Some(quote! { if #condition { #then_expr } else { #else_expr } })
         }
         ClientExpr::Unary {
             op: ClientUnaryOp::Neg,
             expr,
         } => {
-            let expr = emit_contextual_float_as_rust(expr, query_initializers)?;
+            let expr = emit_contextual_float_as_rust(expr, sources)?;
             Some(quote! { (-#expr) })
         }
-        ClientExpr::SignalRead(_) => emit_expr_as_rust(expr, query_initializers),
+        ClientExpr::SignalRead(_) => emit_snapshot_value(expr, sources),
         _ => None,
     }
 }
@@ -4790,7 +4987,7 @@ fn emit_contextual_float_as_rust(
 fn emit_text_arg_as_rust(
     expr: &ClientExpr,
     is_string: bool,
-    query_initializers: &[QueryInitializer],
+    sources: ServerSources<'_>,
 ) -> TokenStream {
     match expr {
         ClientExpr::SignalRead(id) => {
@@ -4808,7 +5005,7 @@ fn emit_text_arg_as_rust(
             quote! { #literal }
         }
         ClientExpr::Conditional { .. } if is_string => {
-            let value = emit_text_string_as_cow(expr, query_initializers);
+            let value = emit_text_string_as_cow(expr, sources);
             quote! { ::rsjs::__private::TextString(#value) }
         }
         ClientExpr::Conditional {
@@ -4816,27 +5013,24 @@ fn emit_text_arg_as_rust(
             then_expr,
             else_expr,
         } => {
-            let condition = emit_expr_as_bool_rust(condition, query_initializers)
+            let condition = emit_expr_as_bool_rust(condition, sources)
                 .expect("analyzed text condition has an SSR expression");
             // An opaque seed can still be an owned String in Rust. Replay
             // its ordinary Signal::get clone semantics rather than moving a
             // nested snapshot whose type the analyzer cannot prove.
-            let then_expr = emit_text_arg_as_rust(then_expr, false, query_initializers);
-            let else_expr = emit_text_arg_as_rust(else_expr, false, query_initializers);
+            let then_expr = emit_text_arg_as_rust(then_expr, false, sources);
+            let else_expr = emit_text_arg_as_rust(else_expr, false, sources);
             quote! { if #condition { #then_expr } else { #else_expr } }
         }
-        _ => emit_expr_as_rust(expr, query_initializers)
-            .unwrap_or_else(|| emit_client_call_arg_as_rust(expr, query_initializers)),
+        _ => emit_expr_as_rust(expr, sources)
+            .unwrap_or_else(|| emit_client_call_arg_as_rust(expr, None, sources)),
     }
 }
 
 /// Keep borrowed signal reads alive across string-valued branches without
 /// forcing an owned branch (such as `to_uppercase()`) to return a temporary
 /// reference. Cow owns only strings the authored expression already creates.
-fn emit_text_string_as_cow(
-    expr: &ClientExpr,
-    query_initializers: &[QueryInitializer],
-) -> TokenStream {
+fn emit_text_string_as_cow(expr: &ClientExpr, sources: ServerSources<'_>) -> TokenStream {
     match expr {
         ClientExpr::SignalRead(id) => {
             let local = signal_local_ident(*id);
@@ -4847,15 +5041,15 @@ fn emit_text_string_as_cow(
             then_expr,
             else_expr,
         } => {
-            let condition = emit_expr_as_bool_rust(condition, query_initializers)
+            let condition = emit_expr_as_bool_rust(condition, sources)
                 .expect("analyzed text condition has an SSR expression");
-            let then_expr = emit_text_string_as_cow(then_expr, query_initializers);
-            let else_expr = emit_text_string_as_cow(else_expr, query_initializers);
+            let then_expr = emit_text_string_as_cow(then_expr, sources);
+            let else_expr = emit_text_string_as_cow(else_expr, sources);
             quote! { if #condition { #then_expr } else { #else_expr } }
         }
         _ => {
-            let value = emit_expr_as_rust(expr, query_initializers)
-                .unwrap_or_else(|| emit_client_call_arg_as_rust(expr, query_initializers));
+            let value = emit_expr_as_rust(expr, sources)
+                .unwrap_or_else(|| emit_client_call_arg_as_rust(expr, None, sources));
             quote! { ::std::borrow::Cow::<str>::from(#value) }
         }
     }
@@ -4863,56 +5057,158 @@ fn emit_text_string_as_cow(
 
 fn emit_client_call_arg_as_rust(
     expr: &ClientExpr,
-    query_initializers: &[QueryInitializer],
+    source: Option<&syn::Expr>,
+    sources: ServerSources<'_>,
 ) -> TokenStream {
+    emit_owned_value(expr, source, sources, true).unwrap_or_else(|| {
+        quote! {
+            ::core::compile_error!(
+                "rsjs: client helper argument cannot be faithfully replayed during SSR; \
+                 extract it into a signal or #[rsjs::client] helper"
+            )
+        }
+    })
+}
+
+fn tail_value(block: &syn::Block) -> Option<&syn::Expr> {
+    match block.stmts.last()? {
+        syn::Stmt::Expr(expr, None) => Some(expr),
+        _ => None,
+    }
+}
+
+/// The client IR carries the computed value, not Rust's ownership or
+/// representation-transparent constructors. Keep replay over the lowered
+/// reads (the original signal names no longer exist) and restore only the
+/// syntax lost at a helper parameter boundary.
+fn emit_owned_value(
+    expr: &ClientExpr,
+    source: Option<&syn::Expr>,
+    sources: ServerSources<'_>,
+    parameter: bool,
+) -> Option<TokenStream> {
+    use syn::Expr;
+    match source {
+        Some(Expr::Paren(p)) => return emit_owned_value(expr, Some(&p.expr), sources, parameter),
+        Some(Expr::Group(g)) => return emit_owned_value(expr, Some(&g.expr), sources, parameter),
+        Some(Expr::Block(b)) => {
+            return emit_owned_value(expr, tail_value(&b.block), sources, parameter)
+        }
+        Some(Expr::Call(call)) if matches!(call.func.as_ref(), Expr::Path(p) if p.path.is_ident("Some")) =>
+        {
+            let inner = emit_owned_value(expr, call.args.first(), sources, parameter)?;
+            return Some(quote! { ::core::option::Option::Some(#inner) });
+        }
+        // These forms were restricted to literals by reactive lowering.
+        // Re-emitting them preserves nested option and integer widths.
+        Some(Expr::Macro(mac)) if matches!(expr, ClientExpr::ArrayLit(_)) => {
+            if parameter {
+                return Some(quote! { ::rsjs::__private::HelperArgument::helper_argument(
+                    &mut ::core::option::Option::Some(#mac)
+                ) });
+            }
+            return Some(quote! { #mac });
+        }
+        Some(Expr::Lit(lit))
+            if matches!(lit.lit, syn::Lit::Int(_) | syn::Lit::Float(_)) && !parameter =>
+        {
+            return Some(quote! { #lit });
+        }
+        Some(Expr::Unary(unary))
+            if matches!(unary.op, syn::UnOp::Neg(_))
+                && matches!(unary.expr.as_ref(), Expr::Lit(lit) if matches!(lit.lit, syn::Lit::Int(_) | syn::Lit::Float(_)))
+                && !parameter =>
+        {
+            return Some(quote! { #unary });
+        }
+        Some(Expr::Tuple(tuple)) if tuple.elems.is_empty() => return Some(quote! { () }),
+        Some(Expr::Path(_)) if matches!(expr, ClientExpr::Literal(Value::Null)) => {
+            return Some(quote! { ::core::option::Option::None });
+        }
+        _ => {}
+    }
+    // Convert after selection. Each arm must own its temporary through
+    // the call, even if the helper only takes a string slice.
+    if parameter
+        && matches!(
+            expr,
+            ClientExpr::Conditional { .. }
+                | ClientExpr::Call {
+                    function: ClientFunctionRef::Helper { .. },
+                    ..
+                }
+        )
+    {
+        let value = emit_owned_value(expr, source, sources, false)?;
+        return Some(quote! { ::rsjs::__private::HelperArgument::helper_argument(
+            &mut ::core::option::Option::Some(#value)
+        ) });
+    }
+    let ty = TypeEnv::new(sources.signals, None).type_of(expr);
+    if ty == rsjs_ir::ClientType::String
+        && !matches!(
+            expr,
+            ClientExpr::SignalRead(_) | ClientExpr::Conditional { .. }
+        )
+    {
+        // A status or browser fallback can be a &'static str. Keep it
+        // borrowed until the helper actually needs to own it. Use the
+        // fallible emitter directly so an unsupported leaf cannot recurse
+        // through the text formatter's helper-argument fallback.
+        let value = emit_expr_as_rust(expr, sources)?;
+        let value = quote! { ::std::borrow::Cow::<str>::from(#value) };
+        return Some(if parameter {
+            quote! { ::rsjs::__private::HelperArgument::helper_argument(&mut #value) }
+        } else {
+            quote! { (#value).into_owned() }
+        });
+    }
+    if parameter && matches!(expr, ClientExpr::SignalRead(_)) {
+        let value = emit_expr_as_rust(expr, sources)?;
+        return Some(quote! { ::rsjs::__private::HelperArgument::helper_argument(&(#value)) });
+    }
     match expr {
         ClientExpr::SignalRead(sig) => {
             let local = signal_local_ident(*sig);
-            quote! { #local.clone() }
-        }
-        ClientExpr::Literal(value) => {
-            match value {
-                // Direct helper parameters provide the same contextual type
-                // boundary as ordinary Rust calls. Keep representation-level
-                // Client IR literals unsuffixed here so rustc can recover that
-                // type. Explicitly suffixed source literals carry a checked
-                // domain anchor from reactive lowering and take the typed
-                // branch below instead.
-                Value::Int(value) => {
-                    let literal = proc_macro2::Literal::i64_unsuffixed(*value);
-                    quote! { #literal }
-                }
-                Value::BigInt(value) => {
-                    let literal = proc_macro2::Literal::i128_unsuffixed(*value);
-                    quote! { #literal }
-                }
-                _ => {
-                    let (_, literal) = render_value_as_rust(value);
-                    quote! { #literal }
-                }
+            // A conditional can mix an Option<&str> signal with a computed
+            // Option<String>. Normalize its owned result before joining.
+            if matches!(ty, rsjs_ir::ClientType::Option(inner) if *inner == rsjs_ir::ClientType::String)
+            {
+                return Some(quote! {
+                    ::rsjs::__private::BorrowText::borrow_text(&#local)
+                        .map(::std::borrow::ToOwned::to_owned)
+                });
             }
+            // Method lookup chooses str::to_owned for borrowed shared
+            // strings and the usual Clone implementation for owned values.
+            Some(quote! { #local.to_owned() })
         }
-        ClientExpr::Call { .. } => emit_client_call_as_rust(expr, query_initializers),
-        ClientExpr::Binary {
-            op: ClientBinaryOp::Checked { .. },
+        // Aliases may have already erased the source syntax of a
+        // conditional argument. Let the helper signature set the width.
+        ClientExpr::Literal(Value::Int(_) | Value::BigInt(_) | Value::Float(_))
+        | ClientExpr::Binary { .. }
+        | ClientExpr::Unary {
+            op: ClientUnaryOp::Neg,
             ..
-        } => emit_expr_as_rust(expr, query_initializers)
-            .unwrap_or_else(|| quote! { Default::default() }),
-        ClientExpr::QueryRead { .. }
-        | ClientExpr::NodePayload { .. }
-        | ClientExpr::Project { .. }
-        | ClientExpr::AsType { .. }
-        | ClientExpr::IsPresent { .. }
-        | ClientExpr::Eq { .. }
-        | ClientExpr::Neq { .. }
-        | ClientExpr::Coalesce { .. } => emit_expr_as_rust(expr, query_initializers)
-            .unwrap_or_else(|| quote! { Default::default() }),
-        // SignalSet / SignalUpdate / IsNonEmpty / BinaryOp inside a
-        // ClientCall arg position is unsupported in v0.1; fall back to
-        // a default so the generated Rust still compiles, and the
-        // server-side SSR value is whatever the helper does with the
-        // default.
-        _ => quote! { Default::default() },
+        } => emit_numeric_operand_as_rust(expr, sources, true),
+        ClientExpr::Conditional {
+            condition,
+            then_expr,
+            else_expr,
+        } => {
+            let (then_source, else_source) = match source {
+                Some(Expr::If(branch)) => (
+                    tail_value(&branch.then_branch),
+                    branch.else_branch.as_ref().map(|(_, expr)| expr.as_ref()),
+                ),
+                _ => (None, None),
+            };
+            let condition = emit_expr_as_bool_rust(condition, sources)?;
+            let yes = emit_owned_value(then_expr, then_source, sources, parameter)?;
+            let no = emit_owned_value(else_expr, else_source, sources, parameter)?;
+            Some(quote! { if #condition { #yes } else { #no } })
+        }
+        _ => emit_expr_as_rust(expr, sources),
     }
 }
 
@@ -5123,6 +5419,17 @@ mod tests {
     }
 
     #[test]
+    fn comparing_an_opaque_signal_does_not_clone_its_string() {
+        let comparison = ClientExpr::binary(
+            ClientBinaryOp::Eq,
+            ClientExpr::signal_read(SignalId(0)),
+            ClientExpr::string("x"),
+        );
+        let tokens = emit_expr_as_rust(&comparison, ServerSources::default()).unwrap();
+        assert!(!tokens.to_string().contains("clone"), "{tokens}");
+    }
+
+    #[test]
     fn lossless_server_expression_side_table_wins_over_serialized_tokens() {
         let mut builder = IslandBuilder::new();
         let root = builder.element("main", None);
@@ -5145,7 +5452,7 @@ mod tests {
             &HashMap::new(),
             &[],
             &[],
-            &[],
+            ServerSources::default(),
             Some(&server_expressions),
             None,
             None,
@@ -5193,7 +5500,7 @@ mod tests {
             &HashMap::new(),
             &[],
             &[],
-            &[],
+            ServerSources::default(),
             Some(&server_expressions),
             Some(&component_sites),
             Some(&site_ident),
@@ -5224,7 +5531,7 @@ mod tests {
             "static_component",
             &[],
             &[],
-            &[],
+            ServerSources::default(),
             &[],
             &HashSet::new(),
             &HashSet::new(),
@@ -5281,7 +5588,7 @@ mod tests {
             &HashMap::new(),
             &[],
             &[],
-            &[],
+            ServerSources::default(),
             None,
             None,
             Some(&site_ident),
@@ -5304,7 +5611,7 @@ mod tests {
             &HashMap::new(),
             &[],
             &[],
-            &[],
+            ServerSources::default(),
             None,
             None,
             None,
@@ -5335,7 +5642,7 @@ mod tests {
             &HashMap::new(),
             &[(root, "data-rsjs-payload-p0".to_owned())],
             &[],
-            &[],
+            ServerSources::default(),
             None,
             None,
             Some(&site_ident),
@@ -5372,7 +5679,7 @@ mod tests {
             &HashMap::new(),
             &[],
             &[],
-            &[],
+            ServerSources::default(),
             None,
             None,
             Some(&site_ident),
@@ -5394,7 +5701,7 @@ mod tests {
             &HashMap::new(),
             &[],
             &[],
-            &[],
+            ServerSources::default(),
             None,
             None,
             None,
@@ -5419,7 +5726,7 @@ mod tests {
             ClientExpr::Literal(Value::BigInt(23)),
         );
 
-        let rendered = emit_expr_as_rust(&expr, &[])
+        let rendered = emit_expr_as_rust(&expr, ServerSources::default())
             .expect("checked comparison should replay in server Rust")
             .to_string();
 
@@ -5438,7 +5745,7 @@ mod tests {
             ClientExpr::SignalRead(SignalId(1)),
         );
 
-        let rendered = emit_expr_as_rust(&expr, &[])
+        let rendered = emit_expr_as_rust(&expr, ServerSources::default())
             .expect("checked division should replay in server Rust")
             .to_string();
 
@@ -5461,7 +5768,8 @@ mod tests {
         builder.set_signal_ty(signal, rsjs_ir::ClientType::I32);
         let island = builder.build();
 
-        let rendered = emit_signal_initializers(&island, &[], &[signal]).to_string();
+        let rendered =
+            emit_signal_initializers(&island, ServerSources::default(), &[], &[signal]).to_string();
 
         assert!(
             rendered.contains("let _ : & :: core :: primitive :: i32 = & __rsjs_initial_signal_0"),
@@ -5834,7 +6142,7 @@ mod tests {
             }],
         };
 
-        let tokens = emit_client_call_as_rust(&call, &[]).to_string();
+        let tokens = emit_client_call_as_rust(&call, ServerSources::default()).to_string();
         assert!(tokens.contains("crate :: cell_serial"), "{tokens}");
         assert!(tokens.contains("idx"), "{tokens}");
         assert!(!tokens.contains("Default :: default"), "{tokens}");
@@ -5854,7 +6162,7 @@ mod tests {
             ],
         };
 
-        let tokens = emit_client_call_as_rust(&call, &[]).to_string();
+        let tokens = emit_client_call_as_rust(&call, ServerSources::default()).to_string();
         assert!(tokens.contains("- 7"), "{tokens}");
         assert!(tokens.contains("9007199254740993"), "{tokens}");
         assert!(!tokens.contains("i64"), "{tokens}");
@@ -5878,7 +6186,9 @@ mod tests {
                 }),
             }),
         };
-        let tokens = emit_expr_as_bool_rust(&compare, &[]).unwrap().to_string();
+        let tokens = emit_expr_as_bool_rust(&compare, ServerSources::default())
+            .unwrap()
+            .to_string();
         assert!(tokens.contains("(0.1 + (- 0.2))"), "{tokens}");
         assert!(!tokens.contains("f64"), "{tokens}");
         // Without a typed peer, literal arithmetic keeps its f64 suffixes.
@@ -5887,7 +6197,9 @@ mod tests {
             left: literal(0.1),
             right: literal(0.2),
         };
-        let alone = emit_expr_as_rust(&alone, &[]).unwrap().to_string();
+        let alone = emit_expr_as_rust(&alone, ServerSources::default())
+            .unwrap()
+            .to_string();
         assert!(alone.contains("0.1f64"), "{alone}");
     }
 
@@ -5895,7 +6207,8 @@ mod tests {
     fn signal_initializer_local_uses_signal_id_index() {
         let island = build_counter_island();
         let reachable = all_signal_ids(&island);
-        let signal_lets = emit_signal_initializers(&island, &[], &reachable);
+        let signal_lets =
+            emit_signal_initializers(&island, ServerSources::default(), &[], &reachable);
         let s = signal_lets.to_string();
         assert!(
             s.contains("__rsjs_initial_signal_0"),

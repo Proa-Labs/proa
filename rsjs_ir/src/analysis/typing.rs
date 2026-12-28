@@ -49,8 +49,10 @@
 //! closure parameter is typed from the receiving signal's
 //! declaration automatically.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
+use crate::abi::HelperCallEdgeId;
+use crate::analysis::helper_typing::{literal_fits_result, ClientHelperTargetSignature};
 use crate::client::{
     AsType, ClientBinaryOp, ClientBlock, ClientBrowserRead, ClientExpr, ClientLocalId,
     ClientObjectField, ClientStmt, ClientType, ClientUnaryOp, EventCollectionField, EventValue,
@@ -155,7 +157,10 @@ pub struct TypeEnv<'a> {
     signals: &'a [SignalDecl],
     queries: &'a [QueryDecl],
     exprs: Option<&'a ExprArena>,
-    locals: HashMap<ClientLocalId, ClientType>,
+    helper_targets: Option<&'a BTreeMap<HelperCallEdgeId, ClientHelperTargetSignature>>,
+    // Byte counts and timestamps have a floating representation but
+    // integer text. Preserve the initializer's display mode through locals.
+    locals: HashMap<ClientLocalId, (ClientType, Option<BareFloatText>)>,
     local_integer_domains: HashMap<ClientLocalId, IntegerDomain>,
 }
 
@@ -169,6 +174,7 @@ impl<'a> TypeEnv<'a> {
             signals,
             queries: &[],
             exprs,
+            helper_targets: None,
             locals: HashMap::new(),
             local_integer_domains: HashMap::new(),
         }
@@ -185,6 +191,7 @@ impl<'a> TypeEnv<'a> {
             signals,
             queries,
             exprs,
+            helper_targets: None,
             locals: HashMap::new(),
             local_integer_domains: HashMap::new(),
         }
@@ -195,11 +202,26 @@ impl<'a> TypeEnv<'a> {
         Self::new_with_queries(&island.signals, &island.queries, Some(&island.exprs))
     }
 
+    /// Attach resolved standalone client-helper signatures so derived memos
+    /// and bare text slots can observe linked helper return types.
+    pub(crate) fn with_helper_targets(
+        mut self,
+        targets: &'a BTreeMap<HelperCallEdgeId, ClientHelperTargetSignature>,
+    ) -> Self {
+        self.helper_targets = Some(targets);
+        self
+    }
+
     /// Bind a block-local to a type. Local ids are dense per handler
     /// body, so a single environment per body is sufficient; nested
     /// blocks never reuse an id for a different binding.
     pub fn bind_local(&mut self, local: ClientLocalId, ty: ClientType) {
-        self.locals.insert(local, ty);
+        let display = match ty {
+            ClientType::F32 => Some(BareFloatText::F32),
+            ClientType::F64 => Some(BareFloatText::F64),
+            _ => None,
+        };
+        self.locals.insert(local, (ty, display));
     }
 
     /// Bind a block-local's proven Rust fixed-width integer domain.
@@ -211,7 +233,7 @@ impl<'a> TypeEnv<'a> {
     pub fn local_type(&self, local: ClientLocalId) -> ClientType {
         self.locals
             .get(&local)
-            .cloned()
+            .map(|(ty, _)| ty.clone())
             .unwrap_or(ClientType::Unknown)
     }
 
@@ -364,7 +386,12 @@ impl<'a> TypeEnv<'a> {
             ClientExpr::Literal(value) => ClientType::of_value(value),
             ClientExpr::ArrayLit(elems) => {
                 let mut elem_ty: Option<ClientType> = None;
+                let mut nullable = false;
                 for elem in elems {
+                    if matches!(elem, crate::Value::Null) {
+                        nullable = true;
+                        continue;
+                    }
                     let ty = ClientType::of_value(elem);
                     match &elem_ty {
                         None => elem_ty = Some(ty),
@@ -372,7 +399,12 @@ impl<'a> TypeEnv<'a> {
                         Some(_) => return ClientType::vec(ClientType::Unknown),
                     }
                 }
-                ClientType::vec(elem_ty.unwrap_or(ClientType::Unknown))
+                // Some(x) lowers to x, but a neighboring None still proves
+                // these elements optional. Do not guess an all-null type.
+                ClientType::vec(match elem_ty {
+                    Some(ty) if nullable => ClientType::option(ty),
+                    ty => ty.unwrap_or(ClientType::Unknown),
+                })
             }
             ClientExpr::QueryKey(_) => ClientType::vec(ClientType::Unknown),
             ClientExpr::Local(id) => self.local_type(*id),
@@ -423,17 +455,27 @@ impl<'a> TypeEnv<'a> {
                 // cannot see. Keep the stricter float_source check for
                 // precision formatting, which replays every operand on SSR.
                 match (&then_ty, &else_ty) {
-                    (ClientType::F32, ClientType::Unknown | ClientType::Dyn)
-                    | (ClientType::Unknown | ClientType::Dyn, ClientType::F32) => ClientType::F32,
-                    (ClientType::F32, ClientType::F64)
-                        if self.float_source(else_expr, visiting) == Some(false) =>
+                    // Some(x) lowers to x. The other arm can supply the
+                    // optional shape, either as None or a typed Option.
+                    (_, _) if is_null(else_expr) => optional_value(then_ty),
+                    (_, _) if is_null(then_expr) => optional_value(else_ty),
+                    (ClientType::Option(inner), other) if inner.as_ref() == other => then_ty,
+                    (other, ClientType::Option(inner)) if inner.as_ref() == other => else_ty,
+                    _ if pins_f32(&then_ty, &else_ty, else_expr)
+                        || pins_f32(&else_ty, &then_ty, then_expr) =>
                     {
-                        ClientType::F32
+                        if matches!(then_ty, ClientType::Option(_))
+                            || matches!(else_ty, ClientType::Option(_))
+                        {
+                            ClientType::option(ClientType::F32)
+                        } else {
+                            ClientType::F32
+                        }
                     }
-                    (ClientType::F64, ClientType::F32)
-                        if self.float_source(then_expr, visiting) == Some(false) =>
-                    {
-                        ClientType::F32
+                    _ if self.helper_targets.is_some() => {
+                        linked_literal_join(&then_ty, &else_ty, else_expr)
+                            .or_else(|| linked_literal_join(&else_ty, &then_ty, then_expr))
+                            .unwrap_or_else(|| unify(then_ty, else_ty))
                     }
                     _ => unify(then_ty, else_ty),
                 }
@@ -518,11 +560,20 @@ impl<'a> TypeEnv<'a> {
                     .unwrap_or(ClientType::Unknown),
                 _ => ClientType::Unknown,
             },
-            // Helper calls and dynamic indexing have no proof; stay honest.
+            // Helper calls resolve from linked signatures when available;
+            // dynamic indexing has no proof, so stay honest.
             ClientExpr::Call {
                 function: crate::ClientFunctionRef::Runtime(name),
                 ..
             } if name == "format_text" || name == "format_text_attr" => ClientType::String,
+            ClientExpr::Call {
+                function: crate::ClientFunctionRef::Helper { edge, .. },
+                ..
+            } => self
+                .helper_targets
+                .and_then(|targets| targets.get(edge))
+                .map(|sig| sig.return_ty.clone())
+                .unwrap_or(ClientType::Unknown),
             ClientExpr::Index { .. } | ClientExpr::Call { .. } => ClientType::Unknown,
         }
     }
@@ -539,12 +590,25 @@ impl<'a> TypeEnv<'a> {
         visiting: &mut Vec<SignalId>,
     ) -> Option<BareFloatText> {
         use BareFloatText::{Json, F32, F64};
+        if let ClientExpr::Local(id) = expr {
+            return self.locals.get(id)?.1;
+        }
         let native = match self.type_of_inner(expr, visiting) {
             ClientType::F32 => F32,
             ClientType::F64 => F64,
-            // A present optional signal renders its native inner value.
-            // The text binding already renders a missing value as empty.
-            ClientType::Option(inner) if matches!(expr, ClientExpr::SignalRead(_)) => {
+            // A present optional signal or linked helper returns its native
+            // inner value. The binding renders a missing value as empty.
+            ClientType::Option(inner)
+                if matches!(
+                    expr,
+                    ClientExpr::SignalRead(_)
+                        | ClientExpr::Conditional { .. }
+                        | ClientExpr::Call {
+                            function: crate::ClientFunctionRef::Helper { .. },
+                            ..
+                        }
+                ) =>
+            {
                 match *inner {
                     ClientType::F32 => F32,
                     ClientType::F64 => F64,
@@ -606,6 +670,8 @@ impl<'a> TypeEnv<'a> {
                 match (left, right) {
                     (Some(Json), Some(Json)) => Some(Json),
                     (Some(Json), _) | (_, Some(Json)) => None,
+                    (Some(F64), None) if is_null(else_expr) => Some(native),
+                    (None, Some(F64)) if is_null(then_expr) => Some(native),
                     // A typed f32 arm gives the other arm its width even
                     // when that arm reads an untyped prop or shared field.
                     (Some(F32), _) | (_, Some(F32)) | (Some(F64), Some(F64)) => Some(native),
@@ -755,22 +821,29 @@ pub fn block_types(env: &mut TypeEnv<'_>, block: &ClientBlock) {
             ClientStmt::Let {
                 local, ty, value, ..
             } => {
-                let bound = match value {
-                    Some(value) => {
-                        let inferred = env.type_of(value);
-                        if inferred.is_unknown() {
-                            ty.clone()
-                        } else {
-                            inferred
-                        }
-                    }
-                    None => ty.clone(),
-                };
-                env.bind_local(*local, bound);
                 if let Some(value) = value {
+                    let inferred = env.type_of(value);
+                    if inferred.is_unknown() {
+                        // An annotation supplies the display type for an
+                        // opaque initializer. Known values retain their own
+                        // mode, including the integer text of byte counts.
+                        env.bind_local(*local, ty.clone());
+                    } else {
+                        let display = if matches!(
+                            inferred,
+                            ClientType::F32 | ClientType::F64 | ClientType::Option(_)
+                        ) {
+                            env.bare_float_text(value)
+                        } else {
+                            None
+                        };
+                        env.locals.insert(*local, (inferred, display));
+                    }
                     if let Some(domain) = env.integer_domain_of(value) {
                         env.bind_local_integer_domain(*local, domain);
                     }
+                } else {
+                    env.bind_local(*local, ty.clone());
                 }
             }
             ClientStmt::ForRange {
@@ -796,6 +869,67 @@ pub fn block_types(env: &mut TypeEnv<'_>, block: &ClientBlock) {
             }
             _ => {}
         }
+    }
+}
+
+// Some(helper()) is transparent. A nested literal choice such as
+// `if ok { Some(0) } else { None }` can supply the optional shape while
+// the linked helper supplies the width. Check every leaf against both.
+fn linked_literal_join(
+    typed: &ClientType,
+    other: &ClientType,
+    expr: &ClientExpr,
+) -> Option<ClientType> {
+    let expected = if matches!(other, ClientType::Option(_)) {
+        optional_value(typed.clone())
+    } else {
+        typed.clone()
+    };
+    literal_fits_result(expr, &expected).then_some(expected)
+}
+
+fn is_null(expr: &ClientExpr) -> bool {
+    matches!(expr, ClientExpr::Literal(crate::Value::Null))
+}
+
+// Some(x) is transparent in the client expression. Either side can
+// carry the Option shape, independently of which side pins the width.
+// A typed f64 producer, unlike a literal, must never narrow silently.
+fn pins_f32(typed: &ClientType, other: &ClientType, expr: &ClientExpr) -> bool {
+    fn inner(ty: &ClientType) -> &ClientType {
+        match ty {
+            ClientType::Option(value) => value,
+            value => value,
+        }
+    }
+    *inner(typed) == ClientType::F32
+        && (matches!(other, ClientType::Unknown | ClientType::Dyn)
+            || (*inner(other) == ClientType::F64 && nullable_float_literals(expr)))
+}
+
+fn nullable_float_literals(expr: &ClientExpr) -> bool {
+    match expr {
+        ClientExpr::Literal(crate::Value::Float(_) | crate::Value::Null) => true,
+        ClientExpr::Unary {
+            op: ClientUnaryOp::Neg,
+            expr,
+        } => nullable_float_literals(expr),
+        ClientExpr::Binary { op, left, right } if op.inherits_float_width() => {
+            nullable_float_literals(left) && nullable_float_literals(right)
+        }
+        ClientExpr::Conditional {
+            then_expr,
+            else_expr,
+            ..
+        } => nullable_float_literals(then_expr) && nullable_float_literals(else_expr),
+        _ => false,
+    }
+}
+
+fn optional_value(value: ClientType) -> ClientType {
+    match value {
+        ClientType::Unknown | ClientType::Dyn | ClientType::Option(_) => value,
+        inner => ClientType::option(inner),
     }
 }
 
@@ -1122,6 +1256,44 @@ mod tests {
                 assert!(!env.float_width_proven(&expr));
             }
         }
+    }
+
+    #[test]
+    fn nullable_float_choices_preserve_width_in_both_arm_orders() {
+        let mut b = IslandBuilder::new();
+        let rate = b.signal_typed(Value::Float(0.1), ClientType::F32);
+        let double = b.signal_typed(Value::Float(0.1), ClientType::F64);
+        let field = b.signal_typed(Value::Null, ClientType::Unknown);
+        let shared = b.signal_typed(Value::Null, ClientType::Dyn);
+        let island = b.build();
+        let env = TypeEnv::for_island(&island);
+        let choose = |left, right| ClientExpr::Conditional {
+            condition: Box::new(ClientExpr::bool(true)),
+            then_expr: Box::new(left),
+            else_expr: Box::new(right),
+        };
+        let optional = |value| choose(value, ClientExpr::Literal(Value::Null));
+        let rate = ClientExpr::signal_read(rate);
+        let literal = ClientExpr::Binary {
+            op: ClientBinaryOp::Mul,
+            left: Box::new(ClientExpr::float(3.5)),
+            right: Box::new(ClientExpr::float(2.0)),
+        };
+        for (typed, other) in [
+            (optional(rate.clone()), ClientExpr::float(7.0)),
+            (optional(rate.clone()), ClientExpr::signal_read(field)),
+            (optional(rate.clone()), ClientExpr::signal_read(shared)),
+            (optional(rate.clone()), optional(literal.clone())),
+            (rate.clone(), optional(literal)),
+        ] {
+            for expr in [choose(typed.clone(), other.clone()), choose(other, typed)] {
+                assert_eq!(env.type_of(&expr), ClientType::option(ClientType::F32));
+                assert_eq!(env.bare_float_text(&expr), Some(BareFloatText::F32));
+                assert!(!env.float_width_proven(&expr));
+            }
+        }
+        let mixed = choose(optional(rate), ClientExpr::signal_read(double));
+        assert_eq!(env.type_of(&mixed), ClientType::Unknown);
     }
 
     #[test]
@@ -1498,6 +1670,122 @@ mod tests {
         assert_eq!(
             env.type_of(&ClientExpr::signal_read(cell)),
             ClientType::Unknown
+        );
+    }
+
+    #[test]
+    fn linked_fallback_literals_use_the_same_ranges_as_helper_validation() {
+        let targets = BTreeMap::new();
+        let mut env = TypeEnv::new(&[], None).with_helper_targets(&targets);
+        let choose = |left, right| ClientExpr::Conditional {
+            condition: Box::new(ClientExpr::bool(true)),
+            then_expr: Box::new(left),
+            else_expr: Box::new(right),
+        };
+        let id = ClientLocalId(0);
+        for (ty, fallback, expected) in [
+            (ClientType::U32, ClientExpr::int(0), ClientType::U32),
+            (ClientType::U32, ClientExpr::int(-1), ClientType::Unknown),
+            (
+                ClientType::U32,
+                ClientExpr::int(i64::from(u32::MAX) + 1),
+                ClientType::Unknown,
+            ),
+            (ClientType::U64, ClientExpr::int(0), ClientType::Unknown),
+            (
+                ClientType::option(ClientType::U32),
+                ClientExpr::int(0),
+                ClientType::option(ClientType::U32),
+            ),
+            (
+                ClientType::vec(ClientType::String),
+                ClientExpr::ArrayLit(vec![]),
+                ClientType::vec(ClientType::String),
+            ),
+        ] {
+            env.bind_local(id, ty);
+            let fallback = choose(fallback.clone(), fallback);
+            let local = ClientExpr::local(id);
+            assert_eq!(
+                env.type_of(&choose(local.clone(), fallback.clone())),
+                expected
+            );
+            assert_eq!(env.type_of(&choose(fallback, local)), expected);
+        }
+        for (ty, fallback, inner) in [
+            (ClientType::U32, ClientExpr::int(0), ClientType::U32),
+            (
+                ClientType::option(ClientType::U32),
+                ClientExpr::int(0),
+                ClientType::U32,
+            ),
+            (
+                ClientType::U64,
+                ClientExpr::Literal(Value::BigInt(0)),
+                ClientType::U64,
+            ),
+            (
+                ClientType::vec(ClientType::String),
+                ClientExpr::ArrayLit(vec![]),
+                ClientType::vec(ClientType::String),
+            ),
+        ] {
+            env.bind_local(id, ty);
+            let fallback = choose(fallback, ClientExpr::Literal(Value::Null));
+            let local = ClientExpr::local(id);
+            for expr in [
+                choose(local.clone(), fallback.clone()),
+                choose(fallback, local),
+            ] {
+                assert_eq!(env.type_of(&expr), ClientType::option(inner.clone()));
+            }
+        }
+        env.bind_local(id, ClientType::U32);
+        let invalid = choose(ClientExpr::int(-1), ClientExpr::Literal(Value::Null));
+        assert_eq!(
+            env.type_of(&choose(ClientExpr::local(id), invalid)),
+            ClientType::Unknown
+        );
+    }
+
+    #[test]
+    fn handler_locals_preserve_the_display_mode_of_optional_numbers() {
+        let mut b = IslandBuilder::new();
+        let amount = b.signal_typed(Value::Null, ClientType::option(ClientType::F64));
+        let opaque = b.signal_typed(Value::Null, ClientType::Unknown);
+        let island = b.build();
+        let mut env = TypeEnv::for_island(&island);
+        let total = ClientExpr::QueryRead {
+            id: QueryId(0),
+            accessor: QueryAccessor::DownloadTotal,
+        };
+        let block = ClientBlock::from_stmts(vec![
+            ClientStmt::let_value(ClientLocalId(0), "total", ClientType::Unknown, total),
+            ClientStmt::let_value(
+                ClientLocalId(1),
+                "price",
+                ClientType::Unknown,
+                ClientExpr::signal_read(amount),
+            ),
+            ClientStmt::let_value(
+                ClientLocalId(2),
+                "declared",
+                ClientType::F64,
+                ClientExpr::signal_read(opaque),
+            ),
+        ]);
+        block_types(&mut env, &block);
+        assert_eq!(
+            env.bare_float_text(&ClientExpr::local(ClientLocalId(0))),
+            None
+        );
+        assert_eq!(
+            env.bare_float_text(&ClientExpr::local(ClientLocalId(1))),
+            Some(BareFloatText::F64)
+        );
+        assert_eq!(
+            env.bare_float_text(&ClientExpr::local(ClientLocalId(2))),
+            Some(BareFloatText::F64)
         );
     }
 

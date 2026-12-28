@@ -44,6 +44,17 @@ pub fn routes() -> Router {
 }
 ```
 
+`Shell` defaults to `Shell<NoLoader>`. When your router holds a [`PageState`](/docs/framework/page-router#load-data-and-check-access), parameterize `Shell` with that state's loader so `.fallback(missing)` matches `Router<AppState>`:
+
+```rust filename="src/app/mod.rs"
+use axum::response::IntoResponse;
+use proa::axum::{PageState, Shell};
+
+async fn missing(shell: Shell<<AppState as PageState>::Loader>) -> impl IntoResponse {
+    shell.render(NotFoundPage)
+}
+```
+
 Import `Home`, `SiteLayout` and `NotFoundPage` from their modules. Set the actual status in the Page's head hook. Without that step a Page named `NotFoundPage` can still send 200.
 
 ```rust filename="src/app/not_found.rs" check="not_found"

@@ -380,6 +380,7 @@ fn expand_rsjs(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
         direct_component_edges,
         shared_state_provider_sites,
         direct_helper_edges,
+        memo_sources,
         server_expressions,
         direct_component_site_nodes,
         mut inbound_inputs,
@@ -832,7 +833,12 @@ fn expand_rsjs(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
         &fragment_asset_id,
         &signal_initializers,
         &shared_state_initializers,
-        &query_initializers,
+        emit_rust::ServerSources {
+            queries: &query_initializers,
+            helpers: &direct_helper_edges,
+            memos: &memo_sources,
+            signals: &island.signals,
+        },
         &mutation_initializers,
         &prelude_signal_ids,
         &prelude_shared_store_ids,
@@ -1831,7 +1837,7 @@ fn emit_helper_edge_records(
                     rsjs_ir::IntegerDomain::I64 => quote! { ::core::primitive::i64 },
                     rsjs_ir::IntegerDomain::U64 => quote! { ::core::primitive::u64 },
                 };
-                let inferred_args = (0..edge.argument_count)
+                let inferred_args = (0..edge.arguments.len())
                     .map(|_| quote! { _ })
                     .collect::<Vec<_>>();
                 quote! {
@@ -4438,6 +4444,9 @@ fn collect_source_expr_ide_hints(expr: &syn::Expr, hints: &mut Vec<TokenStream2>
     }
 
     match expr {
+        // A standalone `let _ = &None` has no expected Option type.
+        // Its enclosing helper call supplies that context during replay.
+        syn::Expr::Path(path) if path.path.is_ident("None") => {}
         syn::Expr::Path(path) if path.qself.is_none() => hints.push(quote! { let _ = &(#path); }),
         syn::Expr::Field(_) | syn::Expr::Index(_) => hints.push(quote! { let _ = &(#expr); }),
         syn::Expr::MethodCall(method) if method.method == "contains" => {
@@ -5672,7 +5681,7 @@ mod tests {
         let edges = [analyze::DirectHelperSourceEdge {
             local_id: 3,
             helper_path: syn::parse_quote!(ImportedAlias),
-            argument_count: 2,
+            arguments: vec![syn::parse_quote!(0); 2],
             expected_return_domain: Some(rsjs_ir::IntegerDomain::U32),
         }];
         let tokens = emit_helper_edge_records(
@@ -5790,13 +5799,13 @@ mod tests {
             analyze::DirectHelperSourceEdge {
                 local_id: 0,
                 helper_path: syn::parse_quote!(dead_server_helper),
-                argument_count: 0,
+                arguments: vec![],
                 expected_return_domain: None,
             },
             analyze::DirectHelperSourceEdge {
                 local_id: 1,
                 helper_path: syn::parse_quote!(labels::pluralize),
-                argument_count: 1,
+                arguments: vec![syn::parse_quote!(0); 1],
                 expected_return_domain: None,
             },
         ];
@@ -5985,7 +5994,7 @@ mod tests {
         let helper_edges = [analyze::DirectHelperSourceEdge {
             local_id: 2,
             helper_path: syn::parse_quote!(labels::normalize),
-            argument_count: 1,
+            arguments: vec![syn::parse_quote!(0); 1],
             expected_return_domain: None,
         }];
         let value = analyze::DirectPayloadHandlerValue {

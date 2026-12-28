@@ -7,9 +7,9 @@
 //! built, so a server with such a route never starts.
 //!
 //! Precision comes before recall. A literal is checked only when it is the
-//! path argument of `route`, `route_service`, `nest` or `nest_service`, in a
-//! file where the receiver can be traced to an Axum router. The check targets
-//! the Axum version used by Proa.
+//! path argument of `route`, `route_service`, `nest`, `nest_service`, `page`
+//! or `page_html`, in a file where the receiver can be traced to an Axum
+//! router. The check targets the Axum version used by Proa.
 //! The file goes through `proa::axum`, or its package depends on `proa`.
 //! A package whose `axum` requirement is below 0.8, its own or the one it
 //! inherits from its workspace, builds its own routers with that older Axum,
@@ -36,6 +36,13 @@ enum Origin {
     Package,
     /// Proa's own Axum 0.8: the router `proa::axum::router_from_spec` returns.
     Proa,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum RouteKind {
+    Standard,
+    Nest,
+    Page,
 }
 
 /// `path` locates the file on disk; `display` is the path diagnostics print.
@@ -75,8 +82,8 @@ pub(super) fn lint_route_paths(
         let start = literal.span().start();
         (start.line, start.column)
     });
-    for (literal, nested, _) in calls.found {
-        diagnostics.push(diagnostic(display, source, &literal, nested));
+    for (literal, kind, _) in calls.found {
+        diagnostics.push(diagnostic(display, source, &literal, kind));
     }
 }
 
@@ -88,7 +95,7 @@ struct AxumUsage {
     /// Some path or import goes through `proa::axum` or `proa_framework_axum`.
     proa_axum: bool,
     page_routes: bool,
-    shell_types: HashSet<String>,
+    shell_types: std::collections::BTreeMap<String, bool>,
     // A false binding lets an imported custom type or function shadow an Axum name.
     router_types: std::collections::BTreeMap<String, bool>,
     spec_functions: std::collections::BTreeMap<String, bool>,
@@ -112,7 +119,7 @@ impl AxumUsage {
                 self.router_types.extend(parent.router_types.clone());
                 self.spec_functions.extend(parent.spec_functions.clone());
                 self.page_routes |= parent.page_routes;
-                self.shell_types.extend(parent.shell_types.iter().cloned());
+                self.shell_types.extend(parent.shell_types.clone());
             }
         }
         for item in items {
@@ -122,15 +129,15 @@ impl AxumUsage {
                     self.spec_functions.insert(f.sig.ident.to_string(), false);
                 }
                 syn::Item::Type(ty) => {
-                    self.shell_types.remove(&ty.ident.to_string());
+                    self.shell_types.insert(ty.ident.to_string(), false);
                     self.router_types.insert(ty.ident.to_string(), false);
                 }
                 syn::Item::Struct(s) => {
-                    self.shell_types.remove(&s.ident.to_string());
+                    self.shell_types.insert(s.ident.to_string(), false);
                     self.router_types.insert(s.ident.to_string(), false);
                 }
                 syn::Item::Enum(e) => {
-                    self.shell_types.remove(&e.ident.to_string());
+                    self.shell_types.insert(e.ident.to_string(), false);
                     self.router_types.insert(e.ident.to_string(), false);
                 }
                 _ => {}
@@ -154,6 +161,16 @@ impl AxumUsage {
             }
             syn::UseTree::Name(_) | syn::UseTree::Rename(_) | syn::UseTree::Glob(_) => {
                 self.record(prefix);
+                if matches!(tree, syn::UseTree::Glob(_)) {
+                    if through_proa_axum(prefix) {
+                        self.page_routes = true;
+                        self.shell_types.entry("Shell".to_owned()).or_insert(true);
+                        self.spec_functions
+                            .entry("router_from_spec".to_owned())
+                            .or_insert(true);
+                    }
+                    return;
+                }
                 let (name, alias) = match tree {
                     syn::UseTree::Name(item) => (&item.ident, &item.ident),
                     syn::UseTree::Rename(item) => (&item.ident, &item.rename),
@@ -168,13 +185,9 @@ impl AxumUsage {
                     || parent.is_some_and(|p| p.spec_functions.get(&name) == Some(&true));
                 self.page_routes |= name == "PageRoutes"
                     && (through_proa_axum(prefix) || parent.is_some_and(|p| p.page_routes));
-                if (name == "Shell" && through_proa_axum(prefix))
-                    || parent.is_some_and(|p| p.shell_types.contains(&name))
-                {
-                    self.shell_types.insert(alias.to_string());
-                } else {
-                    self.shell_types.remove(&alias.to_string());
-                }
+                let is_shell = (name == "Shell" && through_proa_axum(prefix))
+                    || parent.is_some_and(|p| p.shell_types.get(&name) == Some(&true));
+                self.shell_types.insert(alias.to_string(), is_shell);
                 self.router_types.insert(alias.to_string(), is_router);
                 self.spec_functions.insert(alias.to_string(), is_spec);
             }
@@ -228,7 +241,7 @@ struct RouteCalls {
     routers: std::collections::BTreeMap<String, Origin>,
     shells: HashSet<String>,
     pages: HashSet<LineColumn>,
-    found: Vec<(syn::LitStr, bool, Origin)>,
+    found: Vec<(syn::LitStr, RouteKind, Origin)>,
 }
 
 fn string_literal(expr: &Expr) -> Option<&syn::LitStr> {
@@ -345,7 +358,7 @@ impl RouteCalls {
         let path = path_segments(&ty.path);
         self.bind(pattern, self.router_type(&path).then_some(Origin::Package));
         let shell = match path.as_slice() {
-            [name] => self.usage.shell_types.contains(name),
+            [name] => self.usage.shell_types.get(name) == Some(&true),
             [prefix @ .., name] => name == "Shell" && through_proa_axum(prefix),
             _ => false,
         };
@@ -482,24 +495,27 @@ impl<'ast> Visit<'ast> for RouteCalls {
 
     fn visit_expr_method_call(&mut self, node: &'ast ExprMethodCall) {
         let method = node.method.to_string();
-        let page = match (method.as_str(), node.args.len()) {
-            ("page" | "page_html", 2) => {
-                self.usage.page_routes && self.router(&node.receiver).is_some()
-            }
-            ("render", 1) => {
-                matches!(&*node.receiver, Expr::Path(p) if p.path.get_ident().is_some_and(|id| self.shells.contains(&id.to_string())))
-            }
-            _ => false,
-        };
-        if page {
+        let page = matches!(method.as_str(), "page" | "page_html") && self.usage.page_routes;
+        if method == "render"
+            && node.args.len() == 1
+            && matches!(&*node.receiver, Expr::Path(p) if p.path.get_ident().is_some_and(|id| self.shells.contains(&id.to_string())))
+        {
             self.pages.insert(node.method.span().start());
         }
-        if ROUTER_METHODS.contains(&method.as_str()) && node.args.len() == 2 {
-            if let (Some(origin), Some(literal)) =
-                (self.router(&node.receiver), string_literal(&node.args[0]))
-            {
-                self.found
-                    .push((literal.clone(), method.starts_with("nest"), origin));
+        if (ROUTER_METHODS.contains(&method.as_str()) || page) && node.args.len() == 2 {
+            if let Some(origin) = self.router(&node.receiver) {
+                if page {
+                    self.pages.insert(node.method.span().start());
+                }
+                if let Some(literal) = string_literal(&node.args[0]) {
+                    let origin = if page { Origin::Proa } else { origin };
+                    let kind = match method.as_str() {
+                        "page" => RouteKind::Page,
+                        "nest" | "nest_service" => RouteKind::Nest,
+                        _ => RouteKind::Standard,
+                    };
+                    self.found.push((literal.clone(), kind, origin));
+                }
             }
         }
         visit::visit_expr_method_call(self, node);
@@ -523,37 +539,72 @@ fn express_segments(path: &str) -> Vec<(usize, &str)> {
     found
 }
 
-/// The path rewritten for Axum 0.8, and whether every capture kept a name.
-/// A wildcard is dropped from a nest prefix, which may not contain one.
-/// `None` when nothing remains to mount at.
-fn corrected_path(path: &str, nested: bool) -> Option<(String, bool)> {
+/// Only offer a replacement for complete, unambiguous path segments. Check
+/// *every* capture, including ones already in Axum syntax. In particular,
+/// rewriting an earlier `:org` cannot make a later catch-all safe for `.page`.
+fn corrected_path(path: &str, nested: bool) -> Result<(String, bool), &'static str> {
+    const MANUAL: &str = "rewrite this path by hand using `{name}` for a capture and a single `{*rest}` for a final wildcard";
     let mut named = true;
     let mut segments = Vec::new();
-    for segment in path.split('/') {
-        if let Some(name) = segment.strip_prefix(':') {
-            named &= !name.is_empty();
-            segments.push(format!(
-                "{{{}}}",
-                if name.is_empty() { "name" } else { name }
-            ));
+    let mut captures = 0;
+    let mut parts = path.split('/').peekable();
+    while let Some(segment) = parts.next() {
+        let (wildcard, name, express) = if let Some(name) = segment.strip_prefix(':') {
+            (false, name, true)
         } else if let Some(name) = segment.strip_prefix('*') {
+            (true, name, true)
+        } else if let Some(name) = segment.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+            (
+                name.starts_with('*'),
+                name.strip_prefix('*').unwrap_or(name),
+                false,
+            )
+        } else if segment.contains(['{', '}']) {
+            return Err(MANUAL);
+        } else {
+            segments.push(segment.to_owned());
+            continue;
+        };
+        if (!express && name.is_empty())
+            || !name
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+        {
+            return Err(MANUAL);
+        }
+        if wildcard {
+            if parts.peek().is_some() || (nested && !express) {
+                return Err(MANUAL);
+            }
             if nested {
                 continue;
             }
-            named &= !name.is_empty();
-            segments.push(format!(
-                "{{*{}}}",
-                if name.is_empty() { "rest" } else { name }
-            ));
         } else {
-            segments.push(segment.to_owned());
+            // Axum 0.8's matcher normalizes captures to the letters a..z
+            // and panics on reaching the end of that range.
+            captures += 1;
+            if captures >= 26 {
+                return Err(MANUAL);
+            }
         }
+        named &= !name.is_empty();
+        let name = match (wildcard, name) {
+            (true, "") => "rest",
+            (false, "") => "name",
+            _ => name,
+        };
+        let star = if wildcard { "*" } else { "" };
+        segments.push(format!("{{{star}{name}}}"));
     }
     let corrected = segments.join("/");
-    (corrected.len() > 1 || !nested).then_some((corrected, named))
+    if nested && corrected.len() <= 1 {
+        return Err("a router cannot be nested at `/`: `merge` the router, or mount the service with `fallback_service`");
+    }
+    Ok((corrected, named))
 }
 
-fn diagnostic(path: &Path, source: &str, literal: &syn::LitStr, nested: bool) -> Diagnostic {
+fn diagnostic(path: &Path, source: &str, literal: &syn::LitStr, kind: RouteKind) -> Diagnostic {
+    let nested = kind == RouteKind::Nest;
     let value = literal.value();
     let (offset, segment) = express_segments(&value)[0];
     let wildcard = segment.starts_with('*');
@@ -605,7 +656,12 @@ fn diagnostic(path: &Path, source: &str, literal: &syn::LitStr, nested: bool) ->
     .with_label(SourceLabel::new(range, source, label, true))
     .with_note(format!("Axum 0.8 panics while the router is built (\"Path segments must not start with `{sigil}`\"), so the server exits at startup instead of serving requests"));
     match corrected_path(&value, nested) {
-        Some((corrected, named)) => diagnostic.with_suggestion(Suggestion {
+        Ok((corrected, _)) if kind == RouteKind::Page && corrected.contains("/{*") => diagnostic.with_help(
+            format!(
+                "`.page(...)` cannot mount a trailing wildcard alongside its `/index.md` Markdown route; use `.page_html(\"{corrected}\", ...)` or serve Markdown on an explicit route"
+            ),
+        ),
+        Ok((corrected, named)) => diagnostic.with_suggestion(Suggestion {
             message: if named {
                 "write the path as".to_owned()
             } else {
@@ -619,9 +675,7 @@ fn diagnostic(path: &Path, source: &str, literal: &syn::LitStr, nested: bool) ->
                 SuggestionApplicability::MaybeIncorrect
             },
         }),
-        None => diagnostic.with_help(
-            "a router cannot be nested at `/`: `merge` the router, or mount the service with `fallback_service`",
-        ),
+        Err(help) => diagnostic.with_help(help),
     }
 }
 
@@ -842,7 +896,7 @@ mod tests {
 
     #[test]
     fn corrected_paths_use_braces_and_drop_nest_wildcards() {
-        let fixed = |path, nested| corrected_path(path, nested);
+        let fixed = |path, nested| corrected_path(path, nested).ok();
         assert_eq!(
             fixed("/issues/:id", false),
             Some(("/issues/{id}".into(), true))

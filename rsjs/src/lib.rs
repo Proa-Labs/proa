@@ -405,14 +405,14 @@ pub mod __private {
         COMPONENT_SOURCE_KEY_VERSION,
     };
     pub use crate::linked_render::{
-        linked_owner_value, LinkedMarkerAttr, LinkedRenderBoundary,
+        linked_owner_value, BorrowText, HelperArgument, LinkedMarkerAttr, LinkedRenderBoundary,
         LinkedSharedStateProviderChildren, LinkedTextBinding,
     };
     pub use crate::shared_state_abi::{
         SharedStateAbi, SharedStateAbiSchemaStatus, SharedStateAbiWitness,
         SHARED_STATE_ABI_WITNESS_MAGIC, SHARED_STATE_ABI_WITNESS_VERSION,
     };
-    pub use crate::text_format::TextString;
+    pub use crate::text_format::{BareText, TextString};
     pub use proa_core::RsjsLinkedProviderOccurrenceKey;
     pub use rsjs_transport::{
         encode_semantic_identity, ComponentDefinitionRecord, ComponentEdgeRecord,

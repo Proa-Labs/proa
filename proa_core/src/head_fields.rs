@@ -19,6 +19,11 @@ use extended::{ExtendedHead, PreparedExtended};
 fn invalid() -> WriteError {
     WriteError::render("invalid managed head value")
 }
+pub(crate) fn missing_url_policy() -> WriteError {
+    WriteError::render(
+        "missing trusted URL policy. Configure `HeadConfig::default().with_urls(HeadUrlPolicy::new(origin, mount)?)` before `.with_defaults(...)` and install the config with `.with_head(...)`.",
+    )
+}
 pub fn text(value: &str) -> Result<(), WriteError> {
     if value.len() > VALUE_LIMIT {
         Err(invalid())
@@ -36,9 +41,12 @@ pub struct HeadUrlPolicy {
     asset_path: Option<String>,
 }
 impl HeadUrlPolicy {
+    /// Resolve head URLs against a trusted public origin and application mount.
+    /// Both `"/"` and the empty mount from [`crate::BasePath::default`] mean root.
     pub fn new(origin: &str, mount: &str) -> Result<Self, WriteError> {
         let mut base = Url::parse(origin).map_err(|_| invalid())?;
         validate_url(&base)?;
+        let mount = if mount.is_empty() { "/" } else { mount };
         if base.path() != "/"
             || base.query().is_some()
             || base.fragment().is_some()
@@ -255,7 +263,7 @@ impl HeadFields {
         })?;
         let canonical = std::mem::take(&mut metadata.canonical).try_map(|value| {
             policy
-                .ok_or_else(|| WriteError::render("missing trusted URL policy"))?
+                .ok_or_else(missing_url_policy)?
                 .resolve(&value, false)
                 .map(Arc::from)
         })?;
@@ -696,7 +704,8 @@ impl HeadFields {
             text(value)?;
         }
         if let Some(Some(url)) = &mut patch.scalars[2] {
-            *url = Cow::<str>::Owned(policy.ok_or_else(invalid)?.resolve(url, false)?).into();
+            *url = Cow::<str>::Owned(policy.ok_or_else(missing_url_policy)?.resolve(url, false)?)
+                .into();
         }
         let mut count = patch.locales.as_ref().map_or(0, Vec::len);
         for list in [&mut patch.images, &mut patch.audio, &mut patch.video]
@@ -708,7 +717,7 @@ impl HeadFields {
                 return Err(invalid());
             }
             for media in list {
-                media.resolve(policy.ok_or_else(invalid)?)?;
+                media.resolve(policy.ok_or_else(missing_url_policy)?)?;
             }
         }
         if count > SLOT_LIMIT {
@@ -1021,6 +1030,89 @@ mod url_policy_tests {
         assert_eq!(
             policy.resolve("/_proa/immutable/og.png", false).unwrap(),
             "https://shop.example/_proa/immutable/og.png"
+        );
+    }
+
+    #[test]
+    fn empty_mount_from_default_base_path_normalizes_to_root() {
+        let base_path = crate::BasePath::default();
+        let policy = HeadUrlPolicy::new("https://shop.example", base_path.as_str()).unwrap();
+        assert_eq!(
+            policy.resolve("/issues/42", false).unwrap(),
+            "https://shop.example/issues/42"
+        );
+        for invalid in [
+            "relative",
+            "//other.example",
+            "/../other",
+            "/%2f",
+            "/?token",
+            "/#docs",
+        ] {
+            assert!(
+                HeadUrlPolicy::new("https://shop.example", invalid).is_err(),
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_url_policy_explains_how_to_configure_head_urls() {
+        use crate::{HeadConfig, HeadMedia, HeadMetadata, OpenGraph, Twitter, TwitterCard};
+
+        let assert_missing = |err: crate::WriteError, label: &str| {
+            let msg = err.to_string();
+            assert!(
+                msg.contains("missing trusted URL policy")
+                    && msg.contains(".with_urls(HeadUrlPolicy::new(")
+                    && msg.contains("before `.with_defaults(...)`"),
+                "{label}: unexpected error: {msg}"
+            );
+        };
+
+        assert_missing(
+            HeadConfig::default()
+                .with_defaults(|head| head.canonical("/issues"))
+                .unwrap_err(),
+            "canonical",
+        );
+        assert_missing(
+            HeadConfig::default()
+                .with_defaults(|head| head.og_image("/og.png"))
+                .unwrap_err(),
+            "og_image",
+        );
+        assert_missing(
+            HeadConfig::default()
+                .with_defaults(|head| head.open_graph(OpenGraph::new().url("/issues")))
+                .unwrap_err(),
+            "open_graph.url",
+        );
+        assert_missing(
+            HeadConfig::default()
+                .with_defaults(|head| {
+                    head.metadata(HeadMetadata {
+                        twitter: Twitter::new()
+                            .card(TwitterCard::SummaryLargeImage)
+                            .image(HeadMedia::new("/twitter.png"))
+                            .into(),
+                        ..Default::default()
+                    })
+                })
+                .unwrap_err(),
+            "twitter.image",
+        );
+        assert_missing(
+            HeadConfig::default()
+                .with_defaults(|head| head.icon("/favicon.svg"))
+                .unwrap_err(),
+            "icon",
+        );
+        assert_missing(
+            HeadConfig::default()
+                .with_defaults(|head| head.stylesheet("app", "/app.css"))
+                .unwrap_err(),
+            "stylesheet",
         );
     }
 }

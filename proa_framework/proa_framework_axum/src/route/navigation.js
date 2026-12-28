@@ -12,10 +12,20 @@ const selection = ['aria-current', 'data-active'];
 const nativeLink = '[data-proa-reload], [download], [rel~="external"], [rel~="noreferrer"], [referrerpolicy], [ping], [attributionsrc]';
 const asset = /\.(?:md|xml|json|txt|pdf|css|m?js|png|jpe?g|svg|webp|zip)$/i;
 const runtime = () => globalThis[Symbol.for('rsjs.page-runtime')];
+// streamRuntimeTag is supplied by the server from proa_stream.
+const streamSwapPattern = /^(?:\$proa\(\d+\)|\$proaBatch\(\[\d+(?:,\d+)*\]\));$/;
+const streamTimeoutPattern = /^proa:timeout:\d+$/;
 const base = new URL('../', import.meta.url).pathname.replace(/\/$/, '');
 const loads = new Map();
 const targets = new Map();
 let runtimeUrl;
+
+function isStreamScript(script, boot) {
+  if (script.hasAttribute('src') || script.hasAttribute('type')) return false;
+  if (!(boot.compareDocumentPosition(script) & Node.DOCUMENT_POSITION_FOLLOWING)) return false;
+  const text = script.textContent || '';
+  return streamSwapPattern.test(text) || `<script>${text}</script>` === streamRuntimeTag;
+}
 
 function between(doc, start, end) {
   const range = doc.createRange();
@@ -28,7 +38,7 @@ function between(doc, start, end) {
 // Compare server snapshots, never the live DOM after a visitor has opened
 // menus, filled inputs or hydrated an island. Clone just the parts outside
 // the child outlet. Nested layouts and the Page itself are not in this copy.
-function signature(range) {
+function signature(range, initial) {
   const fragment = range.cloneContents();
   // The first response has linked RSJS assets at the end of <body>.
   // Subsequent responses carry them separately. Keep the rest of a
@@ -37,6 +47,18 @@ function signature(range) {
   if (boot) {
     for (const node of fragment.querySelectorAll('link[rel="modulepreload"], script[type="module"][src], script#__proa')) {
       if (!node.closest('[data-proa-once]') && (boot.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)) node.remove();
+    }
+    if (initial) {
+      for (const script of fragment.querySelectorAll('script:not([src], [type])')) {
+        if (!script.closest('[data-proa-once]') && isStreamScript(script, boot)) script.remove();
+      }
+      const comments = document.createTreeWalker(fragment, NodeFilter.SHOW_COMMENT);
+      const timeouts = [];
+      for (let node; (node = comments.nextNode());) {
+        if (streamTimeoutPattern.test(node.data) &&
+            (boot.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)) timeouts.push(node);
+      }
+      for (const node of timeouts) node.remove();
     }
     // A CDN can append a module and a newline to full HTML only. Ignore
     // HTML whitespace left after the bootstrap at the very end of the
@@ -57,6 +79,9 @@ function signature(range) {
   // isEqualNode ignores a template's separate DocumentFragment. Compare its
   // serialized contents (including nested templates) on the clone only.
   for (const item of fragment.querySelectorAll('template')) item.append(item.innerHTML);
+  // A Suspense swap can leave adjacent text nodes ("Hi ", "Ada", "!").
+  // The same HTML parsed in one pass has a single node. Only join the copy.
+  fragment.normalize();
   return fragment;
 }
 
@@ -65,13 +90,15 @@ function snapshot(doc) {
   if (!boot || boot.src !== import.meta.url || !doc.body.contains(boot) ||
       doc.querySelectorAll(bootstrap).length !== 1 || doc.querySelector('base, #rsjs-query-seed-table, #rsjs-shared-state-seed-table')) return null;
 
+  const initial = doc === document;
   // A script that binds once on DOMContentLoaded would leave replacement
   // content inert. Only the explicitly shared scripts and linked RSJS
-  // modules can outlive their original document.
+  // modules can outlive their original document. A full response can also
+  // carry completed Proa swaps. Never accept them in a destination.
   for (const script of doc.scripts) {
     if (script === boot || script.matches('[type="application/json"], [type="application/ld+json"]') ||
-        script.closest('[data-proa-once], noscript')) continue;
-    if (doc !== document || script.type !== 'module' || !script.src ||
+        script.closest('[data-proa-once], noscript') || (initial && isStreamScript(script, boot))) continue;
+    if (!initial || script.type !== 'module' || !script.src ||
         !(boot.compareDocumentPosition(script) & Node.DOCUMENT_POSITION_FOLLOWING)) return null;
     // An unmarked application module after a custom document's outlet
     // cannot be mistaken for the first script of the linked runtime.
@@ -103,8 +130,8 @@ function snapshot(doc) {
     const parent = frames[index - 1];
     const before = between(doc, parent?.start, frame.start);
     const after = between(doc, frame.end, parent?.end);
-    frame.before = signature(before);
-    frame.after = signature(after);
+    frame.before = signature(before, initial);
+    frame.after = signature(after, initial);
     frame.links = links.filter(a => before.intersectsNode(a) || after.intersectsNode(a));
   }
   // Keep styles, fonts and executable head scripts only when the document

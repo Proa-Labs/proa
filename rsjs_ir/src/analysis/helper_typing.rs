@@ -1575,6 +1575,24 @@ enum AssignmentContext {
     HelperArgument,
 }
 
+/// A literal fallback can take the concrete type of the other result arm.
+/// Use normal expression assignment rules here. In particular, a Number
+/// literal can only become BigInt at an actual helper parameter boundary.
+pub(super) fn literal_fits_result(expr: &ClientExpr, expected: &ClientType) -> bool {
+    match expr {
+        ClientExpr::Literal(value @ (Value::Int(_) | Value::BigInt(_) | Value::Null)) => {
+            is_assignable(&infer_literal(value), expected)
+        }
+        ClientExpr::ArrayLit(elements) => is_assignable(&infer_array_literal(elements), expected),
+        ClientExpr::Conditional {
+            then_expr,
+            else_expr,
+            ..
+        } => literal_fits_result(then_expr, expected) && literal_fits_result(else_expr, expected),
+        _ => false,
+    }
+}
+
 fn is_assignable(actual: &ClientHelperInferredType, expected: &ClientType) -> bool {
     is_assignable_in_context(actual, expected, AssignmentContext::Strict)
 }

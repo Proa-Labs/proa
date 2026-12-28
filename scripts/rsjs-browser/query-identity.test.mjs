@@ -5,6 +5,12 @@ import assert from 'node:assert/strict';
 import { linkedTest } from './linked.mjs';
 
 linkedTest('query-identity', async ({ page, hydrate }) => {
+    const checkStatus = async () => {
+        assert.equal(await page.locator('#save-state').getAttribute('title'), 'idle');
+        assert.equal(await page.locator('#save-state').textContent(), 'success');
+        assert.equal(await page.locator('#has-saved').textContent(), 'false');
+    };
+    await checkStatus();
     const read = () => page.locator('p').allTextContents();
     const comparison = () => page.locator('strong').allTextContents();
     const expected = ['even', 'odd', 'café', 'odd', 'small', 'signed', 'penultimate', 'last', 'optional'];
@@ -19,6 +25,7 @@ linkedTest('query-identity', async ({ page, hydrate }) => {
     });
     assert.deepEqual(await comparison(), ['true', 'false']);
     await hydrate();
+    await checkStatus();
     assert.deepEqual(await read(), expected);
     assert.deepEqual(await comparison(), ['true', 'false']);
     await page.getByRole('button', { name: 'Switch row' }).click();
@@ -54,6 +61,8 @@ linkedTest('query-identity', async ({ page, hydrate }) => {
         const { rsjs } = await import('/rsjs-runtime-query.js');
         await rsjs.mutation(['save', 9007199254740993n]).run('update');
     });
+    assert.equal(await page.locator('#save-state').getAttribute('title'), 'success');
+    assert.equal(await page.locator('#has-saved').textContent(), 'true');
     const afterSave = expected.with(1, '').with(3, '');
     assert.deepEqual(await read(), afterSave);
     await page.evaluate(async () => {

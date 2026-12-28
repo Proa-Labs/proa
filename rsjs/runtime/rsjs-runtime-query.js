@@ -287,7 +287,11 @@ function make_entry(initial) {
         // status: 'idle' | 'loading' | 'success' | 'error' | 'refetching'
         status: initial?.data !== undefined ? 'success' : 'idle',
         is_stale: false,
-        data_updated_at: initial?.data_updated_at ?? 0,
+        // Null means no completed write. The clock can legitimately return
+        // zero, which is also the wire sentinel for undated server data.
+        data_updated_at: initial?.data_updated_at ?? null,
+        seeded_at: null,
+        reset_pending: false,
         error_updated_at: initial?.error_updated_at ?? 0,
         fetch_count: initial?.data !== undefined ? 1 : 0,
         download_loaded: 0,
@@ -342,6 +346,9 @@ const PAGE_DEHYDRATED = new Map();
 // for each element instead of using a page-global "parsed once" latch, so
 // later tables and in-place morph updates are consumed incrementally.
 let PAGE_DEHYDRATED_TABLE_SOURCES = new WeakMap();
+// An island can hydrate long after navigation. Only the original document's
+// table may use navigation time. Streamed and replacement tables start fresh.
+let initial_page_table = globalThis.document?.getElementById?.('rsjs-query-seed-table');
 // Two-level fallback dehydration index: island id -> query id -> { data, ... }.
 // Macro-emitted registrations pass their hydrated root so the runtime can read
 // the adjacent per-instance blob. This map remains for public `rsjs.query(...)`
@@ -400,7 +407,7 @@ function normalized_seed_rank(rank, state) {
     return JSON.stringify(state);
 }
 
-function reconcile_ranked_ssr_seed(skey, state, rank) {
+function reconcile_ranked_ssr_seed(skey, { state, rank, seeded_at }) {
     const entry = CACHE.get(skey);
     if (!entry || entry._rsjs_seed_rank === null || entry.in_flight) return;
     if (
@@ -415,7 +422,8 @@ function reconcile_ranked_ssr_seed(skey, state, rank) {
     entry.status =
         state.data !== undefined ? 'success' : state.error !== undefined ? 'error' : 'idle';
     entry.is_stale = Boolean(state.is_stale);
-    entry.data_updated_at = state.data_updated_at ?? 0;
+    entry.data_updated_at = state.data_updated_at || null;
+    entry.seeded_at = state.data !== undefined && !entry.data_updated_at ? seeded_at : null;
     entry.error_updated_at = state.error_updated_at ?? 0;
     entry.fetch_count = state.fetch_count ?? (state.data !== undefined ? 1 : 0);
     entry.download_loaded = state.download_loaded ?? 0;
@@ -427,12 +435,13 @@ function reconcile_ranked_ssr_seed(skey, state, rank) {
     }
 }
 
-function install_page_query_seed(key, state, rank) {
+function install_page_query_seed(key, state, rank, seeded_at = Date.now()) {
     const skey = stringify_key(decode_wire_key(key));
     const current = PAGE_DEHYDRATED.get(skey);
     if (current && compare_utf8(current.rank, rank) <= 0) return;
-    PAGE_DEHYDRATED.set(skey, { state, rank });
-    reconcile_ranked_ssr_seed(skey, state, rank);
+    const seed = { state, rank, seeded_at };
+    PAGE_DEHYDRATED.set(skey, seed);
+    reconcile_ranked_ssr_seed(skey, seed);
 }
 
 // A clean scan is reusable only while this exact document is unchanged.
@@ -490,6 +499,11 @@ function seed_page_query_table() {
                 complete = false;
                 continue;
             }
+            const now = Date.now();
+            const seeded_at = blob === initial_page_table &&
+                blob.getAttribute?.('data-rsjs-seed-scope') !== 'fragment'
+                ? Math.min(globalThis.performance?.timeOrigin ?? now, now)
+                : now;
             for (const entry of entries) {
                 let key;
                 let state;
@@ -510,7 +524,7 @@ function seed_page_query_table() {
                 if (state.key === undefined) {
                     state = { ...state, key };
                 }
-                install_page_query_seed(key, state, rank);
+                install_page_query_seed(key, state, rank, seeded_at);
             }
             PAGE_DEHYDRATED_TABLE_SOURCES.set(blob, source);
         } catch (e) {
@@ -519,6 +533,7 @@ function seed_page_query_table() {
             console.warn('rsjs: failed to parse page-level query seed table', e);
         }
     }
+    initial_page_table = null;
     if (scan) scan.complete = complete;
 }
 
@@ -1325,6 +1340,8 @@ function refetch(entry, trailing = false) {
                     }
                     first.before.data = data;
                     first.before.data_updated_at = Date.now();
+                    first.before.seeded_at = null;
+                    first.before.reset_pending = false;
                     // Remember the server revision even while the draft is
                     // visible, so an older GET cannot replace this fallback.
                     entry.revision = revision;
@@ -1372,6 +1389,8 @@ function accept_snapshot(entry, data, revision) {
     entry.status = 'success';
     entry.is_stale = false;
     entry.data_updated_at = Date.now();
+    entry.seeded_at = null;
+    entry.reset_pending = false;
 }
 
 function finish_fetch(entry, version, trailing) {
@@ -1417,15 +1436,19 @@ function invalidate(entry) {
     }
 }
 
-function observer_is_stale(entry, observer) {
-    if (entry.is_stale) return true;
+function observer_is_stale(entry, observer, on_resume = false) {
+    if (entry.is_stale || entry.reset_pending) return true;
     // A read started before a disconnect can still finish during backoff.
     // It cannot certify that this observer has caught up with the stream.
     const endpoint = observer?.options?.sse;
     if (endpoint && LIVE_SOURCES.get(endpoint)?.failures) return true;
     const stale_ms = observer?.options?.stale_time_ms;
-    if (stale_ms == null || !entry.data_updated_at) return false;
-    return Date.now() - entry.data_updated_at >= stale_ms;
+    const updated_at = entry.seeded_at ?? entry.data_updated_at;
+    if (stale_ms == null || updated_at === null) return false;
+    // At the default zero window, preserve SSR state across bindings and
+    // sibling mounts. Opted-in focus and online events may refetch immediately.
+    if (entry.seeded_at !== null && stale_ms === 0) return on_resume;
+    return Date.now() - updated_at >= stale_ms;
 }
 
 function observer_needs_fetch(entry, observer) {
@@ -1710,7 +1733,7 @@ function recompute_query_entry_policy(entry) {
             const should_refetch = active_query_observers(entry).some(
                 (observer) =>
                     observer.options.refetch_on_focus &&
-                    observer_is_stale(entry, observer),
+                    observer_is_stale(entry, observer, true),
             );
             if (should_refetch) refetch_in_background(entry);
         };
@@ -1741,7 +1764,7 @@ function recompute_query_entry_policy(entry) {
             const should_refetch = active_query_observers(entry).some(
                 (observer) =>
                     observer.options.refetch_on_reconnect &&
-                    observer_is_stale(entry, observer),
+                    observer_is_stale(entry, observer, true),
             );
             if (should_refetch) refetch_in_background(entry);
         };
@@ -1870,7 +1893,7 @@ function resolve_query_registration(
         // value (set via `set_data` before registration, say) wins
         // over the SSR snapshot.
         if (initial_seed !== undefined) {
-            reconcile_ranked_ssr_seed(skey, initial_seed.state, initial_seed.rank);
+            reconcile_ranked_ssr_seed(skey, initial_seed);
         } else if (initial !== undefined) {
             const seeded = entry.data === undefined && initial.data !== undefined;
             if (seeded) {
@@ -1878,9 +1901,9 @@ function resolve_query_registration(
                 entry.data = initial.data;
                 entry.status = 'success';
                 entry.fetch_count = 1;
-            }
-            if (!entry.data_updated_at && initial.data_updated_at) {
-                entry.data_updated_at = initial.data_updated_at;
+                entry.is_stale ||= Boolean(initial.is_stale);
+                entry.data_updated_at = initial.data_updated_at || null;
+                entry.seeded_at = entry.data_updated_at ? null : Date.now();
             }
             if (!entry.error_updated_at && initial.error_updated_at) {
                 entry.error_updated_at = initial.error_updated_at;
@@ -1909,7 +1932,7 @@ function resolve_query_registration(
         // re-arm: after firing once, `entry.is_stale` stayed true
         // forever and subsequent refetches (which reset is_stale to
         // false) were not retracked. The on-demand model compares
-        // `Date.now() - entry.data_updated_at` against the threshold
+        // the age of the current data against the threshold
         // every read, so it naturally re-arms after every successful
         // refetch.
     }
@@ -1953,7 +1976,7 @@ function make_handle(entry, options) {
         // staleness window naturally re-arms after every refetch.
         is_stale: () => observer_is_stale(read(), observer),
         error: () => read().error,
-        data_updated_at: () => read().data_updated_at,
+        data_updated_at: () => read().data_updated_at ?? 0,
         error_updated_at: () => read().error_updated_at,
         fetch_count: () => read().fetch_count,
         download_loaded: () => read().download_loaded,
@@ -2154,6 +2177,7 @@ export function dispose_page_query_state() {
     MUTATION_METADATA.clear();
     forget_page_seed_scan();
     PAGE_DEHYDRATED_TABLE_SOURCES = new WeakMap();
+    initial_page_table = null;
 
     for (const entry of MUTATIONS.values()) {
         entry.subscribers.clear();
@@ -2190,7 +2214,7 @@ export const rsjs = {
             entry._raw_key = key;
             CACHE.set(skey, entry);
             if (initial_seed !== undefined) {
-                reconcile_ranked_ssr_seed(skey, initial_seed.state, initial_seed.rank);
+                reconcile_ranked_ssr_seed(skey, initial_seed);
             }
         }
         // A failed speculative insert must leave this page-scoped slot
@@ -2385,6 +2409,8 @@ function write_query_data(key, data, changes) {
                 status: entry.status,
                 error: entry.error,
                 data_updated_at: entry.data_updated_at,
+                seeded_at: entry.seeded_at,
+                reset_pending: entry.reset_pending,
                 fetch_count: entry.fetch_count,
             },
         };
@@ -2392,11 +2418,13 @@ function write_query_data(key, data, changes) {
     }
     claim_client_query_entry(entry);
     entry.optimistic_write = change;
+    entry.reset_pending = false;
     if (!change) entry.write_version += 1;
     if (created) {
         entry.data = data;
         entry.status = data !== undefined ? 'success' : 'idle';
         entry.data_updated_at = Date.now();
+        entry.seeded_at = null;
         entry.fetch_count = data !== undefined ? 1 : 0;
         notify(entry);
         return;
@@ -2406,6 +2434,7 @@ function write_query_data(key, data, changes) {
     entry.error = undefined;
     entry.status = 'success';
     entry.data_updated_at = Date.now();
+    entry.seeded_at = null;
     if (!equal || recovered) notify(entry);
 }
 
@@ -2454,6 +2483,8 @@ function finish_optimistic_writes(changes, failed, defer_read = false) {
         }
         entry.data = restore.before.data;
         entry.data_updated_at = restore.before.data_updated_at;
+        entry.seeded_at = restore.before.seeded_at;
+        entry.reset_pending = restore.before.reset_pending;
         if (restore.counted_initial_data) entry.fetch_count -= 1;
         // An earlier save may have committed while hidden underneath this
         // edit. Only an error from a fetch after that commit can survive.
@@ -2741,6 +2772,11 @@ function invalidate_keys(targets, strategy) {
                 // Reset the visible value, not the server's revision history.
                 entry.error = undefined;
                 entry.data = undefined;
+                // An empty cache can recover on resume. Unlike explicit
+                // invalidation, a reset is satisfied by a local write too.
+                entry.seeded_at = null;
+                entry.data_updated_at = null;
+                entry.reset_pending = true;
                 entry.status = 'idle';
                 entry.fetch_count = 0;
                 notify(entry);

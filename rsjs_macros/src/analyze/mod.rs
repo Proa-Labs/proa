@@ -137,6 +137,7 @@ pub(crate) fn analyze(parsed: &ParsedIsland) -> syn::Result<AnalysisOutput> {
             .map(|ident| ident.to_string())
             .collect(),
         client_prelude_locals: HashMap::new(),
+        replay_aliases: HashMap::new(),
         f32_prelude_aliases: HashSet::new(),
         unsupported_client_prelude_locals: HashMap::new(),
         hir_sidecar: HirSidecar::default(),
@@ -149,6 +150,7 @@ pub(crate) fn analyze(parsed: &ParsedIsland) -> syn::Result<AnalysisOutput> {
         direct_component_edges: Vec::new(),
         shared_state_provider_sites: Vec::new(),
         direct_helper_edges: Vec::new(),
+        memo_sources: Vec::new(),
         server_expressions: HashMap::new(),
         direct_component_site_nodes: HashMap::new(),
         inbound_inputs: InboundInputMetadata::default(),
@@ -203,6 +205,7 @@ pub(crate) fn analyze(parsed: &ParsedIsland) -> syn::Result<AnalysisOutput> {
         direct_component_edges: a.direct_component_edges,
         shared_state_provider_sites: a.shared_state_provider_sites,
         direct_helper_edges: a.direct_helper_edges,
+        memo_sources: a.memo_sources,
         server_expressions: a.server_expressions,
         direct_component_site_nodes: a.direct_component_site_nodes,
         inbound_inputs: a.inbound_inputs,
@@ -642,6 +645,7 @@ struct Analyzer {
     /// reference rsjs declarations that were already replaced by generated
     /// initial-value locals.
     client_prelude_locals: HashMap<String, FrontendExpr>,
+    replay_aliases: HashMap<String, Expr>,
     /// An alias can carry an f32 suffix that its lowered literals no longer
     /// expose. Keep that fact until an independent div_f64 conversion.
     f32_prelude_aliases: HashSet<String>,
@@ -693,6 +697,8 @@ struct Analyzer {
     shared_state_provider_sites: Vec<DirectSharedStateProviderSite>,
     /// Direct helper-call syntax retained for relocation-record emission.
     direct_helper_edges: Vec<DirectHelperSourceEdge>,
+    /// Rust-only value shapes, resolved in the scope where each memo is declared.
+    memo_sources: Vec<(SignalId, Expr)>,
     /// Original opaque SSR expressions keyed by their exact local view node.
     ///
     /// The syn-free IR keeps a redacted/tokenized representation for
@@ -1381,6 +1387,7 @@ pub(crate) struct AnalysisOutput {
     pub(crate) shared_state_provider_sites: Vec<DirectSharedStateProviderSite>,
     /// Direct client-helper calls retained for relocation-record emission.
     pub(crate) direct_helper_edges: Vec<DirectHelperSourceEdge>,
+    pub(crate) memo_sources: Vec<(SignalId, Expr)>,
     /// Exact local source expressions for opaque/server-only view nodes.
     pub(crate) server_expressions: HashMap<NodeId, Expr>,
     /// Exact local view node -> direct component edge ID.
@@ -2082,10 +2089,10 @@ impl DirectComponentBoundary {
 pub(crate) struct DirectHelperSourceEdge {
     pub(crate) local_id: u32,
     pub(crate) helper_path: syn::Path,
-    /// Number of authored arguments. The generated Rust witness uses this to
-    /// validate a contextually inferred return domain without reconstructing
-    /// parameter types in the proc macro.
-    pub(crate) argument_count: usize,
+    /// Retain Rust-only argument syntax for SSR. The client representation
+    /// erases distinctions like `Some(x)` vs `x` and `String` vs `&str`.
+    /// This never becomes part of the linked artifact.
+    pub(crate) arguments: Vec<syn::Expr>,
     /// Fixed-width return domain inferred from an enclosing typed Rust
     /// boundary (for example, `u32_signal.set(helper(...))`). `None` keeps the
     /// helper result intentionally unknown until it reaches such a boundary.
@@ -2217,6 +2224,7 @@ struct PreludeClientBindingEnv {
     node_refs: HashMap<String, NodeRefId>,
     handlers: HashMap<String, HandlerLocal>,
     client_prelude_locals: HashMap<String, FrontendExpr>,
+    replay_aliases: HashMap<String, Expr>,
     f32_prelude_aliases: HashSet<String>,
     unsupported_client_prelude_locals: HashMap<String, UnsupportedClientPreludeLocal>,
 }

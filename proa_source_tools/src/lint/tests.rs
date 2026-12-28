@@ -1593,6 +1593,11 @@ impl<B: WriteBuf> WebRenderSync<::proa_core::NoLoader, B> for Panel {
     assert!(diagnostics
         .iter()
         .any(|diag| diag.code == "render/owned-view-model"));
+    for ty in ["&OriginPanelView", "crate::OriginPanelView"] {
+        let with_render = format!("{source}\nimpl WebRenderSync for {ty} {{}}");
+        let diagnostics = lint_file(Path::new("sample.rs"), &with_render);
+        assert!(!has_code(&diagnostics, "render/owned-view-model"), "{ty}");
+    }
 }
 
 #[test]
@@ -8601,5 +8606,489 @@ impl WebRenderSync for Counter {
             .iter()
             .filter(|d| d.code == code)
             .all(|d| d.severity == Severity::Info));
+    }
+}
+
+#[test]
+fn route_express_path_syntax_checks_page_routes_wildcards_and_glob_imports() {
+    let source = r#"
+use axum::Router;
+use proa::axum::*;
+
+fn router() -> Router {
+    Router::new()
+        .page("/issues/:id", IssueDetailPage)
+        .page("/docs/*rest", DocsPage)
+        .page_html("/files/*rest", FilesPage)
+        .page("/issues/{id}", IssueDetailPage)
+}
+"#;
+    let diagnostics = lint_file(Path::new("src/app/mod.rs"), source);
+    let route_diags: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.code == "route/express-path-syntax")
+        .collect();
+    assert_eq!(
+        route_diags.iter().map(|d| d.line).collect::<Vec<_>>(),
+        [7, 8, 9],
+        "{route_diags:#?}"
+    );
+    // `.page("/docs/*rest", ..)` must NOT offer a MachineApplicable path-only
+    // replacement because `.page` panics on trailing wildcards with `/index.md`.
+    let page_wildcard = route_diags[1];
+    assert!(
+        page_wildcard.suggestions.is_empty(),
+        "wildcard `.page` must not emit an automatic path-only suggestion: {page_wildcard:#?}"
+    );
+    assert!(
+        page_wildcard
+            .help
+            .as_deref()
+            .is_some_and(|h| h.contains(".page_html(\"/docs/{*rest}\"")),
+        "{page_wildcard:#?}"
+    );
+    // `.page_html("/files/*rest", ..)` does accept `{*rest}` safely.
+    assert_eq!(route_diags[2].suggestions.len(), 1);
+}
+
+#[test]
+fn route_fixes_check_the_entire_path_including_existing_axum_captures() {
+    for (method, path, replacement) in [
+        ("page", "/orgs/:org/*rest", None),
+        ("page", "/orgs/:org/{*rest}", None),
+        ("page", "/orgs/{org}/:repo", Some("/orgs/{org}/{repo}")),
+        ("page_html", "/orgs/:org/*rest", Some("/orgs/{org}/{*rest}")),
+        (
+            "page_html",
+            "/orgs/:org/{*rest}",
+            Some("/orgs/{org}/{*rest}"),
+        ),
+        ("page_html", "/blob/*rest/path", None),
+        ("page_html", "/blob/*rest/*more", None),
+        ("page_html", "/blob/:id{suffix}", None),
+        ("page", "/blob/:*rest", None),
+        ("route", "/bad/:id/{*rest}/more", None),
+        ("nest", "/bad/*path/:id", None),
+    ] {
+        let source = format!(
+            r#"use axum::Router;
+use proa::axum::PageRoutes;
+fn router() -> Router {{ Router::new().{method}("{path}", handler) }}"#
+        );
+        let diagnostics = route_path_diagnostics(Path::new("src/app.rs"), &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        let suggestions = &diagnostics[0].suggestions;
+        let actual = suggestions.first().map(|s| {
+            assert_eq!(
+                s.applicability,
+                crate::diagnostic::SuggestionApplicability::MachineApplicable
+            );
+            syn::parse_str::<syn::LitStr>(&s.replacement)
+                .unwrap()
+                .value()
+        });
+        assert_eq!(actual.as_deref(), replacement, "{source}");
+    }
+}
+
+#[test]
+fn route_fixes_stop_before_the_axum_parameter_limit() {
+    let mut path = "/:org".to_owned();
+    for i in 1..=25 {
+        path.push_str(&format!("/{{p{i}}}"));
+        if i >= 24 {
+            let source = format!(
+                r#"use axum::Router;
+                use proa::axum::PageRoutes;
+                fn router() -> Router {{ Router::new().page_html("{path}", handler) }}"#
+            );
+            let diagnostics = route_path_diagnostics(Path::new("src/app.rs"), &source);
+            assert_eq!(diagnostics.len(), 1, "{path}");
+            assert_eq!(
+                diagnostics[0].suggestions.len(),
+                usize::from(i == 24),
+                "{path}"
+            );
+        }
+    }
+}
+
+/// Assert the impl and subtree diagnostics separately: an unresolved struct
+/// literal is a candidate for `to_async`, while a builder may already be async.
+fn check_async_template(prelude: &str, template: &str, expect_impl: bool, expect_subtree: bool) {
+    let (render, method, impl_code, subtree_code) = if template.starts_with("md!") {
+        (
+            "MdRender",
+            "render_md",
+            "render/md-async-unneeded",
+            "perf/async-md-static-subtree",
+        )
+    } else {
+        (
+            "WebRender",
+            "render",
+            "render/async-unneeded",
+            "perf/async-html-static-subtree",
+        )
+    };
+    let source = format!(
+        r#"
+        struct OfflineFeed;
+        enum Icon {{ Search }}
+        impl WebRenderSync for Icon {{}}
+        impl WebRender for Icon {{}}
+        enum Symbol {{ Search }}
+        impl<L, B> WebRenderSync<L, B> for Symbol {{}}
+        impl<L, B> WebRender<L, B> for Symbol {{}}
+        struct Wrapper<T>(T);
+        impl<T: WebRenderSync> WebRenderSync for Wrapper<T> {{}}
+        impl<T: WebRender> WebRender for Wrapper<T> {{}}
+        enum Card {{ A(u32), B, Loading(u32), Empty, Item {{ id: u32 }} }}
+        impl WebRender for Card {{}}
+        struct Panel;
+        struct Money(i64);
+        struct Time {{ id: u8 }}
+        impl WebRender for Time {{}}
+        struct Feed {{ id: u8 }}
+        impl MdRender for Feed {{}}
+
+        impl {render} for Page {{
+            fn {method}(self, cx: &mut WebContext) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {{
+                {prelude}
+                {template}.{method}(cx)
+            }}
+        }}
+    "#
+    );
+    syn::parse_file(&source).unwrap();
+    let diagnostics = lint_file(Path::new("src/app/page.rs"), &source);
+    for (code, expected) in [(impl_code, expect_impl), (subtree_code, expect_subtree)] {
+        assert_eq!(
+            has_code(&diagnostics, code),
+            expected,
+            "{code}: {source}\n{diagnostics:#?}"
+        );
+    }
+    assert!(
+        !has_code(&diagnostics, "render/sync-child-in-async"),
+        "{source}\n{diagnostics:#?}"
+    );
+}
+
+#[test]
+fn async_templates_follow_rendered_children_and_lexical_bindings() {
+    for (prelude, template) in [
+        ("", "html! { {OfflineFeed} }"),
+        ("", "html! { {Card::Loading(42)} }"),
+        ("", "html! { {Wrapper(OfflineFeed)} }"),
+        ("", "html! { {Symbol::Search} }"),
+        (
+            "",
+            "html! { {ErrorBoundary::new((Badge { a: 1 }, self.feed), fallback)} }",
+        ),
+        (
+            "",
+            "html! { {ErrorBoundary { child: perf_ok(OfflineFeed), fallback }} }",
+        ),
+        ("", "html! { {Card::A(42)} }"),
+        ("", "html! { {Card::B} }"),
+        ("", "html! { {FAQ::new(items)} }"),
+        (
+            "",
+            "html! { {ErrorBoundary { child: components::FAQ, fallback }} }",
+        ),
+        (
+            "",
+            "html! { {ErrorBoundary { child: vec![Feed::new(id)], fallback }} }",
+        ),
+        (
+            "let feeds = vec![Feed::new(id)];",
+            "html! { {ErrorBoundary::new(feeds, fallback)} }",
+        ),
+        (
+            "",
+            "html! { {ErrorBoundary::new({ render_feed!() }, fallback)} }",
+        ),
+        (
+            r#"let rows = vec![md! { "{load().await?}" }];"#,
+            r#"md! { "{rows}" }"#,
+        ),
+        (
+            "",
+            r###"md! { r##"{vec![md! { r#"{load().await?}"# }]}"## }"###,
+        ),
+        ("", "html! { {Card::Empty} }"),
+        ("", "html! { {Card::Item { id: 1 }} }"),
+        (
+            "",
+            "html! { {ErrorBoundary { child: self.feed, fallback }} }",
+        ),
+        (
+            "let feed = self.feed;",
+            "html! { {ErrorBoundary { child: feed, fallback }} }",
+        ),
+        (
+            "let Self { feed, fallback } = self;",
+            "html! { {ErrorBoundary::new(feed, fallback)} }",
+        ),
+        (
+            "",
+            "html! { {ErrorBoundary::new(self.feed.clone(), fallback)} }",
+        ),
+        (
+            "",
+            "html! { {ErrorBoundary::new(build_feed(id), fallback)} }",
+        ),
+        ("", "html! { {other::Time} }"),
+        ("", "html! { {Time::new(self.at)} }"),
+        ("", "html! { {components::Url::new(url)} }"),
+        (
+            "",
+            "html! { {ErrorBoundary {child: Self::feed(id), fallback}} }",
+        ),
+        (
+            "",
+            "html! { {ErrorBoundary::new(Panel::latest(id), fallback)} }",
+        ),
+        (
+            "let mut feed = None; if show { feed = Some(ActivityFeed::new(id)); }",
+            "html! { {ErrorBoundary::new(feed, fallback)} }",
+        ),
+        (
+            "",
+            r###"md! { r##"{Wrapper { body: md! { r#"{load().await?}"# } }}"## }"###,
+        ),
+        (
+            "",
+            r###"md! { r##"{wrap(md! { r#"{load().await?}"# })}"## }"###,
+        ),
+        (
+            "",
+            r###"md! { r##"{self.wrap(md! { r#"{load().await?}"# })}"## }"###,
+        ),
+        (
+            "let card = proa::await_component(fetch_card());",
+            "html! { {card} }",
+        ),
+        (
+            "let card = proa::await_md_component(fetch_card());",
+            r#"md! { "{card}" }"#,
+        ),
+        (
+            "",
+            r#"md! { "{loop { if self.ready { break DatabaseBadge; } step(); }}" }"#,
+        ),
+        (
+            "",
+            r#"md! { "{loop { let f = Feed::new(); if self.ready { break f; } step(); }}" }"#,
+        ),
+        ("", "html! { {RsjsLab::seeded()} }"),
+        ("let lab: RsjsLab = RsjsLab::seeded();", "html! { {(lab)} }"),
+        (
+            "let lab = RsjsLab::seeded(); let lab = lab.compact();",
+            "html! { {lab} }",
+        ),
+        (
+            "let board = IssueBoard::load(cx).await?.compact();",
+            "html! { {board} }",
+        ),
+        (
+            "",
+            "html! { {if self.ready { IssueBoard::from_payload(p) }} }",
+        ),
+        (
+            "",
+            "html! { {match state { Ready => PanelView::new(), _ => () }} }",
+        ),
+        (
+            "",
+            "html! { {{ let panel = IssueBoard::from_payload(p); panel }} }",
+        ),
+        (
+            "",
+            "html! { {for r in rows { let row = IssueRow::load(r); html! { <li>{row}</li> } }} }",
+        ),
+        ("", "html! { {other::Panel::new()} }"),
+        ("", "html! { {Time { id: 1 }} }"),
+        ("", "html! { {ErrorBoundary::new(ActivityFeed, fallback)} }"),
+        (
+            "",
+            "html! { {ErrorBoundary { child: ActivityFeed, fallback }} }",
+        ),
+        (
+            "let panel = IssueBoard::new(); let part = ErrorBoundary::new(panel, fallback);",
+            "html! { {part} }",
+        ),
+        (
+            "let part = ErrorBoundary::new(ActivityFeed, fallback);",
+            "html! { {part} }",
+        ),
+        (
+            "let feed = IssueTimeline::for_issue(id).compact();",
+            r#"md! { "{feed}" }"#,
+        ),
+        ("", r#"md! { "{Feed { id: 1 }}" }"#),
+        ("", r#"md! { "{proa::await_md_component(fetch_card())}" }"#),
+        (
+            "",
+            r#"md! { "{if ready { IssueTimeline::for_issue(id) }}" }"#,
+        ),
+        ("", r#"md! { "{fetch().await?}" }"#),
+    ] {
+        check_async_template(prelude, template, false, false);
+    }
+}
+
+#[test]
+fn async_templates_ignore_attributes_code_samples_and_shadowed_children() {
+    for (prelude, template) in [
+        ("", "html! { {Icon::Search} }"),
+        (
+            "",
+            "html! { {ErrorBoundary::new(html! { <p>{self.title}</p> }, fallback)} }",
+        ),
+        (
+            "",
+            r###"md! { r##"{ErrorBoundary::new(md! { "{self.title}" }, fallback)}"## }"###,
+        ),
+        ("", "html! { {IssueBoard::PAGE_SIZE} {Card::COUNT} }"),
+        (
+            r#"let label = "ok";"#,
+            "html! { {ErrorBoundary::new(label, fallback)} }",
+        ),
+        (
+            "",
+            r#"html! { <main class={ButtonVariant::classes(v)}>"Static"</main> }"#,
+        ),
+        (
+            "",
+            r#"html! { <span class={Some(self.style)}>"Price"</span> }"#,
+        ),
+        (
+            "",
+            "html! { <main id={Uuid::new_v4()}>{Self::price(n)} {Utc::now()}</main> }",
+        ),
+        ("", "html! { {Money::from_cents(n)} }"),
+        ("", "html! { {chrono::Utc::now()} {uuid::Uuid::new_v4()} }"),
+        (
+            "",
+            r#"html! { {ErrorBoundary::new(format!("{} items", n), fallback)} }"#,
+        ),
+        ("", "html! { {Price::from_cents(n).to_string()} }"),
+        ("", "html! { {List::new().len()} {List::new().is_empty()} }"),
+        (
+            "",
+            r###"md! { r##"{vec![md! { r#"Use `load().await`"# }]}"## }"###,
+        ),
+        (
+            "",
+            r#"html! { {to_async(ErrorBoundary::new("ok", "failed"))} }"#,
+        ),
+        (
+            r#"let lab = RsjsLab::seeded(); let lab = "text";"#,
+            "html! { {lab} }",
+        ),
+        (
+            "let lab = RsjsLab::seeded();",
+            "html! { {for lab in labels { lab }} }",
+        ),
+        (
+            "let lab = RsjsLab::seeded();",
+            "html! { {if let Some(lab) = label { lab }} }",
+        ),
+        (
+            "let lab = RsjsLab::seeded();",
+            r#"md! { "{match v { Some(lab) => lab, None => () }}" }"#,
+        ),
+        ("", r#"md! { "Call `load().await` here" }"#),
+        (
+            "",
+            "md! { r#\"\n```rust\n{await_md_component(load().await)}\n```\n\"# }",
+        ),
+    ] {
+        check_async_template(prelude, template, true, true);
+    }
+    for template in [
+        r#"html! { {ErrorBoundary::new(Badge { a: 1 }, fallback)} }"#,
+        r#"md! { "{Badge { a: 1 }}" }"#,
+        "html! { {ErrorBoundary::new(components::FAQ { items }, fallback)} }",
+    ] {
+        check_async_template("", template, true, false);
+    }
+    check_async_template(
+        "let id = load().await?;",
+        r#"md! { "{IssueActivityFeed { id }}" }"#,
+        false,
+        false,
+    );
+}
+
+#[test]
+fn capitalized_constructors_are_children_even_when_they_look_like_constants() {
+    for child in ["FAQ { items }", "components::FAQ { items }", "FAQ(items)"] {
+        let source = format!(
+            r#"
+            impl WebRender for Page {{
+                fn render(self, cx: &mut WebContext) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {{
+                    html! {{ <main>{{{child}}}</main> }}.render(cx)
+                }}
+            }}
+        "#
+        );
+        let diagnostics = lint_file(Path::new("src/app/page.rs"), &source);
+        assert!(
+            has_code(&diagnostics, "render/sync-child-in-async"),
+            "{child}"
+        );
+        assert!(
+            !has_code(&diagnostics, "perf/async-html-static-subtree"),
+            "{child}"
+        );
+    }
+}
+
+#[test]
+fn page_route_glob_respects_local_and_explicit_shell_names() {
+    for (preamble, pages) in [
+        ("use proa::axum::*;", 1),
+        ("use crate::layout::Shell; use proa::axum::*;", 0),
+        ("use proa::axum::*; use crate::layout::Shell;", 0),
+        ("struct Shell; use proa::axum::*;", 0),
+    ] {
+        let file = syn::parse_file(&format!(
+            "{preamble} fn show(shell: Shell) {{ shell.render(page); }}"
+        ))
+        .unwrap();
+        assert_eq!(route_paths::page_calls(&file).len(), pages, "{preamble}");
+    }
+}
+
+#[test]
+fn value_type_names_can_also_be_imported_components() {
+    for child in [
+        "Time { at: self.at }",
+        "Date(self.at)",
+        "components::Url { url }",
+    ] {
+        let source = format!(
+            r#"
+            use crate::components::{{Time, Date}};
+            impl WebRender for Page {{
+                fn render(self, cx: &mut WebContext) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {{
+                    html! {{ {{{child}}} }}.render(cx)
+                }}
+            }}
+        "#
+        );
+        let diagnostics = lint_file(Path::new("src/app/page.rs"), &source);
+        assert!(has_code(&diagnostics, "render/async-unneeded"), "{child}");
+        assert!(
+            has_code(&diagnostics, "render/sync-child-in-async"),
+            "{child}"
+        );
+        assert!(
+            !has_code(&diagnostics, "perf/async-html-static-subtree"),
+            "{child}"
+        );
     }
 }

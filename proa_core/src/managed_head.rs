@@ -365,7 +365,7 @@ impl ManagedHead {
             let policy = s
                 .url_policy
                 .as_ref()
-                .ok_or_else(|| WriteError::render("missing trusted URL policy"))?;
+                .ok_or_else(crate::head_fields::missing_url_policy)?;
             Arc::make_mut(&mut s.fields).canonical(policy, value)
         })
     }
@@ -379,7 +379,7 @@ impl ManagedHead {
             let policy = s
                 .url_policy
                 .as_ref()
-                .ok_or_else(|| WriteError::render("missing trusted URL policy"))?;
+                .ok_or_else(crate::head_fields::missing_url_policy)?;
             Arc::make_mut(&mut s.fields).resource(policy, family, key, value)
         })
     }

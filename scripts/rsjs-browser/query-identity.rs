@@ -8,6 +8,11 @@ use std::task::{Context, Poll, Waker};
 use proa_core::{DataLoader, RenderOutcome, WebContext, WebRender, WriteError};
 use rsjs::{rsjs, signal};
 
+#[rsjs::client]
+fn has_saved(text: String) -> bool {
+    text == "success"
+}
+
 #[derive(Clone, rsjs::ClientProps)]
 struct Row {
     id: u64,
@@ -127,6 +132,15 @@ impl<L: DataLoader> WebRender<L> for Records {
                     <p>{penultimate.data().as_str()}</p>
                     <p>{last.data().as_str()}</p>
                     <p>{filter.data().as_str()}</p>
+                    <output
+                        id="save-state"
+                        title={if save.is_pending() { "Saving" } else { save.status() }}
+                    >
+                        {if save.is_pending() { "Saving" } else { first.status() }}
+                    </output>
+                    <output id="has-saved">
+                        {has_saved(if save.is_pending() { "Saving" } else { save.status() })}
+                    </output>
                     <span>{save.status()}</span>
                     <span>{save_last.status()}</span>
                     <strong>{small.get() == 42}</strong>

@@ -688,3 +688,261 @@ dispose();
         String::from_utf8_lossy(&output.stderr),
     );
 }
+
+const MEMO_HELPER_APP_SOURCE: &str = r#"
+#![allow(dead_code, unexpected_cfgs, unused_imports)]
+
+use proa_core::{DataLoader, WebContext, WebRenderSync, WriteBuf, WriteError};
+use rsjs::{rsjs, signal};
+
+#[rsjs::client]
+fn invert(flag: bool) -> bool {
+    !flag
+}
+
+#[rsjs::client]
+fn lower_label(text: String) -> String {
+    text.to_lowercase()
+}
+
+#[rsjs::client]
+fn lower_borrowed(text: &str) -> String {
+    text.to_lowercase()
+}
+
+#[rsjs::client]
+fn has_label(label: Option<&str>) -> bool {
+    label.is_some()
+}
+
+#[rsjs::client]
+fn identity_f64(value: f64) -> f64 {
+    value
+}
+
+#[rsjs::client]
+fn identity_optional(value: Option<f64>) -> Option<f64> {
+    value
+}
+
+#[rsjs::client]
+fn pick(value: i32) -> i32 {
+    value
+}
+
+#[rsjs::client]
+fn present(value: Option<i32>) -> i32 {
+    if value.is_some() { 91 } else { 41 }
+}
+
+#[rsjs::client]
+fn vector(value: Option<Vec<Option<i64>>>) -> i32 {
+    if value.is_some() { 3 } else { 0 }
+}
+
+struct MemoHelperProbe {
+    name: String,
+    inbound: Option<String>,
+    needle: String,
+    key: String,
+    amount: f64,
+    rate: f32,
+}
+
+#[rsjs(component, client)]
+impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for MemoHelperProbe {
+    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+        let name: rsjs::Signal<String> = signal(self.name);
+        let amount: rsjs::Signal<f64> = signal(self.amount);
+        let empty = rsjs::memo(|| invert(name.is_non_empty()));
+        let restored = rsjs::memo(|| invert(empty.get()));
+        let key = self.key;
+        let inbound: rsjs::Signal<&Option<String>> = signal(&self.inbound);
+        let has_prop = rsjs::memo(|| has_label(inbound.get()));
+        let label = rsjs::memo(|| lower_label(name.get()));
+        let alias = rsjs::memo(|| label.get());
+        let alternate = rsjs::memo(|| lower_label(if empty.get() { name.get() } else { label.get() }));
+        let title = rsjs::memo(|| "TITLE".to_string());
+        let literal = rsjs::memo(|| lower_label(title.get()));
+        let word = signal("WORD".to_string());
+        let word_label = rsjs::memo(|| lower_label(word.get()));
+        let borrowed = rsjs::memo(|| lower_borrowed(name.get()));
+        let computed = rsjs::memo(|| lower_borrowed(word.get().to_lowercase()));
+        let conditional = rsjs::memo(|| if empty.get() { word.get() } else { "fallback".to_string() });
+        let nested_call = rsjs::memo(|| lower_borrowed(if empty.get() { lower_label(name.get()) } else { lower_label(word.get()) }));
+        let optional_label = rsjs::memo(|| Some(name.get()));
+        let has_name = rsjs::memo(|| has_label(optional_label.get()));
+        let choice = rsjs::memo(|| if empty.get() { Some(name.get()) } else { Some(word.get()) });
+        let discount = rsjs::memo(|| if empty.get() { Some(amount.get()) } else { Some(amount.get()) });
+        let price = rsjs::memo(|| identity_optional(discount.get()));
+        let optional_price = rsjs::memo(|| Some(amount.get()));
+        let offset = rsjs::memo(|| -1);
+        let negative = rsjs::memo(|| pick(offset.get()));
+        let path = rsjs::memo(|| rsjs::location::pathname());
+        let path_label = rsjs::memo(|| lower_label(path.get()));
+        let direct_path = rsjs::memo(|| lower_borrowed(rsjs::location::pathname()));
+        let needle: rsjs::Signal<String> = signal(self.needle);
+        let miss = rsjs::memo(|| invert(name.get().contains(needle.get())));
+        let prefix = rsjs::memo(|| invert(name.get().starts_with(needle.get())));
+        let different = rsjs::memo(|| invert((if empty.get() { name.get() } else { word.get() }) == "WORD"));
+        let check = rsjs::memo(|| invert((if empty.get() { name.get() } else { label.get() }).is_non_empty()));
+        let selected = rsjs::memo(|| pick(if empty.get() { 1 } else { 2 }));
+        let raw_number = if empty.get() { 1 } else { 2 };
+        let direct_negative = rsjs::memo(|| pick(-1));
+        let alias_number = rsjs::memo(|| pick(raw_number));
+        let raw = if empty.get() { None } else { Some(1) };
+        let copy = raw;
+        let raw = if restored.get() { None } else { copy };
+        let alias_some = rsjs::memo(|| present(copy));
+        let alias_none = rsjs::memo(|| present(raw));
+        let alias_value = rsjs::memo(|| copy);
+        let shown_rate = signal(0.1_f32);
+        let other_rate = signal(self.rate);
+        let opaque = rsjs::memo(|| if empty.get() { Some(shown_rate.get()) } else { Some(other_rate.get()) });
+        let remote = rsjs::memo(|| ::external_helper_dep::public::reexported_serial(selected.get()));
+        let maybe = rsjs::memo(|| Some(selected.get()));
+        let some = rsjs::memo(|| present(maybe.get()));
+        let none = rsjs::memo(|| present(None));
+        let list = rsjs::memo(|| Some(vec![Some(9_007_199_254_740_997), None]));
+        let size = rsjs::memo(|| vector(list.get()));
+        let direct_list = rsjs::memo(|| vector(Some(vec![Some(9_007_199_254_740_997), None])));
+        let shown = rsjs::memo(|| identity_f64(amount.get()));
+        let small = signal(5.0_f64);
+        let single = rsjs::memo(|| identity_f64(small.get()));
+        let optional = rsjs::memo(|| identity_optional(optional_price.get()));
+        let absent = rsjs::memo(|| identity_optional(None));
+        proa_macros::html_sync! {
+            <section data-memo-helper-probe>
+                <span data-matches>{key == (if empty.get() { "b" } else { "a" })}</span>
+                <span data-unlike>{(if empty.get() { "b" } else { "a" }) != key}</span>
+                <span data-empty>{empty.get()}</span>
+                <span data-restored>{restored.get()}</span>
+                <p data-twice>{label.get()}" / "{label.get()}</p>
+                <p data-alias>{alias.get()}" / "{alternate.get()}</p>
+                <span data-literal>{literal.get()}</span>
+                <span data-word>{word_label.get()}</span>
+                <span data-borrowed>{borrowed.get()}</span>
+                <span data-computed>{computed.get()}</span>
+                <span data-conditional>{conditional.get()}</span>
+                <span data-has-name>{has_name.get()}</span>
+                <span data-has-prop>{has_prop.get()}</span>
+                <span data-given>{has_label(if restored.get() { Some("Open") } else { None })}</span>
+                <span data-unset>{has_label(if empty.get() { Some(name.get()) } else { None })}</span>
+                <span data-name title={optional_label.get()}>{optional_label.get()}</span>
+                <span data-nested>{nested_call.get()}</span>
+                <span data-choice>{choice.get()}</span>
+                <span data-discount>{price.get()}</span>
+                <span data-missing title={absent.get()}>{empty.get()}</span>
+                <span data-boolean aria-expanded={empty.get()}>{empty.get()}</span>
+                <span data-offset>{negative.get()}</span>
+                <span data-path>{path_label.get()}</span>
+                <span data-direct>{direct_path.get()}</span>
+                <span data-miss>{miss.get()}</span>
+                <span data-prefix>{prefix.get()}</span>
+                <span data-branch>{check.get()}</span>
+                <span data-different>{different.get()}</span>
+                <span data-needle>{needle.get()}</span>
+                <span data-count>{selected.get()}</span>
+                <span data-negative>{direct_negative.get()}</span>
+                <span data-alias-number>{alias_number.get()}</span>
+                <span data-alias-some>{alias_some.get()}</span>
+                <span data-alias-none>{alias_none.get()}</span>
+                <span data-alias-value>{alias_value.get()}</span>
+                <span data-opaque title={opaque.get()}>{opaque.get()}</span>
+                <span data-remote>{remote.get()}</span>
+                <span data-some>{some.get()}</span>
+                <span data-none>{none.get()}</span>
+                <span data-size>{size.get()}</span>
+                <span data-list>{direct_list.get()}</span>
+                <span data-float>{shown.get()}</span>
+                <span data-optional>{optional.get()}</span>
+                <span data-absent>{absent.get()}</span>
+                <span data-amount title={proa_macros::text!("label {} {}", label.get(), shown.get())}>
+                    {proa_macros::text!("amount {} {}", shown.get(), single.get())}
+                </span>
+            </section>
+        }
+        .render(cx)
+    }
+}
+
+#[cfg(not(rsjs_final))]
+fn main() {}
+
+#[cfg(rsjs_final)]
+fn main() {
+    let html = proa_core::render_to_string(MemoHelperProbe {
+        name: "Andrew".to_string(),
+        inbound: Some("Hello".to_owned()),
+        needle: "ndr".to_string(),
+        key: "a".to_string(),
+        amount: 1e40_f64,
+        rate: 0.25_f32,
+    });
+    for (field, expected) in [
+        ("empty", "false"), ("restored", "true"), ("literal", "title"), ("word", "word"),
+        ("borrowed", "andrew"), ("computed", "word"), ("conditional", "fallback"),
+        ("name", "Andrew"), ("offset", "-1"), ("path", ""), ("direct", ""), ("miss", "false"), ("prefix", "true"),
+        ("branch", "false"), ("different", "false"), ("needle", "ndr"), ("count", "2"), ("remote", "11"), ("some", "91"),
+        ("none", "41"), ("size", "3"), ("list", "3"), ("float", "1e40"), ("optional", "1e40"),
+        ("absent", ""), ("amount", "amount 1e40 5.0"),
+        ("matches", "true"), ("unlike", "false"),
+        ("has-name", "true"), ("has-prop", "true"), ("given", "true"), ("unset", "false"),
+        ("negative", "-1"), ("alias-number", "2"), ("alias-some", "91"),
+        ("alias-none", "41"), ("alias-value", "1"), ("opaque", "0.25"),
+        ("nested", "word"), ("choice", "WORD"), ("discount", "1e40"),
+    ] {
+        let value = html.split_once(&format!("<span data-{field} "))
+            .and_then(|(_, rest)| rest.split_once('>'))
+            .and_then(|(_, rest)| rest.split_once('<'))
+            .map(|(value, _)| value);
+        assert_eq!(value, Some(expected), "wrong SSR value for {field}: {html}");
+    }
+    assert_eq!(html.matches(">andrew<").count(), 5, "owned reads: {html}");
+    assert!(html.contains("title=\"label andrew 1e40\""), "{html}");
+    assert!(html.contains("title=\"Andrew\""), "{html}");
+    assert!(html.contains("title=\"0.25\""), "{html}");
+    assert!(html.contains("aria-expanded=\"false\""), "{html}");
+    let absent_tag = html.split_once("<span data-missing ").unwrap().1.split_once('>').unwrap().0;
+    assert!(!absent_tag.contains("title="), "{html}");
+
+    let manifest = rsjs::manifest::manifest();
+    let fragment = manifest
+        .component_fragments
+        .iter()
+        .find(|fragment| fragment.struct_name == "MemoHelperProbe")
+        .expect("MemoHelperProbe final component fragment");
+    assert!(
+        fragment.js_source.contains("\"rust-float\""),
+        "f64 helper memo text binding must emit rust-float formatting:\n{}",
+        fragment.js_source
+    );
+    assert!(
+        !fragment.js_source.contains("__rsjs_unlinked_"),
+        "MemoHelperProbe fragment retained unlinked helper sentinel:\n{}",
+        fragment.js_source
+    );
+    print!("{html}");
+}
+"#;
+
+#[test]
+fn linked_helper_memos_preserve_ssr_replay_chaining_borrowing_and_float_formatting() {
+    let temp = write_fixture();
+    fs::write(temp.path().join("src/main.rs"), MEMO_HELPER_APP_SOURCE).unwrap();
+    let output = run_fixture(&temp);
+    let executable = output
+        .final_root_artifact
+        .executable
+        .as_ref()
+        .expect("final memo-helper executable");
+    let runtime = Command::new(executable).output().unwrap();
+    assert!(
+        runtime.status.success(),
+        "linked memo-helper executable failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&runtime.stdout),
+        String::from_utf8_lossy(&runtime.stderr)
+    );
+    let html = String::from_utf8(runtime.stdout).unwrap();
+    assert!(html.contains("data-memo-helper-probe"), "{html}");
+}

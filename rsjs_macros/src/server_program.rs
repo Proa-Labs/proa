@@ -21,7 +21,7 @@ use syn::visit_mut::{self, VisitMut};
 use syn::{Block, Expr, ExprAsync, ImplItem, ItemImpl, Macro, Stmt};
 
 use crate::emit_rust::{
-    self, MutationInitializer, QueryInitializer, SharedStateInitializer, SignalInitializer,
+    self, MutationInitializer, ServerSources, SharedStateInitializer, SignalInitializer,
 };
 use crate::final_plan::{
     FinalCallbackShape, FinalComponentSelection, FinalLiveCallback, FinalLivePropUse,
@@ -50,7 +50,7 @@ pub(crate) fn emit_lossless_impl(
     asset_id: &str,
     signal_initializers: &[SignalInitializer],
     shared_state_initializers: &[SharedStateInitializer],
-    query_initializers: &[QueryInitializer],
+    sources: ServerSources<'_>,
     mutation_initializers: &[MutationInitializer],
     prelude_signal_ids: &HashMap<usize, SignalId>,
     prelude_shared_store_ids: &HashMap<usize, SharedStoreId>,
@@ -103,7 +103,7 @@ pub(crate) fn emit_lossless_impl(
         asset_id,
         signal_initializers,
         shared_state_initializers,
-        query_initializers,
+        sources,
         mutation_initializers,
         prelude_signal_ids,
         prelude_shared_store_ids,
@@ -728,7 +728,7 @@ fn rewrite_server_block(
     asset_id: &str,
     signal_initializers: &[SignalInitializer],
     shared_state_initializers: &[SharedStateInitializer],
-    query_initializers: &[QueryInitializer],
+    sources: ServerSources<'_>,
     mutation_initializers: &[MutationInitializer],
     prelude_signal_ids: &HashMap<usize, SignalId>,
     prelude_shared_store_ids: &HashMap<usize, SharedStoreId>,
@@ -821,6 +821,7 @@ fn rewrite_server_block(
                             {
                                 let tokens = emit_rust::emit_lossless_signal_declaration(
                                     island,
+                                    sources,
                                     signal_initializers,
                                     dependency,
                                     &required_signal_ids,
@@ -831,6 +832,7 @@ fn rewrite_server_block(
                     }
                     let tokens = emit_rust::emit_lossless_signal_declaration(
                         island,
+                        sources,
                         signal_initializers,
                         id,
                         &required_signal_ids,
@@ -855,6 +857,7 @@ fn rewrite_server_block(
                             {
                                 let tokens = emit_rust::emit_lossless_signal_declaration(
                                     island,
+                                    sources,
                                     signal_initializers,
                                     signal,
                                     &required_signal_ids,
@@ -863,12 +866,14 @@ fn rewrite_server_block(
                             }
                         }
                     }
-                    if let Some(initializer) = query_initializers
+                    if let Some(initializer) = sources
+                        .queries
                         .iter()
                         .find(|initializer| initializer.id == id)
                     {
                         let tokens = emit_rust::emit_lossless_query_declaration(
                             island,
+                            sources,
                             initializer,
                             id,
                             &reachable_query_ids,
@@ -930,6 +935,7 @@ fn rewrite_server_block(
                             borrowed.expr = syn::parse_quote!(&#alias);
                             let tokens = emit_rust::emit_lossless_signal_declaration(
                                 island,
+                                sources,
                                 std::slice::from_ref(&borrowed),
                                 borrowed.id,
                                 &required_signal_ids,
@@ -982,7 +988,7 @@ fn rewrite_server_block(
         asset_id,
         signal_initializers,
         shared_state_initializers,
-        query_initializers,
+        sources,
         mutation_initializers,
         &prepared_signal_ids,
         direct_component_server_signal_ids,

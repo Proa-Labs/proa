@@ -103,6 +103,7 @@ struct EmitContext {
     f32_signals: HashSet<SignalId>,
     inferred_signals: HashSet<SignalId>,
     linked_helper_calls: Option<BTreeMap<HelperCallEdgeId, LinkedHelperCallTarget>>,
+    linked_helper_targets: Option<BTreeMap<HelperCallEdgeId, crate::ClientHelperTargetSignature>>,
     text_plans: crate::client::TextPlans,
 }
 
@@ -120,7 +121,17 @@ impl EmitContext {
         let env = TypeEnv::for_island(island);
         ctx.f32_signals
             .extend(island.signals.iter().filter_map(|signal| {
-                (env.signal_type(signal.id) == ClientType::F32).then_some(signal.id)
+                match env.signal_type(signal.id) {
+                    ClientType::F32 => Some(signal.id),
+                    // Derived values can hold a widened binary32, unlike
+                    // optional page seeds that arrive as JSON decimals.
+                    ClientType::Option(inner)
+                        if signal.derived.is_some() && *inner == ClientType::F32 =>
+                    {
+                        Some(signal.id)
+                    }
+                    _ => None,
+                }
             }));
         ctx.inferred_signals.extend(
             island
@@ -151,13 +162,24 @@ impl EmitContext {
             f32_signals: HashSet::new(),
             inferred_signals: HashSet::new(),
             linked_helper_calls: None,
+            linked_helper_targets: None,
             text_plans: None,
         }
     }
 
     fn with_linked_helpers(mut self, program: &LinkedHelperProgram) -> Self {
+        let targets = program.root_target_signatures();
         self.linked_helper_calls = Some(program.root_call_targets());
+        self.linked_helper_targets = Some(targets);
         self
+    }
+
+    fn type_env<'a>(&'a self, island: &'a Island) -> TypeEnv<'a> {
+        let env = TypeEnv::for_island(island);
+        match &self.linked_helper_targets {
+            Some(targets) => env.with_helper_targets(targets),
+            None => env,
+        }
     }
 
     fn client_emit_context(&self) -> ClientEmitContext {
@@ -395,9 +417,10 @@ fn try_emit_impl(
     let reachable_component_fragment_mounts =
         strategy_analysis.reachable_component_fragment_mounts();
     let mut ctx = EmitContext::island(island);
+    let mut linked_plans = BTreeMap::new();
     if let Some(helpers) = linked_helpers {
         ctx = ctx.with_linked_helpers(helpers);
-        validate_linked_root_program(
+        linked_plans = validate_linked_root_program(
             helpers,
             island,
             &ctx,
@@ -422,6 +445,7 @@ fn try_emit_impl(
         &reachable_component_fragment_mounts,
     );
     if let Some(helpers) = linked_helpers {
+        numeric_runtime_helpers.text_plans = linked_plans.values().cloned().collect();
         extend_linked_helper_numeric_runtime_helpers(&mut numeric_runtime_helpers, helpers);
     }
     let mut out = String::new();
@@ -466,7 +490,7 @@ fn try_emit_impl(
         &reachable_component_fragment_mounts,
     ));
     out.push('\n');
-    ctx.text_plans = numeric_runtime_helpers.emit_text_plans(&mut out);
+    ctx.text_plans = numeric_runtime_helpers.emit_text_plans(&mut out, linked_plans);
     if let Some(helpers) = linked_helpers {
         helpers.emit_private_functions(&mut out)?;
     }
@@ -1028,9 +1052,10 @@ fn emit_fragment_impl_with_reachability(
         ));
     }
     let mut ctx = EmitContext::fragment(island);
+    let mut linked_plans = BTreeMap::new();
     if let Some(helpers) = linked_helpers {
         ctx = ctx.with_linked_helpers(helpers);
-        validate_linked_root_program(
+        linked_plans = validate_linked_root_program(
             helpers,
             island,
             &ctx,
@@ -1044,6 +1069,7 @@ fn emit_fragment_impl_with_reachability(
     }
     let has_live_query_keys = island_has_live_query_keys(island, &reachable_query_ids);
     if let Some(helpers) = linked_helpers {
+        numeric_runtime_helpers.text_plans = linked_plans.values().cloned().collect();
         extend_linked_helper_numeric_runtime_helpers(&mut numeric_runtime_helpers, helpers);
     }
     let mut out = String::new();
@@ -1074,7 +1100,7 @@ fn emit_fragment_impl_with_reachability(
         &reachable_component_fragment_mounts,
     ));
     out.push('\n');
-    ctx.text_plans = numeric_runtime_helpers.emit_text_plans(&mut out);
+    ctx.text_plans = numeric_runtime_helpers.emit_text_plans(&mut out, linked_plans);
     if let Some(helpers) = linked_helpers {
         helpers.emit_private_functions(&mut out)?;
     }
@@ -1476,10 +1502,22 @@ fn validate_linked_root_program(
     reachable_component_fragment_mounts: &[(NodeId, String)],
     payload_handlers: &[FragmentPayloadHandlerExport],
     lifecycle_controls: &[FragmentLifecycleControlExport],
-) -> Result<(), LinkedHelperEmitError> {
+) -> Result<BTreeMap<usize, String>, LinkedHelperEmitError> {
     let mut actual = BTreeMap::new();
     let mut conflicting_arity = None;
-    let mut collect = |expression: &ClientExpr| {
+    let env = ctx.type_env(island);
+    let mut linked_plans = BTreeMap::new();
+    let mut collect = |expression: &ClientExpr, env: &TypeEnv<'_>| {
+        if let ClientExpr::Call { function, args } = expression {
+            if function.text_formatter().is_some() {
+                if let [_, ClientExpr::Literal(Value::String(plan)), values @ ..] = args.as_slice()
+                {
+                    let effective =
+                        linked_text_plan(plan, values, env).unwrap_or_else(|| plan.clone());
+                    linked_plans.insert(std::ptr::from_ref(expression).addr(), effective);
+                }
+            }
+        }
         if let ClientExpr::Call {
             function: crate::client::ClientFunctionRef::Helper { edge, .. },
             args,
@@ -1492,6 +1530,12 @@ fn validate_linked_root_program(
             }
         }
     };
+    let collect_block =
+        |block: &ClientBlock, collect: &mut dyn FnMut(&ClientExpr, &TypeEnv<'_>)| {
+            let mut local_env = ctx.type_env(island);
+            crate::analysis::typing::block_types(&mut local_env, block);
+            crate::walk_client_block(block, &mut |expr| collect(expr, &local_env));
+        };
     for_each_reachable_client_root(
         island,
         ctx,
@@ -1501,20 +1545,22 @@ fn validate_linked_root_program(
         reachable_component_fragment_mounts,
         &mut |root| match root {
             ReachableClientRoot::Arena(expression) => {
-                crate::walk_client_expr(island.exprs.client_expr(expression), &mut collect);
+                crate::walk_client_expr(island.exprs.client_expr(expression), &mut |expr| {
+                    collect(expr, &env)
+                });
             }
             ReachableClientRoot::Block(block) => {
-                crate::walk_client_block(block, &mut collect);
+                collect_block(block, &mut collect);
             }
         },
     );
     for handler in payload_handlers {
-        crate::walk_client_block(&handler.body, &mut collect);
+        collect_block(&handler.body, &mut collect);
     }
     for control in lifecycle_controls {
         crate::walk_client_expr(
             island.exprs.client_expr(control.producer_expression_id),
-            &mut collect,
+            &mut |expr| collect(expr, &env),
         );
     }
     if let Some((edge, first, second)) = conflicting_arity {
@@ -1526,7 +1572,10 @@ fn validate_linked_root_program(
     }
     program.validate_root_calls(&actual)?;
 
-    let targets = program.root_target_signatures();
+    let targets = ctx
+        .linked_helper_targets
+        .as_ref()
+        .expect("linked context has helper signatures");
     let mut type_error = None;
     for_each_reachable_client_root(
         island,
@@ -1542,15 +1591,13 @@ fn validate_linked_root_program(
             let result = match root {
                 ReachableClientRoot::Arena(expression) => validate_client_root_helper_expr_types(
                     island.exprs.client_expr(expression),
-                    TypeEnv::for_island(island),
-                    &targets,
+                    ctx.type_env(island),
+                    targets,
                     None,
                 ),
-                ReachableClientRoot::Block(block) => validate_client_root_helper_block_types(
-                    block,
-                    TypeEnv::for_island(island),
-                    &targets,
-                ),
+                ReachableClientRoot::Block(block) => {
+                    validate_client_root_helper_block_types(block, ctx.type_env(island), targets)
+                }
             };
             if let Err(error) = result {
                 type_error = Some(error);
@@ -1561,11 +1608,9 @@ fn validate_linked_root_program(
         if type_error.is_some() {
             break;
         }
-        if let Err(error) = validate_client_root_helper_block_types(
-            &handler.body,
-            TypeEnv::for_island(island),
-            &targets,
-        ) {
+        if let Err(error) =
+            validate_client_root_helper_block_types(&handler.body, ctx.type_env(island), targets)
+        {
             type_error = Some(error);
         }
     }
@@ -1582,8 +1627,8 @@ fn validate_linked_root_program(
             for section in sections {
                 if let Err(error) = validate_client_root_helper_expr_types(
                     island.exprs.client_expr(section.condition),
-                    TypeEnv::for_island(island),
-                    &targets,
+                    ctx.type_env(island),
+                    targets,
                     Some((&ClientType::Bool, ClientHelperTypeSite::IfCondition)),
                 ) {
                     type_error = Some(error);
@@ -1601,12 +1646,22 @@ fn validate_linked_root_program(
                 continue;
             };
             if signal.ty.is_unknown() {
+                // A helper in the condition is not proof of the result type.
+                // Complete the check deferred by descriptor validation.
+                if env.signal_type(signal.id).is_unknown() {
+                    return Err(crate::analysis::ClientHelperBodyTypeError::UnsupportedExpression {
+                        expression: format!(
+                            "memo `{}` still has no client type after linking. Give both result branches a matching type",
+                            signal.source_name.as_deref().unwrap_or("unnamed")
+                        ),
+                    }.into());
+                }
                 continue;
             }
             if let Err(error) = validate_client_root_helper_expr_types(
                 island.exprs.client_expr(expression),
-                TypeEnv::for_island(island),
-                &targets,
+                ctx.type_env(island),
+                targets,
                 Some((&signal.ty, ClientHelperTypeSite::SignalSet(signal.id))),
             ) {
                 type_error = Some(error);
@@ -1618,8 +1673,8 @@ fn validate_linked_root_program(
         for control in lifecycle_controls {
             if let Err(error) = validate_client_root_helper_expr_types(
                 island.exprs.client_expr(control.producer_expression_id),
-                TypeEnv::for_island(island),
-                &targets,
+                ctx.type_env(island),
+                targets,
                 Some((&ClientType::Bool, ClientHelperTypeSite::IfCondition)),
             ) {
                 type_error = Some(error);
@@ -1628,7 +1683,32 @@ fn validate_linked_root_program(
         }
     }
 
-    type_error.map_or(Ok(()), |error| Err(error.into()))
+    type_error.map_or(Ok(linked_plans), |error| Err(error.into()))
+}
+
+/// During macro expansion, a helper's Rust return type isn't available yet.
+/// Revisit bare placeholders once the linker has resolved the signature.
+/// Formatted placeholders, JSON data and already-typed slots keep their plan.
+fn linked_text_plan(plan: &str, values: &[ClientExpr], env: &TypeEnv<'_>) -> Option<String> {
+    let mut parts: Vec<BTreeMap<String, serde_json::Value>> = serde_json::from_str(plan).ok()?;
+    let mut changed = false;
+    for part in &mut parts {
+        if part.contains_key("width") || part.get("float") != Some(&serde_json::Value::Bool(false))
+        {
+            continue;
+        }
+        let index = usize::try_from(part.get("arg")?.as_u64()?).ok()?;
+        match env.bare_float_text(values.get(index)?) {
+            Some(BareFloatText::F32) => {
+                part.insert("f32".into(), true.into());
+            }
+            Some(BareFloatText::F64) => {}
+            _ => continue,
+        }
+        part.insert("float".into(), true.into());
+        changed = true;
+    }
+    changed.then(|| serde_json::to_string(&parts).expect("JSON values serialize"))
 }
 
 fn linked_helper_uses_runtime_helpers(program: &LinkedHelperProgram) -> bool {
@@ -1644,7 +1724,11 @@ struct NumericRuntimeHelpers {
 }
 
 impl NumericRuntimeHelpers {
-    fn emit_text_plans(self, out: &mut String) -> crate::client::TextPlans {
+    fn emit_text_plans(
+        self,
+        out: &mut String,
+        linked_plans: BTreeMap<usize, String>,
+    ) -> crate::client::TextPlans {
         let mut ids = BTreeMap::new();
         for plan in self.text_plans {
             // Descriptors also come from outside this crate. Only emit flat
@@ -1674,7 +1758,14 @@ impl NumericRuntimeHelpers {
             return None;
         }
         out.push('\n');
-        Some(std::sync::Arc::new(ids))
+        let by_call = linked_plans
+            .into_iter()
+            .filter_map(|(call, plan)| ids.get(&plan).map(|id| (call, *id)))
+            .collect();
+        Some(std::sync::Arc::new(crate::client::TextPlanIds {
+            by_plan: ids,
+            by_call,
+        }))
     }
 }
 
@@ -3492,7 +3583,7 @@ fn emit_text_bindings(
     declared: &mut HashSet<NodeId>,
     ctx: &EmitContext,
 ) {
-    let type_env = TypeEnv::for_island(island);
+    let type_env = ctx.type_env(island);
     let mut entries: Vec<(NodeId, ExprId)> = island
         .bindings
         .text_bindings
@@ -6218,7 +6309,7 @@ mod tests {
             helpers.text_plans.insert(input.into());
         }
         let mut out = String::new();
-        assert!(helpers.emit_text_plans(&mut out).is_none());
+        assert!(helpers.emit_text_plans(&mut out, BTreeMap::new()).is_none());
         assert_eq!(out, "");
     }
 
@@ -6863,6 +6954,171 @@ mod tests {
         assert_eq!(
             occurrences, 1,
             "expected exactly one `const __node_<id>` line for the multi-binding node; got {occurrences} in:\n{js}"
+        );
+    }
+
+    #[test]
+    fn linked_helper_in_condition_does_not_authorize_an_unknown_memo_result() {
+        use crate::builder::IslandBuilder;
+
+        let mut b = IslandBuilder::new();
+        let root = b.element("output", None);
+        let regular = b.signal_typed(Value::Null, ClientType::Unknown);
+        let discount = b.signal_typed(Value::Null, ClientType::Unknown);
+        let edge = HelperCallEdgeId::new(0);
+        let condition = ClientExpr::call(
+            ClientFunctionRef::Helper {
+                edge,
+                authored_path: "is_open".to_owned(),
+                name: "is_open".to_owned(),
+            },
+            vec![],
+        );
+        let body = b.expr(ClientExpr::Conditional {
+            condition: Box::new(condition),
+            then_expr: Box::new(ClientExpr::SignalRead(discount)),
+            else_expr: Box::new(ClientExpr::SignalRead(regular)),
+        });
+        let value = b.memo(body);
+        b.set_signal_source(value, Some("selected_price".to_owned()), None);
+        let read = b.expr(ClientExpr::SignalRead(value));
+        b.bind_text(root, read);
+        b.set_root(root);
+        let key = linked_test_key(23);
+        let program = LinkedHelperProgram::new(
+            vec![crate::LinkedHelperCallBinding::new(edge, key.clone())],
+            vec![crate::LinkedHelperDefinition::new(
+                key,
+                vec![],
+                ClientType::Bool,
+                ClientBlock::from_stmts(vec![ClientStmt::Return(Some(ClientExpr::bool(true)))]),
+                vec![],
+            )],
+        )
+        .unwrap();
+        let error = try_emit_linked(&b.build(), "Discount", &program).unwrap_err();
+        assert!(error.to_string().contains("selected_price"), "{error}");
+    }
+
+    #[test]
+    fn linked_helper_memos_propagate_return_types_for_chaining_and_rust_float_text() {
+        use crate::builder::IslandBuilder;
+
+        let mut b = IslandBuilder::new();
+        let enabled = b.signal_typed(Value::Bool(true), ClientType::Bool);
+        let amount = b.signal_typed(Value::Float(1e40), ClientType::F64);
+
+        let invert_key = linked_test_key(21);
+        let id_f64_key = linked_test_key(22);
+
+        let invert_def = crate::LinkedHelperDefinition::new(
+            invert_key.clone(),
+            vec![ClientParam::new("flag", ClientType::Bool)],
+            ClientType::Bool,
+            ClientBlock::from_stmts(vec![ClientStmt::Return(Some(ClientExpr::Unary {
+                op: ClientUnaryOp::Not,
+                expr: Box::new(ClientExpr::local(crate::ClientLocalId(0))),
+            }))]),
+            vec![],
+        );
+        let id_f64_def = crate::LinkedHelperDefinition::new(
+            id_f64_key.clone(),
+            vec![ClientParam::new("value", ClientType::F64)],
+            ClientType::F64,
+            ClientBlock::from_stmts(vec![ClientStmt::Return(Some(ClientExpr::local(
+                crate::ClientLocalId(0),
+            )))]),
+            vec![],
+        );
+
+        let edge_first = HelperCallEdgeId::new(0);
+        let edge_second = HelperCallEdgeId::new(1);
+        let edge_float = HelperCallEdgeId::new(2);
+
+        let body_disabled = b.expr(ClientExpr::call(
+            ClientFunctionRef::Helper {
+                edge: edge_first,
+                authored_path: "invert".to_string(),
+                name: "invert".to_string(),
+            },
+            vec![ClientExpr::SignalRead(enabled)],
+        ));
+        let disabled = b.memo(body_disabled);
+
+        let body_restored = b.expr(ClientExpr::call(
+            ClientFunctionRef::Helper {
+                edge: edge_second,
+                authored_path: "invert".to_string(),
+                name: "invert".to_string(),
+            },
+            vec![ClientExpr::SignalRead(disabled)],
+        ));
+        let restored = b.memo(body_restored);
+
+        let body_shown = b.expr(ClientExpr::call(
+            ClientFunctionRef::Helper {
+                edge: edge_float,
+                authored_path: "identity_f64".to_string(),
+                name: "identity_f64".to_string(),
+            },
+            vec![ClientExpr::SignalRead(amount)],
+        ));
+        let shown = b.memo(body_shown);
+
+        let read_restored = b.expr(ClientExpr::SignalRead(restored));
+        let read_shown = b.expr(ClientExpr::SignalRead(shown));
+
+        let root = b.element("div", None);
+        let span_bool = b.element("span", Some(root));
+        let span_float = b.element("span", Some(root));
+        b.bind_text(span_bool, read_restored);
+        b.bind_text(span_float, read_shown);
+        let label = b.expr(ClientExpr::call(
+            ClientFunctionRef::Runtime("format_text".to_string()),
+            vec![
+                ClientExpr::string("{}"),
+                ClientExpr::string(r#"[{"arg":0,"float":false}]"#),
+                ClientExpr::SignalRead(shown),
+            ],
+        ));
+        let span_label = b.element("span", Some(root));
+        b.bind_text(span_label, label);
+        b.set_root(root);
+        let island = b.build();
+
+        let render = |island: &Island| {
+            try_emit_fragment_resolving_helpers_and_node_refs(
+                island,
+                "memo_chain",
+                &[],
+                &[],
+                &[],
+                &[],
+                &[],
+                |_| {
+                    LinkedHelperProgram::new(
+                        vec![
+                            crate::LinkedHelperCallBinding::new(edge_first, invert_key.clone()),
+                            crate::LinkedHelperCallBinding::new(edge_second, invert_key.clone()),
+                            crate::LinkedHelperCallBinding::new(edge_float, id_f64_key.clone()),
+                        ],
+                        vec![invert_def.clone(), id_f64_def.clone()],
+                    )
+                    .map_err(|error| error.to_string())
+                },
+            )
+            .expect("chained helper memos and float memo must pass linked validation")
+        };
+        let js = render(&island);
+        assert_eq!(js, render(&island.clone()));
+        assert_eq!(js.matches("const __rsjs_text_plan_").count(), 1, "{js}");
+        assert!(
+            js.contains(r#""float":true"#) && !js.contains(r#""float":false"#),
+            "{js}"
+        );
+        assert!(
+            js.contains("\"rust-float\""),
+            "f64-returning helper memo bare text binding must use rust-float formatting:\n{js}"
         );
     }
 }

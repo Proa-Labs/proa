@@ -6,7 +6,7 @@ use std::{borrow::Cow, collections::BTreeMap, sync::OnceLock};
 use axum::{
     body::Body,
     extract::{Path, Request},
-    http::{header::CONTENT_TYPE, HeaderName, HeaderValue, StatusCode, Uri},
+    http::{header::CONTENT_TYPE, request::Parts, HeaderName, HeaderValue, StatusCode, Uri},
     response::{IntoResponse, Redirect, Response},
     routing::get,
     Extension, Router,
@@ -285,9 +285,21 @@ impl<L: DataLoader, B: WriteBuf, C> MdRenderSync<L, B> for CompiledPage<C> {
 /// without duplicating the Page's HTML, Markdown or negotiation logic.
 pub(super) fn other_paths(pages: Router) -> Router {
     Router::new()
+        .route(routes::DOCS_ROOT_MARKDOWN, get(root_markdown))
+        .route(routes::BLOG_ROOT_MARKDOWN, get(root_markdown))
         .route(routes::DOCS_PATTERN, get(other_path))
         .route(routes::BLOG_PATTERN, get(other_path))
         .layer(Extension(pages))
+}
+
+async fn root_markdown(Extension(pages): Extension<Router>, request: Request) -> Response {
+    let (parts, _) = request.into_parts();
+    let canonical = if parts.uri.path() == routes::DOCS_ROOT_MARKDOWN {
+        routes::DOCS_MARKDOWN
+    } else {
+        routes::BLOG_MARKDOWN
+    };
+    dispatch_page(pages, canonical, parts).await
 }
 
 async fn other_path(
@@ -316,8 +328,12 @@ async fn other_path(
     } else {
         return not_found::handler(shell, parts.uri, parts.headers).await;
     };
-    // Only a path chosen from the compiled catalog can be dispatched here.
-    // This router excludes both wildcards, so dispatch cannot recurse.
+    dispatch_page(pages, canonical, parts).await
+}
+
+// Only route constants or a path from the compiled catalog reach this router.
+// It excludes the aliases and both wildcards, so dispatch cannot recurse.
+async fn dispatch_page(pages: Router, canonical: &'static str, parts: Parts) -> Response {
     let mut request = Request::new(Body::empty());
     *request.uri_mut() = Uri::from_static(canonical);
     *request.method_mut() = parts.method;

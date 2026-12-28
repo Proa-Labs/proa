@@ -1,0 +1,6 @@
+error: rsjs/memo-unsupported-dependency: `rsjs::memo(...)` cannot read the DOM or a node ref; memos only subscribe to signals and earlier memos
+       help: read handles in the template or copy DOM values into a signal in an event handler
+  --> tests/ui/fail/96_memo_node_ref.rs:13:23
+   |
+13 |         let checked = rsjs::memo(|| invert(input.checked()));
+   |                       ^^^^

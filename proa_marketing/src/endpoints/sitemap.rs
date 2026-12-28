@@ -25,7 +25,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Sitemap<'_> {
                 [docs::docs(), blog::docs()]
                     .into_iter()
                     .flat_map(|collection| collection.pages)
-                    .filter(|page| !page.frontmatter.hidden)
+                    .filter(|page| docs::is_indexed(page))
                     .map(|page| page.route_path),
             );
         xml_sync! {
@@ -65,7 +65,7 @@ mod tests {
             + [docs::docs(), blog::docs()]
                 .into_iter()
                 .flat_map(|collection| collection.pages)
-                .filter(|page| !page.frontmatter.hidden)
+                .filter(|page| !page.frontmatter.hidden && page.frontmatter.search != Some(false))
                 .count();
         assert_eq!(xml.matches("<loc>").count(), expected);
     }
