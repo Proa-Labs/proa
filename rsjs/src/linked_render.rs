@@ -249,6 +249,21 @@ impl<'a> HelperArgument<&'a str> for &'a mut Option<String> {
     }
 }
 
+// The same ownership choice applies when the input can be absent.
+// Borrow the inner text for a slice parameter, keeping a computed
+// conditional alive through the call and leaving memo seeds untouched.
+impl<'a> HelperArgument<Option<&'a str>> for &'a mut Option<Option<String>> {
+    fn helper_argument(self) -> Option<&'a str> {
+        self.as_ref().expect("fresh helper argument").as_deref()
+    }
+}
+
+impl<'a> HelperArgument<Option<&'a str>> for &'a Option<String> {
+    fn helper_argument(self) -> Option<&'a str> {
+        self.as_deref()
+    }
+}
+
 // Some server fallbacks are borrowed strings. Reuse an owned
 // intermediate when the parameter is String, or lend either as &str.
 impl HelperArgument<String> for &mut std::borrow::Cow<'_, str> {

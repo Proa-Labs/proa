@@ -4444,6 +4444,9 @@ fn collect_source_expr_ide_hints(expr: &syn::Expr, hints: &mut Vec<TokenStream2>
     }
 
     match expr {
+        // A standalone `let _ = &None` has no expected Option type.
+        // Its enclosing helper call supplies that context during replay.
+        syn::Expr::Path(path) if path.path.is_ident("None") => {}
         syn::Expr::Path(path) if path.qself.is_none() => hints.push(quote! { let _ = &(#path); }),
         syn::Expr::Field(_) | syn::Expr::Index(_) => hints.push(quote! { let _ = &(#expr); }),
         syn::Expr::MethodCall(method) if method.method == "contains" => {

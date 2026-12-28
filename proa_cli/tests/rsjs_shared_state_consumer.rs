@@ -48,6 +48,7 @@ mod state_definition {
     pub struct WorkbenchState {
         pub count: u32,
         pub status: String,
+        pub note: Option<String>,
     }
 
     pub mod public {
@@ -68,6 +69,11 @@ mod participant {
             let workbench = rsjs::shared::<StateAlias>();
             let count = workbench.count();
             let status = workbench.status();
+            let note = workbench.note();
+            let first = rsjs::memo(|| note.get());
+            let second = rsjs::memo(|| note.get());
+            let label = rsjs::memo(|| status.get());
+            let selected = rsjs::memo(|| if status.is_non_empty() { status.get() } else { label.get() });
             let increment =
                 rsjs::event_handler(|_: rsjs::Event| count.update(|value| value + 1_u32));
             let reset = rsjs::event_handler(|_: rsjs::Event| {
@@ -79,6 +85,11 @@ mod participant {
                 <section data-shared-counter>
                     <output data-count>{count.get()}</output>
                     <span data-status>{status.get()}</span>
+                    <span data-first>{first.get()}</span>
+                    <span data-second>{second.get()}</span>
+                    <span data-current>{if status.is_non_empty() { selected.get() } else { label.get() }}</span>
+                    <span data-repeated title={label.get()}>{label.get()}" / "{label.get()}</span>
+                    <span data-selected title={selected.get()}>{selected.get()}" / "{selected.get()}</span>
                     <span title={if status.is_non_empty() { status.get() } else { "none".to_string() }}>
                         {if !status.is_non_empty() { "none".to_string() } else { status.get() }}
                     </span>
@@ -128,6 +139,7 @@ mod page {
                         state: ProviderStateAlias {
                             count: 5_u32,
                             status: provider_status(),
+                            note: Some("saved".to_owned()),
                         },
                         children: ImportedCounter {},
                     }}
@@ -173,8 +185,9 @@ fn main() {
             && html.contains("<output data-count")
             && html.contains(">5</output>")
             && html.contains("<span data-status")
-            && html.matches(">ready</span>").count() == 2
-            && html.contains("title=\"ready\"")
+            && html.matches(">ready</span>").count() == 7
+            && html.matches(">saved</span>").count() == 2
+            && html.matches("title=\"ready\"").count() == 3
             && html.contains("data-rsjs-handler=")
             && html.contains("data-rsjs-bind="),
         "the consumer must SSR from the provider snapshot and retain its bindings: {html}"

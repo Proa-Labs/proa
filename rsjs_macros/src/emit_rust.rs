@@ -1616,7 +1616,16 @@ fn emit_signal_initializers(
             // body can only read names declared before it), so SSR
             // shows the derived value evaluated over signal initials.
             let body = island.exprs.client_expr(body);
-            let expr = if !matches!(sig.ty, rsjs_ir::ClientType::Option(_))
+            let expr = if matches!(sig.ty, rsjs_ir::ClientType::Dyn)
+                && matches!(
+                    body,
+                    ClientExpr::SignalRead(_) | ClientExpr::Conditional { .. }
+                ) {
+                // Keep shared strings borrowed through both direct aliases
+                // and choices. The generated shared accessor decides which
+                // fields are borrowed and which are owned.
+                emit_snapshot_value(body, sources)
+            } else if !matches!(sig.ty, rsjs_ir::ClientType::Option(_))
                 && types.float_width_proven(body)
             {
                 emit_contextual_float_as_rust(body, sources)
@@ -3325,17 +3334,14 @@ fn emit_expr_as_bool_rust(expr: &ClientExpr, sources: ServerSources<'_>) -> Opti
 }
 
 // Plain template choices and browser fallbacks need a readable value,
-// not an owned memo. Shared fields already replay as references or Copy
-// values. Clone an opaque local only if reading it could move the seed.
+// not an owned memo. Cloning a shared snapshot copies a reference for
+// strings and vectors, but preserves a non-Copy seed like Option<String>.
 fn emit_snapshot_value(expr: &ClientExpr, sources: ServerSources<'_>) -> Option<TokenStream> {
     if let ClientExpr::SignalRead(id) = expr {
         let local = signal_local_ident(*id);
         if let Some(signal) = sources.signals.get(id.0 as usize) {
             if signal.ty == rsjs_ir::ClientType::String {
                 return Some(quote! { ::core::convert::AsRef::<str>::as_ref(&#local) });
-            }
-            if signal.shared.is_some() {
-                return Some(quote! { #local });
             }
         }
         return Some(quote! { ::core::clone::Clone::clone(&#local) });
@@ -3406,6 +3412,27 @@ fn emit_server_expr(expr: &ClientExpr, sources: ServerSources<'_>) -> Option<Ser
                 return Some(ServerExpr::Rust(
                     quote! { (#lhs).#method(#rhs).expect(#message) },
                 ));
+            }
+            // A string choice can yield a Cow while an inbound alias
+            // replays as &String. Compare their slices, without moving a
+            // signal or allocating to reconcile different storage types.
+            if matches!(
+                op,
+                ClientBinaryOp::Eq
+                    | ClientBinaryOp::Ne
+                    | ClientBinaryOp::DynEq
+                    | ClientBinaryOp::DynNe
+                    | ClientBinaryOp::Lt
+                    | ClientBinaryOp::Le
+                    | ClientBinaryOp::Gt
+                    | ClientBinaryOp::Ge
+            ) && (string_switch(left, sources) || string_switch(right, sources))
+            {
+                let lhs = emit_expr_as_rust(left, sources)?;
+                let rhs = emit_expr_as_rust(right, sources)?;
+                let lhs = quote! { ::core::convert::AsRef::<str>::as_ref(&(#lhs)) };
+                let rhs = quote! { ::core::convert::AsRef::<str>::as_ref(&(#rhs)) };
+                return Some(ServerExpr::Rust(emit_binary_as_rust(*op, lhs, rhs)));
             }
             let bool_context = matches!(op, ClientBinaryOp::And | ClientBinaryOp::Or)
                 || (matches!(op, ClientBinaryOp::Eq | ClientBinaryOp::Ne)
@@ -3523,8 +3550,13 @@ fn emit_server_expr(expr: &ClientExpr, sources: ServerSources<'_>) -> Option<Ser
             }}))
         }
         ClientExpr::Encoding { op, value } => {
-            let value = emit_expr_as_rust(value, sources)?;
-            Some(ServerExpr::Rust(emit_encoding_as_rust(*op, value)))
+            let mut operand = emit_expr_as_rust(value, sources)?;
+            if string_switch(value, sources) {
+                // str implements both AsRef<str> and AsRef<[u8]>. Cow<str>
+                // only implements the former. Borrow the selected text.
+                operand = quote! { ::core::convert::AsRef::<str>::as_ref(&(#operand)) };
+            }
+            Some(ServerExpr::Rust(emit_encoding_as_rust(*op, operand)))
         }
         ClientExpr::Call { .. } => Some(ServerExpr::Rust(emit_client_call_as_rust(expr, sources))),
         ClientExpr::QueryRead { id, accessor } => {
@@ -4688,7 +4720,9 @@ fn needs_borrowed_text(signal: &rsjs_ir::SignalDecl) -> bool {
     signal.derived.is_some()
         && matches!(
             signal.ty,
-            rsjs_ir::ClientType::Unknown | rsjs_ir::ClientType::Option(_)
+            rsjs_ir::ClientType::Unknown
+                | rsjs_ir::ClientType::Dyn
+                | rsjs_ir::ClientType::Option(_)
         )
 }
 

@@ -1580,7 +1580,7 @@ enum AssignmentContext {
 /// literal can only become BigInt at an actual helper parameter boundary.
 pub(super) fn literal_fits_result(expr: &ClientExpr, expected: &ClientType) -> bool {
     match expr {
-        ClientExpr::Literal(value @ (Value::Int(_) | Value::BigInt(_))) => {
+        ClientExpr::Literal(value @ (Value::Int(_) | Value::BigInt(_) | Value::Null)) => {
             is_assignable(&infer_literal(value), expected)
         }
         ClientExpr::ArrayLit(elements) => is_assignable(&infer_array_literal(elements), expected),

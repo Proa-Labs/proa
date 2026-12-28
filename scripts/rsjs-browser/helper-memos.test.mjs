@@ -17,12 +17,18 @@ linkedTest('helper-memos', async ({ page, hydrate }) => {
         assert.equal(await page.locator('#rate').textContent(), price ? '0.1' : '');
         assert.equal(await page.locator('#conditional').textContent(), price);
         assert.equal(await page.locator('#wrapped').textContent(), price);
+        assert.equal(await page.locator('#encoded').textContent(), price ? 'Y2Fmw6k=' : 'YWJj');
+        assert.equal(await page.locator('#decoded').textContent(), price ? 'café' : 'abc');
+        assert.equal(await page.locator('#remaining').textContent(), price ? '9' : '0');
         assert.equal(await page.locator('#units').textContent(), price ? '9' : '0');
         assert.equal(await page.locator('#rechecked').textContent(), price);
         assert.equal(await page.locator('#selected').getAttribute('title'), price ? 'Details' : null);
     };
     const check = async (price, count) => {
         await checkSelection(price);
+        const label = count === '5' ? 'shop' : 'cart';
+        assert.equal(await page.locator('#label').getAttribute('title'), label);
+        assert.equal(await page.locator('#label').textContent(), `${label} / ${label}`);
         assert.equal(await page.locator('#mixed').textContent(), price);
         assert.equal(await page.locator('#plain').textContent(), price);
         assert.equal(await page.locator('#optional').textContent(), price);
@@ -34,6 +40,9 @@ linkedTest('helper-memos', async ({ page, hydrate }) => {
     await check('1e40', '5');
     await hydrate();
     await check('1e40', '5');
+    await page.click('#toggle');
+    assert.equal(await page.locator('#remaining').textContent(), '');
+    await page.click('#toggle');
     await page.click('#change');
     await check('7.0', '7');
     await page.click('#toggle');

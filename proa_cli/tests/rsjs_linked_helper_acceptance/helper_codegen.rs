@@ -711,6 +711,11 @@ fn lower_borrowed(text: &str) -> String {
 }
 
 #[rsjs::client]
+fn has_label(label: Option<&str>) -> bool {
+    label.is_some()
+}
+
+#[rsjs::client]
 fn identity_f64(value: f64) -> f64 {
     value
 }
@@ -738,6 +743,7 @@ fn vector(value: Option<Vec<Option<i64>>>) -> i32 {
 struct MemoHelperProbe {
     name: String,
     needle: String,
+    key: String,
     amount: f64,
     rate: f32,
 }
@@ -749,6 +755,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for MemoHelperProbe {
         let amount: rsjs::Signal<f64> = signal(self.amount);
         let empty = rsjs::memo(|| invert(name.is_non_empty()));
         let restored = rsjs::memo(|| invert(empty.get()));
+        let key = self.key;
         let label = rsjs::memo(|| lower_label(name.get()));
         let alias = rsjs::memo(|| label.get());
         let alternate = rsjs::memo(|| lower_label(if empty.get() { name.get() } else { label.get() }));
@@ -761,6 +768,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for MemoHelperProbe {
         let conditional = rsjs::memo(|| if empty.get() { word.get() } else { "fallback".to_string() });
         let nested_call = rsjs::memo(|| lower_borrowed(if empty.get() { lower_label(name.get()) } else { lower_label(word.get()) }));
         let optional_label = rsjs::memo(|| Some(name.get()));
+        let has_name = rsjs::memo(|| has_label(optional_label.get()));
         let choice = rsjs::memo(|| if empty.get() { Some(name.get()) } else { Some(word.get()) });
         let discount = rsjs::memo(|| if empty.get() { Some(amount.get()) } else { Some(amount.get()) });
         let price = rsjs::memo(|| identity_optional(discount.get()));
@@ -802,6 +810,8 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for MemoHelperProbe {
         let absent = rsjs::memo(|| identity_optional(None));
         proa_macros::html_sync! {
             <section data-memo-helper-probe>
+                <span data-matches>{key == (if empty.get() { "b" } else { "a" })}</span>
+                <span data-unlike>{(if empty.get() { "b" } else { "a" }) != key}</span>
                 <span data-empty>{empty.get()}</span>
                 <span data-restored>{restored.get()}</span>
                 <p data-twice>{label.get()}" / "{label.get()}</p>
@@ -811,6 +821,9 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for MemoHelperProbe {
                 <span data-borrowed>{borrowed.get()}</span>
                 <span data-computed>{computed.get()}</span>
                 <span data-conditional>{conditional.get()}</span>
+                <span data-has-name>{has_name.get()}</span>
+                <span data-given>{has_label(if restored.get() { Some("Open") } else { None })}</span>
+                <span data-unset>{has_label(if empty.get() { Some(name.get()) } else { None })}</span>
                 <span data-name title={optional_label.get()}>{optional_label.get()}</span>
                 <span data-nested>{nested_call.get()}</span>
                 <span data-choice>{choice.get()}</span>
@@ -857,6 +870,7 @@ fn main() {
     let html = proa_core::render_to_string(MemoHelperProbe {
         name: "Andrew".to_string(),
         needle: "ndr".to_string(),
+        key: "a".to_string(),
         amount: 1e40_f64,
         rate: 0.25_f32,
     });
@@ -867,6 +881,8 @@ fn main() {
         ("branch", "false"), ("different", "false"), ("needle", "ndr"), ("count", "2"), ("remote", "11"), ("some", "91"),
         ("none", "41"), ("size", "3"), ("list", "3"), ("float", "1e40"), ("optional", "1e40"),
         ("absent", ""), ("amount", "amount 1e40 5.0"),
+        ("matches", "true"), ("unlike", "false"),
+        ("has-name", "true"), ("given", "true"), ("unset", "false"),
         ("negative", "-1"), ("alias-number", "2"), ("alias-some", "91"),
         ("alias-none", "41"), ("alias-value", "1"), ("opaque", "0.25"),
         ("nested", "word"), ("choice", "WORD"), ("discount", "1e40"),

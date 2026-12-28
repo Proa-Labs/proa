@@ -36,7 +36,7 @@ hydrate("browsereffectssnapshot_62b4041a", (root, __rsjs_disposers = []) => {
         try { const __url = new URL(window.location.href); __url.searchParams.delete(String("stale")); window.history?.replaceState?.(null, "", __url.href); } catch (_) {}
         try { const __url = new URL(window.location.href); __url.searchParams.set(String("page"), String("2")); window.history?.pushState?.(null, "", __url.href); } catch (_) {}
         try { const __url = new URL(window.location.href); __url.searchParams.delete(String("modal")); window.history?.pushState?.(null, "", __url.href); } catch (_) {}
-        console.log(((__v) => { const __b = __v instanceof ArrayBuffer ? new Uint8Array(__v) : new Uint8Array(__v ?? []); let __s = ""; for (let __i = 0; __i < __b.length; __i += 32768) { __s += String.fromCharCode(...__b.subarray(__i, __i + 32768)); } const __r = btoa(__s); return __r.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, ""); })((new TextEncoder().encode(String((__sig_0.get()) ?? "")))));
+        console.log(((__v) => { const __b = typeof __v === "string" ? new TextEncoder().encode(__v) : new Uint8Array(__v ?? []); let __s = ""; for (let __i = 0; __i < __b.length; __i += 32768) { __s += String.fromCharCode(...__b.subarray(__i, __i + 32768)); } const __r = btoa(__s); return __r.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, ""); })((new TextEncoder().encode(String((__sig_0.get()) ?? "")))));
     }
 
     const __node_1 = walk_path(root, [0, 0], "data-rsjs-bind", "1");

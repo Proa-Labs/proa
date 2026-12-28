@@ -472,15 +472,10 @@ impl<'a> TypeEnv<'a> {
                             ClientType::F32
                         }
                     }
-                    _ if self.helper_targets.is_some()
-                        && literal_fits_result(else_expr, &then_ty) =>
-                    {
-                        then_ty
-                    }
-                    _ if self.helper_targets.is_some()
-                        && literal_fits_result(then_expr, &else_ty) =>
-                    {
-                        else_ty
+                    _ if self.helper_targets.is_some() => {
+                        linked_literal_join(&then_ty, &else_ty, else_expr)
+                            .or_else(|| linked_literal_join(&else_ty, &then_ty, then_expr))
+                            .unwrap_or_else(|| unify(then_ty, else_ty))
                     }
                     _ => unify(then_ty, else_ty),
                 }
@@ -826,32 +821,29 @@ pub fn block_types(env: &mut TypeEnv<'_>, block: &ClientBlock) {
             ClientStmt::Let {
                 local, ty, value, ..
             } => {
-                let bound = match value {
-                    Some(value) => {
-                        let inferred = env.type_of(value);
-                        if inferred.is_unknown() {
-                            ty.clone()
-                        } else {
-                            inferred
-                        }
-                    }
-                    None => ty.clone(),
-                };
                 if let Some(value) = value {
-                    let display = if matches!(
-                        bound,
-                        ClientType::F32 | ClientType::F64 | ClientType::Option(_)
-                    ) {
-                        env.bare_float_text(value)
+                    let inferred = env.type_of(value);
+                    if inferred.is_unknown() {
+                        // An annotation supplies the display type for an
+                        // opaque initializer. Known values retain their own
+                        // mode, including the integer text of byte counts.
+                        env.bind_local(*local, ty.clone());
                     } else {
-                        None
-                    };
-                    env.locals.insert(*local, (bound, display));
+                        let display = if matches!(
+                            inferred,
+                            ClientType::F32 | ClientType::F64 | ClientType::Option(_)
+                        ) {
+                            env.bare_float_text(value)
+                        } else {
+                            None
+                        };
+                        env.locals.insert(*local, (inferred, display));
+                    }
                     if let Some(domain) = env.integer_domain_of(value) {
                         env.bind_local_integer_domain(*local, domain);
                     }
                 } else {
-                    env.bind_local(*local, bound);
+                    env.bind_local(*local, ty.clone());
                 }
             }
             ClientStmt::ForRange {
@@ -878,6 +870,22 @@ pub fn block_types(env: &mut TypeEnv<'_>, block: &ClientBlock) {
             _ => {}
         }
     }
+}
+
+// Some(helper()) is transparent. A nested literal choice such as
+// `if ok { Some(0) } else { None }` can supply the optional shape while
+// the linked helper supplies the width. Check every leaf against both.
+fn linked_literal_join(
+    typed: &ClientType,
+    other: &ClientType,
+    expr: &ClientExpr,
+) -> Option<ClientType> {
+    let expected = if matches!(other, ClientType::Option(_)) {
+        optional_value(typed.clone())
+    } else {
+        typed.clone()
+    };
+    literal_fits_result(expr, &expected).then_some(expected)
 }
 
 fn is_null(expr: &ClientExpr) -> bool {
@@ -1704,12 +1712,47 @@ mod tests {
             );
             assert_eq!(env.type_of(&choose(fallback, local)), expected);
         }
+        for (ty, fallback, inner) in [
+            (ClientType::U32, ClientExpr::int(0), ClientType::U32),
+            (
+                ClientType::option(ClientType::U32),
+                ClientExpr::int(0),
+                ClientType::U32,
+            ),
+            (
+                ClientType::U64,
+                ClientExpr::Literal(Value::BigInt(0)),
+                ClientType::U64,
+            ),
+            (
+                ClientType::vec(ClientType::String),
+                ClientExpr::ArrayLit(vec![]),
+                ClientType::vec(ClientType::String),
+            ),
+        ] {
+            env.bind_local(id, ty);
+            let fallback = choose(fallback, ClientExpr::Literal(Value::Null));
+            let local = ClientExpr::local(id);
+            for expr in [
+                choose(local.clone(), fallback.clone()),
+                choose(fallback, local),
+            ] {
+                assert_eq!(env.type_of(&expr), ClientType::option(inner.clone()));
+            }
+        }
+        env.bind_local(id, ClientType::U32);
+        let invalid = choose(ClientExpr::int(-1), ClientExpr::Literal(Value::Null));
+        assert_eq!(
+            env.type_of(&choose(ClientExpr::local(id), invalid)),
+            ClientType::Unknown
+        );
     }
 
     #[test]
     fn handler_locals_preserve_the_display_mode_of_optional_numbers() {
         let mut b = IslandBuilder::new();
         let amount = b.signal_typed(Value::Null, ClientType::option(ClientType::F64));
+        let opaque = b.signal_typed(Value::Null, ClientType::Unknown);
         let island = b.build();
         let mut env = TypeEnv::for_island(&island);
         let total = ClientExpr::QueryRead {
@@ -1724,6 +1767,12 @@ mod tests {
                 ClientType::Unknown,
                 ClientExpr::signal_read(amount),
             ),
+            ClientStmt::let_value(
+                ClientLocalId(2),
+                "declared",
+                ClientType::F64,
+                ClientExpr::signal_read(opaque),
+            ),
         ]);
         block_types(&mut env, &block);
         assert_eq!(
@@ -1732,6 +1781,10 @@ mod tests {
         );
         assert_eq!(
             env.bare_float_text(&ClientExpr::local(ClientLocalId(1))),
+            Some(BareFloatText::F64)
+        );
+        assert_eq!(
+            env.bare_float_text(&ClientExpr::local(ClientLocalId(2))),
             Some(BareFloatText::F64)
         );
     }

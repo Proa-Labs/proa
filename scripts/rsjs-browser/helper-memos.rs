@@ -26,7 +26,19 @@ fn units(value: u32) -> u32 {
     value
 }
 
-struct Totals;
+#[rsjs::client]
+fn maybe_units(value: u32) -> Option<u32> {
+    Some(value)
+}
+
+#[rsjs::client]
+fn lower(value: &str) -> String {
+    value.to_lowercase()
+}
+
+struct Totals {
+    name: String,
+}
 
 #[rsjs(component, client)]
 impl<L: DataLoader> WebRenderSync<L> for Totals {
@@ -36,6 +48,8 @@ impl<L: DataLoader> WebRenderSync<L> for Totals {
         let rate = signal(0.1_f32);
         let ordered = signal(9_u32);
         let choose = signal(true);
+        let name: rsjs::Signal<String> = signal(self.name);
+        let label = rsjs::memo(|| lower(name.get()));
         let price_label = signal(String::new());
         let count_label = signal(String::new());
         let shown_rate = rsjs::memo(|| if choose.get() { Some(rate.get()) } else { None });
@@ -105,6 +119,15 @@ impl<L: DataLoader> WebRenderSync<L> for Totals {
             }
         });
         let active = rsjs::memo(|| if choose.get() { units(ordered.get()) } else { 0 });
+        let remaining = rsjs::memo(|| {
+            if choose.get() {
+                maybe_units(ordered.get())
+            } else if quantity.get() == 7_i32 {
+                Some(0)
+            } else {
+                None
+            }
+        });
         let confirmed = rsjs::memo(|| units(active.get()));
         let items = rsjs::memo(|| count(quantity.get()));
         proa_macros::html_sync! {
@@ -115,6 +138,7 @@ impl<L: DataLoader> WebRenderSync<L> for Totals {
                     on_click={|_| {
                     price.set(7.0_f64);
                     quantity.set(7_i32);
+                    name.set("CART".to_string());
                 }}
                 >
                     "Change"
@@ -150,6 +174,14 @@ impl<L: DataLoader> WebRenderSync<L> for Totals {
                 <output id="computed-rate">{computed_rate.get()}</output>
                 <output id="fallback-rate">{fallback_rate.get()}</output>
                 <output id="rate" title={shown_rate.get()}>{shown_rate.get()}</output>
+                <output id="encoded">
+                    {rsjs::encoding::base64_encode(if choose.get() { "café" } else { "abc" })}
+                </output>
+                <output id="decoded">
+                    {rsjs::encoding::utf8_string(if choose.get() { "café" } else { "abc" })}
+                </output>
+                <output id="remaining">{remaining.get()}</output>
+                <output id="label" title={label.get()}>{label.get()}" / "{label.get()}</output>
                 <output id="units">{confirmed.get()}</output>
                 <output id="wrapped">{wrapped.get()}</output>
                 <output id="rechecked">{rechecked.get()}</output>
@@ -170,6 +202,10 @@ impl<L: DataLoader> WebRenderSync<L> for Totals {
 
 fn main() {
     let mut cx = WebContext::new();
-    Totals.render(&mut cx).unwrap();
+    Totals {
+        name: "SHOP".to_string(),
+    }
+    .render(&mut cx)
+    .unwrap();
     fixture::write(cx);
 }

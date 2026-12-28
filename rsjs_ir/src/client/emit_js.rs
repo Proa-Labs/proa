@@ -1826,7 +1826,9 @@ fn emit_encoding(
             out.push_str(") ?? \"\")))");
         }
         EncodingOp::Utf8String => {
-            out.push_str("((__v) => new TextDecoder().decode(__v instanceof ArrayBuffer ? new Uint8Array(__v) : new Uint8Array(__v ?? [])))(");
+            // Rust strings already contain valid UTF-8. Uint8Array(text)
+            // would interpret the text as a length, not a sequence of bytes.
+            out.push_str("((__v) => typeof __v === \"string\" ? __v : new TextDecoder().decode(new Uint8Array(__v ?? [])))(");
             emit_expr_with_context(out, value, ctx)?;
             out.push(')');
         }
@@ -1845,7 +1847,8 @@ fn emit_base64_encode(
     ctx: &ClientEmitContext,
     url: bool,
 ) -> Result<(), ClientEmitError> {
-    out.push_str("((__v) => { const __b = __v instanceof ArrayBuffer ? new Uint8Array(__v) : new Uint8Array(__v ?? []); let __s = \"\"; for (let __i = 0; __i < __b.length; __i += 32768) { __s += String.fromCharCode(...__b.subarray(__i, __i + 32768)); } const __r = btoa(__s); return ");
+    // Rust's AsRef<[u8]> also accepts strings, using their UTF-8 bytes.
+    out.push_str("((__v) => { const __b = typeof __v === \"string\" ? new TextEncoder().encode(__v) : new Uint8Array(__v ?? []); let __s = \"\"; for (let __i = 0; __i < __b.length; __i += 32768) { __s += String.fromCharCode(...__b.subarray(__i, __i + 32768)); } const __r = btoa(__s); return ");
     if url {
         out.push_str("__r.replace(/\\+/g, \"-\").replace(/\\//g, \"_\").replace(/=+$/g, \"\")");
     } else {
