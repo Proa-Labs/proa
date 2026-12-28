@@ -188,15 +188,20 @@ async fn layout_visits_reuse_only_the_contents_of_both_sidebar_wrappers() {
             html.matches(r#"class="docs-sidebar-content""#).count(),
             menus
         );
+        let runtime = crate::static_assets::rsjs()
+            .published()
+            .get(rsjs::manifest::RUNTIME_PATH)
+            .unwrap();
+        let script = format!(r#"<script type="module" src="/{}""#, runtime.path);
         if client == "layout" {
             let assets = payload["assets"].as_str().unwrap();
-            assert!(assets.contains("rsjs-runtime"));
-            assert!(!html.contains("rsjs-runtime"));
+            assert!(assets.contains(&script));
+            assert!(!html.contains(&script));
             assert!(!assets.contains("data-proa-navigation"));
             assert!(html.contains("data-proa-navigation"));
         } else {
             assert!(payload.get("assets").is_none());
-            assert!(html.contains("rsjs-runtime"));
+            assert!(html.contains(&script));
         }
     }
 }
@@ -380,7 +385,10 @@ async fn embedded_demo_and_form_result_share_the_same_frame_policy() {
         );
         assert_eq!(html.matches("<title>").count(), 1);
         assert_eq!(html.contains("<dd>$744</dd>"), is_receipt);
-        assert_eq!(html.contains("rsjs-runtime.js"), !is_receipt);
+        assert_eq!(
+            html.contains(r#"src="/_proa/immutable/rsjs/runtime."#),
+            !is_receipt
+        );
         assert!(!html.contains("data-site-header"));
     }
 }

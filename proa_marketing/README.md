@@ -56,8 +56,8 @@ read-only tools and paginated Markdown resources. `/mcp/server-card` describes
 the connection. No credentials or writes are exposed. API and MCP responses
 advertise an enforced shared per-instance budget of 600 requests per minute.
 
-The optional `public/agent-tools.mjs` module registers the search and retrieval
-operations with WebMCP. Its tests run with
+The shared search entry loads `public/agent-tools.mjs` only when the browser
+supports WebMCP tool registration. Its tests run with
 `node --test proa_marketing/tests-js/agent-tools.test.mjs`. HTTP and MCP tests
 run through the linked pipeline:
 

@@ -61,7 +61,3 @@ export async function registerAgentTools(context) {
   // Registration is optional and may be denied by browser permissions policy.
   await Promise.allSettled(tools.map(tool => Promise.resolve().then(() => context.registerTool(tool))));
 }
-
-if (typeof document !== "undefined") {
-  void registerAgentTools(document.modelContext || globalThis.navigator?.modelContext);
-}

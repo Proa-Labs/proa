@@ -9,10 +9,40 @@ const browser = await chromium.launch({ headless: true });
 try {
   const page = await browser.newPage();
   const errors = [];
+  const scripts = [];
+  page.on("request", request => {
+    if (request.resourceType() === "script") scripts.push(new URL(request.url()).pathname);
+  });
+  await page.addInitScript(() => {
+    Object.defineProperty(document, "modelContext", { value: undefined });
+    Object.defineProperty(navigator, "modelContext", { value: undefined });
+  });
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(base, { waitUntil: "networkidle" });
+  const runtime = await page.locator('script[src*="/_proa/immutable/rsjs/runtime."]').evaluate(node => ({
+    path: new URL(node.src).pathname, integrity: node.integrity,
+  }));
+  assert.match(runtime.path, /^\/_proa\/immutable\/rsjs\/runtime\.[0-9a-f]+\.js$/);
+  assert.match(runtime.integrity, /^sha(256|384|512)-/);
+  assert.equal(scripts.filter(path => path === runtime.path).length, 1);
+  assert.ok(!scripts.some(path => path.startsWith("/rsjs") ||
+    /\/(?:query(?:\.[0-9a-f]+)?\.js|agent-tools(?:\.[0-9a-f]+)?\.mjs)$/.test(path)), scripts.join(", "));
+  const toolsPage = await browser.newPage();
+  await toolsPage.addInitScript(() => {
+    window.registered = [];
+    Object.defineProperty(document, "modelContext", {
+      value: { registerTool: tool => window.registered.push(tool.name) },
+    });
+  });
+  await toolsPage.goto(base, { waitUntil: "networkidle" });
+  assert.deepEqual(await toolsPage.evaluate(() => window.registered.sort()), ["get_doc", "search_docs"]);
+  await toolsPage.close();
   assert.ok(await page.locator("[data-marketing-header-nav]").isVisible());
   assert.equal(await page.locator('[data-site-header] [popovertarget="site-mobile-navigation"]').isVisible(), false);
+  const tabs = page.locator('[id^="benchmark-tab-"]');
+  const labels = await tabs.allTextContents();
+  assert.equal(labels.length, 3);
+  assert.ok(labels.every(label => label.trim()));
   await page.locator("#benchmark-tab-http").click();
   await page.locator("#benchmark-panel-http").waitFor({ state: "visible" });
   assert.equal(await page.locator("#benchmark-tab-http").getAttribute("aria-selected"), "true");
@@ -24,6 +54,7 @@ try {
   await page.locator("#benchmark-panel-render").waitFor({ state: "visible" });
   assert.equal(await chartLink.getAttribute("href"),
     await page.locator("#benchmark-panel-render img").getAttribute("src"));
+  assert.deepEqual(await tabs.allTextContents(), labels);
   await page.locator("[data-search-open]:visible").first().click();
   await page.locator("#search-input").fill("streaming");
   await page.locator("[data-search-hit]").first().waitFor({ state: "visible" });

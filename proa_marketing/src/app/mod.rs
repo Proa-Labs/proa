@@ -65,8 +65,9 @@ pub(crate) fn routes() -> Router {
         .layout(layout::Site::new)
         .layer(public_cache(REVALIDATE));
 
-    let context =
-        RouteContextLayer::new(Default::default()).with_public_assets(static_assets::get().clone());
+    let context = RouteContextLayer::new(Default::default())
+        .with_public_assets(static_assets::get().clone())
+        .with_rsjs_assets(static_assets::rsjs());
 
     // Dispatch aliases through the same Page stack as a canonical URL. The
     // outer catch-all is not itself a Page and must not supply its route.
