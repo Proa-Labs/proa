@@ -227,6 +227,150 @@ where
     }
 }
 
+/// Client strings have one wire type. Rust helpers can accept either
+/// `String` or `&str`, and literal seeds can be borrowed. Restrict the
+/// conversions to those cases so integers keep their exact width.
+#[doc(hidden)]
+pub trait HelperArgument<T> {
+    fn helper_argument(self) -> T;
+}
+
+// An authored temporary, unlike a signal snapshot, can move straight
+// into the callee. Keep it alive until the call for borrowed parameters.
+impl<T> HelperArgument<T> for &mut Option<T> {
+    fn helper_argument(self) -> T {
+        self.take().expect("fresh helper argument")
+    }
+}
+
+impl<'a> HelperArgument<&'a str> for &'a mut Option<String> {
+    fn helper_argument(self) -> &'a str {
+        self.as_deref().expect("fresh helper argument")
+    }
+}
+
+// Some server fallbacks are borrowed strings. Reuse an owned
+// intermediate when the parameter is String, or lend either as &str.
+impl HelperArgument<String> for &mut std::borrow::Cow<'_, str> {
+    fn helper_argument(self) -> String {
+        std::mem::take(self).into_owned()
+    }
+}
+
+impl<'a> HelperArgument<&'a str> for &'a mut std::borrow::Cow<'_, str> {
+    fn helper_argument(self) -> &'a str {
+        self
+    }
+}
+
+impl<T: Clone> HelperArgument<T> for &T {
+    fn helper_argument(self) -> T {
+        self.clone()
+    }
+}
+
+impl<T: Clone> HelperArgument<T> for &&T {
+    fn helper_argument(self) -> T {
+        (*self).clone()
+    }
+}
+
+impl HelperArgument<String> for &&str {
+    fn helper_argument(self) -> String {
+        (*self).to_owned()
+    }
+}
+
+impl<'a> HelperArgument<&'a str> for &'a String {
+    fn helper_argument(self) -> &'a str {
+        self.as_str()
+    }
+}
+
+impl<'a> HelperArgument<&'a str> for &&'a String {
+    fn helper_argument(self) -> &'a str {
+        self.as_str()
+    }
+}
+
+/// Let rustc select the borrowed form of a linked memo result. Rust knows
+/// the helper signature before the proc macro does. Returning ordinary
+/// values keeps text, attributes and optional values on their usual paths.
+#[doc(hidden)]
+pub trait BorrowText<'a> {
+    type Output;
+    fn borrow_text(&'a self) -> Self::Output;
+    fn borrow_attr(&'a self) -> impl AttrValue;
+}
+
+impl<'a> BorrowText<'a> for str {
+    type Output = &'a str;
+    fn borrow_text(&'a self) -> Self::Output {
+        self
+    }
+    fn borrow_attr(&'a self) -> impl AttrValue {
+        self
+    }
+}
+
+impl<'a, T: BorrowText<'a> + ?Sized> BorrowText<'a> for &T {
+    type Output = T::Output;
+    fn borrow_text(&'a self) -> Self::Output {
+        (**self).borrow_text()
+    }
+    fn borrow_attr(&'a self) -> impl AttrValue {
+        (**self).borrow_attr()
+    }
+}
+
+impl<'a> BorrowText<'a> for String {
+    type Output = &'a str;
+    fn borrow_text(&'a self) -> Self::Output {
+        self.as_str()
+    }
+    fn borrow_attr(&'a self) -> impl AttrValue {
+        self.as_str()
+    }
+}
+
+impl<'a> BorrowText<'a> for std::borrow::Cow<'_, str> {
+    type Output = &'a str;
+    fn borrow_text(&'a self) -> Self::Output {
+        self.as_ref()
+    }
+    fn borrow_attr(&'a self) -> impl AttrValue {
+        self.as_ref()
+    }
+}
+
+impl<'a, T: BorrowText<'a> + 'a> BorrowText<'a> for Option<T> {
+    type Output = Option<T::Output>;
+    fn borrow_text(&'a self) -> Self::Output {
+        self.as_ref().map(BorrowText::borrow_text)
+    }
+    fn borrow_attr(&'a self) -> impl AttrValue {
+        LinkedMarkerAttr {
+            value: self.as_ref().map(BorrowText::borrow_attr),
+        }
+    }
+}
+
+macro_rules! copy_text {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl<'a> BorrowText<'a> for $ty {
+                type Output = Self;
+                fn borrow_text(&'a self) -> Self { *self }
+                fn borrow_attr(&'a self) -> impl AttrValue {
+                    // Non-boolean attributes stringify false, e.g. aria-expanded.
+                    proa_core::shared::attr_value::display_attr(*self)
+                }
+            }
+        )*
+    };
+}
+copy_text!(bool, i8, i16, i32, i64, u8, u16, u32, u64, isize, usize, f32, f64);
+
 impl<T, L, B> WebRender<L, B> for LinkedTextBinding<T>
 where
     T: WebRender<L, B>,
@@ -680,6 +824,55 @@ mod tests {
         assert!(cx.rsjs_islands_used().is_empty());
         drop(cx);
         assert_eq!(output, b"<p>server</p>");
+    }
+
+    #[test]
+    fn helper_parameters_reuse_owned_strings_and_lend_borrowed_fallbacks() {
+        use std::borrow::Cow;
+
+        let original = String::from("computed");
+        let ptr = original.as_ptr();
+        let owned: String = HelperArgument::helper_argument(&mut Cow::Owned(original));
+        assert_eq!(ptr, owned.as_ptr());
+
+        let fallback = "idle";
+        let mut value = Cow::Borrowed(fallback);
+        let borrowed: &str = HelperArgument::helper_argument(&mut value);
+        assert_eq!(borrowed.as_ptr(), fallback.as_ptr());
+        assert!(matches!(value, Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn optional_memo_attributes_use_the_normal_url_policy() {
+        let safe = Some(String::from("/items?a=1&b=2"));
+        let mut output = Vec::new();
+        let mut cx = WebContext::with_buffer(&mut output);
+        safe.borrow_attr()
+            .render_url_attr(" href=\"", " href", &mut cx)
+            .unwrap();
+        None::<String>
+            .borrow_attr()
+            .render_url_attr(" href=\"", " href", &mut cx)
+            .unwrap();
+        drop(cx);
+        assert_eq!(output, br#" href="/items?a=1&amp;b=2""#);
+
+        let blocked = Some(String::from("javascript:alert(1)"));
+        let result = std::panic::catch_unwind(|| {
+            let mut output = Vec::new();
+            let mut cx = WebContext::with_buffer(&mut output);
+            blocked
+                .borrow_attr()
+                .render_url_attr(" href=\"", " href", &mut cx)
+                .unwrap();
+            drop(cx);
+            output
+        });
+        if cfg!(debug_assertions) {
+            assert!(result.is_err());
+        } else {
+            assert_eq!(result.unwrap(), br#" href="""#);
+        }
     }
 
     #[test]

@@ -114,7 +114,17 @@ impl ClientFunctionRef {
 
 /// Per-module layout IDs shared by all its expression emitters. Standalone
 /// expressions have no enclosing scope in which to declare constants.
-pub(crate) type TextPlans = Option<std::sync::Arc<BTreeMap<String, usize>>>;
+pub(crate) type TextPlans = Option<std::sync::Arc<TextPlanIds>>;
+
+#[derive(Debug, Default)]
+pub(crate) struct TextPlanIds {
+    pub(crate) by_plan: BTreeMap<String, usize>,
+    // Two handlers may both format `Local(0)` with identical syntax but
+    // different types. Validation and emission borrow the same immutable
+    // expressions for one module. Addresses identify occurrences only in
+    // that window, never across rewrites or when numbering the output.
+    pub(crate) by_call: BTreeMap<usize, usize>,
+}
 
 /// Naming hooks used by the isolated v3 emitter.
 #[derive(Debug, Clone)]
@@ -737,7 +747,7 @@ pub fn emit_expr_with_context(
             out.push_str("\"]");
         }
         ClientExpr::Index { .. } => return Err(ClientEmitError::UnsupportedExpr("index access")),
-        ClientExpr::Call { function, args } => emit_call(out, function, args, ctx)?,
+        ClientExpr::Call { .. } => emit_call(out, expr, ctx)?,
     }
     Ok(())
 }
@@ -1166,10 +1176,12 @@ fn emit_assignment_value(
 
 fn emit_call(
     out: &mut String,
-    function: &ClientFunctionRef,
-    args: &[ClientExpr],
+    expr: &ClientExpr,
     ctx: &ClientEmitContext,
 ) -> Result<(), ClientEmitError> {
+    let ClientExpr::Call { function, args } = expr else {
+        unreachable!("emit_call requires a client call");
+    };
     if ctx.linked_helper_calls.is_some() {
         let raw_reference = match function {
             ClientFunctionRef::Runtime(reference) | ClientFunctionRef::Unresolved(reference) => {
@@ -1241,7 +1253,10 @@ fn emit_call(
         (Some(plans), Some(ClientExpr::Literal(Value::String(plan))))
             if function.text_formatter().is_some() =>
         {
-            plans.get(plan)
+            plans
+                .by_call
+                .get(&std::ptr::from_ref(expr).addr())
+                .or_else(|| plans.by_plan.get(plan))
         }
         _ => None,
     };

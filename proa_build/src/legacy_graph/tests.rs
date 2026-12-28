@@ -1636,6 +1636,42 @@ fn untyped_signal_shape_names_the_binding_and_the_annotation_to_add() {
 }
 
 #[test]
+fn untyped_memos_must_reach_a_helper_directly_or_through_another_memo() {
+    let mut descriptor = base_descriptor();
+    descriptor["signals"][1]["ty"] = type_json(&ClientType::Unknown);
+    descriptor["signals"][1]["source_name"] = json!("matching");
+    descriptor["signals"][1]["source_anchor"] = json!({"start_line": 14, "start_column": 13});
+
+    let shape = only_shape(&descriptor);
+    assert_eq!(shape.construct, "memo `matching` has no client type");
+    assert_eq!(shape.source_anchor, anchor(14, 13));
+
+    descriptor["exprs"][0]["expr"] = expression_json(&ClientExpr::call(
+        ClientFunctionRef::Helper {
+            edge: HelperCallEdgeId::new(4),
+            authored_path: "crate::matching".to_owned(),
+            name: "matching".to_owned(),
+        },
+        vec![ClientExpr::SignalRead(SignalId(2))],
+    ));
+    descriptor["signals"].as_array_mut().unwrap().push(json!({
+        "id": 12, "derived": 8, "ty": type_json(&ClientType::Unknown),
+        "init": {"kind": "int", "value": 2},
+    }));
+    descriptor["counts"]["signals"] = json!(3);
+    descriptor["exprs"].as_array_mut().unwrap().push(json!({
+        "id": 8, "expr": expression_json(&ClientExpr::SignalRead(SignalId(7))),
+    }));
+    descriptor["counts"]["exprs"] = json!(2);
+    let graph = parse_legacy_client_graph(&descriptor, &BTreeSet::from([4])).unwrap();
+    assert!(
+        graph.unsupported_shapes.is_empty(),
+        "{:#?}",
+        graph.unsupported_shapes
+    );
+}
+
+#[test]
 fn undescribed_signal_initializer_shape_names_the_signal() {
     let mut descriptor = base_descriptor();
     descriptor["signals"][0]["init"] = json!({"kind": "unknown", "value": null});

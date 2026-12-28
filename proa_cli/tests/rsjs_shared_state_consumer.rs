@@ -79,6 +79,9 @@ mod participant {
                 <section data-shared-counter>
                     <output data-count>{count.get()}</output>
                     <span data-status>{status.get()}</span>
+                    <span title={if status.is_non_empty() { status.get() } else { "none".to_string() }}>
+                        {if !status.is_non_empty() { "none".to_string() } else { status.get() }}
+                    </span>
                     <button type="button" on_click={increment()}>
                         "Increment"
                     </button>
@@ -170,7 +173,8 @@ fn main() {
             && html.contains("<output data-count")
             && html.contains(">5</output>")
             && html.contains("<span data-status")
-            && html.contains(">ready</span>")
+            && html.matches(">ready</span>").count() == 2
+            && html.contains("title=\"ready\"")
             && html.contains("data-rsjs-handler=")
             && html.contains("data-rsjs-bind="),
         "the consumer must SSR from the provider snapshot and retain its bindings: {html}"

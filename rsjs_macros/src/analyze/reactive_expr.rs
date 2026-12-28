@@ -848,7 +848,8 @@ impl Analyzer {
                 }
             }
         }
-        let edge = self.record_direct_helper_call(path, c.args.len())?;
+        let arguments = c.args.iter().map(|arg| self.replay_source(arg)).collect();
+        let edge = self.record_direct_helper_call(path, arguments)?;
 
         Ok(FrontendExpr::ClientCall {
             edge,
@@ -864,7 +865,7 @@ impl Analyzer {
     fn record_direct_helper_call(
         &mut self,
         helper_path: &syn::Path,
-        argument_count: usize,
+        arguments: Vec<syn::Expr>,
     ) -> syn::Result<HelperCallEdgeId> {
         let local_id = u32::try_from(self.direct_helper_edges.len()).map_err(|_| {
             syn::Error::new(
@@ -875,7 +876,7 @@ impl Analyzer {
         self.direct_helper_edges.push(DirectHelperSourceEdge {
             local_id,
             helper_path: helper_path.clone(),
-            argument_count,
+            arguments,
             expected_return_domain: None,
         });
         Ok(HelperCallEdgeId::new(local_id))
@@ -1403,7 +1404,7 @@ impl Analyzer {
                         mc.method.span(),
                         format!(
                             "`#[rsjs]` does not recognise the method `.{method}` in a reactive expression; \
-                             v0.1 supports `.get()`, `.is_non_empty()`, `.is_empty()`, `.to_lowercase()`, \
+                             supported methods are `.get()`, `.is_non_empty()`, `.is_empty()`, `.to_lowercase()`, \
                              `.to_uppercase()`, `.trim()`, `.contains(...)`, `.starts_with(...)`, \
                              and `.ends_with(...)`"
                         ),
