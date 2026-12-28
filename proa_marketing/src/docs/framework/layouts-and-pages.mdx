@@ -33,6 +33,8 @@ pub fn routes() -> Router {
 }
 ```
 
+The router assigns each component its role. **Leave `const ROLE` out of the shop components**, even when they implement `render_head`.
+
 ![SiteDocument owns the head and body. ShopLayout keeps its sidebar while the outlet changes from Catalog at /shop to ProductPage at /shop/products/42.](public/images/docs/nested-layouts-content.svg)
 
 To run this example, use the [manifest](/docs/framework/page-router#organize-the-app) and [main.rs](/docs/framework/page-router#start-the-server) from the Page router guide. Replace its `src/app/` folder with the four files on this page and [product.rs](/docs/framework/routing#give-a-new-page-a-url) from Routing. The documentation tests compile this exact combination.
@@ -203,29 +205,35 @@ The router knows which component owns the URL. That tells Proa when to finish th
 | `.layout(ShopLayout)` | The shop can add a title template or replace a default. |
 | `.page("/", Catalog)` or `.page_html("/products/{id}", ProductPage)` | The selected Page gets the last word. Proa finishes the head before rendering its body, even if it inherits every field. |
 
-If you already use these methods, remove `const ROLE` and the unused `ComponentRole` import from components used only through the router. Keep any `render_head` methods. Existing matching declarations still work. A Page declared as a layout, or a layout declared as a Page, fails to build.
+If you're updating an older app, remove `const ROLE` and the unused `ComponentRole` import from components used only through the router. Keep `render_head`. Existing matching declarations still work. A Page declared as a layout, or a layout declared as a Page, fails to build.
 
 Pass a synchronous Page directly. The router handles the conversion to async. Calling `to_async(page)` first requires an explicit role if the Page has a head hook. A layout receives an `Outlet` and returns the layout component. Returning an `Outlet` in place of a Page or layout is a build error.
 
 If two layouts set response headers, register both with `.layout(Inner).layout(Outer)`. A Markdown request runs both registered hooks. If `Outer` only puts `Inner` inside its `html!` body, Markdown skips that body and never sees the header from `Inner`.
 
+`Route::layout` in a [route specification](/docs/framework/routing#route-specifications) describes metadata. Use the router's `.layout()` method to compose the HTML shown here.
+
 ## Compose a document in a handler
 
-For a custom status or [404 page](/docs/framework/errors#rendering-a-404-page), extract `Shell` and call `shell.render(page)`. This selects the Page and uses the registered layouts, so it also needs no `const ROLE`.
+For a custom status or [404 page](/docs/framework/errors#rendering-a-404-page), extract `Shell` and call `shell.render(page)`. The router selects the Page and applies the registered layouts. You can omit `const ROLE` here too.
+
+## Build a document by hand
+
+When you pass a document directly to `RouteResponse::ssr(...)` or `RouteResponse::ssr_stream(...)`, Proa sees a tree of children. Without a Page registration, it needs to know which child finishes the document head.
 
 ### Roles are explicit
 
-If you build a managed document by hand with `RouteResponse::ssr(...)` or `RouteResponse::ssr_stream(...)`, Proa sees a tree of children. Tell it which child finishes the head. Put this line in the selected Page's render implementation, even if it has no head hook.
+**This step is for hand-built documents with a managed head.** If you register components directly with [the Page router](#how-the-router-assigns-roles) or call `shell.render(page)`, skip it.
 
-```rust
-const ROLE: ComponentRole = ComponentRole::PAGE;
-```
+The [FrameworkBuilder example](/docs/framework/configuration#minimal-frameworkbuilder-setup) calls `RouteResponse::ssr(RootDocument { children: HomePage })`. Set `ROLE` in each component's render implementation.
 
-Use `ComponentRole::LAYOUT` on ancestors that provide metadata. Keep both kinds of providers outside `Suspense` and body-only fragments. Ordinary children keep the default `COMPONENT` role. If a component also appears in a hand-built document, keep its declaration for that use.
+- `HomePage` gets `ComponentRole::PAGE`, even if it inherits all its metadata.
+- `RootDocument` and any other ancestors that provide metadata get `ComponentRole::LAYOUT`.
+- Ordinary children keep the default `COMPONENT` role.
+
+Keep the Page and its metadata providers outside `Suspense` and body-only fragments. If you also register one of these components with the router, keep its declaration for manual use.
 
 Run `proa lint src/app --deny warnings` to check direct template uses and build the app to catch mistakes in generic components.
-
-`Route::layout` in a [route specification](/docs/framework/routing#route-specifications) describes metadata. Use the router's `.layout()` method to compose the HTML shown here.
 
 ## Next steps
 
