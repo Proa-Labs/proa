@@ -227,8 +227,13 @@ Accept: text/html
 X-Proa-Client: layout
 X-Proa-Layout: 1.2
 X-Proa-Cache: docs-v42
+X-Proa-Outlet: v1
 X-Proa-Static: /docs
 ```
+
+On the first public visit, `X-Proa-Outlet: v1` asks for the article and a copy of the layout. When a previous response is still in the tab, the browser can offer that layout's fingerprint even after the article expires. The server renders the destination and computes a fingerprint of the exact markup around the article. If it matches, the server sends the new article, document prefix and asset plan. A new footer or a different menu makes the server include the new layout too.
+
+The browser waits for the complete response before changing the article. It reconstructs the destination and runs the same checks and `proa:before-render` event as a regular layout visit. Older browsers and servers can keep using the JSON layout response. You can see the smaller responses in DevTools by filtering for `application/vnd.proa.outlet.v1`.
 
 Most apps can send the entire layout. This site saves bandwidth by skipping two large menus on visits within the same section. Each menu has `data-proa-static` set to the section path. The browser reports which keys it has, and the server can send just the wrapper for a menu with a matching key.
 

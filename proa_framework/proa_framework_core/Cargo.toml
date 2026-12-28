@@ -21,6 +21,7 @@ rt-tokio = ["proa_stream/rt-tokio", "dep:tokio"]
 
 [dependencies]
 async-stream = { version = "0.3" }
+base16ct = { workspace = true }
 bytes = { workspace = true }
 futures = { workspace = true }
 http = { workspace = true }
@@ -31,6 +32,7 @@ proa_stream = { workspace = true, default-features = false }
 rsjs = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 thiserror = { workspace = true }
 # Only to refuse blocking static renders inside a current-thread runtime.
 tokio = { workspace = true, optional = true, features = ["rt"] }

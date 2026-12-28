@@ -19,6 +19,7 @@ use proa_macros::html_sync;
 use crate::response::set_downstream_cache_policy;
 
 mod cache;
+pub(crate) mod wire;
 pub use cache::{finalize_response, PublicLayoutCache};
 
 /// How a request wants its Page rendered, independent of route eligibility.

@@ -162,7 +162,7 @@ An explicit Markdown response contains the article itself. The HTTP `Link` heade
 
 A shared cache must distinguish the negotiated responses. Preserve `Vary: Accept`, or normalize the representation in your cache key. If the CDN cannot distinguish variants, bypass the shared cache for the canonical URL and cache the public Markdown URL separately.
 
-Bypass requests with `X-Proa-Client`. A [layout visit](/docs/framework/linking#persistent-layouts) requests a private JSON payload for an existing document. Serving it from a shared HTML cache would give the next visitor the wrong response.
+Bypass requests with `X-Proa-Client`. A [layout visit](/docs/framework/linking#persistent-layouts) requests a private response for an existing document. It may use JSON or the [compact format for public Pages](/docs/framework/linking#keeping-the-docs-sidebar-in-place). Serving it from a shared HTML cache would give the next visitor the wrong response.
 
 ## Next steps
 

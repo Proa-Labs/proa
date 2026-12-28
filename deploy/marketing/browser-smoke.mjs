@@ -466,6 +466,34 @@ async function assertDocsNavigation(page, mobile) {
   await article(page, billing).waitFor();
   await page.waitForLoadState("load");
 
+  // Start with a fresh document, then visit two different articles. The
+  // second request can omit the shared layout even on its first visit.
+  if (revision) {
+    let key = "v1";
+    for (const path of [email, billing]) {
+      const received = page.waitForResponse(response => response.url() === base + path &&
+        response.request().headers()["x-proa-client"] === "layout");
+      await rail.locator(`a[href="${path}"]`).evaluate(node => node.click());
+      const response = await received;
+      assert.equal(response.request().headers()["x-proa-outlet"], key);
+      assert.equal(response.headers()["content-type"], "application/vnd.proa.outlet.v1");
+      const bytes = await response.body();
+      const separator = bytes.indexOf(10);
+      assert.ok(separator > 0);
+      const frame = JSON.parse(bytes.subarray(0, separator));
+      assert.equal(bytes.length - separator - 1, frame.bytes);
+      if (key === "v1") {
+        assert.equal(frame.layout.length, 2);
+        assert.match(frame.key, /^v1\.[a-f0-9]{64}$/);
+        key = frame.key;
+      } else {
+        assert.equal(frame.key, key);
+        assert.equal(frame.layout, undefined);
+      }
+      await article(page, path).waitFor();
+    }
+  }
+
   // Another set of guides needs a new menu. The parent layout owns
   // the site header and search island, which survive the section change.
   const site = await page.evaluateHandle(() => ({

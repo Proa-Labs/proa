@@ -63,13 +63,20 @@ impl PublicLayoutCache {
                 .is_some_and(|method| self.accepts(method, headers))
     }
 
+    pub(crate) fn revision(self) -> &'static str {
+        self.0
+    }
+
+    pub(crate) fn permits(self, headers: &HeaderMap) -> bool {
+        !headers.contains_key(header::CACHE_CONTROL)
+            && !headers.contains_key(CACHE)
+            && reusable(headers)
+    }
+
     // Called after merging the complete render's decisions, before supplying
     // the default no-store for ordinary client payloads.
     pub(crate) fn apply(self, headers: &mut HeaderMap) {
-        if !headers.contains_key(header::CACHE_CONTROL)
-            && !headers.contains_key(CACHE)
-            && reusable(headers)
-        {
+        if self.permits(headers) {
             headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(CONTROL));
             headers.insert(CACHE, HeaderValue::from_static(self.0));
         }
@@ -108,6 +115,7 @@ fn reusable(headers: &HeaderMap) -> bool {
                         "x-proa-client",
                         "x-proa-layout",
                         "x-proa-static",
+                        "x-proa-outlet",
                         CACHE,
                     ]
                     .iter()
@@ -138,6 +146,11 @@ pub fn finalize_response<B>(kind: VisitKind, response: &mut Response<B>) {
         if allow {
             headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(CONTROL));
             headers.append(header::VARY, HeaderValue::from_static("X-Proa-Cache"));
+            // Old JSON clients reject unexpected Vary fields. Only a
+            // framed response requires an outlet-aware reader.
+            if single(headers, "content-type", super::wire::MEDIA) {
+                headers.append(header::VARY, HeaderValue::from_static("X-Proa-Outlet"));
+            }
         } else {
             headers.remove(CACHE);
         }

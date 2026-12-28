@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::navigation::wire;
 use async_stream::try_stream;
 use bytes::Bytes;
 use futures::channel::mpsc;
@@ -831,6 +832,7 @@ pub fn set_downstream_cache_policy(headers: &mut HeaderMap, policy: &'static str
 struct ClientHtml {
     document: String,
     assets: Option<String>,
+    outlet: Option<HeaderValue>,
 }
 
 fn encode_client_payload(
@@ -848,41 +850,59 @@ fn encode_client_payload(
         assets: Option<String>,
     }
 
-    let payload = Payload {
-        html: html.document,
-        title: page_title,
-        assets: html.assets,
+    let transfer = layout_cache
+        .filter(|cache| {
+            decisions.status().unwrap_or(StatusCode::OK) == StatusCode::OK
+                && cache.permits(decisions.headers())
+        })
+        .and_then(|cache| {
+            wire::Transfer::prepare(
+                &html.document,
+                html.assets.as_deref()?,
+                page_title.as_deref(),
+                cache.revision(),
+                html.outlet.as_ref()?,
+            )
+        });
+    let mut response = if let Some(transfer) = transfer {
+        let mut response = FrameworkResponse::json(transfer.body(html.document));
+        response
+            .headers
+            .insert(header::CONTENT_TYPE, HeaderValue::from_static(wire::MEDIA));
+        response
+    } else {
+        let payload = Payload {
+            html: html.document,
+            title: page_title,
+            assets: html.assets,
+        };
+        let Ok(bytes) = serde_json::to_vec(&payload) else {
+            return FrameworkResponse::plain_text(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "encoding error",
+            );
+        };
+        FrameworkResponse::json(Bytes::from(bytes))
     };
-    match serde_json::to_vec(&payload) {
-        Ok(bytes) => {
-            let mut response = FrameworkResponse::json(Bytes::from(bytes));
-            if !decisions.is_empty() {
-                merge_response_context(&mut response, &decisions);
-                // Negotiation selected JSON; document hooks cannot change its encoding.
-                response.headers.insert(
-                    header::CONTENT_TYPE,
-                    HeaderValue::from_static("application/json; charset=utf-8"),
-                );
-                finish_managed_response(&mut response);
-            }
-            // Prevent shared caches from storing a JSON client-navigation payload
-            // under the HTML document URL (web cache poisoning).
-            response
-                .headers
-                .append(header::VARY, HeaderValue::from_static("X-Proa-Client"));
-            if let Some(cache) = layout_cache {
-                cache.apply(&mut response.headers);
-            }
-            response
-                .headers
-                .entry(header::CACHE_CONTROL)
-                .or_insert_with(|| HeaderValue::from_static("private, no-store"));
-            response
-        }
-        Err(_) => {
-            FrameworkResponse::plain_text(StatusCode::INTERNAL_SERVER_ERROR, "encoding error")
-        }
+    if !decisions.is_empty() {
+        // Document hooks cannot change the negotiated encoding.
+        let content_type = response.headers[header::CONTENT_TYPE].clone();
+        merge_response_context(&mut response, &decisions);
+        response.headers.insert(header::CONTENT_TYPE, content_type);
+        finish_managed_response(&mut response);
     }
+    // Client payloads must never be served under the HTML document URL.
+    response
+        .headers
+        .append(header::VARY, HeaderValue::from_static("X-Proa-Client"));
+    if let Some(cache) = layout_cache {
+        cache.apply(&mut response.headers);
+    }
+    response
+        .headers
+        .entry(header::CACHE_CONTROL)
+        .or_insert_with(|| HeaderValue::from_static("private, no-store"));
+    response
 }
 
 #[derive(Debug, Clone)]
@@ -1709,6 +1729,7 @@ fn finish_client_html(
     let utf8 = |bytes| String::from_utf8(bytes).map_err(|error| error.utf8_error());
     Ok(ClientHtml {
         document: utf8(document)?,
+        outlet: wire::offer(request.request.headers()),
         assets: assets.map(utf8).transpose()?,
     })
 }

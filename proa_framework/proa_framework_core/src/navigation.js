@@ -344,6 +344,7 @@ async function loadWithFeedback(url, signal, current, link) {
 // This module belongs to just one document and one asset generation.
 const recent = new Map();
 const maxResponse = 512 * 1024;
+const interruptedRead = Symbol();
 let intent, expiry, activeRead, generation = 0;
 
 function cancelIntent() {
@@ -383,18 +384,37 @@ function cacheKey(current, url, link, headers) {
     current.frames.map(frame => frame.start.data), document.documentElement.lang, runtimeUrl]);
 }
 
+// The first line describes a byte-for-byte reconstruction. Never treat a
+// layout identifier as permission to inject a fragment into the live DOM.
+function frameFor(line, prior) {
+  const { key, prefix, layout, bytes, assets } = JSON.parse(line);
+  if (typeof key !== 'string' || !/^v1\.[0-9a-f]{64}$/.test(key) ||
+      typeof prefix !== 'string' || typeof assets !== 'string' || !Number.isSafeInteger(bytes) || bytes < 0) return;
+  let shell = prior;
+  if (layout !== undefined) {
+    if (!Array.isArray(layout) || layout.length !== 2 || layout.some(value => typeof value !== 'string')) return;
+    const [before, after] = layout;
+    const size = new TextEncoder().encode(before + after).length;
+    if (size > 64 * 1024) return;
+    shell = { key, before, after, size };
+  }
+  if (shell?.key === key) return { prefix, assets, shell, bytes };
+}
+
 // Optional public reads always omit credentials. Recheck the final policy
 // visible to fetch as well as the server grant. A different policy or an
 // oversized response needs an ordinary request on activation (false).
-async function readPage(url, headers, signal, entry) {
+async function readPage(url, headers, signal, entry, prior) {
   const response = await fetch(url, {
     headers, credentials: entry ? 'omit' : 'same-origin',
     cache: 'no-store', mode: 'same-origin', redirect: 'manual', signal,
   }).catch(() => undefined);
   if (!response) return;
   const h = response.headers;
+  const type = h.get('content-type')?.split(';')[0].trim().toLowerCase();
+  const framed = entry && type === 'application/vnd.proa.outlet.v1';
   if (response.status !== 200 || h.get('X-Proa-Navigation') !== '1' ||
-      h.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json' ||
+      (!framed && type !== 'application/json') ||
       h.has('content-disposition')) {
     response.body?.cancel().catch(() => {});
     return null;
@@ -402,7 +422,8 @@ async function readPage(url, headers, signal, entry) {
   if (!entry) return response.text();
   const vary = h.get('vary')?.toLowerCase().split(',').map(name => name.trim());
   if (h.get('X-Proa-Cache') !== headers['X-Proa-Cache'] || h.get('cache-control') !== 'private, max-age=15' ||
-      !vary?.includes('x-proa-cache') || vary.some(field => !/^(accept|accept-encoding|x-proa-(client|layout|static|cache))$/.test(field)) ||
+      !vary?.includes('x-proa-cache') || (framed && !vary.includes('x-proa-outlet')) ||
+      vary.some(field => !/^(accept|accept-encoding|x-proa-(client|layout|static|cache|outlet))$/.test(field)) ||
       h.has('pragma') || h.has('clear-site-data') || h.has('content-security-policy') ||
       (h.has('age') && h.get('age') !== '0') || !response.body ||
       (entry.controller && Number(h.get('content-length')) > maxResponse)) {
@@ -411,24 +432,56 @@ async function readPage(url, headers, signal, entry) {
   }
   // Count decoded bytes too. Content-Length may be absent or compressed.
   const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let text = '';
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return text + decoder.decode();
-    entry.bytes += value.byteLength;
-    if (entry.controller && entry.bytes > maxResponse) {
-      reader.cancel().catch(() => {});
-      return false;
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  let text = '', remaining;
+  const discard = () => {
+    reader.cancel().catch(() => {});
+    return false;
+  };
+  try {
+    for (;;) {
+      const part = await reader.read().catch(() => null);
+      if (!part) return interruptedRead;
+      if (part.done) return framed && remaining !== 0 ? false : text + decoder.decode();
+      let value = part.value;
+      if (framed && !entry.frame) {
+        const split = value.indexOf(10);
+        if (entry.bytes + (split < 0 ? value.length : split) > 128 * 1024) return discard();
+        if (split >= 0) {
+          const frame = frameFor(text + decoder.decode(value.subarray(0, split)), prior);
+          if (!frame) return discard();
+          entry.frame = frame;
+          // Account for the layout even when this transfer omitted it.
+          if (frame.shell === prior) entry.bytes += prior.size;
+          remaining = frame.bytes;
+          text = '';
+          entry.bytes += split + 1;
+          value = value.subarray(split + 1);
+        }
+      }
+      entry.bytes += value.length;
+      if (entry.controller && entry.bytes > maxResponse) return discard();
+      if (entry.frame && (remaining -= value.length) < 0) return discard();
+      text += decoder.decode(value, { stream: true });
     }
-    text += decoder.decode(value, { stream: true });
+  } catch (error) {
+    if (!signal.aborted) return discard();
+    throw error;
   }
 }
 
 function startRead(key, url, headers, current) {
   const entry = { key, generation, time: Date.now(), start: performance.now(), bytes: 0, controller: new AbortController() };
   headers['X-Proa-Cache'] = current.revision;
-  entry.result = readPage(url, headers, entry.controller.signal, entry).catch(() => undefined);
+  // Only offer a layout from a completed visit. Even after the article
+  // expires we can send its fingerprint: the server verifies every byte
+  // against a fresh render before omitting those two strings.
+  let prior;
+  for (const item of recent.values()) {
+    if (item.frame) prior = item.frame.shell;
+  }
+  headers['X-Proa-Outlet'] = prior?.key ?? 'v1';
+  entry.result = readPage(url, headers, entry.controller.signal, entry, prior).catch(() => undefined);
   return entry;
 }
 
@@ -463,10 +516,9 @@ async function loadPage(url, signal, current, link) {
   const headers = headersFor(current);
   const key = cacheKey(current, url, link, headers);
   let entry = recent.get(key);
-  if (entry && !fresh(entry)) {
-    recent.delete(key);
-    entry = undefined;
-  }
+  // Expiry rules out the article. Leave its layout available for
+  // startRead to revalidate until keep replaces or evicts this entry.
+  if (entry && !fresh(entry)) entry = undefined;
   // Only an original, explicitly marked link may initiate an anonymous
   // request. Traversal may consume a previously validated response.
   const promote = key && link && !entry && intent?.key === key && fresh(intent);
@@ -495,15 +547,21 @@ async function loadPage(url, signal, current, link) {
     if (controller) signal.removeEventListener('abort', stop);
     if (signal.aborted) return;
     if (text === false || entry.bytes > maxResponse) publicLinks.delete(link);
-    if (entry.generation !== generation || text === false || (promote && text === undefined)) entry = undefined;
+    if (entry.generation !== generation || text === false || text === interruptedRead ||
+        (promote && text === undefined)) entry = undefined;
   }
   if (!entry) {
     delete headers['X-Proa-Cache'];
+    delete headers['X-Proa-Outlet'];
     text = await readPage(url, headers, signal);
   }
   if (signal.aborted) return;
   if (text == null) return text;
-  const { html, assets } = JSON.parse(text);
+  const frame = entry?.frame;
+  const { html, assets } = frame ? {
+    html: frame.prefix + frame.shell.before + text + frame.shell.after,
+    assets: frame.assets,
+  } : JSON.parse(text);
   if (typeof html !== 'string') return null;
   const doc = new DOMParser().parseFromString(html, 'text/html');
   const next = snapshot(doc);
