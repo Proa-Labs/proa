@@ -98,7 +98,7 @@ Proa replaces the content as soon as it is ready. It does not animate the change
 
 ### How a visit works
 
-The browser checks whether a new path belongs to a Page. It sends `HEAD /_proa/visit` with the path in `X-Proa-Path`. That check can start when you pause over a link, focus it or press down on it. It uses the route table without calling the destination handler. The browser remembers recent answers for this document. It waits until you follow the link to request the Page. A link to an ordinary endpoint takes the normal browser path, so a download or an invitation handler runs only once.
+The browser checks whether a new path belongs to a Page. It sends `HEAD /_proa/visit` with the path in `X-Proa-Path`. That check can start when you pause over a link, focus it or press down on it. It uses the route table without calling the destination handler. The browser remembers recent answers for this document. By default it waits until you follow the link to request the Page. A link to an ordinary endpoint takes the normal browser path, so a download or an invitation handler runs only once.
 
 For a Page, the browser requests the destination with `X-Proa-Client: layout`. The server still renders the Page for this request. The response is private and may omit parts the browser already has. [Configure a CDN](/docs/framework/page-caching#caching-static-pages) to bypass these requests, preserve `Server-Timing: proa-layout` on eligible HTML responses and forward the `X-Proa-*` headers. If the module cannot see the server signal or the browser lacks the necessary APIs, the links work as document visits.
 
@@ -167,6 +167,41 @@ A layout can keep a menu open even when it covers the new content. Close a navig
 
 ## Prefetching a likely next page
 
+### Reusing a public Page
+
+A reader might switch between two guides several times. If the guides only change on deployment, you can let the tab fetch one on intent and reuse it for up to 15 seconds. The sidebar on this site does this. Most Pages should keep the default of fetching on each visit.
+
+First enable only the public routes. The revision identifies one complete release, including the content, layouts, metadata, language and assets. Use the same value in the menu.
+
+```rust
+use axum::{Extension, Router};
+use proa::axum::{PageRoutes, PublicLayoutCache};
+
+let revision = "docs-v42";
+let guides: Router = Router::new()
+    .page_html("/writing", Writing)
+    .page_html("/editing", Editing)
+    .layout(GuideLayout)
+    .layer(Extension(PublicLayoutCache::new(revision).unwrap()));
+```
+
+Then mark the menu. The browser can start one anonymous request when a reader pauses over a link, focuses it with the keyboard or presses down. Following the link can use the same request.
+
+```rust
+html_sync! {
+    <nav data-proa-pages={revision} data-proa-prefetch>
+        <a href={cx.url("/writing")}>"Writing"</a>
+        <a href={cx.url("/editing")}>"Editing"</a>
+    </nav>
+}
+```
+
+Every destination must be safe to fetch before a click, without cookies or credentials. Keep account pages, personalized layouts, invitations and actions outside both opt-ins. A repeat visit can skip the server completely, including access checks. Give different language versions different URLs. Use a new revision for each deployment, with up to 128 ASCII letters, digits, dots, underscores or hyphens. Omit the hints when the revision is unavailable.
+
+Proa keeps up to eight validated responses in the current document, with a combined limit of 2 MiB and 512 KiB per response. URL queries count separately. An expired response, a different layout or a policy such as `no-store` prevents reuse. CDNs must still bypass layout requests. Use `document.dispatchEvent(new Event("proa:invalidate"))` to clear recent visits after an application change. Load a fresh document when changing accounts.
+
+### Prefetching a full document
+
 For a high-confidence next destination, add a document prefetch hint to the current page's `<head>`:
 
 ```rust filename="src/app/document.rs"
@@ -184,15 +219,21 @@ The browser may ignore this hint. It can reuse the HTML for a document visit if 
 
 Open [Transactional email](/docs/guides/transactional-email), scroll the sidebar a little, then select [Subscription billing with Stripe](/docs/guides/billing). The article and its outline change. The sidebar stays where you left it, and the highlight moves to the new guide.
 
-The docs use the same `.layout()` behavior as Desk. The deployed sidebar marks its links with `data-proa-pages` so the framework can request the URL directly. The layout identifier below is an example. Proa generates it.
+The docs use the same `.layout()` behavior as Desk. The deployed sidebar uses `data-proa-pages` and `data-proa-prefetch` to request a public guide directly. It sends the deployment revision in `X-Proa-Cache`. The layout identifier below is an example. Proa generates it.
 
 ```http
 GET /docs/guides/billing HTTP/1.1
 Accept: text/html
 X-Proa-Client: layout
 X-Proa-Layout: 1.2
+X-Proa-Cache: docs-v42
+X-Proa-Outlet: v1
 X-Proa-Static: /docs
 ```
+
+On the first public visit, `X-Proa-Outlet: v1` asks for the article and a copy of the layout. When a previous response is still in the tab, the browser can offer that layout's fingerprint even after the article expires. The server renders the destination and computes a fingerprint of the exact markup around the article. If it matches, the server sends the new article, document prefix and asset plan. A new footer or a different menu makes the server include the new layout too.
+
+The browser waits for the complete response before changing the article. It reconstructs the destination and runs the same checks and `proa:before-render` event as a regular layout visit. Older browsers and servers can keep using the JSON layout response. You can see the smaller responses in DevTools by filtering for `application/vnd.proa.outlet.v1`.
 
 Most apps can send the entire layout. This site saves bandwidth by skipping two large menus on visits within the same section. Each menu has `data-proa-static` set to the section path. The browser reports which keys it has, and the server can send just the wrapper for a menu with a matching key.
 

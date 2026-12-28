@@ -4,6 +4,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { linkedTest } from './linked.mjs';
+import { outletLayout } from './outlet-layout.mjs';
+import { publicLayout } from './public-layout.mjs';
 
 const moduleSource = readFileSync(new URL(
     '../../proa_framework/proa_framework_core/src/navigation.js', import.meta.url,
@@ -11,7 +13,7 @@ const moduleSource = readFileSync(new URL(
 
 linkedTest('layout-navigation', async ({ page, files }) => {
     const runtimeTag = files.get('runtime.html');
-    const navigation = `const streamRuntimeTag = ${JSON.stringify(runtimeTag)};\n${moduleSource}\nwindow.navigationTest = { snapshot, commonDepth };`;
+    const navigation = `const streamRuntimeTag = ${JSON.stringify(runtimeTag)};\n${moduleSource}\nwindow.navigationTest = { snapshot, commonDepth, prepared: () => intent?.result };`;
     // Use the real linked HTML, owner modules and runtime. Only the HTTP
     // transport is simulated. The Axum tests cover the server representation.
     const [nav, aside, counter, footer, toggle] = await page.locator('rsjs-island').evaluateAll(roots => roots.map(root => ({
@@ -482,4 +484,6 @@ linkedTest('layout-navigation', async ({ page, files }) => {
     await visible('settings');
     assert.deepEqual(visits.slice(start), ['billing']);
     assert.deepEqual(documents.slice(-3), ['home', 'billing', 'settings']);
+    await publicLayout(page);
+    await outletLayout(page);
 });

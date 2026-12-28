@@ -51,6 +51,12 @@ An adapter owns routing, state extraction, authorization, middleware and deliver
 2. Wrap each child with `navigation::outlet` and append `navigation::with_runtime` inside the document. Publish `navigation::browser_module(navigation::BROWSER_SOURCE)` beside the probe. An adapter may minify the source before assembly. Hash the resulting bytes when choosing the module URL.
 3. Call `navigation::mark_page` on the rendered Page response. Call `navigation::finalize_headers` after route middleware so a new browser policy can still require a full document and the correct cache headers reach the client.
 
+Optional anonymous prefetch needs an explicit `PublicLayoutCache` on each public, immutable, side-effect-free group. Reject tagged requests before loading data unless `cache.accepts(method, headers)` succeeds on the registered Page and the request has no CSP nonce. Run the normal extractors and access checks. Pass that grant to `RouteResponse::with_layout_cache`, put the same grant in the resulting Page's response extensions and call `navigation::finalize_response` after route middleware in place of `finalize_headers`. This rechecks application and middleware decisions such as `Set-Cookie` and `Vary`. Use the default no-store path for all other requests. Adapters without this opt-in should reject `X-Proa-Cache` layout requests with `document_visit()`.
+
+A tagged public request can offer `X-Proa-Outlet: v1` or a previously received `v1.<digest>`. Core negotiates this automatically. The `application/vnd.proa.outlet.v1` response contains one JSON line and exactly the declared number of UTF-8 content bytes. A matching digest permits omission of the two unchanged layout strings. The response always supplies the document prefix, linked assets and changed content. A missing or unknown offer keeps the JSON layout representation.
+
+Forward `Vary`, `Content-Type` and the complete body unchanged. A transport may split or combine chunks, including inside a UTF-8 character. Core finishes the render and supplies a complete body that route middleware can inspect or replace. A matching layout usually leaves enough space for the header in the original render buffer. The browser reconstructs and validates the document before committing the visit. A canceled or incomplete transfer never supplies a reusable layout.
+
 Application authors can keep using `proa_framework_axum::retains_layout_content`. An adapter can import the same helper from `proa_framework_core`.
 
 ## `Send` policy and runtime portability

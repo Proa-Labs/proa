@@ -31,9 +31,9 @@ pub use proa_core::{
     SyncHeadOperation, Twitter, TwitterCard,
 };
 pub use proa_framework_core::{
-    absolute_http_url, ChangeFreq, DiscoveryError, RobotsGroup, RobotsRule, RobotsTxt, Sitemap,
-    SitemapFile, SitemapIndex, SitemapIndexEntry, SitemapPriority, SitemapUrl, MAX_ROBOTS_BYTES,
-    MAX_SITEMAP_BYTES, MAX_SITEMAP_ENTRIES,
+    absolute_http_url, ChangeFreq, DiscoveryError, PublicLayoutCache, RobotsGroup, RobotsRule,
+    RobotsTxt, Sitemap, SitemapFile, SitemapIndex, SitemapIndexEntry, SitemapPriority, SitemapUrl,
+    MAX_ROBOTS_BYTES, MAX_SITEMAP_BYTES, MAX_SITEMAP_ENTRIES,
 };
 pub use public_assets::{
     AssetPrefix, InvalidAssetPrefix, PublicAssetError, PublicAssets, ASSET_PREFIX_ENV,

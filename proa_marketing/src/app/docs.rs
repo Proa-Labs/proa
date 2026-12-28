@@ -8,7 +8,7 @@ use crate::utils::document::Url;
 use axum::{extract::OriginalUri, http::HeaderValue, Router};
 use proa_core::{DataLoader, MdRenderSync, WebContext, WriteBuf, WriteError};
 use proa_docs::Docs;
-use proa_framework_axum::{Outlet, PageRoutes};
+use proa_framework_axum::{Outlet, PageRoutes, PublicLayoutCache};
 use proa_macros::md_sync;
 
 use super::collection::{Collection, CompiledPage};
@@ -34,12 +34,18 @@ pub(super) fn routes() -> Router {
         let page = CompiledPage::new(page, docs.config.site_name, view);
         router = router.page(page.path_in(routes::DOCS), page);
     }
-    router.layout(move |OriginalUri(uri), children: Outlet| DocsLayout {
+    let router = router.layout(move |OriginalUri(uri), children: Outlet| DocsLayout {
         docs,
         uri,
         children,
         class: None,
-    })
+    });
+    // Only the published, compiled collection is anonymous and invariant
+    // for a deployment. Never apply this to the entire marketing router.
+    match crate::endpoints::health::build_revision().and_then(PublicLayoutCache::new) {
+        Some(cache) => router.layer(axum::Extension(cache)),
+        None => router,
+    }
 }
 
 pub(super) fn proa_ui_redirect_url(path: &str) -> Option<String> {

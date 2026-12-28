@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::navigation::wire;
 use async_stream::try_stream;
 use bytes::Bytes;
 use futures::channel::mpsc;
@@ -143,6 +144,7 @@ enum RoutePlan<L: DataLoader> {
 /// Ready-made HTTP bodies and browser-only applications deliberately live
 /// outside this type: a `RouteResponse` always means "render this component."
 pub struct RouteResponse<L: DataLoader = NoLoader> {
+    layout_cache: Option<crate::PublicLayoutCache>,
     head: Option<Option<proa_core::HeadConfig>>,
     plan: RoutePlan<L>,
 }
@@ -300,6 +302,7 @@ impl RouteResponse<NoLoader> {
         Self {
             plan: RoutePlan::Sync(Box::new(component)),
             head: None,
+            layout_cache: None,
         }
     }
 
@@ -321,6 +324,7 @@ impl RouteResponse<NoLoader> {
                 preload_keys: Vec::new(),
             },
             head: None,
+            layout_cache: None,
         }
     }
 
@@ -345,6 +349,7 @@ impl RouteResponse<NoLoader> {
                 preload_keys: Vec::new(),
             },
             head: None,
+            layout_cache: None,
         }
     }
 
@@ -361,6 +366,7 @@ impl RouteResponse<NoLoader> {
                 preload_keys: Vec::new(),
             },
             head: None,
+            layout_cache: None,
         }
     }
 }
@@ -383,6 +389,7 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
                 preload_keys: Vec::new(),
             },
             head: None,
+            layout_cache: None,
         }
     }
 
@@ -399,6 +406,7 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
                 preload_keys: Vec::new(),
             },
             head: None,
+            layout_cache: None,
         }
     }
 
@@ -423,6 +431,7 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
                 preload_keys: Vec::new(),
             },
             head: None,
+            layout_cache: None,
         }
     }
 
@@ -439,12 +448,21 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
                 preload_keys: Vec::new(),
             },
             head: None,
+            layout_cache: None,
         }
     }
 
     /// Enable document head preparation for this response.
     pub fn with_head(mut self, config: proa_core::HeadConfig) -> Self {
         self.head = Some(Some(config));
+        self
+    }
+
+    /// Opt into reuse for anonymous layout requests on a versioned public
+    /// route. The adapter must validate the request before loading data and
+    /// call [crate::navigation::finalize_response] after route middleware.
+    pub fn with_layout_cache(mut self, cache: Option<crate::PublicLayoutCache>) -> Self {
+        self.layout_cache = cache;
         self
     }
 
@@ -522,7 +540,7 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
         self,
         request: &FrameworkRequestContext,
     ) -> Result<FrameworkResponse, FrameworkError> {
-        let Self { plan, head } = self;
+        let Self { plan, head, .. } = self;
         let owned_request = head.map(|head| {
             let mut owned = request.clone();
             owned.head = head.map(Into::into);
@@ -580,7 +598,7 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
         self,
         request: &FrameworkRequestContext,
     ) -> Result<FrameworkResponse, FrameworkError> {
-        let Self { plan, head } = self;
+        let Self { plan, head, .. } = self;
         let owned_request = head.map(|head| {
             let mut owned = request.clone();
             owned.head = head.map(Into::into);
@@ -642,6 +660,7 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
             owned
         });
         let request = owned_request.as_ref().unwrap_or(request);
+        let cache = self.layout_cache.filter(|cache| cache.for_request(request));
         let (html, resolved_title, decisions) = match plan {
             RoutePlan::Sync(component) => match render_sync_component_to_html(component, request) {
                 Ok(html) => html,
@@ -679,7 +698,7 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
                 }
             }
         };
-        encode_client_payload(html, resolved_title.unwrap_or(page_title), decisions)
+        encode_client_payload(html, resolved_title.unwrap_or(page_title), decisions, cache)
     }
 
     /// Render this response to a complete HTML document without an HTTP
@@ -755,7 +774,11 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
         request: &FrameworkRequestContext,
         mode: RouteFinalizeMode,
     ) -> Result<FrameworkResponse, FrameworkError> {
-        let Self { plan, head } = self;
+        let Self {
+            plan,
+            head,
+            layout_cache,
+        } = self;
         let owned_request = head.map(|head| {
             let mut owned = request.clone();
             owned.head = head.map(Into::into);
@@ -775,6 +798,7 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
                         html,
                         title.unwrap_or(page_title),
                         decisions,
+                        layout_cache.filter(|cache| cache.for_request(request)),
                     )),
                     Err(err) => Ok(framework_error_response(err)),
                 }
@@ -808,12 +832,14 @@ pub fn set_downstream_cache_policy(headers: &mut HeaderMap, policy: &'static str
 struct ClientHtml {
     document: String,
     assets: Option<String>,
+    outlet: Option<HeaderValue>,
 }
 
 fn encode_client_payload(
     html: ClientHtml,
     page_title: Option<String>,
     decisions: ResponseContext,
+    layout_cache: Option<crate::PublicLayoutCache>,
 ) -> FrameworkResponse {
     #[derive(serde::Serialize)]
     struct Payload {
@@ -824,38 +850,59 @@ fn encode_client_payload(
         assets: Option<String>,
     }
 
-    let payload = Payload {
-        html: html.document,
-        title: page_title,
-        assets: html.assets,
+    let transfer = layout_cache
+        .filter(|cache| {
+            decisions.status().unwrap_or(StatusCode::OK) == StatusCode::OK
+                && cache.permits(decisions.headers())
+        })
+        .and_then(|cache| {
+            wire::Transfer::prepare(
+                &html.document,
+                html.assets.as_deref()?,
+                page_title.as_deref(),
+                cache.revision(),
+                html.outlet.as_ref()?,
+            )
+        });
+    let mut response = if let Some(transfer) = transfer {
+        let mut response = FrameworkResponse::json(transfer.body(html.document));
+        response
+            .headers
+            .insert(header::CONTENT_TYPE, HeaderValue::from_static(wire::MEDIA));
+        response
+    } else {
+        let payload = Payload {
+            html: html.document,
+            title: page_title,
+            assets: html.assets,
+        };
+        let Ok(bytes) = serde_json::to_vec(&payload) else {
+            return FrameworkResponse::plain_text(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "encoding error",
+            );
+        };
+        FrameworkResponse::json(Bytes::from(bytes))
     };
-    match serde_json::to_vec(&payload) {
-        Ok(bytes) => {
-            let mut response = FrameworkResponse::json(Bytes::from(bytes));
-            if !decisions.is_empty() {
-                merge_response_context(&mut response, &decisions);
-                // Negotiation selected JSON; document hooks cannot change its encoding.
-                response.headers.insert(
-                    header::CONTENT_TYPE,
-                    HeaderValue::from_static("application/json; charset=utf-8"),
-                );
-                finish_managed_response(&mut response);
-            }
-            // Prevent shared caches from storing a JSON client-navigation payload
-            // under the HTML document URL (web cache poisoning).
-            response
-                .headers
-                .append(header::VARY, HeaderValue::from_static("X-Proa-Client"));
-            response
-                .headers
-                .entry(header::CACHE_CONTROL)
-                .or_insert_with(|| HeaderValue::from_static("private, no-store"));
-            response
-        }
-        Err(_) => {
-            FrameworkResponse::plain_text(StatusCode::INTERNAL_SERVER_ERROR, "encoding error")
-        }
+    if !decisions.is_empty() {
+        // Document hooks cannot change the negotiated encoding.
+        let content_type = response.headers[header::CONTENT_TYPE].clone();
+        merge_response_context(&mut response, &decisions);
+        response.headers.insert(header::CONTENT_TYPE, content_type);
+        finish_managed_response(&mut response);
     }
+    // Client payloads must never be served under the HTML document URL.
+    response
+        .headers
+        .append(header::VARY, HeaderValue::from_static("X-Proa-Client"));
+    if let Some(cache) = layout_cache {
+        cache.apply(&mut response.headers);
+    }
+    response
+        .headers
+        .entry(header::CACHE_CONTROL)
+        .or_insert_with(|| HeaderValue::from_static("private, no-store"));
+    response
 }
 
 #[derive(Debug, Clone)]
@@ -969,7 +1016,11 @@ pub fn finalize_route_response_deferred<L: DataLoader + 'static>(
     mut request: FrameworkRequestContext,
     mode: RouteFinalizeMode,
 ) -> RouteFinalization {
-    let RouteResponse { plan, head } = response;
+    let RouteResponse {
+        plan,
+        head,
+        layout_cache,
+    } = response;
     if let Some(head) = head {
         request.head = head.map(Into::into);
     }
@@ -1005,9 +1056,12 @@ pub fn finalize_route_response_deferred<L: DataLoader + 'static>(
                         )
                         .await
                         {
-                            Ok((html, title, decisions)) => {
-                                encode_client_payload(html, title.unwrap_or(page_title), decisions)
-                            }
+                            Ok((html, title, decisions)) => encode_client_payload(
+                                html,
+                                title.unwrap_or(page_title),
+                                decisions,
+                                layout_cache.filter(|cache| cache.for_request(&request)),
+                            ),
                             Err(err) => framework_error_response(err),
                         },
                     )
@@ -1017,14 +1071,22 @@ pub fn finalize_route_response_deferred<L: DataLoader + 'static>(
         plan @ RoutePlan::Async { delivery, .. }
             if !(delivery.is_streamed() && matches!(mode, RouteFinalizeMode::Document)) =>
         {
-            let response = RouteResponse { plan, head: None };
+            let response = RouteResponse {
+                plan,
+                head: None,
+                layout_cache,
+            };
             RouteFinalization::Local(Box::new(move || {
                 Box::pin(async move { finalize_route_response(response, &request, mode).await })
             }))
         }
         // A sync render or an unopened stream factory polls no render future.
         plan => {
-            let response = RouteResponse { plan, head: None };
+            let response = RouteResponse {
+                plan,
+                head: None,
+                layout_cache,
+            };
             RouteFinalization::Send(Box::pin(async move {
                 if response.is_synchronous() {
                     finalize_route_response_sync(response, &request, mode)
@@ -1667,6 +1729,7 @@ fn finish_client_html(
     let utf8 = |bytes| String::from_utf8(bytes).map_err(|error| error.utf8_error());
     Ok(ClientHtml {
         document: utf8(document)?,
+        outlet: wire::offer(request.request.headers()),
         assets: assets.map(utf8).transpose()?,
     })
 }
@@ -2698,7 +2761,7 @@ mod tests {
         ] {
             let mut decisions = ResponseContext::new();
             assert!(decisions.insert_header(name.clone(), HeaderValue::from_static(value)));
-            let response = encode_client_payload(ClientHtml::default(), None, decisions);
+            let response = encode_client_payload(ClientHtml::default(), None, decisions, None);
             assert_eq!(response.headers[header::CACHE_CONTROL], "private, no-store");
             assert_eq!(response.headers[name], value);
         }

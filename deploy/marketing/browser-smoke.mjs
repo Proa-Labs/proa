@@ -313,8 +313,10 @@ async function assertDocsNavigation(page, mobile) {
   const rail = page.locator("main .docs-sidebar-content");
   const link = rail.locator(`a[href="${billing}"]`);
   const probes = [];
+  const billingReads = [];
   const watchProbe = request => {
     if (request.method() === "HEAD") probes.push(request.headers()["x-proa-path"]);
+    if (request.url() === base + billing && request.headers()["x-proa-client"] === "layout") billingReads.push(request);
   };
   page.on("request", watchProbe);
   await link.scrollIntoViewIfNeeded();
@@ -338,23 +340,29 @@ async function assertDocsNavigation(page, mobile) {
     assert.equal(await page.title(), await page.locator("article h1").first().textContent());
     assert.equal(await page.locator("[data-article-outline]").count(), outlines);
   }
+  const started = Date.now();
   const visit = page.waitForResponse(response => new URL(response.url()).pathname === billing &&
     response.request().headers()["x-proa-client"] === "layout");
   await link.click();
   assert.equal((await visit).headers()["x-proa-navigation"], "1");
   await check(billing, 0, 2);
-  page.off("request", watchProbe);
   const revision = await page.locator("main[data-docs-root]").getAttribute("data-docs-revision");
   if (process.argv[3]) assert.equal(revision, process.argv[3]);
   if (revision) {
     assert.equal(await page.locator("main [data-proa-pages]").getAttribute("data-proa-pages"), revision);
     assert.ok(!probes.includes(billing), "A known sidebar link must skip the route probe");
+    assert.equal((await visit).headers()["x-proa-cache"], revision);
+    assert.equal(billingReads[0].headers()["x-proa-cache"], revision);
   }
   await page.goBack();
   await check(email, 420, 0);
   assert.equal(new URL(page.url()).search, "?ref=docs");
   await page.goForward();
   await check(billing, 0, 2);
+  page.off("request", watchProbe);
+  if (revision && Date.now() - started < 15000) {
+    assert.equal(billingReads.length, 1, "Forward reuses the validated article in this tab");
+  }
   // Clicking the selected guide can produce a replacement navigation.
   await link.dblclick();
   await page.waitForFunction(() => !navigation.transition);
@@ -364,6 +372,8 @@ async function assertDocsNavigation(page, mobile) {
   // Back requests must leave all three history entries intact.
   const entries = () => page.evaluate(() => navigation.entries().map(({ key, url }) => ({ key, url })));
   async function stopBack(count) {
+    // The interruption test needs a real GET even for a recently read article.
+    await page.evaluate(() => document.dispatchEvent(new Event("proa:invalidate")));
     const before = await entries();
     const targets = before.slice(-count - 1, -1).reverse();
     let pending;
@@ -455,6 +465,34 @@ async function assertDocsNavigation(page, mobile) {
   }, billing);
   await article(page, billing).waitFor();
   await page.waitForLoadState("load");
+
+  // Start with a fresh document, then visit two different articles. The
+  // second request can omit the shared layout even on its first visit.
+  if (revision) {
+    let key = "v1";
+    for (const path of [email, billing]) {
+      const received = page.waitForResponse(response => response.url() === base + path &&
+        response.request().headers()["x-proa-client"] === "layout");
+      await rail.locator(`a[href="${path}"]`).evaluate(node => node.click());
+      const response = await received;
+      assert.equal(response.request().headers()["x-proa-outlet"], key);
+      assert.equal(response.headers()["content-type"], "application/vnd.proa.outlet.v1");
+      const bytes = await response.body();
+      const separator = bytes.indexOf(10);
+      assert.ok(separator > 0);
+      const frame = JSON.parse(bytes.subarray(0, separator));
+      assert.equal(bytes.length - separator - 1, frame.bytes);
+      if (key === "v1") {
+        assert.equal(frame.layout.length, 2);
+        assert.match(frame.key, /^v1\.[a-f0-9]{64}$/);
+        key = frame.key;
+      } else {
+        assert.equal(frame.key, key);
+        assert.equal(frame.layout, undefined);
+      }
+      await article(page, path).waitFor();
+    }
+  }
 
   // Another set of guides needs a new menu. The parent layout owns
   // the site header and search island, which survive the section change.

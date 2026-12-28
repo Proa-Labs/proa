@@ -876,6 +876,301 @@ async fn layout_payloads_are_private_even_when_the_document_is_cached() {
 }
 
 #[tokio::test]
+async fn public_layout_requires_anonymous_requests_and_a_matching_route_revision() {
+    use proa_framework_axum::PublicLayoutCache;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let section = || {
+        let seen = Arc::clone(&calls);
+        Router::new()
+            .page("/", move |_: HeaderMap| {
+                seen.fetch_add(1, Ordering::SeqCst);
+                Leaf("Article")
+            })
+            .layout(Outer)
+    };
+    let router = app(Router::new()
+        .nest(
+            "/docs",
+            section().layer(axum::Extension(PublicLayoutCache::new("build.1").unwrap())),
+        )
+        .nest("/private", section()));
+    let request = |path| {
+        Request::get(path)
+            .header("x-proa-client", "layout")
+            .header(header::ACCEPT, "text/html")
+    };
+    for req in [
+        request("/private").header("x-proa-cache", "build.1"),
+        request("/docs").header("x-proa-cache", "old"),
+        request("/docs")
+            .header("x-proa-cache", "build.1")
+            .header("x-proa-cache", "build.1"),
+        request("/docs")
+            .header("x-proa-cache", "build.1")
+            .header(header::COOKIE, "id=1"),
+        request("/docs")
+            .header("x-proa-cache", "build.1")
+            .header(header::AUTHORIZATION, "Bearer x"),
+        request("/docs")
+            .header("x-proa-cache", "build.1")
+            .header(header::CACHE_CONTROL, "no-store"),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_ACCEPTABLE);
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
+        assert!(!response.headers().contains_key("x-proa-cache"));
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    for tagged in [true, false] {
+        let mut req = request("/docs").header(header::CACHE_CONTROL, "no-cache");
+        if tagged {
+            req = req.header("x-proa-cache", "build.1");
+        }
+        let response = router
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let headers = response.headers();
+        assert_eq!(headers["x-proa-navigation"], "1");
+        assert_eq!(headers[CDN], "private, no-store");
+        if tagged {
+            assert_eq!(
+                headers[header::CACHE_CONTROL],
+                "private, max-age=15",
+                "{headers:?}"
+            );
+            assert_eq!(headers["x-proa-cache"], "build.1");
+            assert!(headers
+                .get_all(header::VARY)
+                .iter()
+                .any(|h| h == "X-Proa-Cache"));
+        } else {
+            assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+            assert!(!headers.contains_key("x-proa-cache"));
+        }
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_public_outlet_round_trips_and_negotiates_without_changing_old_clients() {
+    use proa_framework_axum::PublicLayoutCache;
+    use serde_json::Value;
+
+    let routes = Router::new()
+        .page("/a", Leaf("α"))
+        .page("/b", Leaf("β"))
+        .layout(Inner)
+        .layout(Outer)
+        .layer(axum::Extension(PublicLayoutCache::new("v42").unwrap()));
+    let router = app(routes);
+    async fn fetch(
+        router: &Router,
+        path: &str,
+        public: bool,
+        offer: Option<&str>,
+    ) -> (HeaderMap, Vec<u8>) {
+        let mut request = Request::get(path)
+            .header(header::ACCEPT, "text/html")
+            .header("x-proa-client", "layout");
+        if public {
+            request = request.header("x-proa-cache", "v42");
+        }
+        if let Some(offer) = offer {
+            request = request.header("x-proa-outlet", offer);
+        }
+        let response = router
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-proa-navigation"], "1");
+        assert_eq!(response.headers()[CDN], "private, no-store");
+        assert_eq!(response.headers().contains_key("x-proa-cache"), public);
+        let (parts, body) = response.into_parts();
+        (
+            parts.headers,
+            to_bytes(body, 1_000_000).await.unwrap().to_vec(),
+        )
+    }
+    fn frame(bytes: &[u8]) -> (Value, &str) {
+        let (line, body) = std::str::from_utf8(bytes)
+            .unwrap()
+            .split_once('\n')
+            .unwrap();
+        let meta: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(meta["bytes"], body.len());
+        (meta, body)
+    }
+
+    let (headers, seed) = fetch(&router, "/a", true, Some("v1")).await;
+    assert_eq!(
+        headers[header::CONTENT_TYPE],
+        "application/vnd.proa.outlet.v1"
+    );
+    assert!(headers
+        .get_all(header::VARY)
+        .iter()
+        .any(|h| h == "X-Proa-Outlet"));
+    let (first, _) = frame(&seed);
+    let key = first["key"].as_str().unwrap();
+    let (_, next) = fetch(&router, "/b", true, Some(key)).await;
+    let (meta, content) = frame(&next);
+    assert_eq!(meta["key"], key);
+    assert!(meta.get("layout").is_none());
+    assert!(!content.contains("proa:outlet"));
+    let restored = [
+        meta["prefix"].as_str().unwrap(),
+        first["layout"][0].as_str().unwrap(),
+        content,
+        first["layout"][1].as_str().unwrap(),
+    ]
+    .concat();
+    for (public, version) in [(true, None), (true, Some("v0")), (false, Some(key))] {
+        let (headers, json) = fetch(&router, "/b", public, version).await;
+        // Older clients reject unknown Vary fields and retry with cookies.
+        assert!(headers.get_all(header::VARY).iter().all(|value| {
+            value.to_str().unwrap().split(',').all(|name| {
+                matches!(
+                    name.trim().to_ascii_lowercase().as_str(),
+                    "accept"
+                        | "accept-encoding"
+                        | "x-proa-client"
+                        | "x-proa-layout"
+                        | "x-proa-static"
+                        | "x-proa-cache"
+                )
+            })
+        }));
+        assert_eq!(
+            headers[header::CONTENT_TYPE],
+            "application/json; charset=utf-8"
+        );
+        let expected: Value = serde_json::from_slice(&json).unwrap();
+        assert_eq!(expected["html"], restored);
+        assert_eq!(expected["title"], meta["title"]);
+        assert_eq!(expected["assets"], meta["assets"]);
+    }
+}
+
+#[tokio::test]
+async fn public_outlets_are_visible_and_replaceable_inside_route_middleware() {
+    use proa_framework_axum::PublicLayoutCache;
+
+    async fn replace(response: Response) -> Response {
+        let (mut parts, body) = response.into_parts();
+        assert_eq!(
+            parts.headers[header::CONTENT_TYPE],
+            "application/vnd.proa.outlet.v1"
+        );
+        let bytes = to_bytes(body, 1_000_000).await.unwrap();
+        let (_, content) = std::str::from_utf8(&bytes)
+            .unwrap()
+            .split_once('\n')
+            .unwrap();
+        assert!(content.contains("data-leaf"));
+        parts.status = StatusCode::SERVICE_UNAVAILABLE;
+        parts.headers.remove(header::CONTENT_LENGTH);
+        parts
+            .headers
+            .insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+        Response::from_parts(parts, Body::from("unavailable"))
+    }
+
+    let routes = Router::new()
+        .page_html("/", Leaf("Docs"))
+        .layout(Outer)
+        .layer(axum::Extension(PublicLayoutCache::new("v42").unwrap()))
+        .layer(axum::middleware::map_response(replace));
+    let request = Request::get("/")
+        .header("x-proa-client", "layout")
+        .header("x-proa-cache", "v42")
+        .header("x-proa-outlet", "v1")
+        .body(Body::empty())
+        .unwrap();
+    let response = app(routes).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(!response.headers().contains_key("x-proa-cache"));
+    assert_eq!(
+        to_bytes(response.into_body(), 100).await.unwrap(),
+        "unavailable"
+    );
+}
+
+#[tokio::test]
+async fn public_layout_respects_both_render_and_late_middleware_refusals() {
+    use proa_framework_axum::PublicLayoutCache;
+    use tower_http::set_header::SetResponseHeaderLayer;
+
+    for (name, value) in [
+        (header::CACHE_CONTROL, "private, no-store"),
+        (header::SET_COOKIE, "session=secret"),
+        (header::VARY, "Accept-Language"),
+        (header::CONTENT_SECURITY_POLICY, "default-src 'self'"),
+        (CDN, "no-store"),
+    ] {
+        for (late, route) in [
+            (
+                false,
+                Router::new().page_html("/", Decides(200, name.clone(), value)),
+            ),
+            (
+                true,
+                Router::new().page_html("/", Leaf("Docs")).layer(
+                    SetResponseHeaderLayer::appending(
+                        name.clone(),
+                        HeaderValue::from_static(value),
+                    ),
+                ),
+            ),
+        ] {
+            let router = app(route
+                .layout(Outer)
+                .layer(axum::Extension(PublicLayoutCache::new("v1").unwrap())));
+            for framed in [false, true] {
+                let mut req = Request::get("/")
+                    .header("x-proa-client", "layout")
+                    .header("x-proa-cache", "v1");
+                if framed {
+                    req = req.header("x-proa-outlet", "v1");
+                }
+                let response = router
+                    .clone()
+                    .oneshot(req.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                if name == header::SET_COOKIE {
+                    // A render-time refusal prevents framing. Middleware
+                    // runs later and must revoke even a completed frame.
+                    assert_eq!(
+                        response.headers()[header::CONTENT_TYPE]
+                            == "application/vnd.proa.outlet.v1",
+                        framed && late
+                    );
+                }
+                assert_eq!(
+                    response.headers()[header::CACHE_CONTROL],
+                    "private, no-store",
+                    "{name}"
+                );
+                assert!(!response.headers().contains_key("x-proa-cache"));
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_different_or_disabled_layout_does_not_start_the_page() {
     let calls = Arc::new(AtomicUsize::new(0));
     let page = {

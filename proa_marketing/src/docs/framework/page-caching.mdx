@@ -80,7 +80,7 @@ Configure your CDN to use those headers:
 | Cache key | Preserve the hostname, path, and query string. Honor `Vary` for `Accept`, `Accept-Encoding`, `Accept-Language`, and `X-Proa-Client`, or include them in the cache key. |
 | Unsupported variants | Bypass caching when the response varies on headers your CDN cannot distinguish. |
 
-A [layout visit](/docs/framework/linking#persistent-layouts) can skip a menu the browser already has. That response would be incomplete for another visitor. Both caches bypass `X-Proa-Client: layout` requests. The match check at `/_proa/visit` also uses `private, no-store`.
+A [layout visit](/docs/framework/linking#persistent-layouts) can skip a menu the browser already has. That response would be incomplete for another visitor. Both caches bypass `X-Proa-Client: layout` requests. The separate [tab-local opt-in for public Pages](/docs/framework/linking#reusing-a-public-page) keeps CDN storage disabled. The match check at `/_proa/visit` also uses `private, no-store`.
 
 Proa excludes private requests, non-HTML responses, responses that set cookies and per-request CSP nonces from CDN caching. Configure bypass rules at the CDN too. A cache hit there never reaches Proa's checks.
 

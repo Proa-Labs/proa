@@ -19,6 +19,7 @@ const base = new URL('../', import.meta.url).pathname.replace(/\/$/, '');
 const loads = new Map();
 const targets = new Map();
 const pageLinks = new WeakMap();
+const publicLinks = new WeakMap();
 let runtimeUrl;
 
 function isStreamScript(script, boot) {
@@ -181,6 +182,9 @@ function snapshot(doc) {
     for (const link of group.querySelectorAll('a[href]')) {
       if (link instanceof HTMLAnchorElement && inRouter(link) && !link.closest(nativeLink)) {
         pageLinks.set(link, link.href);
+        if (group.hasAttribute('data-proa-prefetch') && /^[\w.-]{1,128}$/.test(version)) {
+          publicLinks.set(link, version);
+        }
       }
     }
   }
@@ -336,10 +340,32 @@ async function loadWithFeedback(url, signal, current, link) {
   }
 }
 
-async function loadPage(url, signal, current, link) {
-  const supported = await canVisit(url, link);
-  if (supported === undefined || signal.aborted) return;
-  if (!supported) return null;
+// Store response text, never a live node, browser history entry or island.
+// This module belongs to just one document and one asset generation.
+const recent = new Map();
+const maxResponse = 512 * 1024;
+const interruptedRead = Symbol();
+let intent, expiry, activeRead, generation = 0;
+
+function cancelIntent() {
+  clearTimeout(expiry);
+  intent?.controller.abort();
+  intent = undefined;
+}
+
+function invalidate() {
+  generation++;
+  activeRead?.abort();
+  recent.clear();
+  cancelIntent();
+}
+
+function fresh(entry) {
+  const age = Date.now() - entry.time;
+  return entry.generation === generation && age >= 0 && age < 15000 && performance.now() - entry.start < 15000;
+}
+
+function headersFor(current) {
   const headers = { 'X-Proa-Client': 'layout', 'X-Proa-Layout': current.key, Accept: 'text/html' };
   const keys = new Set();
   for (const node of document.querySelectorAll('[data-proa-static]')) {
@@ -348,24 +374,199 @@ async function loadPage(url, signal, current, link) {
     if (keys.size === 16) break;
   }
   if (keys.size) headers['X-Proa-Static'] = [...keys].join(',');
-  // An interruption without a response is distinct from an HTTP failure.
+  return headers;
+}
+
+function cacheKey(current, url, link, headers) {
+  if (!current.revision || (link && (publicLinks.get(link) !== current.revision ||
+      pageLinks.get(link) !== url.href || !link.isConnected || link.closest(nativeLink)))) return;
+  return JSON.stringify([url.href.split('#', 1)[0], current.revision, current.key, headers['X-Proa-Static'],
+    current.frames.map(frame => frame.start.data), document.documentElement.lang, runtimeUrl]);
+}
+
+// The first line describes a byte-for-byte reconstruction. Never treat a
+// layout identifier as permission to inject a fragment into the live DOM.
+function frameFor(line, prior) {
+  const { key, prefix, layout, bytes, assets } = JSON.parse(line);
+  if (typeof key !== 'string' || !/^v1\.[0-9a-f]{64}$/.test(key) ||
+      typeof prefix !== 'string' || typeof assets !== 'string' || !Number.isSafeInteger(bytes) || bytes < 0) return;
+  let shell = prior;
+  if (layout !== undefined) {
+    if (!Array.isArray(layout) || layout.length !== 2 || layout.some(value => typeof value !== 'string')) return;
+    const [before, after] = layout;
+    const size = new TextEncoder().encode(before + after).length;
+    if (size > 64 * 1024) return;
+    shell = { key, before, after, size };
+  }
+  if (shell?.key === key) return { prefix, assets, shell, bytes };
+}
+
+// Optional public reads always omit credentials. Recheck the final policy
+// visible to fetch as well as the server grant. A different policy or an
+// oversized response needs an ordinary request on activation (false).
+async function readPage(url, headers, signal, entry, prior) {
   const response = await fetch(url, {
-    headers,
+    headers, credentials: entry ? 'omit' : 'same-origin',
     cache: 'no-store', mode: 'same-origin', redirect: 'manual', signal,
   }).catch(() => undefined);
   if (!response) return;
-  if (response.status !== 200 || response.headers.get('X-Proa-Navigation') !== '1' ||
-      !response.headers.get('content-type')?.startsWith('application/json') ||
-      response.headers.has('content-disposition')) {
+  const h = response.headers;
+  const type = h.get('content-type')?.split(';')[0].trim().toLowerCase();
+  const framed = entry && type === 'application/vnd.proa.outlet.v1';
+  if (response.status !== 200 || h.get('X-Proa-Navigation') !== '1' ||
+      (!framed && type !== 'application/json') ||
+      h.has('content-disposition')) {
     response.body?.cancel().catch(() => {});
     return null;
   }
-  const { html, assets } = await response.json();
-  if (signal.aborted || typeof html !== 'string') return null;
+  if (!entry) return response.text();
+  const vary = h.get('vary')?.toLowerCase().split(',').map(name => name.trim());
+  if (h.get('X-Proa-Cache') !== headers['X-Proa-Cache'] || h.get('cache-control') !== 'private, max-age=15' ||
+      !vary?.includes('x-proa-cache') || (framed && !vary.includes('x-proa-outlet')) ||
+      vary.some(field => !/^(accept|accept-encoding|x-proa-(client|layout|static|cache|outlet))$/.test(field)) ||
+      h.has('pragma') || h.has('clear-site-data') || h.has('content-security-policy') ||
+      (h.has('age') && h.get('age') !== '0') || !response.body ||
+      (entry.controller && Number(h.get('content-length')) > maxResponse)) {
+    response.body?.cancel().catch(() => {});
+    return false;
+  }
+  // Count decoded bytes too. Content-Length may be absent or compressed.
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  let text = '', remaining;
+  const discard = () => {
+    reader.cancel().catch(() => {});
+    return false;
+  };
+  try {
+    for (;;) {
+      const part = await reader.read().catch(() => null);
+      if (!part) return interruptedRead;
+      if (part.done) return framed && remaining !== 0 ? false : text + decoder.decode();
+      let value = part.value;
+      if (framed && !entry.frame) {
+        const split = value.indexOf(10);
+        if (entry.bytes + (split < 0 ? value.length : split) > 128 * 1024) return discard();
+        if (split >= 0) {
+          const frame = frameFor(text + decoder.decode(value.subarray(0, split)), prior);
+          if (!frame) return discard();
+          entry.frame = frame;
+          // Account for the layout even when this transfer omitted it.
+          if (frame.shell === prior) entry.bytes += prior.size;
+          remaining = frame.bytes;
+          text = '';
+          entry.bytes += split + 1;
+          value = value.subarray(split + 1);
+        }
+      }
+      entry.bytes += value.length;
+      if (entry.controller && entry.bytes > maxResponse) return discard();
+      if (entry.frame && (remaining -= value.length) < 0) return discard();
+      text += decoder.decode(value, { stream: true });
+    }
+  } catch (error) {
+    if (!signal.aborted) return discard();
+    throw error;
+  }
+}
+
+function startRead(key, url, headers, current) {
+  const entry = { key, generation, time: Date.now(), start: performance.now(), bytes: 0, controller: new AbortController() };
+  headers['X-Proa-Cache'] = current.revision;
+  // Only offer a layout from a completed visit. Even after the article
+  // expires we can send its fingerprint: the server verifies every byte
+  // against a fresh render before omitting those two strings.
+  let prior;
+  for (const item of recent.values()) {
+    if (item.frame) prior = item.frame.shell;
+  }
+  headers['X-Proa-Outlet'] = prior?.key ?? 'v1';
+  entry.result = readPage(url, headers, entry.controller.signal, entry, prior).catch(() => undefined);
+  return entry;
+}
+
+function preparePublic(current, link) {
+  const network = navigator.connection;
+  if (!publicLinks.has(link) || document.hidden || network?.saveData || network?.effectiveType?.endsWith('2g') ||
+      path(link) === path(location)) return;
+  const headers = headersFor(current);
+  const key = cacheKey(current, link, link, headers);
+  if (!key || (recent.has(key) && fresh(recent.get(key))) || (intent?.key === key && fresh(intent))) return;
+  cancelIntent();
+  intent = startRead(key, new URL(link.href), headers, current);
+  expiry = setTimeout(cancelIntent, 15000);
+}
+
+function keep(entry) {
+  recent.delete(entry.key);
+  recent.set(entry.key, entry);
+  let size = 0;
+  for (const item of recent.values()) size += item.bytes;
+  while (recent.size > 8 || size > 2 * 1024 * 1024) {
+    const first = recent.values().next().value;
+    size -= first.bytes;
+    recent.delete(first.key);
+  }
+}
+
+async function loadPage(url, signal, current, link) {
+  const supported = await canVisit(url, link);
+  if (supported === undefined || signal.aborted) return;
+  if (!supported) return null;
+  const headers = headersFor(current);
+  const key = cacheKey(current, url, link, headers);
+  let entry = recent.get(key);
+  // Expiry rules out the article. Leave its layout available for
+  // startRead to revalidate until keep replaces or evicts this entry.
+  if (entry && !fresh(entry)) entry = undefined;
+  // Only an original, explicitly marked link may initiate an anonymous
+  // request. Traversal may consume a previously validated response.
+  const promote = key && link && !entry && intent?.key === key && fresh(intent);
+  if (key && link && !entry) {
+    if (promote) {
+      entry = intent;
+      intent = undefined;
+    } else {
+      entry = startRead(key, url, headers, current);
+    }
+  }
+  cancelIntent();
+  let text;
+  if (entry) {
+    // Promotion gives the click ownership. The size and age limits cap
+    // speculation and reuse, never force a slow active download to restart.
+    const controller = entry.controller;
+    const stop = () => controller.abort();
+    if (controller) {
+      delete entry.controller;
+      activeRead = controller;
+      signal.addEventListener('abort', stop, { once: true });
+    }
+    text = await entry.result;
+    if (activeRead === controller) activeRead = undefined;
+    if (controller) signal.removeEventListener('abort', stop);
+    if (signal.aborted) return;
+    if (text === false || entry.bytes > maxResponse) publicLinks.delete(link);
+    if (entry.generation !== generation || text === false || text === interruptedRead ||
+        (promote && text === undefined)) entry = undefined;
+  }
+  if (!entry) {
+    delete headers['X-Proa-Cache'];
+    delete headers['X-Proa-Outlet'];
+    text = await readPage(url, headers, signal);
+  }
+  if (signal.aborted) return;
+  if (text == null) return text;
+  const frame = entry?.frame;
+  const { html, assets } = frame ? {
+    html: frame.prefix + frame.shell.before + text + frame.shell.after,
+    assets: frame.assets,
+  } : JSON.parse(text);
+  if (typeof html !== 'string') return null;
   const doc = new DOMParser().parseFromString(html, 'text/html');
   const next = snapshot(doc);
   const depth = commonDepth(current, next);
-  if (!depth) return null;
+  if (!depth || (entry && next.revision !== current.revision)) return null;
   const modules = modulePlan(assets);
   if (!modules) return null;
   const { start, end } = next.frames[depth - 1];
@@ -375,7 +576,7 @@ async function loadPage(url, signal, current, link) {
   )) {
     if (outlet.intersectsNode(node)) return null;
   }
-  return { doc, next, depth, outlet, modules };
+  return { doc, next, depth, outlet, modules, entry };
 }
 
 // The browser restores the viewport. An app may instead scroll the pane
@@ -408,6 +609,7 @@ function applyPage(current, page, source, url, offsets) {
   between(document, start, end).deleteContents();
   end.before(fragment);
   current.frames.splice(depth, Infinity, ...next.frames.slice(depth));
+  if (current.revision !== next.revision) invalidate();
   current.revision = next.revision;
   rememberTarget(url.pathname, true);
   for (let i = 0; i < depth; i++) {
@@ -500,29 +702,44 @@ function startNavigation(boot, current) {
   }
   remember();
   rememberTarget(location.pathname, true);
-  // Overlap the path check with the gesture, without fetching Page data
-  // until the user follows the link. Activation reuses the same promise.
-  let hover;
+  document.addEventListener('proa:invalidate', invalidate);
+  document.addEventListener('submit', invalidate, true);
+  window.addEventListener('pagehide', invalidate);
+  window.cookieStore?.addEventListener('change', invalidate);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) invalidate();
+  });
+  // Overlap path checks with gestures. Only a separately opted-in link
+  // may start fetching a public Page before the click.
+  let dwell;
   function prepare(event) {
     const link = event.target.closest?.('a[href]');
     if (!(link instanceof HTMLAnchorElement) || event.defaultPrevented ||
-        (event.type === 'pointerdown' && (event.button !== 0 || event.ctrlKey ||
-          event.metaKey || event.altKey || event.shiftKey)) ||
+        (event.type === 'pointerdown' && event.button !== 0) || event.ctrlKey ||
+        event.metaKey || event.altKey || event.shiftKey ||
         (link.target && link.target.toLowerCase() !== '_self') ||
         link.closest(nativeLink) || !inRouter(link) || asset.test(link.pathname)) return;
-    if (event.type === 'pointerover') {
-      if (event.pointerType === 'touch' || (event.relatedTarget instanceof Node && link.contains(event.relatedTarget))) return;
-      clearTimeout(hover);
-      hover = setTimeout(() => {
-        if (link.isConnected && link.matches(':hover') && inRouter(link) &&
-            !link.closest(nativeLink) && !asset.test(link.pathname)) canVisit(link);
+    const pointer = event.type === 'pointerover';
+    if (pointer && (event.pointerType === 'touch' || (event.relatedTarget instanceof Node && link.contains(event.relatedTarget)))) return;
+    clearTimeout(dwell);
+    if (!pointer) canVisit(link);
+    if (event.type === 'pointerdown') {
+      if (!pending) preparePublic(current, link);
+    } else if (pointer || publicLinks.has(link)) {
+      // Tabbing through a menu should not request every article.
+      dwell = setTimeout(() => {
+        if (link.isConnected && link.matches(pointer ? ':hover' : ':focus-visible') && inRouter(link) &&
+            (!link.target || link.target.toLowerCase() === '_self') &&
+            !link.closest(nativeLink) && !asset.test(link.pathname)) {
+          canVisit(link);
+          if (!pending) preparePublic(current, link);
+        }
       }, 80);
-    } else {
-      canVisit(link);
     }
   }
   document.addEventListener('pointerover', prepare);
   document.addEventListener('pointerdown', prepare);
+  document.addEventListener('pointercancel', cancelIntent);
   document.addEventListener('focusin', prepare);
   navigation.addEventListener('currententrychange', () => {
     if (!pending) remember();
@@ -626,6 +843,7 @@ function startNavigation(boot, current) {
         if (page && !event.signal.aborted && !document.dispatchEvent(new CustomEvent('proa:before-render', {
           cancelable: true, detail: { source, url, document: page.doc },
         }))) page = null;
+        if (page?.entry && page.entry.generation !== generation) page = null;
         // Firefox can report an abort just before dispatching the navigate
         // event that superseded it. Give that event a chance to take over.
         if ((traversal && !page) || event.signal.aborted) await new Promise(resolve => setTimeout(resolve, 0));
@@ -688,6 +906,7 @@ function startNavigation(boot, current) {
           rendered = url.pathname;
           remember();
           applyPage(current, page, source, url, saved?.panes);
+          if (page.entry && page.entry.bytes <= maxResponse && fresh(page.entry)) keep(page.entry);
           if (id === visit && !event.signal.aborted) event.scroll();
           await installModules(page.modules, boot.nonce);
         } catch {
