@@ -3472,8 +3472,18 @@ fn emit_server_expr(expr: &ClientExpr, sources: ServerSources<'_>) -> Option<Ser
                 return Some(ServerExpr::Rust(emit_text_string_as_cow(expr, sources)));
             }
             let condition = emit_expr_as_bool_rust(condition, sources)?;
-            let then_expr = emit_snapshot_value(then_expr, sources)?;
-            let else_expr = emit_snapshot_value(else_expr, sources)?;
+            // A shared snapshot's concrete type is known only to rustc.
+            // Infer None from its peer instead of pinning it to Option<()>.
+            let arm = |value: &ClientExpr, peer: &ClientExpr| {
+                if matches!(value, ClientExpr::Literal(Value::Null))
+                    && !matches!(peer, ClientExpr::Literal(Value::Null))
+                {
+                    Some(quote! { ::core::option::Option::None })
+                } else {
+                    emit_snapshot_value(value, sources)
+                }
+            };
+            let (then_expr, else_expr) = (arm(then_expr, else_expr)?, arm(else_expr, then_expr)?);
             Some(ServerExpr::Rust(
                 quote! { if (#condition) { #then_expr } else { #else_expr } },
             ))
@@ -4661,10 +4671,11 @@ fn emit_attr_initial_attrs(
                             return Some(quote! { #attr_name={::rsjs::__private::BorrowText::borrow_attr(&#local)} });
                         }
                     }
-                    let rust_expr = emit_expr_as_rust(expr, sources)?;
-                    if matches!(expr, ClientExpr::Call { function: ClientFunctionRef::Runtime(name), .. } if name == "format_text" || name == "format_text_attr") {
-                        return Some(quote! { #attr_name={#rust_expr} });
+                    if let Some(args) = text_intrinsic_args(expr) {
+                        let value = emit_text_intrinsic(args, sources, TextOutput::Render);
+                        return Some(quote! { #attr_name={#value} });
                     }
+                    let rust_expr = emit_expr_as_rust(expr, sources)?;
                     quote! {
                         #attr_name={
                             #proa_core::shared::attr_value::display_attr(
@@ -4708,6 +4719,10 @@ fn emit_text_binding_initial_value(
             )
         }
         other => {
+            if let Some(args) = text_intrinsic_args(other) {
+                let value = emit_text_intrinsic(args, sources, TextOutput::Render);
+                return text_binding_value_tokens(value, island.is_async);
+            }
             if let Some(rust_expr) = emit_expr_as_rust(other, sources) {
                 return text_binding_value_tokens(rust_expr, island.is_async);
             }
@@ -4782,59 +4797,97 @@ fn emit_text_binding_default(expr: &ClientExpr) -> TokenStream {
     quote! { { #proa_core::perf_ok("") } }
 }
 
+fn text_intrinsic_args(expr: &ClientExpr) -> Option<&[ClientExpr]> {
+    match expr {
+        ClientExpr::Call {
+            function: ClientFunctionRef::Runtime(name),
+            args,
+        } if name == "format_text" || name == "format_text_attr" => Some(args),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TextOutput {
+    Render,
+    String,
+}
+
+// Template slots stream directly into the output buffer. A memo, nested
+// expression or helper argument needs a raw string to compute with first.
+fn emit_text_intrinsic(
+    args: &[ClientExpr],
+    sources: ServerSources<'_>,
+    output: TextOutput,
+) -> TokenStream {
+    let Some(ClientExpr::Literal(Value::String(template))) = args.first() else {
+        return quote! { ::core::compile_error!("invalid text! intrinsic template") };
+    };
+    let template = syn::LitStr::new(template, proc_macro2::Span::call_site());
+    let Some(ClientExpr::Literal(Value::String(plan))) = args.get(1) else {
+        return quote! { ::core::compile_error!("invalid text! intrinsic plan") };
+    };
+    let parts: Vec<serde_json::Value> =
+        serde_json::from_str(plan).expect("compiler text plan is a JSON array");
+    // The shared text parser assigns one argument per placeholder, in
+    // order. Walk the plan once, skipping literal text between arguments.
+    let mut slots = parts.iter().filter(|part| part.get("arg").is_some());
+    let values = args.iter().skip(2).enumerate().map(|(index, arg)| {
+        let Some(part) = slots
+            .next()
+            .filter(|p| p["arg"].as_u64() == Some(index as u64))
+        else {
+            return quote! { ::core::compile_error!("invalid text! intrinsic argument") };
+        };
+        let bare = part.get("kind").is_none();
+        let is_string = part["string"].as_bool() == Some(true);
+        if bare && matches!(output, TextOutput::String) {
+            let value = match arg {
+                ClientExpr::SignalRead(id) => {
+                    let local = signal_local_ident(*id);
+                    quote! { #local }
+                }
+                _ => emit_text_arg_as_rust(arg, is_string, sources),
+            };
+            return quote! { ::rsjs::__private::BareText(&(#value)) };
+        }
+        if !bare && part["float"].as_bool() == Some(true) {
+            if let Some(value) = emit_contextual_float_as_rust(arg, sources) {
+                return value;
+            }
+        }
+        if let ClientExpr::SignalRead(id) = arg {
+            if sources
+                .signals
+                .get(id.0 as usize)
+                .is_some_and(needs_borrowed_text)
+            {
+                let local = signal_local_ident(*id);
+                return quote! { ::rsjs::__private::BorrowText::borrow_text(&#local) };
+            }
+        }
+        emit_text_arg_as_rust(arg, is_string, sources)
+    });
+    match output {
+        TextOutput::Render => {
+            let proa_macros = proa_dsl::paths::runtime("proa_macros");
+            quote! { #proa_macros::text!(#template, #(#values),*) }
+        }
+        TextOutput::String => quote! { ::std::format!(#template, #(#values),*) },
+    }
+}
+
 /// Lower a client-helper [`ClientExpr::Call`] to a Rust call expression.
 ///
 /// New helper edges replay the exact authored path so rustc resolves ordinary
 /// imports, renamed imports, and re-exports. Legacy client-module imports keep
 /// their `<module>::<name>` reconstruction for descriptor compatibility.
 fn emit_client_call_as_rust(expr: &ClientExpr, sources: ServerSources<'_>) -> TokenStream {
-    let proa_macros = proa_dsl::paths::runtime("proa_macros");
     let ClientExpr::Call { function, args } = expr else {
         return quote! { Default::default() };
     };
-    if matches!(function, ClientFunctionRef::Runtime(name) if name == "format_text" || name == "format_text_attr")
-    {
-        let Some(ClientExpr::Literal(Value::String(template))) = args.first() else {
-            return quote! { ::core::compile_error!("invalid text! intrinsic template") };
-        };
-        let template = syn::LitStr::new(template, proc_macro2::Span::call_site());
-        let Some(ClientExpr::Literal(Value::String(plan))) = args.get(1) else {
-            return quote! { ::core::compile_error!("invalid text! intrinsic plan") };
-        };
-        let parts: Vec<serde_json::Value> =
-            serde_json::from_str(plan).expect("compiler text plan is a JSON array");
-        let values: Vec<_> = args
-            .iter()
-            .skip(2)
-            .enumerate()
-            .map(|(index, arg)| {
-                let parts_for_arg = || {
-                    parts
-                        .iter()
-                        .filter(|part| part["arg"].as_u64() == Some(index as u64))
-                };
-                if parts_for_arg()
-                    .any(|part| part["float"].as_bool() == Some(true) && part.get("kind").is_some())
-                {
-                    if let Some(value) = emit_contextual_float_as_rust(arg, sources) {
-                        return value;
-                    }
-                }
-                if let ClientExpr::SignalRead(id) = arg {
-                    if sources
-                        .signals
-                        .iter()
-                        .any(|sig| sig.id == *id && needs_borrowed_text(sig))
-                    {
-                        let local = signal_local_ident(*id);
-                        return quote! { ::rsjs::__private::BorrowText::borrow_text(&#local) };
-                    }
-                }
-                let is_string = parts_for_arg().any(|part| part["string"].as_bool() == Some(true));
-                emit_text_arg_as_rust(arg, is_string, sources)
-            })
-            .collect();
-        return quote! { #proa_macros::text!(#template, #(#values),*) };
+    if let Some(args) = text_intrinsic_args(expr) {
+        return emit_text_intrinsic(args, sources, TextOutput::String);
     }
     let callee = match function {
         ClientFunctionRef::Import { module, name } => {
@@ -5049,6 +5102,11 @@ fn emit_owned_value(
         // These forms were restricted to literals by reactive lowering.
         // Re-emitting them preserves nested option and integer widths.
         Some(Expr::Macro(mac)) if matches!(expr, ClientExpr::ArrayLit(_)) => {
+            if parameter {
+                return Some(quote! { ::rsjs::__private::HelperArgument::helper_argument(
+                    &mut ::core::option::Option::Some(#mac)
+                ) });
+            }
             return Some(quote! { #mac });
         }
         Some(Expr::Lit(lit))
@@ -5086,8 +5144,8 @@ fn emit_owned_value(
             &mut ::core::option::Option::Some(#value)
         ) });
     }
-    let string = TypeEnv::new(sources.signals, None).type_of(expr) == rsjs_ir::ClientType::String;
-    if string
+    let ty = TypeEnv::new(sources.signals, None).type_of(expr);
+    if ty == rsjs_ir::ClientType::String
         && !matches!(
             expr,
             ClientExpr::SignalRead(_) | ClientExpr::Conditional { .. }
@@ -5111,9 +5169,18 @@ fn emit_owned_value(
     }
     match expr {
         ClientExpr::SignalRead(sig) => {
+            let local = signal_local_ident(*sig);
+            // A conditional can mix an Option<&str> signal with a computed
+            // Option<String>. Normalize its owned result before joining.
+            if matches!(ty, rsjs_ir::ClientType::Option(inner) if *inner == rsjs_ir::ClientType::String)
+            {
+                return Some(quote! {
+                    ::rsjs::__private::BorrowText::borrow_text(&#local)
+                        .map(::std::borrow::ToOwned::to_owned)
+                });
+            }
             // Method lookup chooses str::to_owned for borrowed shared
             // strings and the usual Clone implementation for owned values.
-            let local = signal_local_ident(*sig);
             Some(quote! { #local.to_owned() })
         }
         // Aliases may have already erased the source syntax of a

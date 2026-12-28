@@ -72,6 +72,8 @@ mod participant {
             let note = workbench.note();
             let first = rsjs::memo(|| note.get());
             let second = rsjs::memo(|| note.get());
+            let shown = rsjs::memo(|| if status.is_non_empty() { note.get() } else { None });
+            let hidden = rsjs::memo(|| if status.is_non_empty() { None } else { note.get() });
             let label = rsjs::memo(|| status.get());
             let selected = rsjs::memo(|| if status.is_non_empty() { status.get() } else { label.get() });
             let increment =
@@ -87,6 +89,8 @@ mod participant {
                     <span data-status>{status.get()}</span>
                     <span data-first>{first.get()}</span>
                     <span data-second>{second.get()}</span>
+                    <span data-shown>{shown.get()}</span>
+                    <span data-hidden>{hidden.get()}</span>
                     <span data-current>{if status.is_non_empty() { selected.get() } else { label.get() }}</span>
                     <span data-repeated title={label.get()}>{label.get()}" / "{label.get()}</span>
                     <span data-selected title={selected.get()}>{selected.get()}" / "{selected.get()}</span>
@@ -179,6 +183,14 @@ fn main() {
         1,
         "the imported SharedState consumer must be the only browser owner: {html}"
     );
+    let binding = |field: &str| {
+        html.split_once(&format!("<span data-{field}"))
+            .and_then(|(_, rest)| rest.split_once("</span>"))
+            .and_then(|(body, _)| body.rsplit_once('>'))
+            .map(|(_, text)| text)
+    };
+    assert_eq!(binding("shown"), Some("saved"), "{html}");
+    assert_eq!(binding("hidden"), Some(""), "{html}");
     assert!(
         html.contains("data-workbench-page")
             && html.contains("data-shared-counter")
@@ -186,7 +198,7 @@ fn main() {
             && html.contains(">5</output>")
             && html.contains("<span data-status")
             && html.matches(">ready</span>").count() == 7
-            && html.matches(">saved</span>").count() == 2
+            && html.matches(">saved</span>").count() == 3
             && html.matches("title=\"ready\"").count() == 3
             && html.contains("data-rsjs-handler=")
             && html.contains("data-rsjs-bind="),

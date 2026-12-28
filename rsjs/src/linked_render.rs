@@ -227,9 +227,9 @@ where
     }
 }
 
-/// Client strings have one wire type. Rust helpers can accept either
-/// `String` or `&str`, and literal seeds can be borrowed. Restrict the
-/// conversions to those cases so integers keep their exact width.
+/// The wire format doesn't distinguish `String` from `&str` or `Vec<T>`
+/// from `&[T]`. Let the Rust parameter select the ownership it needs,
+/// keeping the element type and integer widths unchanged.
 #[doc(hidden)]
 pub trait HelperArgument<T> {
     fn helper_argument(self) -> T;
@@ -249,6 +249,24 @@ impl<'a> HelperArgument<&'a str> for &'a mut Option<String> {
     }
 }
 
+impl<'a, T> HelperArgument<&'a [T]> for &'a mut Option<Vec<T>> {
+    fn helper_argument(self) -> &'a [T] {
+        self.as_deref().expect("fresh helper argument")
+    }
+}
+
+impl<'a, T> HelperArgument<&'a [T]> for &'a Vec<T> {
+    fn helper_argument(self) -> &'a [T] {
+        self.as_slice()
+    }
+}
+
+impl<'a, T> HelperArgument<&'a [T]> for &&'a Vec<T> {
+    fn helper_argument(self) -> &'a [T] {
+        self.as_slice()
+    }
+}
+
 // The same ownership choice applies when the input can be absent.
 // Borrow the inner text for a slice parameter, keeping a computed
 // conditional alive through the call and leaving memo seeds untouched.
@@ -261,6 +279,25 @@ impl<'a> HelperArgument<Option<&'a str>> for &'a mut Option<Option<String>> {
 impl<'a> HelperArgument<Option<&'a str>> for &'a Option<String> {
     fn helper_argument(self) -> Option<&'a str> {
         self.as_deref()
+    }
+}
+
+// An inbound field alias is already borrowed by the signal initializer.
+impl<'a> HelperArgument<Option<&'a str>> for &&'a Option<String> {
+    fn helper_argument(self) -> Option<&'a str> {
+        self.as_deref()
+    }
+}
+
+impl HelperArgument<Option<String>> for &Option<&str> {
+    fn helper_argument(self) -> Option<String> {
+        self.map(str::to_owned)
+    }
+}
+
+impl HelperArgument<Option<String>> for &&Option<&str> {
+    fn helper_argument(self) -> Option<String> {
+        self.map(str::to_owned)
     }
 }
 

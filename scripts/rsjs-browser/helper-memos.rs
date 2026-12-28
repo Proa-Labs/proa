@@ -36,8 +36,27 @@ fn lower(value: &str) -> String {
     value.to_lowercase()
 }
 
+#[rsjs::client]
+fn has_label(label: Option<&str>) -> bool {
+    label.is_some()
+}
+
+#[rsjs::client]
+fn has_owned_label(label: Option<String>) -> bool {
+    label.is_some()
+}
+
+#[rsjs::client]
+fn is_empty_slice(values: &[i32]) -> bool {
+    values.is_empty()
+}
+
 struct Totals {
     name: String,
+    note: Option<String>,
+    code: Option<&'static str>,
+    available: Vec<i32>,
+    pending: Vec<i32>,
 }
 
 #[rsjs(component, client)]
@@ -49,6 +68,16 @@ impl<L: DataLoader> WebRenderSync<L> for Totals {
         let ordered = signal(9_u32);
         let choose = signal(true);
         let name: rsjs::Signal<String> = signal(self.name);
+        let note: rsjs::Signal<&Option<String>> = signal(&self.note);
+        let code: rsjs::Signal<Option<&str>> = signal(self.code);
+        let available: rsjs::Signal<Vec<i32>> = signal(self.available);
+        let pending: rsjs::Signal<&Vec<i32>> = signal(&self.pending);
+        let badge = rsjs::memo(|| if choose.get() { code.get() } else { Some("fallback") });
+        let sold_out = rsjs::memo(|| {
+            is_empty_slice(if choose.get() { available.get() } else { pending.get() })
+        });
+        // proa-perf-ok: This test needs a temporary vec! literal to exercise borrowing a slice.
+        let preset_empty = rsjs::memo(|| is_empty_slice(vec![1, 2]));
         let label = rsjs::memo(|| lower(name.get()));
         let price_label = signal(String::new());
         let count_label = signal(String::new());
@@ -130,6 +159,15 @@ impl<L: DataLoader> WebRenderSync<L> for Totals {
         });
         let confirmed = rsjs::memo(|| units(active.get()));
         let items = rsjs::memo(|| count(quantity.get()));
+        // A computed string can feed both text and attribute bindings. Keep
+        // reserved characters raw until each binding has an escape context.
+        let summary = rsjs::memo(|| {
+            proa_macros::text!(
+                "<{}> & \"{}\" {:02} {:.1} {}",
+                label.get(), selected.get(), quantity.get(), rate.get(), choose.get()
+            )
+        });
+        let caption = rsjs::memo(|| lower(proa_macros::text!("{} ITEMS", items.get())));
         proa_macros::html_sync! {
             <section>
                 <button
@@ -168,6 +206,16 @@ impl<L: DataLoader> WebRenderSync<L> for Totals {
                 </button>
                 <output id="price-label">{price_label.get()}</output>
                 <output id="count-label">{count_label.get()}</output>
+                <output id="badge">{badge.get()}</output>
+                <output id="has-note">{has_label(note.get())}</output>
+                <output id="has-code">{has_owned_label(code.get())}</output>
+                <output id="has-choice">
+                    {has_label(if choose.get() { code.get() } else { Some("fallback") })}
+                </output>
+                <output id="sold-out">{sold_out.get()}</output>
+                <output id="available-empty">{is_empty_slice(available.get())}</output>
+                <output id="pending-empty">{is_empty_slice(pending.get())}</output>
+                <output id="preset-empty">{preset_empty.get()}</output>
                 <output id="selected" title={title.get()}>{selected.get()}</output>
                 <output id="nested-rate">{nested_rate.get()}</output>
                 <output id="mirrored-rate">{mirrored_rate.get()}</output>
@@ -193,6 +241,8 @@ impl<L: DataLoader> WebRenderSync<L> for Totals {
                     {proa_macros::text!("value {}", alias.get())}
                 </output>
                 <output id="items">{proa_macros::text!("value {}", items.get())}</output>
+                <output id="summary" title={summary.get()}>{summary.get()}</output>
+                <output id="caption">{caption.get()}</output>
                 <output id="direct">{proa_macros::text!("value {}", amount(price.get()))}</output>
             </section>
         }
@@ -204,6 +254,10 @@ fn main() {
     let mut cx = WebContext::new();
     Totals {
         name: "SHOP".to_string(),
+        note: Some("gift".to_string()),
+        code: None,
+        available: vec![42],
+        pending: vec![],
     }
     .render(&mut cx)
     .unwrap();

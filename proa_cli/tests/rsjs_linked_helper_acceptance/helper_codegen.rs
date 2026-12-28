@@ -742,6 +742,7 @@ fn vector(value: Option<Vec<Option<i64>>>) -> i32 {
 
 struct MemoHelperProbe {
     name: String,
+    inbound: Option<String>,
     needle: String,
     key: String,
     amount: f64,
@@ -756,6 +757,8 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for MemoHelperProbe {
         let empty = rsjs::memo(|| invert(name.is_non_empty()));
         let restored = rsjs::memo(|| invert(empty.get()));
         let key = self.key;
+        let inbound: rsjs::Signal<&Option<String>> = signal(&self.inbound);
+        let has_prop = rsjs::memo(|| has_label(inbound.get()));
         let label = rsjs::memo(|| lower_label(name.get()));
         let alias = rsjs::memo(|| label.get());
         let alternate = rsjs::memo(|| lower_label(if empty.get() { name.get() } else { label.get() }));
@@ -822,6 +825,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for MemoHelperProbe {
                 <span data-computed>{computed.get()}</span>
                 <span data-conditional>{conditional.get()}</span>
                 <span data-has-name>{has_name.get()}</span>
+                <span data-has-prop>{has_prop.get()}</span>
                 <span data-given>{has_label(if restored.get() { Some("Open") } else { None })}</span>
                 <span data-unset>{has_label(if empty.get() { Some(name.get()) } else { None })}</span>
                 <span data-name title={optional_label.get()}>{optional_label.get()}</span>
@@ -869,6 +873,7 @@ fn main() {}
 fn main() {
     let html = proa_core::render_to_string(MemoHelperProbe {
         name: "Andrew".to_string(),
+        inbound: Some("Hello".to_owned()),
         needle: "ndr".to_string(),
         key: "a".to_string(),
         amount: 1e40_f64,
@@ -882,7 +887,7 @@ fn main() {
         ("none", "41"), ("size", "3"), ("list", "3"), ("float", "1e40"), ("optional", "1e40"),
         ("absent", ""), ("amount", "amount 1e40 5.0"),
         ("matches", "true"), ("unlike", "false"),
-        ("has-name", "true"), ("given", "true"), ("unset", "false"),
+        ("has-name", "true"), ("has-prop", "true"), ("given", "true"), ("unset", "false"),
         ("negative", "-1"), ("alias-number", "2"), ("alias-some", "91"),
         ("alias-none", "41"), ("alias-value", "1"), ("opaque", "0.25"),
         ("nested", "word"), ("choice", "WORD"), ("discount", "1e40"),
