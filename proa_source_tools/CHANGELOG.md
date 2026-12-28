@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.5](https://github.com/Proa-Labs/proa/compare/proa_source_tools-v0.1.4...proa_source_tools-v0.1.5) - 2026-12-28
+
+### Other
+
+- Check nested Axum routes and scan sources inside hidden worktrees
+- Accept owned RSJS signals and point missing helper types to their declarations
+- Keep layouts mounted after streaming and fix RSJS memo and query updates ([#227](https://github.com/Proa-Labs/proa/pull/227))
+- Let the router assign page and layout roles automatically ([#223](https://github.com/Proa-Labs/proa/pull/223))
+- Explain RSJS components from the last successful linked build ([#217](https://github.com/Proa-Labs/proa/pull/217))
+- Preserve Rust float precision across RSJS hydration and updates ([#62](https://github.com/Proa-Labs/proa/pull/62))
+
 ## [0.1.4](https://github.com/Proa-Labs/proa/compare/proa_source_tools-v0.1.3...proa_source_tools-v0.1.4) - 2026-12-25
 
 ### Other

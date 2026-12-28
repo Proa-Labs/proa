@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1](https://github.com/Proa-Labs/proa/compare/rsjs-v0.4.0...rsjs-v0.4.1) - 2026-12-28
+
+### Other
+
+- Keep layouts mounted after streaming and fix RSJS memo and query updates ([#227](https://github.com/Proa-Labs/proa/pull/227))
+- Reuse compiled text layouts across RSJS updates ([#214](https://github.com/Proa-Labs/proa/pull/214))
+- Link RSJS intervals and debounced event handlers ([#213](https://github.com/Proa-Labs/proa/pull/213))
+- Reuse RSJS query seed lookups while the document is unchanged ([#216](https://github.com/Proa-Labs/proa/pull/216))
+- Wait for derived values before rebinding RSJS query keys ([#211](https://github.com/Proa-Labs/proa/pull/211))
+- Protect RSJS query writes from late responses and release inactive observers ([#209](https://github.com/Proa-Labs/proa/pull/209))
+- Preserve focus and minimize DOM moves for keyed RSJS lists ([#212](https://github.com/Proa-Labs/proa/pull/212))
+- Keep RSJS integer inputs, radio groups and form resets in sync ([#210](https://github.com/Proa-Labs/proa/pull/210))
+- Compile the RSJS quick start and run the full runtime suite in CI ([#215](https://github.com/Proa-Labs/proa/pull/215))
+- Route RSJS events by type and respect island boundaries ([#208](https://github.com/Proa-Labs/proa/pull/208))
+- Keep RSJS islands responsive when a scheduled calculation fails ([#207](https://github.com/Proa-Labs/proa/pull/207))
+- Keep RSJS integer IDs exact across signals, queries and mutations ([#206](https://github.com/Proa-Labs/proa/pull/206))
+- Preserve Rust float precision across RSJS hydration and updates ([#62](https://github.com/Proa-Labs/proa/pull/62))
+
 ## [0.4.0](https://github.com/Proa-Labs/proa/compare/rsjs-v0.3.4...rsjs-v0.4.0) - 2026-12-25
 
 ### Other

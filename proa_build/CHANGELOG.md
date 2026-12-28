@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.3](https://github.com/Proa-Labs/proa/compare/proa_build-v0.3.2...proa_build-v0.3.3) - 2026-12-28
+
+### Other
+
+- Accept owned RSJS signals and point missing helper types to their declarations
+- Keep layouts mounted after streaming and fix RSJS memo and query updates ([#227](https://github.com/Proa-Labs/proa/pull/227))
+- Explain RSJS components from the last successful linked build ([#217](https://github.com/Proa-Labs/proa/pull/217))
+- Link RSJS intervals and debounced event handlers ([#213](https://github.com/Proa-Labs/proa/pull/213))
+- Wait for derived values before rebinding RSJS query keys ([#211](https://github.com/Proa-Labs/proa/pull/211))
+- Compile the RSJS quick start and run the full runtime suite in CI ([#215](https://github.com/Proa-Labs/proa/pull/215))
+
 ## [0.3.2](https://github.com/Proa-Labs/proa/compare/proa_build-v0.3.1...proa_build-v0.3.2) - 2026-12-25
 
 ### Breaking changes

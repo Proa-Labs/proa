@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1](https://github.com/Proa-Labs/proa/compare/rsjs_transport-v0.4.0...rsjs_transport-v0.4.1) - 2026-12-28
+
+### Other
+
+- Preserve Rust float precision across RSJS hydration and updates ([#62](https://github.com/Proa-Labs/proa/pull/62))
+
 ## [0.4.0](https://github.com/Proa-Labs/proa/compare/rsjs_transport-v0.3.3...rsjs_transport-v0.4.0) - 2026-12-25
 
 ### Other

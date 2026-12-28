@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.6](https://github.com/Proa-Labs/proa/compare/proa_framework_core-v0.4.5...proa_framework_core-v0.4.6) - 2026-12-28
+
+### Other
+
+- Skip verified public layout bytes when rendering a different article
+- Reuse verified public layout responses and prepare likely visits
+- Share the layout navigation contract across server adapters
+- Keep shared layouts mounted between Pages and update the routing guides ([#222](https://github.com/Proa-Labs/proa/pull/222))
+
 ## [0.4.5](https://github.com/Proa-Labs/proa/compare/proa_framework_core-v0.4.4...proa_framework_core-v0.4.5) - 2026-12-25
 
 ### Other

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.6](https://github.com/Proa-Labs/proa/compare/proa_core-v0.4.5...proa_core-v0.4.6) - 2026-12-28
+
+### Other
+
+- Build mounted record links from individual path segments
+- Keep layouts mounted after streaming and fix RSJS memo and query updates ([#227](https://github.com/Proa-Labs/proa/pull/227))
+- Let the router assign page and layout roles automatically ([#223](https://github.com/Proa-Labs/proa/pull/223))
+- Register Pages and layouts on Axum routers and migrate the Proa website ([#221](https://github.com/Proa-Labs/proa/pull/221))
+
 ## [0.4.5](https://github.com/Proa-Labs/proa/compare/proa_core-v0.4.4...proa_core-v0.4.5) - 2026-12-25
 
 ### Breaking changes

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.6](https://github.com/Proa-Labs/proa/compare/proa_docs-v0.3.5...proa_docs-v0.3.6) - 2026-12-28
+
+### Other
+
+- Register Pages and layouts on Axum routers and migrate the Proa website ([#221](https://github.com/Proa-Labs/proa/pull/221))
+
 ## [0.3.5](https://github.com/Proa-Labs/proa/compare/proa_docs-v0.3.4...proa_docs-v0.3.5) - 2026-12-25
 
 ### Other
