@@ -2,6 +2,7 @@
 # Copyright Proa Labs, Inc.
 # SPDX-License-Identifier: Apache-2.0
 
+import os
 from pathlib import Path
 import tomllib
 import unittest
@@ -75,18 +76,22 @@ class FirstIslandTests(unittest.TestCase):
     def test_binary_gets_its_own_descriptor_snapshot_before_integration_tests(self):
         work = Path("work")
         project = work / "first-island"
+        artifact = work / ("first-island-server.exe" if os.name == "nt" else "first-island-server")
         with (
             patch("check_origin_scaffold.use_workspace"),
             patch("check_origin_scaffold.inject_first_island"),
+            patch("check_origin_scaffold.smoke_http") as smoke,
             patch("check_origin_scaffold.run") as run,
         ):
             first_island_acceptance("proa", work, {}, {}, {})
 
+        smoke.assert_called_once_with(artifact, project, {}, "app", generated_routes=False)
         commands = [call.args[0] for call in run.call_args_list if call.args[1] == project]
         self.assertEqual(commands, [
             ["cargo", "tree", "--offline", "--depth", "0"],
             ["proa", "check", "--root", project, "--locked"],
-            ["proa", "build", "--root", project, "--locked", "--profile", "dev"],
+            ["proa", "build", "--root", project, "--locked", "--profile", "dev",
+             "--artifact-out", artifact],
             ["proa", "test", "--root", project, "--locked"],
         ])
 

@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -197,8 +199,28 @@ def inject_first_island(project: Path) -> None:
     home.write_text(source, encoding="utf-8")
 
 
+def verify_first_island(body: bytes) -> None:
+    """Find the injected control, even when the starter streams it after the page shell."""
+    island = re.compile(rb'<rsjs-island(?:\s[^>]*)?>\s*<div\s+data-first-island(?=[\s=>])')
+    if island.search(body):
+        return  # Older starters render the control inline.
+
+    # Suspense sends each completed boundary in a separate base64-v1 template.
+    # Match the wire format in proa_stream/src/driver/out_of_order.rs.
+    for frame in re.finditer(
+        rb'<template id="proa-tpl-([0-9]+)" data-proa-encoding="base64-v1">([^<]*)</template>', body
+    ):
+        try:
+            fragment = base64.b64decode(frame[2], validate=True)
+        except binascii.Error as error:
+            raise AssertionError(f"invalid Base64 in proa-tpl-{frame[1].decode()}") from error
+        if island.search(fragment):
+            return
+    raise AssertionError("the injected island did not render inline or in a streamed boundary")
+
+
 def smoke_http(binary: Path, project: Path, environment: dict[str, str], template: str,
-               cdn: str | None = None) -> None:
+               cdn: str | None = None, *, generated_routes: bool = True) -> None:
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -235,13 +257,13 @@ def smoke_http(binary: Path, project: Path, environment: dict[str, str], templat
             paths = ["/", "/healthz", "/readyz", stylesheet.group(1).decode()]
             app_router = uses_app_router(project)
             guide_md = "/guides/a%2Fb/index.md" if app_router else "/guides/a%2Fb.md"
-            if app_router or template != "origin":
+            if generated_routes and (app_router or template != "origin"):
                 paths.append("/generated")
                 if template != "minimal":
                     paths += ["/generated.md", "/generated-html", "/guides/a%2Fb", guide_md]
             if template != "minimal":
                 paths.append("/index.md")
-            if app_router:
+            if generated_routes and app_router:
                 request = urllib.request.Request(base + "/api/generated", method="POST", data=b"")
                 with urllib.request.urlopen(request, timeout=30) as response:
                     assert json.load(response) == {"ok": True}
@@ -255,7 +277,7 @@ def smoke_http(binary: Path, project: Path, environment: dict[str, str], templat
                         assert "text/html" in response.headers.get("Content-Type", "")
                         assert b"<html" in body and b"</html>" in body
                         if template == "app":
-                            assert b"<rsjs-island" in body, "the injected island did not render"
+                            verify_first_island(body)
                     if path == "/generated" and app_router:
                         assert b"data-section-layout" in body and b"data-page-generated" in body
                     if path == "/guides/a%2Fb":
@@ -278,7 +300,9 @@ def smoke_http(binary: Path, project: Path, environment: dict[str, str], templat
 def verify_mounted_site(origin: str, cdn: str) -> None:
     # The mounting reverse proxy strips /sub before forwarding to Axum.
     with urllib.request.urlopen(origin + "/", timeout=30) as page:
-        html = page.read().decode()
+        body = page.read()
+        verify_first_island(body)
+        html = body.decode()
         assert page.headers["Cache-Control"] == "private, no-store"
         assert "</sub/index.md>" in page.headers["Link"]
     assert 'rel="canonical" href="https://site.example/sub/"' in html
