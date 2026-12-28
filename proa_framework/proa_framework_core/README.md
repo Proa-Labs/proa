@@ -51,6 +51,8 @@ An adapter owns routing, state extraction, authorization, middleware and deliver
 2. Wrap each child with `navigation::outlet` and append `navigation::with_runtime` inside the document. Publish `navigation::browser_module(navigation::BROWSER_SOURCE)` beside the probe. An adapter may minify the source before assembly. Hash the resulting bytes when choosing the module URL.
 3. Call `navigation::mark_page` on the rendered Page response. Call `navigation::finalize_headers` after route middleware so a new browser policy can still require a full document and the correct cache headers reach the client.
 
+Optional anonymous prefetch needs an explicit `PublicLayoutCache` on each public, immutable, side-effect-free group. Reject tagged requests before loading data unless `cache.accepts(method, headers)` succeeds on the registered Page and the request has no CSP nonce. Run the normal extractors and access checks. Pass that grant to `RouteResponse::with_layout_cache`, put the same grant in the resulting Page's response extensions and call `navigation::finalize_response` after route middleware in place of `finalize_headers`. This rechecks application and middleware decisions such as `Set-Cookie` and `Vary`. Use the default no-store path for all other requests. Adapters without this opt-in should reject `X-Proa-Cache` layout requests with `document_visit()`.
+
 Application authors can keep using `proa_framework_axum::retains_layout_content`. An adapter can import the same helper from `proa_framework_core`.
 
 ## `Send` policy and runtime portability

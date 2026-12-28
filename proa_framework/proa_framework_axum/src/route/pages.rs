@@ -506,6 +506,7 @@ pub struct Shell<L: DataLoader = NoLoader> {
     document: Option<PreparedFrame<L>>,
     loader: Arc<L>,
     navigation: bool,
+    cache: Option<visit::PublicLayoutCache>,
 }
 
 impl<S, L> FromRequestParts<S> for Shell<L>
@@ -534,10 +535,22 @@ where
                     })
                 })
                 .unwrap_or(false);
+        let requested = VisitKind::from_headers(&parts.headers) == VisitKind::Layout
+            && parts.headers.contains_key("x-proa-cache");
+        let cache = parts
+            .extensions
+            .get::<visit::PublicLayoutCache>()
+            .copied()
+            .filter(|cache| {
+                requested
+                    && parts.extensions.get::<proa_core::CspNonce>().is_none()
+                    && cache.accepts(&parts.method, &parts.headers)
+            });
         // Reject an incompatible client visit before either the layout or
         // the Page can fetch data. A document visit runs every extractor.
         if VisitKind::from_headers(&parts.headers) == VisitKind::Layout
             && (!navigation
+                || (requested && cache.is_none())
                 || !visit::matches_shell(
                     &parts.headers,
                     document_key,
@@ -568,6 +581,7 @@ where
         }
         Ok(Self {
             navigation,
+            cache,
             layouts,
             document,
             loader: state.loader(parts),
@@ -634,7 +648,9 @@ impl<L: DataLoader + 'static> Shell<L> {
             Some((_, document)) => document.wrap(body),
             None => Outlet::new(DefaultDocument(body)),
         };
-        RouteResponse::ssr_stream_with_loader(document, self.loader).with_head(head_config())
+        RouteResponse::ssr_stream_with_loader(document, self.loader)
+            .with_head(head_config())
+            .with_layout_cache(self.cache)
     }
 
     async fn respond<P, Kind>(self, page: P) -> Response
@@ -642,6 +658,7 @@ impl<L: DataLoader + 'static> Shell<L> {
         P: RenderPage<L, Kind>,
     {
         let navigation = self.navigation;
+        let cache = self.cache;
         let response = self.render(page);
         let mut response = if P::STREAMS {
             response.await
@@ -650,6 +667,9 @@ impl<L: DataLoader + 'static> Shell<L> {
         };
         if navigation {
             visit::mark_page(&mut response);
+            if let Some(cache) = cache {
+                response.extensions_mut().insert(cache);
+            }
         }
         response
     }

@@ -143,6 +143,7 @@ enum RoutePlan<L: DataLoader> {
 /// Ready-made HTTP bodies and browser-only applications deliberately live
 /// outside this type: a `RouteResponse` always means "render this component."
 pub struct RouteResponse<L: DataLoader = NoLoader> {
+    layout_cache: Option<crate::PublicLayoutCache>,
     head: Option<Option<proa_core::HeadConfig>>,
     plan: RoutePlan<L>,
 }
@@ -300,6 +301,7 @@ impl RouteResponse<NoLoader> {
         Self {
             plan: RoutePlan::Sync(Box::new(component)),
             head: None,
+            layout_cache: None,
         }
     }
 
@@ -321,6 +323,7 @@ impl RouteResponse<NoLoader> {
                 preload_keys: Vec::new(),
             },
             head: None,
+            layout_cache: None,
         }
     }
 
@@ -345,6 +348,7 @@ impl RouteResponse<NoLoader> {
                 preload_keys: Vec::new(),
             },
             head: None,
+            layout_cache: None,
         }
     }
 
@@ -361,6 +365,7 @@ impl RouteResponse<NoLoader> {
                 preload_keys: Vec::new(),
             },
             head: None,
+            layout_cache: None,
         }
     }
 }
@@ -383,6 +388,7 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
                 preload_keys: Vec::new(),
             },
             head: None,
+            layout_cache: None,
         }
     }
 
@@ -399,6 +405,7 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
                 preload_keys: Vec::new(),
             },
             head: None,
+            layout_cache: None,
         }
     }
 
@@ -423,6 +430,7 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
                 preload_keys: Vec::new(),
             },
             head: None,
+            layout_cache: None,
         }
     }
 
@@ -439,12 +447,21 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
                 preload_keys: Vec::new(),
             },
             head: None,
+            layout_cache: None,
         }
     }
 
     /// Enable document head preparation for this response.
     pub fn with_head(mut self, config: proa_core::HeadConfig) -> Self {
         self.head = Some(Some(config));
+        self
+    }
+
+    /// Opt into reuse for anonymous layout requests on a versioned public
+    /// route. The adapter must validate the request before loading data and
+    /// call [crate::navigation::finalize_response] after route middleware.
+    pub fn with_layout_cache(mut self, cache: Option<crate::PublicLayoutCache>) -> Self {
+        self.layout_cache = cache;
         self
     }
 
@@ -522,7 +539,7 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
         self,
         request: &FrameworkRequestContext,
     ) -> Result<FrameworkResponse, FrameworkError> {
-        let Self { plan, head } = self;
+        let Self { plan, head, .. } = self;
         let owned_request = head.map(|head| {
             let mut owned = request.clone();
             owned.head = head.map(Into::into);
@@ -580,7 +597,7 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
         self,
         request: &FrameworkRequestContext,
     ) -> Result<FrameworkResponse, FrameworkError> {
-        let Self { plan, head } = self;
+        let Self { plan, head, .. } = self;
         let owned_request = head.map(|head| {
             let mut owned = request.clone();
             owned.head = head.map(Into::into);
@@ -642,6 +659,7 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
             owned
         });
         let request = owned_request.as_ref().unwrap_or(request);
+        let cache = self.layout_cache.filter(|cache| cache.for_request(request));
         let (html, resolved_title, decisions) = match plan {
             RoutePlan::Sync(component) => match render_sync_component_to_html(component, request) {
                 Ok(html) => html,
@@ -679,7 +697,7 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
                 }
             }
         };
-        encode_client_payload(html, resolved_title.unwrap_or(page_title), decisions)
+        encode_client_payload(html, resolved_title.unwrap_or(page_title), decisions, cache)
     }
 
     /// Render this response to a complete HTML document without an HTTP
@@ -755,7 +773,11 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
         request: &FrameworkRequestContext,
         mode: RouteFinalizeMode,
     ) -> Result<FrameworkResponse, FrameworkError> {
-        let Self { plan, head } = self;
+        let Self {
+            plan,
+            head,
+            layout_cache,
+        } = self;
         let owned_request = head.map(|head| {
             let mut owned = request.clone();
             owned.head = head.map(Into::into);
@@ -775,6 +797,7 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
                         html,
                         title.unwrap_or(page_title),
                         decisions,
+                        layout_cache.filter(|cache| cache.for_request(request)),
                     )),
                     Err(err) => Ok(framework_error_response(err)),
                 }
@@ -814,6 +837,7 @@ fn encode_client_payload(
     html: ClientHtml,
     page_title: Option<String>,
     decisions: ResponseContext,
+    layout_cache: Option<crate::PublicLayoutCache>,
 ) -> FrameworkResponse {
     #[derive(serde::Serialize)]
     struct Payload {
@@ -846,6 +870,9 @@ fn encode_client_payload(
             response
                 .headers
                 .append(header::VARY, HeaderValue::from_static("X-Proa-Client"));
+            if let Some(cache) = layout_cache {
+                cache.apply(&mut response.headers);
+            }
             response
                 .headers
                 .entry(header::CACHE_CONTROL)
@@ -969,7 +996,11 @@ pub fn finalize_route_response_deferred<L: DataLoader + 'static>(
     mut request: FrameworkRequestContext,
     mode: RouteFinalizeMode,
 ) -> RouteFinalization {
-    let RouteResponse { plan, head } = response;
+    let RouteResponse {
+        plan,
+        head,
+        layout_cache,
+    } = response;
     if let Some(head) = head {
         request.head = head.map(Into::into);
     }
@@ -1005,9 +1036,12 @@ pub fn finalize_route_response_deferred<L: DataLoader + 'static>(
                         )
                         .await
                         {
-                            Ok((html, title, decisions)) => {
-                                encode_client_payload(html, title.unwrap_or(page_title), decisions)
-                            }
+                            Ok((html, title, decisions)) => encode_client_payload(
+                                html,
+                                title.unwrap_or(page_title),
+                                decisions,
+                                layout_cache.filter(|cache| cache.for_request(&request)),
+                            ),
                             Err(err) => framework_error_response(err),
                         },
                     )
@@ -1017,14 +1051,22 @@ pub fn finalize_route_response_deferred<L: DataLoader + 'static>(
         plan @ RoutePlan::Async { delivery, .. }
             if !(delivery.is_streamed() && matches!(mode, RouteFinalizeMode::Document)) =>
         {
-            let response = RouteResponse { plan, head: None };
+            let response = RouteResponse {
+                plan,
+                head: None,
+                layout_cache,
+            };
             RouteFinalization::Local(Box::new(move || {
                 Box::pin(async move { finalize_route_response(response, &request, mode).await })
             }))
         }
         // A sync render or an unopened stream factory polls no render future.
         plan => {
-            let response = RouteResponse { plan, head: None };
+            let response = RouteResponse {
+                plan,
+                head: None,
+                layout_cache,
+            };
             RouteFinalization::Send(Box::pin(async move {
                 if response.is_synchronous() {
                     finalize_route_response_sync(response, &request, mode)
@@ -2698,7 +2740,7 @@ mod tests {
         ] {
             let mut decisions = ResponseContext::new();
             assert!(decisions.insert_header(name.clone(), HeaderValue::from_static(value)));
-            let response = encode_client_payload(ClientHtml::default(), None, decisions);
+            let response = encode_client_payload(ClientHtml::default(), None, decisions, None);
             assert_eq!(response.headers[header::CACHE_CONTROL], "private, no-store");
             assert_eq!(response.headers[name], value);
         }

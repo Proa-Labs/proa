@@ -24,6 +24,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsSidebar<'_> {
                 data-component="docs-sidebar"
                 data-proa-static={self.root}
                 data-proa-pages={crate::endpoints::health::build_revision()}
+                data-proa-prefetch
                 class="docs-sidebar-inner"
             >
                 {if !retained {

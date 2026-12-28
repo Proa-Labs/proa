@@ -168,7 +168,7 @@ pub(super) fn install(router: Router) -> Router {
                     return visit::document_visit();
                 }
                 let mut response = next.run(request).await;
-                visit::finalize_headers(kind, response.headers_mut());
+                visit::finalize_response(kind, &mut response);
                 response
             }
         }))

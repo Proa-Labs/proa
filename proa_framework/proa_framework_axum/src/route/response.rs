@@ -196,6 +196,13 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
         Self(self.0.with_head(config))
     }
 
+    pub(super) fn with_layout_cache(
+        self,
+        cache: Option<proa_framework_core::PublicLayoutCache>,
+    ) -> Self {
+        Self(self.0.with_layout_cache(cache))
+    }
+
     /// Override app defaults for a manually authored document.
     pub fn without_head(self) -> Self {
         Self(self.0.without_head())

@@ -876,6 +876,134 @@ async fn layout_payloads_are_private_even_when_the_document_is_cached() {
 }
 
 #[tokio::test]
+async fn public_layout_requires_anonymous_requests_and_a_matching_route_revision() {
+    use proa_framework_axum::PublicLayoutCache;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let section = || {
+        let seen = Arc::clone(&calls);
+        Router::new()
+            .page("/", move |_: HeaderMap| {
+                seen.fetch_add(1, Ordering::SeqCst);
+                Leaf("Article")
+            })
+            .layout(Outer)
+    };
+    let router = app(Router::new()
+        .nest(
+            "/docs",
+            section().layer(axum::Extension(PublicLayoutCache::new("build.1").unwrap())),
+        )
+        .nest("/private", section()));
+    let request = |path| {
+        Request::get(path)
+            .header("x-proa-client", "layout")
+            .header(header::ACCEPT, "text/html")
+    };
+    for req in [
+        request("/private").header("x-proa-cache", "build.1"),
+        request("/docs").header("x-proa-cache", "old"),
+        request("/docs")
+            .header("x-proa-cache", "build.1")
+            .header("x-proa-cache", "build.1"),
+        request("/docs")
+            .header("x-proa-cache", "build.1")
+            .header(header::COOKIE, "id=1"),
+        request("/docs")
+            .header("x-proa-cache", "build.1")
+            .header(header::AUTHORIZATION, "Bearer x"),
+        request("/docs")
+            .header("x-proa-cache", "build.1")
+            .header(header::CACHE_CONTROL, "no-store"),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_ACCEPTABLE);
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
+        assert!(!response.headers().contains_key("x-proa-cache"));
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    for tagged in [true, false] {
+        let mut req = request("/docs").header(header::CACHE_CONTROL, "no-cache");
+        if tagged {
+            req = req.header("x-proa-cache", "build.1");
+        }
+        let response = router
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let headers = response.headers();
+        assert_eq!(headers["x-proa-navigation"], "1");
+        assert_eq!(headers[CDN], "private, no-store");
+        if tagged {
+            assert_eq!(
+                headers[header::CACHE_CONTROL],
+                "private, max-age=15",
+                "{headers:?}"
+            );
+            assert_eq!(headers["x-proa-cache"], "build.1");
+            assert!(headers
+                .get_all(header::VARY)
+                .iter()
+                .any(|h| h == "X-Proa-Cache"));
+        } else {
+            assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+            assert!(!headers.contains_key("x-proa-cache"));
+        }
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn public_layout_respects_both_render_and_late_middleware_refusals() {
+    use proa_framework_axum::PublicLayoutCache;
+    use tower_http::set_header::SetResponseHeaderLayer;
+
+    for (name, value) in [
+        (header::CACHE_CONTROL, "private, no-store"),
+        (header::SET_COOKIE, "session=secret"),
+        (header::VARY, "Accept-Language"),
+        (header::CONTENT_SECURITY_POLICY, "default-src 'self'"),
+        (CDN, "no-store"),
+    ] {
+        for route in [
+            Router::new().page_html("/", Decides(200, name.clone(), value)),
+            Router::new()
+                .page_html("/", Leaf("Docs"))
+                .layer(SetResponseHeaderLayer::appending(
+                    name.clone(),
+                    HeaderValue::from_static(value),
+                )),
+        ] {
+            let router = app(route
+                .layout(Outer)
+                .layer(axum::Extension(PublicLayoutCache::new("v1").unwrap())));
+            let req = Request::get("/")
+                .header("x-proa-client", "layout")
+                .header("x-proa-cache", "v1");
+            let response = router
+                .oneshot(req.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                response.headers()[header::CACHE_CONTROL],
+                "private, no-store",
+                "{name}"
+            );
+            assert!(!response.headers().contains_key("x-proa-cache"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_different_or_disabled_layout_does_not_start_the_page() {
     let calls = Arc::new(AtomicUsize::new(0));
     let page = {
