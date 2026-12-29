@@ -13,7 +13,7 @@ owned struct with named fields and assign a stable, namespaced protocol key:
 
 ```rust check="workbench" filename="src/components/workbench.rs"
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
-use rsjs::rsjs;
+use proa::rsjs::{self, rsjs};
 
 #[derive(rsjs::SharedState)]
 #[rsjs(type_key = "acme.workbench")]

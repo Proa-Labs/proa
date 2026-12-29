@@ -7,7 +7,7 @@ RSJS exposes browser APIs through typed events, node refs, and helpers. This isl
 
 ```rust check="search_preview" filename="src/components/search_preview.rs"
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
-use rsjs::{rsjs, signal};
+use proa::rsjs::{self, rsjs, signal};
 
 pub struct SearchPreview;
 
@@ -105,7 +105,7 @@ on_window_storage
 Global handlers use exact non-element current targets:
 
 ```rust filename="src/components/global_events.rs"
-use rsjs::web::dom;
+use proa::rsjs::{self, web::dom};
 
 let close_on_escape = rsjs::event_handler(
     |event: rsjs::KeyboardEvent<dom::Document>| {
@@ -246,7 +246,7 @@ use std::future::Future;
 use proa::{
     DataLoader, RenderOutcome, WebContext, WebRender, WriteError,
 };
-use rsjs::rsjs;
+use proa::rsjs::{self, rsjs};
 
 pub struct CartUpdater;
 

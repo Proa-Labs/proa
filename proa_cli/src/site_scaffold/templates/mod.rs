@@ -932,10 +932,14 @@ mod tests {
             origin::manifest("atlas"),
         ] {
             let manifest: toml::Value = toml::from_str(&source).unwrap();
-            for section in ["dependencies", "build-dependencies"] {
+            for section in ["dependencies", "build-dependencies", "dev-dependencies"] {
                 if let Some(dependencies) = manifest.get(section).and_then(toml::Value::as_table) {
+                    assert!(
+                        !dependencies.contains_key("rsjs"),
+                        "starters should use proa::rsjs"
+                    );
                     for (name, dependency) in dependencies {
-                        if name.starts_with("proa_") || name == "proa" || name == "rsjs" {
+                        if name.starts_with("proa_") || name == "proa" {
                             assert_eq!(
                                 dependency.get("version").and_then(toml::Value::as_str),
                                 Some(super::super::scaffold_version(name).as_str()),

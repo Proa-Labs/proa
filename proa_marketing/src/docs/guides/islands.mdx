@@ -8,13 +8,17 @@ Most Proa pages should stay server-rendered. Add an island only for UI that must
 
 ## First Island
 
-Author the normal render trait, then mark it for RSJS analysis and permission to
-originate browser behavior:
+Proa includes RSJS by default. Import it from `proa::rsjs` without adding a
+separate `rsjs` dependency to `Cargo.toml`. If you disabled Proa's default
+features, enable the `rsjs` feature on `proa`. Use `proa run dev` during development
+or `proa build` for deployment so Proa compiles the browser code alongside the Rust application.
+
+This button remembers whether the visitor saved an item. The
+`#[rsjs(component, client)]` attribute lets the component handle clicks in the browser.
 
 ```rust check="intro_islands"
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
-use rsjs::signal;
-use rsjs::rsjs;
+use proa::rsjs::{rsjs, signal};
 
 pub struct FavoriteButton {
     pub label: &'static str,
@@ -124,7 +128,10 @@ Avoid writing to signals while the server is rendering the template body. Signal
 
 Use bindings for simple form state:
 
-```rust check="intro_islands"
+```rust check="islands_inputs"
+use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
+use proa::rsjs::{rsjs, signal};
+
 pub struct ProductFilter;
 
 #[rsjs(component, client)]
@@ -188,9 +195,14 @@ the initial value.
 
 ## Child Components
 
-Render a child island component directly when the parent should own state:
+Render a child island component directly when the parent should own state.
+Here `self` imports the module for `rsjs::Handler` and `rsjs::handler`, while
+`rsjs` imports the `#[rsjs]` attribute.
 
-```rust check="intro_islands"
+```rust check="islands_children"
+use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
+use proa::rsjs::{self, rsjs, signal};
+
 pub struct SearchInput {
     pub value: String,
     pub on_change: rsjs::Handler<String>,
@@ -275,11 +287,14 @@ See [Hydration](/docs/rsjs/hydration) for the full behavior.
 
 ## Async Islands
 
-Use sync islands for local browser state. Switch to async `WebRender` when the island declares `mutation(...)` or awaits server data before rendering. A `query_with_initial(...)` whose initial value is already available can stay on `WebRenderSync`:
+Use sync islands for local browser state. Switch to async `WebRender` when the island declares `mutation(...)` or awaits server data before rendering. A `query_with_initial(...)` whose initial value is already available can stay on `WebRenderSync`.
+
+The `StockPrice` data type uses Serde for JSON. If your project doesn't already
+include it, run `cargo add serde --features derive`.
 
 ```rust check="islands_stock_price"
 use proa::{DataLoader, LoadKey, WebContext, WebRender, WriteError};
-use rsjs::rsjs;
+use proa::rsjs::{self, rsjs};
 use std::future::Future;
 
 #[derive(Clone, serde::Deserialize, serde::Serialize)]

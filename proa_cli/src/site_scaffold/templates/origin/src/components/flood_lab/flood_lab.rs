@@ -3,7 +3,7 @@
 
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
 use proa::html_sync;
-use rsjs::{rsjs, signal};
+use proa::rsjs::{self, rsjs};
 
 use super::recipe::base;
 
@@ -153,7 +153,7 @@ struct FloodControls;
 #[rsjs(component, client)]
 impl<L: DataLoader> WebRenderSync<L> for FloodControls {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let requested = signal(0_i64);
+        let requested = rsjs::signal(0_i64);
         html_sync! {
             <div data-flood-controls class="flex gap-[10px] mt-[28px]">
                 <button

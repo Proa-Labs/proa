@@ -8,16 +8,23 @@ Proa's opinionated model lets components declare data by stable identity while o
 
 ## Server Data Pipeline
 
-The complete server path fits into four files. Use the file tabs to follow one product request from its stable key to the rendered page:
+Follow a product request through four files, from its stable key to the rendered page.
+The endpoint uses Axum and the product model uses Serde for JSON. In a new Cargo
+project, add these dependencies first.
+
+```bash
+cargo add proa --features axum
+cargo add axum@0.8
+cargo add serde --features derive
+```
 
 <CodeExplorer>
 
 <CodeFile name="src/data/loader.rs">
 
-```rust
+```rust check="data/loader"
 use std::future::Future;
 
-use bytes::Bytes;
 use proa::{DataLoader, LoadError, LoadRequest, LoadValue};
 
 #[derive(Clone)]
@@ -37,7 +44,7 @@ impl DataLoader for AppLoader {
             match key.as_str() {
                 "product:sku_1" => {
                     let json = r#"{"title":"Trail Shoe","price_cents":12900}"#;
-                    Ok(LoadValue::bytes(Bytes::from_static(json.as_bytes())))
+                    Ok(LoadValue::bytes(json.into()))
                 }
                 _ => Err(LoadError::custom(format!("unknown load key: {key}"))),
             }
@@ -73,7 +80,7 @@ pub fn recommendations_key(id: &str) -> LoadKey {
 
 <CodeFile name="src/components/product_page.rs">
 
-```rust
+```rust check="components/product_page"
 use std::future::Future;
 
 use proa::{
@@ -113,7 +120,7 @@ impl<L: DataLoader> WebRender<L> for ProductPage {
 
 <CodeFile name="src/endpoints/products.rs">
 
-```rust
+```rust check="endpoints/products"
 use std::sync::Arc;
 
 use proa::axum::RouteResponse;
@@ -180,7 +187,7 @@ Keep the same logical namespace and id on both sides (for example, `product` plu
 use std::future::Future;
 
 use proa::{
-    DataLoader, RenderOutcome, WebContext, WebRender, WriteError,
+    DataLoader, RenderOutcome, WebContext, WebRender, WriteError, rsjs,
 };
 
 use crate::data::product::{product_key, Product};
@@ -240,7 +247,7 @@ impl<L: DataLoader> WebRender<L> for ProductPrice {
 use std::future::Future;
 
 use proa::{
-    DataLoader, RenderOutcome, WebContext, WebRender, WriteError,
+    DataLoader, RenderOutcome, WebContext, WebRender, WriteError, rsjs,
 };
 
 pub struct ProductEditor;

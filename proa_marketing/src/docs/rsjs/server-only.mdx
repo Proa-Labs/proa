@@ -9,7 +9,7 @@ This island renders a trusted SVG on the server and updates the button label in 
 
 ```rust check="server_only" filename="src/components/icon_button.rs"
 use proa::{DataLoader, StaticRaw, WebContext, WebRenderSync, WriteError};
-use rsjs::{rsjs, signal};
+use proa::rsjs::{self, rsjs, signal};
 
 pub struct IconButton;
 

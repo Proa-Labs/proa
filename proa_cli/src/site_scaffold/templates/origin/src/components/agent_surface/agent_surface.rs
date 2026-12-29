@@ -3,7 +3,7 @@
 
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
 use proa::html_sync;
-use rsjs::{rsjs, signal};
+use proa::rsjs::{self, rsjs};
 
 use super::recipe::base;
 
@@ -172,8 +172,8 @@ struct CopyCommand {
 #[rsjs(component, client)]
 impl<L: DataLoader> WebRenderSync<L> for CopyCommand {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let command = signal(self.command.clone());
-        let copied = signal(false);
+        let command = rsjs::signal(self.command.clone());
+        let copied = rsjs::signal(false);
         html_sync! {
             <button
                 type="button"

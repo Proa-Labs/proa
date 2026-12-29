@@ -11,6 +11,8 @@ A client helper is an ordinary function with one attribute:
 
 ```rust check="results" filename="src/components/results.rs"
 mod labels {
+    use proa::rsjs;
+
     #[rsjs::client]
     pub fn result_label(count: i64) -> String {
         if count == 1_i64 {
@@ -30,7 +32,7 @@ Call the helper through an ordinary Rust path inside an analyzed component:
 
 ```rust check="results" filename="src/components/results.rs"
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
-use rsjs::{event_handler, rsjs, signal};
+use proa::rsjs::{self, event_handler, rsjs, signal};
 
 pub struct Results;
 
@@ -78,7 +80,9 @@ impl WebRenderSync for Label { /* render method */ }
 
 The supported form is the annotation alone:
 
-```rust filename="src/pricing.rs"
+```rust check="subtotal_helper" filename="src/pricing.rs"
+use proa::rsjs;
+
 #[rsjs::client]
 pub fn subtotal(price: i64, quantity: i64) -> i64 {
     price * quantity
@@ -91,11 +95,15 @@ Then call `subtotal(...)` through any ordinary resolved Rust path. If that call 
 
 `#[rsjs::client_module]` remains available for bundling or namespace-level validation. It is optional, and it does not make every function eligible. Each portable helper still carries its own `#[rsjs::client]` annotation.
 
-```rust filename="src/pricing.rs"
+```rust check="pricing_helpers" filename="src/pricing.rs"
+use proa::rsjs;
+
 #[rsjs::client_module]
 pub mod pricing {
+    use proa::rsjs;
+
     #[rsjs::client]
-    pub fn subtotal(price: i64, quantity: i64) -> i64 {
+    pub fn line_total(price: i64, quantity: i64) -> i64 {
         price * quantity
     }
 
