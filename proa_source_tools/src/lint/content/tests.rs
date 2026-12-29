@@ -2078,3 +2078,1238 @@ impl MdRenderSync for StatusBadge {{
     let rendered = badge(r###"md_sync! { "**{label}**" }.render_md(cx)"###);
     assert!(lint(&rendered).is_empty(), "{:?}", lint(&rendered));
 }
+
+// The same child can be used from a sync template or lifted into an async one.
+// Coverage alone cannot catch an invalid Markdown scope, even if both views agree.
+#[test]
+fn inline_markdown_rejects_a_known_block_child_at_its_use() {
+    let source = r####"
+use proa::{MdRender, MdRenderSync, md, md_sync};
+struct List<'a>(&'a [String]);
+struct Page { rows: Vec<String> }
+impl<'a> MdRenderSync for List<'a> {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        MdRenderSync::render_md(md_sync! { r###"
+            {for row in self.0 { md_sync! { "- {row}\n" } }}
+            "### }, cx)
+    }
+}
+impl MdRender for Page {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        proa::RenderOutcome::pending(async move {
+            let child = List(&self.rows);
+            MdRender::render_md(md! { "{proa::to_md_async(child)}" }, cx).await
+        })
+    }
+}
+"####;
+    let diagnostics = lint(source);
+    let found: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.code == "render/markdown-block-in-inline")
+        .collect();
+    assert_eq!(found.len(), 1, "{diagnostics:#?}");
+    let d = found[0];
+    assert_eq!(d.severity, Severity::Warning);
+    assert!(d.message.contains("List"));
+    assert!(source
+        .lines()
+        .nth(d.line - 1)
+        .unwrap()
+        .contains("to_md_async(child)"));
+    assert!(d.labels.iter().any(|l| !l.primary
+        && source
+            .lines()
+            .nth(l.range.line - 1)
+            .unwrap()
+            .contains("md_sync! { r###")));
+    let valid = source.replace(
+        r#""{proa::to_md_async(child)}""#,
+        "r#\"\n{proa::to_md_async(child)}\n\"#",
+    );
+    assert_eq!(code(&lint(&valid), "render/markdown-block-in-inline"), 0);
+}
+
+#[test]
+fn markdown_scope_check_follows_only_rendered_children_and_inline_slots() {
+    let source = r####"
+use proa::{MdRenderSync, md_sync};
+struct Block;
+struct Inline;
+struct Page;
+impl MdRenderSync for Block {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        md_sync! { r#"
+            ## Details
+            "# }.render_md(cx)
+    }
+}
+impl MdRenderSync for Inline {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        let unused = md_sync! { r#"
+            ## Never rendered
+            "# };
+        md_sync! { r###"one line"### }.render_md(cx)
+    }
+}
+impl MdRenderSync for Page {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        let unused = md_sync! { "{Block}" };
+        md_sync! { "{Inline}" }.render_md(cx)?;
+        md_sync! { r#"
+            {Block}
+            "# }.render_md(cx)?;
+        md_sync! { r#"
+            # {Block}
+
+            [{Block}](/details)
+
+            | Title |
+            | --- |
+            | {Block} |
+            "# }.render_md(cx)?;
+        md_sync! { r#"{Block}"# }.render_md(cx)
+    }
+}
+"####;
+    let diagnostics = lint(source);
+    let lines: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.code == "render/markdown-block-in-inline")
+        .map(|d| source.lines().nth(d.line - 1).unwrap().trim())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "# {Block}",
+            "[{Block}](/details)",
+            "| {Block} |",
+            r##"md_sync! { r#"{Block}"# }.render_md(cx)"##
+        ]
+    );
+}
+
+#[test]
+fn markdown_receivers_distinguish_owned_borrowed_and_mutable_children() {
+    let source = r##"
+use proa::{MdRenderSync, md_sync};
+struct Section;
+struct OnlyBorrowed;
+struct Wrapper;
+struct Page;
+impl MdRenderSync for Section {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        md_sync! { r#"
+            ## Details
+            "# }.render_md(cx)
+    }
+}
+impl MdRenderSync for &Section {
+    fn render_md(self, cx: &mut Cx) -> Result { md_sync! { "ok" }.render_md(cx) }
+}
+impl MdRenderSync for &mut Section {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        md_sync! { r#"
+            ## Editing
+            "# }.render_md(cx)
+    }
+}
+impl<'a> MdRenderSync for &'a OnlyBorrowed {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        md_sync! { r#"
+            ## Preview
+            "# }.render_md(cx)
+    }
+}
+impl MdRenderSync for Wrapper {
+    fn render_md(self, cx: &mut Cx) -> Result { (&Section).render_md(cx) }
+}
+impl MdRenderSync for Page {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        let child = &Section;
+        let ref borrowed = Section;
+        let preview = &OnlyBorrowed;
+        md_sync! { "{&Section} {child} {borrowed} {Wrapper}" }.render_md(cx)?;
+        md_sync! { "{Some(Section).as_ref()}" }.render_md(cx)?;
+        let pair = Some((Section, 1));
+        if let Some((label, _)) = pair.as_ref() {
+            md_sync! { "{label}" }.render_md(cx)?;
+        }
+        md_sync! { "{Section}" }.render_md(cx)?;
+        md_sync! { "{&mut Section}" }.render_md(cx)?;
+        md_sync! { "{preview}" }.render_md(cx)?;
+        md_sync! { "{&OnlyBorrowed}" }.render_md(cx)
+    }
+}
+"##;
+    let ds = lint(source);
+    let messages: Vec<_> = ds
+        .iter()
+        .filter(|d| d.code == "render/markdown-block-in-inline")
+        .map(|d| (d.line, d.message.split('`').nth(1).unwrap()))
+        .collect();
+    let line = |s: &str| source.lines().position(|l| l.contains(s)).unwrap() + 1;
+    assert_eq!(
+        messages,
+        [
+            (line("{Section}"), "crate::Section"),
+            (line("{&mut Section}"), "&mut crate::Section"),
+            (line("{preview}"), "&crate::OnlyBorrowed"),
+            (line("{&OnlyBorrowed}"), "&crate::OnlyBorrowed"),
+        ]
+    );
+}
+
+#[test]
+fn markdown_helpers_do_not_inherit_the_scope_of_their_inputs() {
+    let source = r##"
+use proa::{MdRenderSync, md_sync};
+struct Section;
+struct Wrapper;
+struct Page;
+fn label<T>(_: T) -> &'static str { "ok" }
+impl Section {
+    fn as_str(&self) -> &'static str { "ok" }
+}
+impl MdRenderSync for Section {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        md_sync! { r#"
+            ## Section
+            "# }.render_md(cx)
+    }
+}
+impl MdRenderSync for Wrapper {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        label(Section).render_md(cx)
+    }
+}
+impl MdRenderSync for Page {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        let block = md_sync! { r#"
+            ## Discarded
+            "# };
+        let child = label(block);
+        let unused = md_sync! { "{Section}" };
+        md_sync! { "{Section.as_str()}" }.render_md(cx)?;
+        md_sync! { "{child} {label(Section)} {label(unused)} {Wrapper}" }.render_md(cx)
+    }
+}
+"##;
+    let diagnostics = lint(source);
+    assert_eq!(
+        code(&diagnostics, "render/markdown-block-in-inline"),
+        0,
+        "{diagnostics:#?}"
+    );
+    let direct = source.replace("{label(Section)}", "{Section}");
+    assert_eq!(code(&lint(&direct), "render/markdown-block-in-inline"), 1);
+}
+
+#[test]
+fn markdown_bindings_follow_borrowed_struct_and_tuple_patterns() {
+    let source = r##"
+use proa::{MdRenderSync, md_sync};
+#[derive(Clone, Copy)]
+struct Section;
+struct Parts { section: Section }
+struct Page;
+impl MdRenderSync for Section {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        md_sync! { r#"
+            ## Details
+            "# }.render_md(cx)
+    }
+}
+impl MdRenderSync for &Section {
+    fn render_md(self, cx: &mut Cx) -> Result { md_sync! { "ok" }.render_md(cx) }
+}
+impl MdRenderSync for &mut Section {
+    fn render_md(self, cx: &mut Cx) -> Result { md_sync! { "ok" }.render_md(cx) }
+}
+impl MdRenderSync for Page {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        let parts = &Parts { section: Section };
+        let Parts { section: a } = parts;
+        let Parts { section: b } = &mut Parts { section: Section };
+        let pair = (Section, 1);
+        let (from_block, _) = { &pair };
+        let (from_branch, _) = if self.short { &pair } else { &pair };
+        md_sync! { "{from_block} {from_branch}" }.render_md(cx)?;
+        let (c, _) = &(Section, 1);
+        let (d, _) = &mut (Section, 1);
+        let &(e, _) = &(Section, 1);
+        md_sync! { "{a} {b} {c} {d}" }.render_md(cx)?;
+        md_sync! { "{parts.section}" }.render_md(cx)?;
+        md_sync! { "{e}" }.render_md(cx)
+    }
+}
+"##;
+    let ds = lint(source);
+    let lines: Vec<_> = ds
+        .iter()
+        .filter(|d| d.code == "render/markdown-block-in-inline")
+        .map(|d| source.lines().nth(d.line - 1).unwrap().trim())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            r#"md_sync! { "{parts.section}" }.render_md(cx)?;"#,
+            r#"md_sync! { "{e}" }.render_md(cx)"#
+        ]
+    );
+}
+
+#[test]
+fn markdown_wrapper_method_can_borrow_a_child_implicitly() {
+    let source = r##"
+use proa::{MdRenderSync, md_sync};
+struct Section;
+struct Wrapper;
+struct Page;
+impl MdRenderSync for &Section {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        md_sync! { r#"
+            ## Details
+            "# }.render_md(cx)
+    }
+}
+impl MdRenderSync for Wrapper {
+    fn render_md(self, cx: &mut Cx) -> Result { Section.render_md(cx) }
+}
+impl MdRenderSync for Page {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        md_sync! { "{Wrapper}" }.render_md(cx)
+    }
+}
+"##;
+    for ty in ["&Section", "&mut Section"] {
+        let borrowed = source.replace("for &Section", &format!("for {ty}"));
+        let ds = lint(&borrowed);
+        assert_eq!(code(&ds, "render/markdown-block-in-inline"), 1, "{ds:#?}");
+    }
+    let owned = format!(
+        r#"{source}
+impl MdRenderSync for Section {{
+    fn render_md(self, cx: &mut Cx) -> Result {{ md_sync! {{ "ok" }}.render_md(cx) }}
+}}"#
+    );
+    assert_eq!(code(&lint(&owned), "render/markdown-block-in-inline"), 0);
+}
+
+#[test]
+fn markdown_projections_drop_nested_receiver_assumptions() {
+    let source = r##"
+use proa::{MdRenderSync, md_sync};
+#[derive(Clone, Copy)]
+struct Section;
+#[derive(Clone)]
+struct Parts { section: Section }
+struct Page;
+impl MdRenderSync for &Section {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        md_sync! { r#"
+            ## Details
+            "# }.render_md(cx)
+    }
+}
+impl MdRenderSync for Section {
+    fn render_md(self, cx: &mut Cx) -> Result { md_sync! { "ok" }.render_md(cx) }
+}
+impl MdRenderSync for Page {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        let parts = &Parts { section: Section };
+        let Parts { section } = parts.clone();
+        let (other, _) = (&(Section, 1)).clone();
+        let (&owned, _) = &(&Section, 1);
+        md_sync! { "{section} {other} {owned}" }.render_md(cx)
+    }
+}
+"##;
+    let ds = lint(source);
+    assert_eq!(code(&ds, "render/markdown-block-in-inline"), 0, "{ds:#?}");
+}
+
+#[test]
+fn markdown_scope_check_uses_resolved_types_across_modules() {
+    let files = [
+        (
+            "src/lib.rs",
+            "mod block; mod inline; mod wrapper; mod page;",
+        ),
+        (
+            "src/block.rs",
+            r##"
+            use proa::{md_sync, MdRenderSync};
+            pub struct Body;
+            impl MdRenderSync for Body {
+                fn render_md(self, cx: &mut Cx) -> Result {
+                    md_sync! { r#"
+                        # Details
+                        "# }.render_md(cx)
+                }
+            }
+        "##,
+        ),
+        (
+            "src/inline.rs",
+            r#"
+            use proa::{md_sync, MdRenderSync};
+            pub struct Body;
+            impl MdRenderSync for Body {
+                fn render_md(self, cx: &mut Cx) -> Result {
+                    md_sync! { "details" }.render_md(cx)
+                }
+            }
+        "#,
+        ),
+        (
+            "src/wrapper.rs",
+            r#"
+            use proa::MdRenderSync;
+            use crate::block::Body;
+            pub struct Section;
+            impl MdRenderSync for Section {
+                fn render_md(self, cx: &mut Cx) -> Result { Body.render_md(cx) }
+            }
+        "#,
+        ),
+        (
+            "src/page.rs",
+            r#"
+            use proa::{md_sync, MdRenderSync};
+            use crate::wrapper::Section;
+            use crate::inline::Body;
+            struct Page;
+            impl MdRenderSync for Page {
+                fn render_md(self, cx: &mut Cx) -> Result {
+                    md_sync! { "{Body} {Section}" }.render_md(cx)
+                }
+            }
+        "#,
+        ),
+    ];
+    for changed in ["src/page.rs", "src/block.rs", "src/wrapper.rs"] {
+        let ds = multi(&files, &[changed]);
+        assert_eq!(code(&ds, "render/markdown-block-in-inline"), 1, "{ds:#?}");
+        let d = ds
+            .iter()
+            .find(|d| d.code == "render/markdown-block-in-inline")
+            .unwrap();
+        assert!(d.message.contains("crate::wrapper::Section"));
+        assert!(d.labels[2].range.path.ends_with("src/wrapper.rs"));
+        assert!(d.path.ends_with("src/page.rs"));
+        assert!(d.labels[1].range.path.ends_with("src/block.rs"));
+    }
+    assert!(multi(&files, &["src/inline.rs"]).is_empty());
+}
+
+#[test]
+fn markdown_scope_preserves_locals_and_reports_the_innermost_slot_once() {
+    let source = r##"
+use proa::{md_sync, MdRenderSync};
+struct Block;
+struct Wrapper;
+struct Page;
+impl MdRenderSync for Block {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        md_sync! { r#"
+            ## Section
+            "# }.render_md(cx)
+    }
+}
+impl MdRenderSync for Wrapper {
+    fn render_md(self, cx: &mut Cx) -> Result { Block.render_md(cx) }
+}
+impl MdRenderSync for Page {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        let local = md_sync! { r#"
+            # Main
+            "# };
+        md_sync! { "{local}" }.render_md(cx)?;
+        let label = md_sync! { "{Wrapper}" };
+        md_sync! { "**{label}**" }.render_md(cx)
+    }
+}
+"##;
+    let ds = lint(source);
+    let slots: Vec<_> = ds
+        .iter()
+        .filter(|d| d.code == "render/markdown-block-in-inline")
+        .map(|d| source.lines().nth(d.line - 1).unwrap().trim())
+        .collect();
+    assert_eq!(
+        slots,
+        [
+            r#"md_sync! { "{local}" }.render_md(cx)?;"#,
+            r#"let label = md_sync! { "{Wrapper}" };"#
+        ]
+    );
+    let reused = source.replace(
+        r#"md_sync! { "**{label}**" }.render_md(cx)"#,
+        r#"if self.bold { md_sync! { "**{label}**" }.render_md(cx) }
+            else { md_sync! { "{label}" }.render_md(cx) }"#,
+    );
+    assert_eq!(code(&lint(&reused), "render/markdown-block-in-inline"), 2);
+    let early = source.replace(
+        "{ Block.render_md(cx) }",
+        "{ if short { return Ok(()); } Block.render_md(cx) }",
+    );
+    assert_eq!(code(&lint(&early), "render/markdown-block-in-inline"), 1);
+    for fallback in ["Ok(())", r#"md_sync! { "none" }.render_md(cx)"#] {
+        let guard =
+            format!("let Some(x) = self.x else {{ return {fallback}; }}; Block.render_md(cx)");
+        let guarded = source.replace("Block.render_md(cx)", &guard);
+        let ds = lint(&guarded);
+        let d = ds
+            .iter()
+            .find(|d| d.code == "render/markdown-block-in-inline" && d.message.contains("Wrapper"))
+            .unwrap();
+        assert_eq!(d.severity, Severity::Info);
+    }
+    // A break can bypass the delegated child without leaving the function.
+    for guard in [
+        "let Some(x) = self.x else { break 'body Ok(()); };",
+        "let row; row = match self.x { Some(x) => x, None => break 'body Ok(()) };",
+        "let Some(x) = self.x else { break 'body Err(error()); };",
+    ] {
+        let guarded = source.replace(
+            "Block.render_md(cx)",
+            &format!("'body: {{ {guard} Block.render_md(cx) }}"),
+        );
+        let ds = lint(&guarded);
+        assert!(
+            ds.iter()
+                .any(|d| d.code == "render/markdown-block-in-inline"
+                    && d.message.contains("Wrapper")
+                    && d.severity == Severity::Info),
+            "{guard}: {ds:#?}"
+        );
+    }
+    let error_only = source.replace(
+        "Block.render_md(cx)",
+        "let Some(x) = self.x else { return Err(error()); }; Block.render_md(cx)",
+    );
+    let ds = lint(&error_only);
+    assert!(
+        ds.iter()
+            .any(|d| d.code == "render/markdown-block-in-inline"
+                && d.message.contains("Wrapper")
+                && d.severity == Severity::Warning),
+        "{ds:#?}"
+    );
+    let early_argument = source
+        .replace("struct Block;", "struct Block(String);")
+        .replace(
+            "Block.render_md(cx)",
+            "Block(match self.title { Some(t) => t, None => return Ok(()) }).render_md(cx)",
+        );
+    let ds = lint(&early_argument);
+    assert!(
+        !ds.iter()
+            .any(|d| d.code == "render/markdown-block-in-inline"
+                && d.message.contains("Wrapper")
+                && d.severity == Severity::Warning),
+        "{ds:#?}"
+    );
+    let cycle = source.replace("{ Block.render_md(cx) }", "{ Wrapper.render_md(cx) }");
+    assert_eq!(code(&lint(&cycle), "render/markdown-block-in-inline"), 1);
+}
+
+#[test]
+fn markdown_scope_does_not_deny_a_possible_inline_branch_or_ambiguous_impl() {
+    let source = r##"
+use proa::{md_sync, MdRenderSync, MdRender};
+struct Label { compact: bool }
+struct Page;
+impl MdRenderSync for Label {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        if self.compact {
+            md_sync! { "short" }.render_md(cx)
+        } else {
+            md_sync! { r#"
+                ## Long
+                "# }.render_md(cx)
+        }
+    }
+}
+impl MdRenderSync for Page {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        md_sync! { "{Label { compact: true }}" }.render_md(cx)
+    }
+}
+"##;
+    let ds = lint(source);
+    let d = ds
+        .iter()
+        .find(|d| d.code == "render/markdown-block-in-inline")
+        .unwrap();
+    assert_eq!(d.severity, Severity::Info);
+    let early = source.replace(
+        r#"md_sync! { "short" }.render_md(cx)
+        } else {"#,
+        r#"return md_sync! { "short" }.render_md(cx);
+        } {"#,
+    );
+    let all_blocks = source.replace(r#""short""#, "r#\"\nshort\n\"#");
+    let labelled = source.replace(
+        r#"if self.compact {
+            md_sync! { "short" }.render_md(cx)
+        } else {"#,
+        r#"'label: {
+            if self.compact { break 'label Ok(()); }"#,
+    );
+    for (case, severity) in [
+        (early, Severity::Info),
+        (labelled, Severity::Info),
+        (all_blocks, Severity::Warning),
+    ] {
+        let ds = lint(&case);
+        assert!(
+            ds.iter()
+                .any(|d| d.code == "render/markdown-block-in-inline" && d.severity == severity),
+            "{ds:#?}"
+        );
+    }
+    let ambiguous = format!("{source}impl MdRender for Label {{fn render_md(self, cx:&mut Cx) -> Result {{ opaque(cx) }} }}");
+    assert_eq!(
+        code(&lint(&ambiguous), "render/markdown-block-in-inline"),
+        0
+    );
+}
+
+#[test]
+fn markdown_scope_does_not_guess_the_active_build_configuration() {
+    let source = r##"
+use proa::{md_sync, MdRenderSync};
+struct Label;
+struct Page;
+impl MdRenderSync for Label {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        BODY
+    }
+}
+impl MdRenderSync for Page {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        PARENT
+    }
+}
+"##;
+    let simple = r#"md_sync! { "{Label}" }.render_md(cx)"#;
+    let block = "md_sync! { r#\"\n## Full\n\"# }";
+    let full = format!("{block}.render_md(cx)");
+    for (body, parent) in [
+        (
+            format!(
+                r#"#[cfg(feature="full")] {{ {full}?; }}
+            #[cfg(not(feature="full"))] {{ md_sync! {{ "brief" }}.render_md(cx)?; }} Ok(())"#
+            ),
+            simple.to_owned(),
+        ),
+        (
+            format!(r#"#[cfg_attr(feature="compact", cfg(any()))] {{ {full}?; }} Ok(())"#),
+            simple.to_owned(),
+        ),
+        (
+            full.clone(),
+            format!(
+                r#"#[cfg(not(feature="full"))] let child = "inline";
+            #[cfg(feature="full")] let child = {block};
+            md_sync! {{ "{{child}}" }}.render_md(cx)"#
+            ),
+        ),
+        (
+            full.clone(),
+            format!(r#"#[cfg(feature="full")] {{ {simple}?; }} Ok(())"#),
+        ),
+        (
+            full.clone(),
+            r####"md_sync! { r###"
+            {for row in &self.rows {
+                #[cfg(not(feature = "full"))]
+                let child = "brief";
+                #[cfg(feature = "full")]
+                let child = Label;
+                md_sync! { "- {row} {child}\n" }
+            }}
+            "### }.render_md(cx)"####
+                .to_owned(),
+        ),
+    ] {
+        let case = source.replace("BODY", &body).replace("PARENT", &parent);
+        let ds = lint(&case);
+        assert_eq!(
+            code(&ds, "render/markdown-block-in-inline"),
+            1,
+            "{case}: {ds:#?}"
+        );
+        assert!(
+            ds.iter().any(
+                |d| d.code == "render/markdown-block-in-inline" && d.severity == Severity::Info
+            ),
+            "{case}: {ds:#?}"
+        );
+    }
+}
+
+#[test]
+fn markdown_scope_preserves_uncertainty_for_conditional_imports_only() {
+    let source = r##"
+use proa::{md_sync, MdRenderSync};
+mod brief {
+    use proa::{md_sync, MdRenderSync};
+    pub struct Body;
+    impl MdRenderSync for Body {
+        fn render_md(self, cx:&mut Cx) -> Result { md_sync! {"short"}.render_md(cx) }
+    }
+}
+mod full {
+    use proa::{md_sync, MdRenderSync};
+    pub struct Body;
+    impl MdRenderSync for Body {
+        fn render_md(self, cx:&mut Cx) -> Result {
+            md_sync! {r#"
+                ## Title
+                "#
+            }.render_md(cx)
+        }
+    }
+}
+IMPORTS
+struct Page;
+impl MdRenderSync for Page {
+    fn render_md(self,cx:&mut Cx) -> Result {
+        md_sync! { "{Section}" }.render_md(cx)?;
+        md_sync! { "{crate::full::Body}" }.render_md(cx)
+    }
+}
+"##;
+    let imports = r#"#[cfg(not(feature="full"))] use crate::brief::Body as Section;
+        #[cfg(feature="full")] use crate::full::Body as Section;"#;
+    let reexport = format!(
+        "mod selected {{ {} }} use crate::selected::Section;",
+        imports.replace("use crate", "pub use crate")
+    );
+    for uses in [imports, &reexport] {
+        let ds = lint(&source.replace("IMPORTS", uses));
+        let levels: Vec<_> = ds
+            .iter()
+            .filter(|d| d.code == "render/markdown-block-in-inline")
+            .map(|d| d.severity)
+            .collect();
+        assert_eq!(
+            levels,
+            [Severity::Info, Severity::Warning],
+            "{uses}: {ds:#?}"
+        );
+    }
+    // A local item is in scope for the entire block, even before its
+    // declaration. Outside that block the module import is still active.
+    for inner in [
+        r#"use crate::brief::Body as Section; md_sync! { "{Section}" }.render_md(cx)?;"#,
+        r#"{ md_sync! { "{Section}" }.render_md(cx)?; use crate::brief::Body as Section; }"#,
+        r##"md_sync! { r#"{if ready { use crate::brief::Body as Section; md_sync! { "{Section}" } }}"# }.render_md(cx)?;"##,
+    ] {
+        let case = source
+            .replace("IMPORTS", "use crate::full::Body as Section;")
+            .replace(r#"md_sync! { "{Section}" }.render_md(cx)?;"#, inner);
+        let ds = lint(&case);
+        assert_eq!(
+            code(&ds, "render/markdown-block-in-inline"),
+            1,
+            "{case}: {ds:#?}"
+        );
+        assert!(
+            ds.iter()
+                .any(|d| d.severity == Severity::Warning && d.message.contains("full::Body")),
+            "{ds:#?}"
+        );
+    }
+    let scoped = source
+        .replace("IMPORTS", "use crate::full::Body as Section;")
+        .replace(
+            r#"md_sync! { "{Section}" }.render_md(cx)?;"#,
+            "{ use crate::brief::Body as Section; }",
+        )
+        .replace("{crate::full::Body}", "{Section}");
+    assert_eq!(code(&lint(&scoped), "render/markdown-block-in-inline"), 1);
+}
+
+#[test]
+fn markdown_scope_optional_locals_distinguish_possible_and_definite_blocks() {
+    let source = r##"
+use proa::{md_sync, MdRenderSync};
+struct Block;
+struct Page { compact: bool }
+impl MdRenderSync for Block {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        md_sync! { r#"
+            ## Full
+            "# }.render_md(cx)
+    }
+}
+impl MdRenderSync for Page {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        let block = CHILD;
+        let child = if self.compact { FIRST } else { SECOND };
+        md_sync! { "{child}" }.render_md(cx)
+    }
+}
+"##;
+    for child in ["Block", "md_sync! { r#\"\n## Details\n\"# }"] {
+        let picked = source.replace("CHILD", child).replace(
+            "let child = if self.compact { FIRST } else { SECOND };",
+            "let child = 'pick: { if self.compact { break 'pick None; } Some(block) };",
+        );
+        let ds = lint(&picked);
+        assert!(
+            ds.iter().any(
+                |d| d.code == "render/markdown-block-in-inline" && d.severity == Severity::Info
+            ),
+            "{ds:#?}"
+        );
+        let opaque = picked.replace(
+            "if self.compact { break 'pick None; }",
+            "none_if!('pick, self.compact);",
+        );
+        let ds = lint(&opaque);
+        assert!(
+            ds.iter().any(
+                |d| d.code == "render/markdown-block-in-inline" && d.severity == Severity::Info
+            ),
+            "{ds:#?}"
+        );
+        for (binding, slot) in [
+            ("let child = &mut Some(block); if self.compact { *child = None; }", "*child"),
+            ("let parts = &mut Parts { section: Some(block) }; if self.compact { parts.section = None; }", "parts.section"),
+            ("let parts = &mut (Some(block),); if self.compact { parts.0 = None; }", "parts.0"),
+            ("let ref mut child = Some(block); if self.compact { *child = None; }", "*child"),
+            ("let mut child = Some(block); if self.compact { child = None; }", "child"),
+            ("let mut parts = Parts { section: Some(block) }; if self.compact { parts.section = None; }", "parts.section"),
+            ("let mut parts = (Some(block),); if self.compact { parts.0 = None; }", "parts.0"),
+        ] {
+            let reassigned = source
+                .replace("struct Block;", "struct Block; struct Parts<T> { section: Option<T> }")
+                .replace("CHILD", child)
+                .replace("let child = if self.compact { FIRST } else { SECOND };", binding)
+                .replace("{child}", &format!("{{{slot}}}"));
+            let ds = lint(&reassigned);
+            assert!(ds.iter().any(|d| d.code == "render/markdown-block-in-inline" && d.severity == Severity::Info), "{binding}: {ds:#?}");
+        }
+        for (first, second, severity) in [
+            ("None", "Some(block)", Severity::Info),
+            ("Some(block)", "None", Severity::Info),
+            ("Some(block)", "Some(block)", Severity::Warning),
+        ] {
+            let case = source
+                .replace("CHILD", child)
+                .replace("FIRST", first)
+                .replace("SECOND", second);
+            let ds = lint(&case);
+            let slots: Vec<_> = ds
+                .iter()
+                .filter(|d| d.code == "render/markdown-block-in-inline")
+                .collect();
+            assert_eq!(slots.len(), 1, "{case}: {ds:#?}");
+            assert_eq!(slots[0].severity, severity, "{case}: {ds:#?}");
+        }
+    }
+}
+
+#[test]
+fn markdown_scope_does_not_select_a_specialized_impl_for_unknown_arguments() {
+    let source = r##"
+use proa::{md_sync, MdRenderSync};
+struct Section<T>(T);
+struct Wrapper;
+struct Page;
+impl MdRenderSync for Section<u8> {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        md_sync! { r#"
+            ## Full
+            "# }.render_md(cx)
+    }
+}
+impl<T> MdRenderSync for &Section<T> {
+    fn render_md(self, cx: &mut Cx) -> Result { md_sync! { "brief" }.render_md(cx) }
+}
+impl MdRenderSync for Wrapper {
+    fn render_md(self, cx: &mut Cx) -> Result { Section("ok").render_md(cx) }
+}
+impl MdRenderSync for Page {
+    fn render_md(self, cx: &mut Cx) -> Result { md_sync! { "{Wrapper}" }.render_md(cx) }
+}
+"##;
+    let defaulted = source
+        .replace("Section<T>(T)", "Section<T = u8>(T)")
+        .replace("Section<u8>", "Section");
+    let sized = source
+        .replace("Section<T>(T)", "Section<const N: usize>([u8; N])")
+        .replace("Section<u8>", "Section<1>")
+        .replace("impl<T>", "impl<const T: usize>")
+        .replace("Section(\"ok\")", "Section([1, 2])");
+    for case in [source, &defaulted, &sized] {
+        let ds = lint(case);
+        assert_eq!(
+            code(&ds, "render/markdown-block-in-inline"),
+            0,
+            "{case}: {ds:#?}"
+        );
+    }
+}
+
+#[test]
+fn markdown_tuple_slots_do_not_change_content_coverage_for_opaque_projections() {
+    // The two views may choose the same field through different syntax.
+    // Retaining just one symbol would drop the other branch or lose its guard.
+    for (left, right) in [
+        ("self.title", "self.abbr"),
+        ("self.abbr", "self.title"),
+        ("self.title", r#""""#),
+        (r#""""#, "self.title"),
+    ] {
+        let html = format!("html_sync! {{{{if self.short {{ html_sync! {{{{{left}}}}} }} else {{ html_sync! {{{{{right}}}}} }} }}}}.render(cx)");
+        for binding in [
+            "let (title, _) = PAIR;",
+            "let pair = PAIR; let title = pair.0;",
+        ] {
+            let pair = format!("if self.short {{ ({left}, 1) }} else {{ ({right}, 2) }}");
+            let md = format!(
+                r#"{} md_sync! {{ "{{title}}" }}.render_md(cx)"#,
+                binding.replace("PAIR", &pair)
+            );
+            let source = fixture(&html, &md).replace(
+                "title: String",
+                "title: &'static str, abbr: &'static str, short: bool",
+            );
+            let ds = lint(&source);
+            assert_eq!(code(&ds, "render/content-coverage"), 0, "{md}: {ds:#?}");
+            assert_eq!(
+                code(&ds, "render/content-coverage-unchecked"),
+                1,
+                "{md}: {ds:#?}"
+            );
+        }
+    }
+}
+
+const MARKDOWN_SLOT: &str = r###"
+use proa::{md_sync, MdRenderSync};
+struct Heading;
+struct Details;
+struct Page;
+impl MdRenderSync for Heading {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        md_sync! { r#"
+            # Overview
+            "# }.render_md(cx)
+    }
+}
+impl MdRenderSync for Details {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        md_sync! { r#"
+            ## Details
+            "# }.render_md(cx)
+    }
+}
+impl MdRenderSync for Page {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        let block = md_sync! { r#"
+            ## Details
+            "# };
+        md_sync! { r##"{CHOICE}"## }.render_md(cx)
+    }
+}
+"###;
+
+#[test]
+fn markdown_scope_checks_tuple_members_independently_of_optional_siblings() {
+    let optional = "if self.full { Some(Details) } else { None }";
+    for (slot, definite, notes) in [
+        ("(Heading, OPT)", "Heading", 1),
+        ("({ let pair = (Heading, OPT); pair })", "Heading", 1),
+        (
+            "if a { (Heading, OPT) } else { (Heading, OPT) }",
+            "Heading",
+            1,
+        ),
+        (
+            "if a { (Heading, OPT) } else { (Heading, None) }",
+            "Heading",
+            1,
+        ),
+        ("if a { (Some(Heading), OPT) } else { (None, OPT) }", "", 2),
+        ("(OPT, Heading)", "Heading", 1),
+        ("((OPT, short), (Heading, short))", "Heading", 1),
+        ("(OPT, Details)", "Details", 0),
+        ("(Details, OPT)", "Details", 0),
+        ("(OPT, block)", "this template", 1),
+        ("(block, OPT)", "this template", 1),
+        (
+            "(OPT, if self.header { Some(Heading) } else { None })",
+            "",
+            2,
+        ),
+        (
+            "if self.header { Some((Heading, OPT)) } else { None }",
+            "",
+            2,
+        ),
+    ] {
+        let slot = slot.replace("OPT", optional);
+        for local in [false, true] {
+            let case = if local {
+                MARKDOWN_SLOT.replace("CHOICE", "pair").replace(
+                    "md_sync! { r##",
+                    &format!("let pair = {slot}; md_sync! {{ r##"),
+                )
+            } else {
+                MARKDOWN_SLOT.replace("CHOICE", &slot)
+            };
+            let ds = lint(&case);
+            let slots: Vec<_> = ds
+                .iter()
+                .filter(|d| d.code == "render/markdown-block-in-inline")
+                .collect();
+            assert_eq!(
+                slots.len(),
+                notes + usize::from(!definite.is_empty()),
+                "{case}: {ds:#?}"
+            );
+            assert_eq!(
+                slots
+                    .iter()
+                    .filter(|d| d.severity == Severity::Info)
+                    .count(),
+                notes,
+                "{case}: {ds:#?}"
+            );
+            if !definite.is_empty() {
+                assert!(
+                    slots
+                        .iter()
+                        .any(|d| d.severity == Severity::Warning && d.message.contains(definite)),
+                    "{case}: {ds:#?}"
+                );
+            }
+        }
+    }
+    let mutated = MARKDOWN_SLOT
+        .replace("CHOICE", "if bold { pair } else { pair }")
+        .replace(
+            "md_sync! { r##",
+            r#"let mut pair = ("brief", Some(Details));
+                if compact { pair.1 = None; }
+                md_sync! { r##"#,
+        );
+    let ds = lint(&mutated);
+    assert!(
+        ds.iter()
+            .any(|d| d.code == "render/markdown-block-in-inline"
+                && d.message.contains("Details")
+                && d.severity == Severity::Info),
+        "{ds:#?}"
+    );
+    for (binding, expected) in [
+        (
+            "let mut pair = Some((Heading, Details)); if compact { pair = None; }",
+            0,
+        ),
+        (
+            "let mut pair = (Heading, Some(Details)); if compact { pair.1 = None; }",
+            1,
+        ),
+    ] {
+        let case = MARKDOWN_SLOT
+            .replace("CHOICE", "pair")
+            .replace("md_sync! { r##", &format!("{binding} md_sync! {{ r##"));
+        let ds = lint(&case);
+        assert_eq!(
+            ds.iter()
+                .filter(|d| d.code == "render/markdown-block-in-inline"
+                    && d.severity == Severity::Warning)
+                .count(),
+            expected,
+            "{case}: {ds:#?}"
+        );
+    }
+}
+
+#[test]
+fn markdown_scope_resolves_all_candidates_in_one_slot_before_deciding_severity() {
+    let source = MARKDOWN_SLOT;
+    for slot in ["self.full.then(|| Heading)", "self.title.map(|t| Heading)"] {
+        let ds = lint(&source.replace("CHOICE", slot));
+        assert!(
+            !ds.iter()
+                .any(|d| d.code == "render/markdown-block-in-inline"
+                    && d.severity == Severity::Warning),
+            "{slot}: {ds:#?}"
+        );
+    }
+    for nested in [
+        r#"{for row in &self.rows { md_sync! { "- {row}\n" } }}"#,
+        "{if self.full { Heading }}",
+    ] {
+        let case = source
+            .replace("CHOICE", "block")
+            .replace("## Details", nested);
+        let ds = lint(&case);
+        assert_eq!(
+            code(&ds, "render/markdown-block-in-inline"),
+            1,
+            "{nested}: {ds:#?}"
+        );
+        assert!(
+            ds.iter()
+                .any(|d| d.message.starts_with("this template") && d.severity == Severity::Warning),
+            "{nested}: {ds:#?}"
+        );
+    }
+    for (choice, count, severity) in [
+        (
+            "if a { Heading } else if b { Heading } else { Heading }",
+            1,
+            Severity::Warning,
+        ),
+        ("if a { Heading } else { Details }", 2, Severity::Warning),
+        ("if a { block } else { Details }", 2, Severity::Warning),
+        ("if a { Details } else { block }", 2, Severity::Warning),
+        (
+            "if a { Heading } else if b { Details } else { short }",
+            2,
+            Severity::Info,
+        ),
+        ("if a { block } else { short }", 1, Severity::Info),
+    ] {
+        let ds = lint(&source.replace("CHOICE", choice));
+        let slots: Vec<_> = ds
+            .iter()
+            .filter(|d| d.code == "render/markdown-block-in-inline")
+            .collect();
+        assert_eq!(slots.len(), count, "{choice}: {ds:#?}");
+        assert!(
+            slots.iter().all(|d| d.severity == severity),
+            "{choice}: {ds:#?}"
+        );
+    }
+}
+
+#[test]
+fn markdown_scope_checks_exits_in_order_and_both_inline_branch_orders() {
+    let page = r##"
+use proa::{md_sync, MdRenderSync};
+struct Block;
+struct Page;
+impl MdRenderSync for Block {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        BODY
+    }
+}
+impl MdRenderSync for Page {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        md_sync! { r#"{SLOT}"# }.render_md(cx)
+    }
+}
+"##;
+    let template = "md_sync! { r#\"\n## Title\n\"# }.render_md(cx)";
+    let check = |body: &str| lint(&page.replace("BODY", body).replace("SLOT", "Block"));
+    let fallback = check(&format!(
+        "let Some(x) = self.x else {{ return Ok(()); }}; {template}"
+    ));
+    assert!(fallback
+        .iter()
+        .any(|d| d.code == "render/markdown-block-in-inline" && d.severity == Severity::Info));
+    // Match remains opaque to the coverage analyzer. Never turn a mixed
+    // provider into a denied warning by assuming its arms are sequential.
+    let mixed = check(&format!(
+        "match self.mode {{ Short => Ok(()), Long => {template} }}"
+    ));
+    assert_eq!(code(&mixed, "render/markdown-block-in-inline"), 0);
+    for (yes, no) in [
+        (format!("{template}?;"), "break 'body;".to_string()),
+        ("break 'body;".to_string(), format!("{template}?;")),
+    ] {
+        let body = format!("'body: {{ if full {{ {yes} }} else {{ {no} }} {template}?; }} Ok(())");
+        let ds = check(&body);
+        assert!(
+            ds.iter().any(
+                |d| d.code == "render/markdown-block-in-inline" && d.severity == Severity::Info
+            ),
+            "{body}: {ds:#?}"
+        );
+    }
+    for guard in [
+        "match self.mode { Short => return Ok(()), Long => {} }",
+        "let title = match self.title { Some(t) => t, None => return Ok(()) };",
+        "for row in load_rows() { if row.short { return Ok(()); } }",
+        "let _v = vec![0; unwrap_or_return!(self.x)];",
+        "let _m = matches!(self.x, Some(x) if accept_or_return!(x));",
+        "return_if_empty!(self.rows);",
+        "let _x = 'found: { break 'found match self.x { Some(n) => n, None => return Ok(()) }; };",
+        "let _x = loop { break match self.x { Some(n) => n, None => return Ok(()) }; };",
+        "let _x = loop { break unwrap_or_return!(self.x); };",
+        "if bad { return Err(error_or_return_ok!(self.x)); }",
+        "match self.mode { Short => return_ok!(), Long => {} }",
+        "for row in load_rows() { return_if_empty!(row); }",
+        "let mut row; row = match first() { Some(r) => r, None => return Ok(()) };",
+        "if (match self.row { Some(row) => row.ok, None => return Ok(()) }) {}",
+        "if is_ready_or_return!(self.row) {}",
+        "let _row = first_or_return!(self.rows);",
+        r#"let _s = format!("{}", match self.x { Some(x) => x, None => return Ok(()) });"#,
+        r#"let _s = format!("{}", unwrap_or_return!(self.x));"#,
+        r#"assert!(ok_or_return!(self.x));"#,
+        "'rows: for row in &self.rows { if row.short { return Ok(()); } }",
+    ] {
+        let ds = check(&format!("{guard} {template}"));
+        assert!(
+            ds.iter().any(
+                |d| d.code == "render/markdown-block-in-inline" && d.severity == Severity::Info
+            ),
+            "{guard}: {ds:#?}"
+        );
+    }
+    for body in [
+        format!("{template}?; match self.mode {{ Short => return Ok(()), Long => {{}} }} Ok(())"),
+        format!("{template}?; Ok(())"),
+        format!("{template}?; if done {{ return Ok(()); }} Ok(())"),
+        format!("let _n = 1; return {template};"),
+        format!("if empty {{ return Err(error); }} {template}"),
+        format!("let Some(x) = self.x else {{ return Err(error); }}; {template}"),
+        format!("match self.mode {{ Short => return Err(error), Long => {{}} }} {template}"),
+        format!("'rows: for row in load_rows() {{ if row.last {{ break 'rows; }} }} {template}"),
+        format!("if empty {{ return {template}; }} {template}"),
+        format!("let Some(x) = self.x else {{ return {template}; }}; {template}"),
+        format!("for row in &self.rows {{ if row.hidden {{ continue; }} break; }} {template}"),
+        format!("'rows: for row in &self.rows {{ if row.last {{ break 'rows; }} }} {template}"),
+        format!("'skip: {{ if short {{ break 'skip; }} }} {template}"),
+        format!("let _v = vec![0; 3]; {template}"),
+        format!("let _m = matches!(self.x, Some(x) if x > 0); {template}"),
+        format!("assert!(ready); {template}"),
+        format!(r#"let _s = format!("{{}}", self.x); {template}"#),
+        format!(r#"{{ {template}?; tracing::debug!("done"); }} Ok(())"#),
+        format!(
+            r#"if full {{ {template}?; tracing::debug!("done"); }} else {{ {template}?; }} Ok(())"#
+        ),
+        format!("let _ = {template}?; return_if_empty!(self.rows); Ok(())"),
+    ] {
+        for (slot, severity) in [
+            ("Block", Severity::Warning),
+            (
+                r#"if ready { md_sync! { "x" } } else { Block }"#,
+                Severity::Info,
+            ),
+            (
+                r#"if ready { Block } else { md_sync! { "x" } }"#,
+                Severity::Info,
+            ),
+            ("for row in &self.rows { Block }", Severity::Info),
+        ] {
+            let ds = lint(&page.replace("BODY", &body).replace("SLOT", slot));
+            assert!(
+                ds.iter()
+                    .any(|d| d.code == "render/markdown-block-in-inline" && d.severity == severity),
+                "{body} {slot}: {ds:#?}"
+            );
+        }
+    }
+}

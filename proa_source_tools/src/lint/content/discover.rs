@@ -52,6 +52,7 @@ pub(super) struct Resolver {
     pub module: String,
     pub local_modules: BTreeSet<String>,
     pub imports: BTreeMap<String, String>,
+    conditional_imports: BTreeSet<String>,
     pub symbols: BTreeSet<String>,
     pub fields: BTreeMap<String, Vec<String>>,
     pub constants: BTreeMap<String, Option<String>>,
@@ -110,6 +111,13 @@ impl Resolver {
             format!("{base}::{rest}")
         };
         canonical_facade_path(resolved)
+    }
+    pub fn conditional_import(&self, path: &SynPath) -> bool {
+        !self.conditional_imports.is_empty()
+            && path
+                .segments
+                .first()
+                .is_some_and(|first| self.conditional_imports.contains(&first.ident.to_string()))
     }
     pub fn known_type(&self, path: &SynPath) -> Option<String> {
         let full = self.path(path);
@@ -172,14 +180,40 @@ struct View {
 fn tokens<T: ToTokens>(value: &T) -> String {
     value.to_token_stream().to_string()
 }
+fn is_configuration(attr: &syn::Attribute) -> bool {
+    attr.path().is_ident("cfg") || attr.path().is_ident("cfg_attr")
+}
 fn attrs_cfg(attrs: &[syn::Attribute]) -> String {
     attrs
         .iter()
-        .filter(|a| a.path().is_ident("cfg") || a.path().is_ident("cfg_attr"))
+        .filter(|a| is_configuration(a))
         .map(tokens)
         .collect::<Vec<_>>()
         .join(" ")
 }
+// Source-only checks see every configuration at once. In particular,
+// mutually exclusive statements and local bindings are not sequential
+// output. Keep their diagnostics informational.
+pub(super) struct Cfg(pub bool);
+
+impl<'ast> syn::visit::Visit<'ast> for Cfg {
+    fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
+        self.0 |= is_configuration(attr);
+    }
+}
+
+fn configuration_dependent(view: &View) -> bool {
+    let mut ty = view.item.self_ty.as_ref();
+    while let Type::Reference(reference) = ty {
+        ty = &reference.elem;
+    }
+    let mut cfg = Cfg(!view.context.configuration.is_empty()
+        || view.item.attrs.iter().any(is_configuration)
+        || matches!(ty,Type::Path(p) if view.resolver.conditional_import(&p.path)));
+    syn::visit::Visit::visit_impl_item_fn(&mut cfg, &view.method);
+    cfg.0
+}
+
 fn is_test(attrs: &[syn::Attribute]) -> bool {
     attrs_cfg(attrs).contains("test")
 }
@@ -234,6 +268,35 @@ fn imports(
         }
     }
 }
+// Block items are in scope even before their declaration. A local
+// constructor or import may shadow the module-level type with the same name.
+pub(super) fn local_item_names(block: &syn::Block, names: &mut Vec<String>) {
+    for statement in &block.stmts {
+        let syn::Stmt::Item(item) = statement else {
+            continue;
+        };
+        match item {
+            Item::Use(u) => {
+                let mut bindings = BTreeMap::new();
+                let mut glob = false;
+                imports(&u.tree, "", &mut bindings, &mut glob, "");
+                names.extend(bindings.into_keys());
+                if glob {
+                    names.push("*".into());
+                }
+            }
+            Item::Struct(s) => names.push(s.ident.to_string()),
+            Item::Enum(e) => names.push(e.ident.to_string()),
+            Item::Type(t) => names.push(t.ident.to_string()),
+            Item::Mod(m) => names.push(m.ident.to_string()),
+            Item::Fn(f) => names.push(f.sig.ident.to_string()),
+            Item::Const(c) => names.push(c.ident.to_string()),
+            Item::Static(s) => names.push(s.ident.to_string()),
+            _ => {}
+        }
+    }
+}
+
 fn contexts(
     sources: &[(PathBuf, String)],
     parsed: &[Option<&syn::File>],
@@ -715,6 +778,7 @@ pub(super) fn lint_parsed(
                 })
                 .collect(),
             imports: context.imports.clone(),
+            conditional_imports: BTreeSet::new(),
             symbols: BTreeSet::new(),
             fields: BTreeMap::new(),
             constants: BTreeMap::new(),
@@ -792,11 +856,17 @@ pub(super) fn lint_parsed(
     // Resolve explicit local reexports to their underlying symbol; repeated
     // passes support ordinary `pub use module::Type` chains without globs.
     let mut aliases = HashMap::<String, BTreeMap<String, String>>::new();
-    for _ in 0..contexts.len().min(16) {
+    // Track conditional names separately. The target chosen for content
+    // coverage is not proof of which renderer an active import selects.
+    let mut conditional_names = HashMap::<String, BTreeSet<String>>::new();
+    for pass in 0..contexts.len().min(16) {
         for context in &contexts {
             for item in &context.items {
                 if let Item::Use(u) = item {
-                    if matches!(u.vis, syn::Visibility::Public(_)) {
+                    let public = matches!(u.vis, syn::Visibility::Public(_));
+                    let gated =
+                        !context.configuration.is_empty() || u.attrs.iter().any(is_configuration);
+                    if public || (pass == 0 && gated) {
                         let mut map = BTreeMap::new();
                         let mut glob = false;
                         imports(
@@ -809,6 +879,19 @@ pub(super) fn lint_parsed(
                         for (name, mut target) in map {
                             if !target.starts_with("crate::") && !target.starts_with("proa_") {
                                 target = format!("{}::{target}", context.module);
+                            }
+                            if gated
+                                || conditional_names
+                                    .get(&context.crate_id)
+                                    .is_some_and(|names| names.contains(&target))
+                            {
+                                conditional_names
+                                    .entry(context.crate_id.clone())
+                                    .or_default()
+                                    .insert(format!("{}::{name}", context.module));
+                            }
+                            if !public {
+                                continue;
                             }
                             if let Some(resolved) =
                                 aliases.get(&context.crate_id).and_then(|a| a.get(&target))
@@ -1030,6 +1113,7 @@ pub(super) fn lint_parsed(
                 })
                 .collect(),
             imports: context.imports.clone(),
+            conditional_imports: BTreeSet::new(),
             symbols: symbols.get(&context.crate_id).cloned().unwrap_or_default(),
             fields: fields.get(&context.crate_id).cloned().unwrap_or_default(),
             unit_variants: unit_variants
@@ -1082,7 +1166,7 @@ pub(super) fn lint_parsed(
             .collect(),
             glob: context.glob,
         };
-        for value in resolver.imports.values_mut() {
+        for (name, value) in &mut resolver.imports {
             if let Some(external) = value.strip_prefix("::") {
                 *value = external.to_owned();
             } else if resolver
@@ -1090,6 +1174,15 @@ pub(super) fn lint_parsed(
                 .contains(value.split("::").next().unwrap_or(""))
             {
                 *value = format!("{}::{value}", context.module);
+            }
+            if conditional_names
+                .get(&context.crate_id)
+                .is_some_and(|names| {
+                    names.contains(value.as_str())
+                        || names.contains(&format!("{}::{name}", context.module))
+                })
+            {
+                resolver.conditional_imports.insert(name.clone());
             }
             if let Some(target) = aliases.get(&context.crate_id).and_then(|a| a.get(value)) {
                 *value = target.clone();
@@ -1281,10 +1374,10 @@ pub(super) fn lint_parsed(
             .insert(view.target.name.clone());
     }
     let no_components = Components::default();
-    let summaries: Vec<_> = views
+    let (summaries, scopes): (Vec<_>, Vec<_>) = views
         .iter()
         .map(|view| {
-            analyze::summarize(
+            let (summary, mut scope) = analyze::summarize(
                 &view.context.path,
                 &view.context.source,
                 &view.item,
@@ -1293,9 +1386,16 @@ pub(super) fn lint_parsed(
                 &view.target,
                 &view.resolver,
                 view.policy.skip,
-            )
+            );
+            if matches!(view.target.syntax, TemplateSyntax::Markdown)
+                && configuration_dependent(view)
+            {
+                scope.mark_conditional();
+            }
+            (summary, scope)
         })
-        .collect();
+        .unzip();
+    lint_markdown_scopes(&views, &summaries, &scopes, &mut diagnostics);
     for (target_index, target) in views.iter().enumerate() {
         if options.report_status && reporting.contains(&target.context.path) {
             let paired = views.iter().any(|other| {
@@ -1485,4 +1585,156 @@ pub(super) fn lint_parsed(
                 .any(|l| reporting.contains(&absolute(&l.range.path)))
     });
     diagnostics
+}
+
+/// Relate an inline slot to the Markdown implementation of its child. Skip
+/// ambiguous targets (such as separate sync and async implementations).
+fn lint_markdown_scopes(
+    views: &[View],
+    summaries: &[ViewSummary],
+    scopes: &[analyze::MarkdownScopes],
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    use analyze::Branches;
+    let mut providers = HashMap::new();
+    for (index, view) in views.iter().enumerate() {
+        if !matches!(view.target.syntax, TemplateSyntax::Markdown) {
+            continue;
+        }
+        // Keep reference layers and mutability. Receiver discovery skips
+        // children with type or const parameters, so we can erase lifetimes.
+        let ty = view
+            .identity
+            .split_once('<')
+            .map_or(view.identity.as_str(), |(ty, _)| ty);
+        providers
+            .entry(view.context.crate_id.as_str())
+            .or_insert_with(HashMap::new)
+            .entry(ty)
+            .and_modify(|provider| *provider = None)
+            .or_insert(Some(index));
+    }
+    // A wrapper that delegates its entire output to one child shares its
+    // mode. Stop at branches, ambiguous providers, or a delegation cycle.
+    let resolve = |crate_id: &str, ty: &str| {
+        let providers = providers.get(crate_id)?;
+        let mut index = (*providers.get(ty)?)?;
+        let mut via = Vec::new();
+        loop {
+            let scope = &scopes[index];
+            let summary = &summaries[index];
+            if let Some(block) = &scope.block {
+                return Some((&summary.source, block, via));
+            }
+            let [next] = scope.receivers.as_slice() else {
+                return None;
+            };
+            let [Contribution {
+                key: ContentKey::Child { .. },
+                presence,
+                ..
+            }] = summary.contributions.as_slice()
+            else {
+                return None;
+            };
+            if !presence.is_empty()
+                || !summary.boundaries.is_empty()
+                || !scope.inline_children.is_empty()
+                || via.contains(&index)
+            {
+                return None;
+            }
+            via.push(index);
+            // Rust tries the exact receiver first, then shared and mutable
+            // borrows for method syntax. An ambiguous provider stops lookup.
+            let provider = providers.get(next.as_str()).or_else(|| {
+                if !scope.method_call {
+                    return None;
+                }
+                providers
+                    .get(format!("&{next}").as_str())
+                    .or_else(|| providers.get(format!("&mut {next}").as_str()))
+            })?;
+            index = (*provider)?;
+        }
+    };
+    for ((view, summary), scope) in views.iter().zip(summaries).zip(scopes) {
+        let mut seen: HashMap<_, usize> = HashMap::new();
+        for slot in &scope.inline_children {
+            let range = &slot.range;
+            let mut candidates = Vec::new();
+            let mut optional = slot.branches == Branches::Optional;
+            if let Some(block) = &slot.template {
+                candidates.push((
+                    "this template".to_owned(),
+                    &summary.source,
+                    block,
+                    Vec::new(),
+                ));
+            }
+            for ty in &slot.receivers {
+                let Some((source, block, via)) = resolve(&view.context.crate_id, ty) else {
+                    optional = true;
+                    continue;
+                };
+                optional |= block.conditional || via.iter().any(|&i| scopes[i].may_skip_child());
+                candidates.push((format!("`{ty}`"), source, block, via));
+            }
+            for (name, source, block, via) in candidates {
+                // A tuple can use the same child both optionally and
+                // unconditionally. Report it once at the stronger severity.
+                let conditional = match slot.branches {
+                    Branches::Single => block.conditional,
+                    Branches::Optional | Branches::AllHaveCandidates => optional,
+                } || via.iter().any(|&i| scopes[i].may_skip_child());
+                let key = (
+                    range.line,
+                    range.column,
+                    name.clone(),
+                    &block.range.path,
+                    block.range.line,
+                    block.range.column,
+                );
+                if let Some(&index) = seen.get(&key) {
+                    if !conditional {
+                        diagnostics[index].severity = Severity::Warning;
+                    }
+                    continue;
+                }
+                seen.insert(key, diagnostics.len());
+                let mut diagnostic = diag(
+                    summary,
+                    range.clone(),
+                    "render/markdown-block-in-inline",
+                    format!("{name} can render a Markdown block inside an inline slot"),
+                    "this slot only accepts inline Markdown",
+                )
+                .with_label(SourceLabel::new(
+                    block.range.clone(),
+                    source,
+                    "this multiline template renders a block",
+                    false,
+                ))
+                .with_help(
+                    "put the child on its own line in a multiline raw Markdown template, or \
+                     use an inline child in a heading, link label or table cell",
+                );
+                for index in via {
+                    let wrapper = &summaries[index];
+                    diagnostic = diagnostic.with_label(SourceLabel::new(
+                        wrapper.contributions[0].range.clone(),
+                        &wrapper.source,
+                        "this component delegates to its child",
+                        false,
+                    ));
+                }
+                // The caller may deliberately select an inline branch. Show the
+                // risk without rejecting a valid build under --deny warnings.
+                if conditional {
+                    diagnostic.severity = Severity::Info;
+                }
+                diagnostics.push(diagnostic);
+            }
+        }
+    }
 }
