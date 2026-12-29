@@ -47,6 +47,10 @@ def check_corpus(project, env):
                 for name, version in re.findall(
                     r'^\s*(proa|rsjs|proa-cli)\s*=\s*(?:\{\s*version\s*=\s*)?"=?([0-9.]+)"', body, re.M
                 ):
+                    # The router manifest declares a published minimum. Cargo checks
+                    # that release and the local candidate in check_page_router.
+                    if name == "proa" and 'check="manifest"' in attrs:
+                        continue
                     if versions[name].split(".")[:len(version.split("."))] != version.split("."):
                         raise ValueError(f"{location}: {name} {version} is stale (candidate {versions[name]})")
             if language != "rust":
@@ -115,18 +119,42 @@ def check(project, group, modules, dependencies, cli, env, config_imports=""):
     subprocess.run(command, cwd=project, env=env, check=True)
 
 
-def check_page_router(project, files, pages, env):
-    # Use the guide's own manifest and module tree. target/<temp>/ has the
-    # same depth as examples/projects/, so its relative path works verbatim.
+def check_page_router(workspace, files, pages, env):
     expected = {"Cargo.toml", "src/main.rs", "src/app/mod.rs", *pages}
     if files.keys() != expected:
         raise ValueError(f"Page router guide has unexpected or missing files: {sorted(expected ^ files.keys())}")
+    # Isolate the example from the repository workspace without adding
+    # workspace boilerplate to the reader's Cargo.toml.
+    (workspace / "Cargo.toml").write_text('[workspace]\nresolver = "3"\nmembers = ["projects"]\n')
+    project = workspace / "projects"
     for name, body in files.items():
         path = project / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(body)
-    print(f"Compiling the Page router example with {', '.join(sorted(pages))}", flush=True)
-    subprocess.run(["cargo", "check"], cwd=project, env=env, check=True)
+
+    proa = tomllib.loads(files["Cargo.toml"])["dependencies"]["proa"]
+    if not isinstance(proa, dict) or not re.fullmatch(r"\d+\.\d+\.\d+", proa.get("version", "")):
+        raise ValueError("The Page router guide needs a minimum proa version from crates.io")
+    version = proa["version"]
+    lock = workspace / "Cargo.lock"
+
+    def locked_proa():
+        packages = tomllib.loads(lock.read_text())["package"]
+        return next(package for package in packages if package["name"] == "proa")
+
+    print(f"Checking {', '.join(sorted(pages))} with proa {version} and the checkout", flush=True)
+    subprocess.run(["cargo", "update", "-p", "proa", "--precise", version], cwd=project, env=env, check=True)
+    released = locked_proa()
+    if released["version"] != version or released.get("source") != "registry+https://github.com/rust-lang/crates.io-index":
+        raise ValueError(f"Expected proa {version} from crates.io")
+    subprocess.run(["cargo", "check", "--locked"], cwd=project, env=env, check=True)
+
+    # Switch only the temporary project to the checkout. A [patch] could
+    # silently leave the published crate in use on a new minor version.
+    subprocess.run(["cargo", "add", "--path", ROOT / "proa"], cwd=project, env=env, check=True)
+    if "source" in locked_proa():
+        raise ValueError("Cargo did not select the local proa candidate for the Page router guide")
+    subprocess.run(["cargo", "check", "--locked"], cwd=project, env=env, check=True)
 
 
 def main():

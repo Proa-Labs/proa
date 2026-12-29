@@ -160,6 +160,8 @@ require a prebuilt archive; choose a published version to build from source.
 
 Run `python3 scripts/check_docs_examples.py --cli target/debug/proa` after building the CLI. It parses every Rust fence, validates HTML macro bodies using the Proa template parser, and asks the Rust compiler to resolve the documented Proa imports against the candidate crates. Project configuration imports use the CLI’s configuration runner. The check also verifies dependency versions and compiles each `render_head` excerpt with a real `WebContext`.
 
+The Page router, shop and content negotiation examples share the guide’s `Cargo.toml` and `src/main.rs`. Each app compiles twice, once against the minimum published `proa` version in the guide and once against the local checkout.
+
 Fences with `check="name"` are compiled together as a module. The RSJS examples also go through descriptor generation and final linking. Use the same name across fences that form one example.
 
 ## Quickstart acceptance
