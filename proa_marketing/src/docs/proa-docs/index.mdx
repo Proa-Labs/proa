@@ -40,7 +40,7 @@ pub fn router() -> Router {
 }
 ```
 
-Inspired by [fumadocs](https://www.fumadocs.dev/) and [nextra](https://nextra.site/), without shipping a client parser, highlighter, or router to the browser.
+The Axum handlers above return complete documents. [This site’s docs router](https://github.com/Proa-Labs/proa/blob/main/proa_marketing/src/app/docs.rs) registers the compiled articles with `.page()` and shares a sidebar with `.layout()`. In supported browsers, Proa’s [built-in navigation](/docs/framework/linking#partial-rendering) keeps the sidebar mounted as readers move between articles in the same section.
 
 <Cards>
   <Card title="Quickstart" description="Two crates, a build script, one route." href="/docs/proa-docs/quickstart" />
@@ -49,9 +49,7 @@ Inspired by [fumadocs](https://www.fumadocs.dev/) and [nextra](https://nextra.si
 
 ## Everything happens at build time
 
-This is the difference that matters. Markdown is parsed, highlighted, and lowered to escaped static HTML during `build.rs`, then emitted as a static Rust registry your binary includes.
-
-No parser ships to the reader. No syntax highlighter, no math renderer, no client-side router. A docs page is bytes that were computed once.
+Inspired by [fumadocs](https://www.fumadocs.dev/) and [nextra](https://nextra.site/), Proa Docs parses Markdown, highlights code and generates article HTML during `build.rs`. Your binary includes the resulting Rust registry. The browser can display the articles without a Markdown parser, syntax highlighter or math renderer.
 
 The practical consequences:
 
