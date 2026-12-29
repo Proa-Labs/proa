@@ -6,7 +6,7 @@ keywords: [accessibility, WCAG, ARIA, keyboard, screen reader, contrast]
 
 A sighted visitor can recognize a magnifying glass. A screen reader might announce just “button”. Proa can flag that missing name while you compile the template, before the page reaches a browser.
 
-The name, label, keyboard, autofill, language-of-parts, and inline style checks on this page were added after `proa` 0.4.6 and `proa-cli` 0.2.6. Earlier versions already check image alternatives, many ARIA attributes, and some HTML nesting rules.
+`proa` 0.4.6 already checks image alternatives, many ARIA attributes, and some HTML nesting rules. Later compiler changes add warnings for missing names and labels, empty page titles and headings, click targets without an apparent keyboard alternative, invalid autofill tokens, and malformed language tags within a page. The inline style hints were added after `proa-cli` 0.2.6.
 
 **Upgrading an existing site?** Some templates that used to compile now produce errors. Move buttons outside [links](https://html.spec.whatwg.org/multipage/text-level-semantics.html#the-a-element) and remove `tabindex` from elements inside a link or [button](https://html.spec.whatwg.org/multipage/form-elements.html#the-button-element), even when it’s `-1`. Give a custom [scrollbar](https://www.w3.org/TR/wai-aria-1.2/#scrollbar) an `aria-controls` reference to the region it scrolls. Count columns from 1 when setting [`aria-colindex`](https://www.w3.org/TR/wai-aria-1.2/#aria-colindex). Run `cargo check` during the upgrade. If your crate uses `#![deny(warnings)]`, new accessibility warnings can also stop the build.
 
@@ -88,9 +88,9 @@ WCAG [conformance requirements](https://www.w3.org/TR/WCAG22/#conformance-reqs) 
 
 ### WCAG 2.2 coverage
 
-For [WCAG 2.2 Level AA](https://www.w3.org/TR/WCAG22/#cc1), a page must meet 31 Level A criteria and 24 additional Level AA criteria. Proa checks for common mistakes related to **15 of those 55 criteria**. The compiler covers parts of 13, and `proa lint` adds hints for text contrast and target size.
+For [WCAG 2.2 Level AA](https://www.w3.org/TR/WCAG22/#cc1), a page must meet 31 Level A criteria and 24 additional Level AA criteria. Including changes made after `proa` 0.4.6 and `proa-cli` 0.2.6, Proa has partial checks related to **15 of those 55 criteria**. The compiler checks parts of 13. Running `proa lint --min-severity info` adds hints for text contrast and target size in simple inline styles.
 
-Each row describes a **partial check**. A passing build gives you no conformance score. The last column shows what still needs the rendered page or a person.
+Warnings normally let the build continue. A passing build gives you no conformance score. The last column shows what to check on the finished page.
 
 | Criterion | What Proa flags | What to verify |
 |---|---|---|
