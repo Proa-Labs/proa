@@ -26,6 +26,7 @@ use crate::source::{
     display_path, file_line_column_for_body_span, find_macros, MacroDialect, MacroInvocation,
 };
 
+mod accessibility;
 mod asset_urls;
 mod async_templates;
 pub mod content;
@@ -4288,6 +4289,23 @@ fn lint_template_accessibility(
     suppressions: &SuppressionComments,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
+    if inv.dialect != MacroDialect::Html {
+        return;
+    }
+    let _ = proa_dsl::consolidate::accessibility::visit(root, |finding| {
+        push_expr_diag_with_severity(
+            path,
+            SpanOrigin::Macro(inv),
+            diagnostics,
+            suppressions,
+            finding.span,
+            Severity::Info,
+            finding.code,
+            finding.message,
+            finding.help,
+        );
+        std::ops::ControlFlow::Continue(())
+    });
     let mut listboxes = Vec::new();
     let mut controlled_ids = HashSet::new();
     for node in &root.nodes {
@@ -4334,10 +4352,12 @@ fn collect_listbox_accessibility(
     match node {
         Node::Element(el) => {
             if let Some(id) = static_attr_value(el, "aria-controls") {
-                controlled_ids.insert(id);
+                controlled_ids.extend(id.split_ascii_whitespace().map(str::to_owned));
             }
 
-            if static_attr_value(el, "role").as_deref() == Some("listbox") {
+            if static_attr_value(el, "role").as_deref() == Some("listbox")
+                && !bool_attr_present(el, "_a11y_ok")
+            {
                 listboxes.push(ListboxAccessibility {
                     span: el.name.span(),
                     id: static_attr_value(el, "id"),
@@ -4369,6 +4389,21 @@ fn lint_element_correctness(
     suppressions: &SuppressionComments,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
+    if inv.dialect == MacroDialect::Html {
+        accessibility::inline_style(el, |code, message, help| {
+            push_expr_diag_with_severity(
+                path,
+                SpanOrigin::Macro(inv),
+                diagnostics,
+                suppressions,
+                el.name.span(),
+                Severity::Info,
+                code,
+                message,
+                help,
+            );
+        });
+    }
     if parent_tag.is_some_and(|parent| invalid_parent_child_pair(parent, &el.tag_str())) {
         push_expr_diag(
             path,

@@ -10,7 +10,7 @@ impl<L: proa_core::DataLoader, B: WriteBuf> WebRenderSync<L, B> for WrongCurrent
             rsjs::event_handler(|_: rsjs::InputEvent<rsjs::elem::Button>| {});
 
         proa_macros::html_sync! {
-            <input on_input={on_input()} />
+            <input on_input={on_input()} aria-label="Text" />
         }
         .render(cx)
     }

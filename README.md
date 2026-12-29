@@ -90,6 +90,11 @@ impl<L: DataLoader> WebRenderSync<L> for Greeting {
 The macro validates the template at compile time, consolidates adjacent static
 markup, and preserves the correct escaping behavior for dynamic slots.
 
+Catch common accessibility issues while you compile. Both HTML macros can
+flag an icon button with no name, a field without a label, or a click target
+that keyboard users may struggle to reach. The [accessibility guide](https://proa.so/docs/guides/accessibility)
+maps each check to WCAG 2.2 and shows what to test in the browser.
+
 When a component genuinely needs to await work, switch to `WebRender` and
 `html!`. Markdown follows the same split with `MdRenderSync` / `md_sync!` and
 `MdRender` / `md!`.

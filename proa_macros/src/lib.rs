@@ -93,6 +93,16 @@ pub fn omit(input: TokenStream) -> TokenStream {
 /// - Static consolidation: consecutive static elements merged into byte literals
 /// - Compile-time escaping: text literals escaped at macro expansion time
 ///
+/// ## Accessibility
+///
+/// The HTML macros check static roles and selected required states against
+/// [WAI-ARIA 1.2 §5.4](https://www.w3.org/TR/wai-aria-1.2/#role_definitions).
+/// Invalid roles are errors. A button without an apparent name or a custom
+/// click target without a keyboard path raises a warning. Verify the computed
+/// name ([WCAG 4.1.2](https://www.w3.org/TR/WCAG22/#name-role-value)) and
+/// [keyboard operation](https://www.w3.org/TR/WCAG22/#keyboard) in a browser.
+/// Empty non-void elements such as `<div />` emit both start and end tags.
+///
 /// ## Performance
 ///
 /// Static HTML portions are merged into single byte array writes, making this
@@ -103,7 +113,7 @@ pub fn html(input: TokenStream) -> TokenStream {
 
     // Compile-time security, a11y, and performance validation.
     // Hard errors (XSS, invalid ARIA) abort compilation.
-    // Soft warnings (a11y hints, perf hints) emit #[deprecated] structs
+    // Soft warnings (a11y hints, perf hints) emit #[deprecated] calls
     // that show as rustc warnings with file/line info.
     let warnings = match static_consolidation::validate_security(&root) {
         Err(errors) => return TokenStream::from(errors),
@@ -136,7 +146,8 @@ pub fn html_send(input: TokenStream) -> TokenStream {
 ///
 /// This preserves Proa's original zero-overhead `WebRenderSync` codegen. Use
 /// it for existing sync components and for hot paths that do not need async
-/// child composition.
+/// child composition. It shares the [accessibility checks](macro@html)
+/// and HTML serialization rules of `html!`.
 #[proc_macro]
 pub fn html_sync(input: TokenStream) -> TokenStream {
     let root = parse_macro_input!(input as HtmlRoot);

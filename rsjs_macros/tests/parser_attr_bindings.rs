@@ -138,3 +138,40 @@ fn owned_signal_initializer_can_seed_attr_and_text() {
         "owned String initializers should still seed hydration JSON, got:\n{html}"
     );
 }
+
+pub struct AccessibilityProbe;
+
+#[rsjs(component, client)]
+impl<L: proa_core::DataLoader, B: WriteBuf> WebRenderSync<L, B> for AccessibilityProbe {
+    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+        let open = signal(false);
+        proa_macros::html_sync! {
+            <div>
+                <div aria-hidden="true" on_click={|_| open.set(false)} />
+                <div inert>
+                    <span on_click={|_| open.set(false)}>"Backdrop"</span>
+                </div>
+                <div _a11y_ok on_click={|_| open.set(false)}>"Mirror"</div>
+                <img src="icon.svg" alt="" />
+                <button on_click={|_| open.set(true)}>"Open"</button>
+                <span on_click={|_| open.set(false)}>"Close"</span>
+            </div>
+        }
+        .render(cx)
+    }
+}
+
+#[test]
+fn rsjs_renders_decorative_alt_and_strips_the_compiler_marker() {
+    let html = render_to_string(AccessibilityProbe);
+    assert!(html.contains(r#"alt="""#), "{html}");
+    assert!(
+        !html.contains("a11y-ok") && !html.contains("_a11y_ok"),
+        "{html}"
+    );
+    assert!(
+        !html.contains("on-click") && !html.contains("onclick"),
+        "{html}"
+    );
+    assert!(html.contains("data-rsjs-handler"), "{html}");
+}

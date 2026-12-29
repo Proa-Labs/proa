@@ -3,6 +3,7 @@
 
 //! View-tree walking: elements, attributes, children, conditionals, loops, keyed lists, and server/island boundaries.
 use super::*;
+use proa_dsl::consolidate::{accessibility, attr_requires_value};
 
 fn reserved_rsjs_attribute_error(raw_name: &str, span: proc_macro2::Span) -> Option<syn::Error> {
     let normalized = raw_name
@@ -123,6 +124,7 @@ impl Analyzer {
     ) -> syn::Result<NodeId> {
         let tag = el.tag_str();
         let id = self.builder.element(&tag, parent);
+        self.element_spans.insert(id, el.name.span());
         let mut accumulated: Option<syn::Error> = None;
         if let Err(e) = self.process_attributes(el, id) {
             match &mut accumulated {
@@ -130,7 +132,11 @@ impl Analyzer {
                 None => accumulated = Some(e),
             }
         }
-        if let Err(e) = self.process_children(&el.children, id) {
+        let parent_skips_clicks = self.skip_click_checks;
+        self.skip_click_checks |= accessibility::skips_click_checks(el);
+        let children = self.process_children(&el.children, id);
+        self.skip_click_checks = parent_skips_clicks;
+        if let Err(e) = children {
             match &mut accumulated {
                 Some(existing) => existing.combine(e),
                 None => accumulated = Some(e),
@@ -142,6 +148,32 @@ impl Analyzer {
         Ok(id)
     }
 
+    // Keep this marker in Rust spelling until the HTML macro strips it.
+    // Passing "-a11y-ok" to the ordinary identifier emitter would panic,
+    // and the keyed list client must never recreate the marker in the DOM.
+    fn compiler_attribute(
+        &mut self,
+        id: NodeId,
+        attr: &Attribute,
+        raw_name: &str,
+    ) -> syn::Result<bool> {
+        if raw_name == "_a11y_ok" {
+            self.builder.static_attr(id, "_a11y_ok", "");
+            return Ok(true);
+        }
+        // Empty string and bare attributes share one representation in the
+        // view tree. Reject missing values before that distinction is lost.
+        if let Attribute::Bool { name } = attr {
+            if attr_requires_value(name.as_markup_str()) {
+                return Err(syn::Error::new(
+                    name.span(),
+                    format!("`{raw_name}` requires a value"),
+                ));
+            }
+        }
+        Ok(false)
+    }
+
     /// Process every attribute on an element.
     ///
     /// Errors are accumulated and combined via `syn::Error::combine`
@@ -151,6 +183,19 @@ impl Analyzer {
     /// earlier check's success (e.g. signal lookup): those still
     /// short-circuit.
     pub(super) fn process_attributes(&mut self, el: &Element, id: NodeId) -> syn::Result<()> {
+        // Only RSJS events disappear before the HTML macro sees this element.
+        // Check them here, including elements in conditionals and static
+        // loops. Keyed list bodies reject event handlers altogether.
+        if !self.skip_click_checks
+            && el
+                .attrs
+                .iter()
+                .any(|attr| matches!(attr, Attribute::Dynamic { name, .. } if name == "on_click"))
+        {
+            if let Some(finding) = accessibility::click_finding(el) {
+                self.accessibility_warnings.push(finding.warning());
+            }
+        }
         let mut input_binding_seen: Option<proc_macro2::Span> = None;
         let mut accumulated: Option<syn::Error> = None;
         let push_err = |slot: &mut Option<syn::Error>, err: syn::Error| match slot {
@@ -165,6 +210,14 @@ impl Analyzer {
                 Attribute::Bool { name } => name,
             };
             let raw_name = name_ident.to_string();
+            match self.compiler_attribute(id, attr, &raw_name) {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(error) => {
+                    push_err(&mut accumulated, error);
+                    continue;
+                }
+            }
             if let Some(error) = reserved_rsjs_attribute_error(&raw_name, name_ident.span()) {
                 push_err(&mut accumulated, error);
                 continue;
@@ -2360,6 +2413,7 @@ impl Analyzer {
     ) -> syn::Result<(NodeId, ListTemplateNode)> {
         let tag = el.tag_str();
         let id = self.builder.element(&tag, Some(parent));
+        self.element_spans.insert(id, el.name.span());
         let mut static_attrs: Vec<(String, String)> = Vec::new();
         let mut dynamic_attrs: Vec<(String, ListItemExpr)> = Vec::new();
 
@@ -2370,6 +2424,9 @@ impl Analyzer {
                 Attribute::Bool { name } => name,
             };
             let raw_name = name_ident.to_string();
+            if self.compiler_attribute(id, attr, &raw_name)? {
+                continue;
+            }
             if let Some(error) = reserved_rsjs_attribute_error(&raw_name, name_ident.span()) {
                 return Err(error);
             }

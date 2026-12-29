@@ -136,9 +136,9 @@ impl<L: DataLoader> WebRenderSync<L> for FormattedFloatSnapshot {
                     )}
                 </p>
                 <p title={text!("{:.2}", special.get() + 1.0)}>{text!("{:+}", special.get())}</p>
-                <input bind_value={upper} />
-                <input bind_value={special} />
-                <input type="number" bind_value={price} />
+                <input aria-label="Uppercase" bind_value={upper} />
+                <input aria-label="Special characters" bind_value={special} />
+                <input aria-label="Price" type="number" bind_value={price} />
             </section>
         }
         .render(cx)

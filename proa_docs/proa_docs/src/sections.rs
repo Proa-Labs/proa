@@ -20,7 +20,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsSectionMenu<'_> {
         let active_root = self.docs.active_nav_root(self.active_path);
         html_sync! {
             <details data-component="docs-section-menu" class="docs-sidebar-section-menu">
-                <summary class="docs-sidebar-section-select" aria-label="Switch content section">
+                <summary class="docs-sidebar-section-select" title="Switch content section">
                     {DocsSectionIcon { icon: active_root.icon }}
                     <span>{active_root.title}</span>
                     <span class="docs-sidebar-section-chevron" aria-hidden="true">"v"</span>

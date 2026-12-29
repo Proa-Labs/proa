@@ -94,7 +94,11 @@ impl<L: proa_core::DataLoader, B: WriteBuf> WebRender<L, B> for QueryMutationAut
 
             proa_macros::html! {
                 <section>
-                    <input value={draft.get()} on_input={|event| draft.set(event.value())} />
+                    <input
+                        aria-label="Draft"
+                        value={draft.get()}
+                        on_input={|event| draft.set(event.value())}
+                    />
                     <span>{price.data().value}</span>
                     <span>{price.status()}</span>
                     <span>{price.download_loaded()}</span>
@@ -104,9 +108,11 @@ impl<L: proa_core::DataLoader, B: WriteBuf> WebRender<L, B> for QueryMutationAut
                     <span>{feed.data().as_str()}</span>
                     <span>{save.status()}</span>
                     <span hidden={!save.is_pending()}></span>
-                    <button type="button" on_click={|_| save.run(draft.get())}></button>
-                    <button type="button" on_click={|_| price.refetch()}></button>
-                    <button type="button" on_click={|_| price.invalidate()}></button>
+                    <button type="button" on_click={|_| save.run(draft.get())}>"Save"</button>
+                    <button type="button" on_click={|_| price.refetch()}>"Refresh price"</button>
+                    <button type="button" on_click={|_| price.invalidate()}>
+                        "Invalidate price"
+                    </button>
                 </section>
             }
             .render(cx)

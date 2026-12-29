@@ -154,7 +154,7 @@ let preferences = rsjs::shared::<PreferencesState>();
 let search = preferences.search();
 
 html_sync! {
-    <input type="search" bind_value={search} />
+    <input type="search" aria-label="Search" bind_value={search} />
 }
 ```
 
@@ -258,7 +258,10 @@ let mark_submitting = rsjs::event_handler(
 
 html_sync! {
     <form method="post" action="/newsletter" on_submit={mark_submitting()}>
-        <input type="email" name="email" bind_value={email} required />
+        <label>
+            "Email address"
+            <input type="email" name="email" bind_value={email} required />
+        </label>
         <label>
             <input type="checkbox" name="terms" bind_checked={terms} required />
             "I accept the terms"

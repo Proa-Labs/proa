@@ -222,7 +222,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for SideRail {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         html_sync! {
             <aside class="side-rail" aria-label="Sentry navigation">
-                <a class="org-mark" href="#" aria-label="Sandbox Demo">"SD"</a>
+                <a class="org-mark" href="#" aria-label="SD, Sandbox Demo">"SD"</a>
                 <nav class="primary-nav">
                     <a href="#">
                         <span class="nav-icon nav-icon-inbox"></span>

@@ -3,9 +3,44 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
+import { checkAccessibility } from "./accessibility-smoke.mjs";
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
 const base = process.argv[2] || "http://127.0.0.1:5000";
 const browser = await chromium.launch({ headless: true });
+
+// Keep the stretched link and favorite button independently operable
+// without relying on third-party scripts or styles (WCAG 2.1.1, 4.1.2).
+async function checkListingCard() {
+  const cards = await browser.newPage();
+  try {
+    const origin = new URL(base).origin;
+    await cards.route(url => url.origin !== origin, route => route.abort());
+    const search = `${base}/showcase/airbnb/proa/search`;
+    const listing = `${base}/showcase/airbnb/proa/listing`;
+    await cards.goto(search, { waitUntil: "domcontentloaded" });
+    const card = cards.locator(".search-result-card").first();
+    const favorite = card.getByRole("button", { name: "Save to favorites" });
+    assert.equal(await favorite.getAttribute("aria-pressed"), "false");
+    await favorite.click();
+    assert.equal(cards.url(), search);
+    assert.equal(await favorite.getAttribute("aria-pressed"), "true");
+    await favorite.press("Space");
+    assert.equal(await favorite.getAttribute("aria-pressed"), "false");
+    await cards.keyboard.press("Tab");
+    assert.ok(await card.getByRole("link").evaluate(el => el === document.activeElement));
+    await cards.keyboard.press("Enter");
+    await cards.waitForURL(listing);
+    await cards.goto(search);
+    const photo = card.locator(".air-card-image");
+    await photo.evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+    const image = await photo.boundingBox();
+    await cards.mouse.click(image.x + image.width / 2, image.y + image.height / 2);
+    await cards.waitForURL(listing);
+  } finally {
+    await cards.close();
+  }
+}
+
 try {
   const page = await browser.newPage();
   const errors = [];
@@ -101,6 +136,7 @@ try {
   await page.getByRole("button", { name: "Gamecast", exact: true }).click();
   await page.locator('[data-panel="gamecast"]').waitFor({ state: "visible" });
   assert.equal(await page.locator('[data-panel="box-score"]').isVisible(), false);
+  await checkListingCard();
   await page.goto(`${base}/showcase/airbnb/proa/listing`, { waitUntil: "domcontentloaded" });
   const dates = page.locator("[data-listing-date-picker]");
   const booking = page.locator("[data-airbnb-booking-root]");
@@ -297,6 +333,7 @@ try {
   }
 
   assert.deepEqual(errors, [], "packaged RSJS assets must hydrate without runtime errors");
+  await checkAccessibility(browser, base);
   console.log("Persistent docs navigation, search, embedded checkout, ESPN panels, Airbnb booking controls, team links, and brand downloads passed the browser smoke test.");
 } finally {
   await browser.close();

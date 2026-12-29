@@ -1,0 +1,493 @@
+// Copyright Proa Labs, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+use proa_dsl::consolidate::{validate, validate_bounded, Validation};
+use proa_dsl::parse_str;
+
+fn check(source: &str) -> Validation {
+    validate(&parse_str(source).unwrap_or_else(|errors| panic!("{source}: {errors:?}")))
+}
+
+fn hints(source: &str) -> Vec<String> {
+    let result = check(source);
+    assert!(result.errors.is_empty(), "{source}: {:?}", result.errors);
+    result
+        .warnings
+        .into_iter()
+        .filter(|w| w.title.starts_with("a11y/"))
+        .map(|w| w.title)
+        .collect()
+}
+
+#[test]
+fn empty_or_decorative_children_do_not_name_controls() {
+    for source in [
+        r#"<button />"#,
+        r#"<button aria-label="  "><svg aria-hidden="true"><title>"close"</title></svg></button>"#,
+        r#"<button><span hidden>"Save"</span><img src="icon" alt=""/></button>"#,
+        r#"<div role="button"><svg><path d="M1 1" /></svg></div>"#,
+        r#"<button aria-describedby="help"><span>" "</span></button>"#,
+    ] {
+        assert_eq!(hints(source), ["a11y/button-name"], "{source}");
+    }
+    assert_eq!(
+        hints(r#"<a href="/"><img src="icon" alt=""/></a>"#),
+        ["a11y/link-name"]
+    );
+    assert_eq!(
+        hints(r#"<div role="img"><span>"icon"</span></div>"#),
+        ["a11y/image-name"]
+    );
+    assert_eq!(
+        hints(r#"<iframe src="/map"/><h2>" "</h2><title></title>"#),
+        ["a11y/frame-title", "a11y/empty-heading", "a11y/empty-title"]
+    );
+}
+
+#[test]
+fn static_dynamic_and_external_name_sources_are_respected() {
+    for source in [
+        r#"<button aria_label="Save"><svg aria-hidden="true" /></button>"#,
+        r#"<button aria-labelledby="outside"/><a href="/" title="Home" />"#,
+        r#"<button><span class="sr-only">"Menu"</span></button>"#,
+        r#"<button><img src="download.svg" alt="Download"/></button>"#,
+        r#"<button><svg><title>"Dismiss"</title></svg></button>"#,
+        r#"<h3><button>{self.label}</button></h3>"#,
+        r#"<button><span hidden={open}>"Open"</span><span hidden={!open}>"Close"</span></button>"#,
+        r#"<button aria_label={label}/><button>{Icon {}}</button>"#,
+        r#"<a href="/">{if logged_in { account } else { login }}</a>"#,
+        r#"<label for="close">"Close"</label><button id="close" />"#,
+        r#"<iframe src="/map" title="Store locator"/><a id="section"></a>"#,
+        r#"<template><button /></template><div inert><button /></div>"#,
+    ] {
+        assert!(hints(source).is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn an_image_alternative_names_the_image_itself_with_a_widget_role() {
+    for source in [
+        r#"<img src="x" role="button" alt="Close" tabindex="0" onclick="close()" onkeydown="key()"/>"#,
+        r#"<img src="x" role="button" alt={label}/>"#,
+        r#"<img src="x" role="link" alt="Read article"/>"#,
+        r#"<img src="x" role="slider" aria-valuenow="4" alt="Volume"/>"#,
+    ] {
+        assert!(hints(source).is_empty(), "{source}");
+    }
+    assert_eq!(
+        hints(r#"<img src="x" role="button" alt=""/>"#),
+        ["a11y/button-name"]
+    );
+    // A name does not satisfy the separate keyboard check.
+    assert_eq!(
+        hints(r#"<img src="x" role="button" alt="Close" on_click={close}/>"#),
+        ["a11y/click-keyboard"]
+    );
+}
+
+#[test]
+fn a_composite_graphic_keeps_its_children_and_needs_its_own_name() {
+    let chart =
+        r#"<div role="img" aria-label="Sales rose 5%"><span>"▂"</span><span>"▇"</span></div>"#;
+    let result = check(chart);
+    assert!(result.errors.is_empty());
+    assert!(result.warnings.is_empty());
+    let unnamed = chart.replace(r#" aria-label="Sales rose 5%""#, "");
+    assert_eq!(hints(&unnamed), ["a11y/image-name"]);
+    let empty = check(r#"<span role="img" aria-label="New"/>"#);
+    assert!(empty
+        .warnings
+        .iter()
+        .any(|w| w.title.contains("prefer <img>")));
+}
+
+#[test]
+fn svg_titles_name_their_direct_parent_only() {
+    for source in [
+        r#"<svg><g role="img"><title>"Sales"</title><rect width="4" height="9"/></g></svg>"#,
+        r#"<svg role="img"><><title>{label}</title></></svg>"#,
+        r#"<svg role="img" aria-label="Sales"><text>"40"</text></svg>"#,
+    ] {
+        assert!(hints(source).is_empty(), "{source}");
+    }
+    for source in [
+        r#"<svg role="img"><text>"40"</text></svg>"#,
+        r#"<svg role="img"><g><title>"Section"</title></g></svg>"#,
+        r#"<svg><g role="img"><path d="M0 0"/></g></svg>"#,
+    ] {
+        assert_eq!(hints(source), ["a11y/image-name"], "{source}");
+    }
+}
+
+#[test]
+fn range_values_are_not_control_names() {
+    assert_eq!(
+        hints(r#"<progress max="5" value="2">"40%"</progress><meter max="5" value="3"/>"#),
+        ["a11y/form-label", "a11y/form-label"]
+    );
+    for role in ["meter", "progressbar", "slider", "spinbutton"] {
+        let source = format!(r#"<div role="{role}" aria-valuenow="40">"40"</div>"#);
+        assert_eq!(hints(&source), ["a11y/range-name"]);
+    }
+    assert!(hints(
+        r#"<label for="sent">"Upload"</label><progress id="sent" value="0.4"/>
+        <label>"Charge"<meter value="0.9"/></label>
+        <div role="progressbar" aria-label={task}/>"#
+    )
+    .is_empty());
+}
+
+#[test]
+fn aria_naming_depends_on_the_effective_role() {
+    for source in [
+        r#"<div aria-label="Photos"/>"#,
+        r#"<div popover role="generic" aria-label="Filters"/>"#,
+        r#"<p popover aria-label="Filters">"Show all"</p>"#,
+        r#"<span aria-labelledby="summary">"50"</span>"#,
+        r#"<code aria-label={snippet} />"#,
+        r#"<time datetime="2026-01-02" aria-label="Jan 2">"1/2"</time>"#,
+        r#"<time role="time" datetime="2026-01-02" aria-label="Jan 2">"1/2"</time>"#,
+        r#"<p role="generic" aria-label="Explanation">"Available"</p>"#,
+        r#"<div role="presentation" aria-label="Separator"/>"#,
+    ] {
+        assert_eq!(hints(source), ["a11y/prohibited-name"], "{source}");
+    }
+    assert_eq!(
+        hints(r#"<button><span aria-label="Close"/></button>"#),
+        ["a11y/button-name", "a11y/prohibited-name"]
+    );
+    for source in [
+        r#"<div role="group" aria-label="Photos"/>"#,
+        r#"<button popovertarget="filters">"Filters"</button><div id="filters" popover aria-label="Filters"/>"#,
+        r#"<span popover="manual" aria-labelledby="summary">"50"</span>"#,
+        r#"<div role={role} aria-label={name} />"#,
+        r#"<span role="img" aria-label="Sun"/>"#,
+        r#"<time role="link" tabindex="0" aria-label="Jan 2">"1/2"</time>"#,
+        r#"<span role="time" aria-label="Jan 2">"1/2"</span>"#,
+        r#"<p role="link" tabindex="0" aria-labelledby="text">"Go"</p>"#,
+        r#"<div contenteditable aria-label="Message"/>"#,
+        r#"<header aria-label="Site"/><footer aria-label="Legal"/>"#,
+    ] {
+        assert!(hints(source).is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn labels_match_only_their_controls_in_either_direction_across_fragments() {
+    let input = r#"
+        <>
+            <label for="country">"Country"</label>
+            <select id="country"><option>"USA"</option></select>
+            <label><span>"Postal code"</span><input id="zip" /></label>
+            <textarea id="note" />
+        </>
+        <label for="note">"Note"</label>
+        <input aria-labelledby={ids} />
+        <label for={target}>"Dynamic"</label><input id={target} />
+    "#;
+    assert!(hints(input).is_empty());
+    assert_eq!(
+        hints(r#"<label>"Price"<><span><input name="min"/></span></><input name="max"/></label>"#),
+        ["a11y/form-label"]
+    );
+    assert!(
+        hints(r#"<label>"Price"<input type="hidden"/><input name="price"/></label>"#).is_empty()
+    );
+    for source in [
+        r#"<input type="email" placeholder="Work email" />"#,
+        r#"<label for="elsewhere">"Name"</label><input id="name" />"#,
+        r#"<label for="other">"Name"<input id="name"/></label>"#,
+        r#"<label><select><option>"one"</option></select></label>"#,
+        r#"<textarea aria-label=" ">"Default value"</textarea>"#,
+        r#"<input type="button" value=" "/>"#,
+        r#"<input type="checkbox" checked/>"#,
+    ] {
+        assert_eq!(hints(source), ["a11y/form-label"], "{source}");
+    }
+    assert!(hints(
+        r#"
+        <input type="HIDDEN"/><input type="reset"/><input type="submit"/>
+        <input type="image" src="/find" alt="Find"/><input type="button" value="OK"/>
+        <input type={kind}/><input aria-label="Search" /><select aria-labelledby="label" />
+    "#
+    )
+    .is_empty());
+}
+
+#[test]
+fn click_only_controls_need_a_keyboard_path() {
+    for source in [
+        r#"<div on_click={save}>"Save"</div>"#,
+        r#"<span onclick="save()" tabindex="0">"Save"</span>"#,
+        r#"<div role="button" on_click={save} on_keydown={activate}>"Save"</div>"#,
+        r#"<div role="button" onclick="save()" onkeypress="activate(event)">"Save"</div>"#,
+        r#"<a on_click={save}>"Save"</a>"#,
+        r#"<div on_click={save}>{label}</div>"#,
+        r#"<div on_click={save}>{rsjs::server_only(label)}</div>"#,
+        r#"<div on_click={save}>{label.trim()}</div>"#,
+        r#"<div role="button" on_click={save}><button>"Cancel"</button></div>"#,
+        r#"<div tabindex="0" on_click={save}><button>"Cancel"</button></div>"#,
+        r#"<div on_click={save}>{if done { "Done" } else { "Save" }}</div>"#,
+    ] {
+        assert_eq!(hints(source), ["a11y/click-keyboard"], "{source}");
+    }
+    for source in [
+        r#"<button on_click={save}>"Save"</button>"#,
+        r#"<a href="/" onclick="log()">"Home"</a>"#,
+        r#"<span tabindex="0" role="button" on_click={save} on_keyup={activate}>"Save"</span>"#,
+        r#"<div tabindex="0" onclick="save()" onkeydown="activate()">"Save"</div>"#,
+        r#"<div role="button" tabindex="0" onclick="save()" onkeypress="activate(event)">"Save"</div>"#,
+        r#"<div role="button" tabindex="0" on_click={save} on_keypress={activate}>"Save"</div>"#,
+        r#"<sl-button on_click={activate}>"Save"</sl-button>"#,
+        r#"<div on_click={delegate}><sl-button>"Save"</sl-button></div>"#,
+        r#"<div on_click={delegate}><button>"Save"</button></div>"#,
+        r#"<div role="toolbar" aria-label="Format" on_click={delegate}><button>"Bold"</button></div>"#,
+        r#"<div role="group" on_click={delegate}><button>"Save"</button></div>"#,
+        r#"<div role="tablist" aria-label="Views" on_click={select}>
+            <div role="tab" aria-selected="true" tabindex="0" on_keydown={keys}>"Code"</div>
+        </div>"#,
+        r#"<div tabindex="-1" on_click={delegate}><button>"Save"</button></div>"#,
+        r#"<div on_click={delegate}>{Link::new("Open", url)}</div>"#,
+        r#"<div on_click={delegate}>{ui::Link::new("Open", url).class("strong")}</div>"#,
+        r#"<div on_click={delegate}>{Button { children: Some("Save") }}</div>"#,
+        r#"<div on_click={delegate}>{if show { html_sync! { <button>"Open"</button> } }}</div>"#,
+    ] {
+        assert!(hints(source).is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn hidden_focus_and_opt_out_have_local_scope_and_respect_the_budget() {
+    assert_eq!(
+        hints(
+            r#"<div aria-hidden="true"><span tabindex="-1"></span><button disabled>"OK"</button></div>"#
+        ),
+        ["a11y/hidden-focus"]
+    );
+    assert_eq!(
+        hints(r#"<div _a11y_ok on_click={save}><button /></div>"#),
+        ["a11y/button-name"]
+    );
+    assert!(hints(r#"<button _a11y_ok /><input type="text" _a11y_ok />"#).is_empty());
+    assert!(!check(r#"<img _a11y_ok />"#).errors.is_empty());
+    let root = parse_str("<button/><input/><textarea/>").unwrap();
+    let result = validate_bounded(&root, 2);
+    assert!(result.limit_reached);
+    assert_eq!(result.validation.warnings.len(), 2);
+    assert_eq!(result.validation.warnings[1].title, "a11y/form-label");
+}
+
+#[test]
+fn malformed_aria_input_is_a_diagnostic_even_at_utf8_boundaries() {
+    for source in [
+        r#"<div role="🛸"/>"#,
+        r#"<div aria_="x"/>"#,
+        r#"<div aria_à漢字="x"/>"#,
+    ] {
+        let result = check(source);
+        assert_eq!(result.errors.len(), 1, "{source}");
+        assert!(result.errors[0].to_string().contains("not a valid ARIA"));
+    }
+}
+
+#[test]
+fn aria_tables_distinguish_lists_states_and_native_semantics() {
+    for source in [
+        r#"<div aria-relevant="removals additions text" aria-dropeffect="copy move" />"#,
+        r#"<div aria-hidden="undefined" aria-expanded="undefined" aria-busy="TRUE"/>"#,
+        r#"<div role="spinbutton" aria-label="Amount"/>"#,
+        r#"<div role="scrollbar" aria-controls="list" aria-valuenow="0"/>"#,
+        r#"<input type="checkbox" role="checkbox" aria-label="Save"/>"#,
+        r#"<input role="slider" type="range" aria-label="Quantity"/>"#,
+        r#"<h2 role="heading">"Title"</h2><option role="option">"One"</option>"#,
+        r#"<select role="combobox" aria-label="State"/>"#,
+        r#"<div role="checkbox" aria-checked="mixed">"All"</div>"#,
+        r#"<div aria-rowspan="0" aria-setsize="-1" aria-colcount="-1"/>"#,
+    ] {
+        assert!(check(source).errors.is_empty(), "{source}");
+    }
+    for (source, needle) in [
+        (
+            r#"<div role="scrollbar" aria-valuenow="1"/>"#,
+            "aria-controls",
+        ),
+        (
+            r#"<div aria-relevant="removals unknown"/>"#,
+            "aria-relevant",
+        ),
+        (r#"<div aria-atomic="sometimes"/>"#, "aria-atomic"),
+        (
+            r#"<div role="switch" aria-checked="undefined"/>"#,
+            "aria-checked",
+        ),
+        (
+            r#"<div role="radio" aria-checked="mixed"/>"#,
+            "aria-checked",
+        ),
+        (r#"<div role="heading" aria-level="0"/>"#, "aria-level"),
+        (r#"<div aria-rowspan="-1"/>"#, "aria-rowspan"),
+        (r#"<div aria-valuenow="NaN"/>"#, "aria-valuenow"),
+        (
+            r#"<div aria-posinset="3" aria-setsize="2"/>"#,
+            "aria-posinset",
+        ),
+    ] {
+        let result = check(source);
+        assert!(
+            result.errors.iter().any(|e| e.to_string().contains(needle)),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn page_language_requires_a_nonempty_tag() {
+    for source in [
+        r#"<html></html>"#,
+        r#"<html lang=" "></html>"#,
+        r#"<html lang="en_US"></html>"#,
+    ] {
+        assert!(
+            check(source)
+                .warnings
+                .iter()
+                .any(|w| w.message.contains("3.1.1")),
+            "{source}"
+        );
+    }
+    for source in [
+        r#"<html lang="es-419"></html>"#,
+        r#"<html lang="zh-Hant-TW"></html>"#,
+        r#"<html lang={lang}></html>"#,
+    ] {
+        assert!(
+            !check(source)
+                .warnings
+                .iter()
+                .any(|w| w.message.contains("3.1.1")),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn plain_label_must_survive_an_accessible_name_override() {
+    for source in [
+        r#"<button aria-label="Send message">"Save"</button>"#,
+        r#"<a href="/basket" aria_label="Checkout">"View cart"</a>"#,
+        r#"<details><summary aria-label="More">"Shipping"</summary></details>"#,
+    ] {
+        assert_eq!(hints(source), ["a11y/label-in-name"], "{source}");
+    }
+    for source in [
+        r#"<button aria-label="Next item">"Next…"</button>"#,
+        r#"<button aria-label="Open your résumé">"RÉSUMÉ"</button>"#,
+        r#"<button aria-label="Close">"×"</button>"#,
+        r#"<button aria-label="Bold">"B"</button>"#,
+        r#"<button aria-label={self.name}>"Save"</button>"#,
+        r#"<button aria-label="Save">{content}</button>"#,
+        r#"<button aria-label="Send" aria-labelledby="other">"Save"</button>"#,
+        r#"<a href="/" aria-label="Home"><span>"Front page"</span></a>"#,
+    ] {
+        assert!(hints(source).is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn autofill_tokens_follow_html_order_and_field_groups() {
+    for tokens in [
+        "off",
+        " ON ",
+        "username webauthn",
+        "current-password",
+        "one-time-code",
+        "section-blue SHIPPING address-line1",
+        "work email",
+        "billing mobile TEL",
+        "cc-csc",
+    ] {
+        let source = format!(r#"<input aria-label="Field" autocomplete="{tokens}" />"#);
+        assert!(hints(&source).is_empty(), "{tokens}");
+    }
+    for tokens in [
+        "",
+        "first-name",
+        "home name",
+        "email shipping",
+        "section-order",
+        "webauthn",
+        "username webauthn email",
+        "street-address postal-code",
+        "billing shipping country",
+    ] {
+        let source = format!(r#"<input aria-label="Field" autocomplete="{tokens}" />"#);
+        assert_eq!(hints(&source), ["a11y/autocomplete"], "{tokens}");
+    }
+    assert_eq!(
+        hints(r#"<label>"Country"<select autocomplete="country webauthn" /></label>"#),
+        ["a11y/autocomplete"]
+    );
+    assert!(hints(r#"<textarea aria-label="Address" autocomplete={purpose} />"#).is_empty());
+    assert!(hints(r#"<input type="hidden" autocomplete="off" />"#).is_empty());
+}
+
+#[test]
+fn passage_languages_allow_unknown_and_dynamic_values() {
+    assert!(check(r#"<p lang="pt_BR">"Olá"</p>"#)
+        .warnings
+        .iter()
+        .any(|w| w.message.contains("3.1.2")));
+    for source in [
+        r#"<p lang="pt-BR">"Olá"</p>"#,
+        r#"<p lang="">"Unknown language"</p>"#,
+        r#"<p lang={language}>{text}</p>"#,
+        r#"<p>"Inherited language"</p>"#,
+    ] {
+        assert!(check(source).warnings.is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn interactive_nesting_follows_each_containers_content_model() {
+    let nested = check(r#"<label>"Outer"<label>"Inner"</label></label>"#);
+    assert_eq!(nested.errors.len(), 1);
+    assert!(nested.errors[0]
+        .to_string()
+        .contains("<label> cannot be nested"));
+    for source in [
+        r#"<button><a href="/">"Home"</a></button>"#,
+        r#"<a href="/"><span><button>"Save"</button></span></a>"#,
+        r#"<a href="/"><span tabindex="-1">"Home"</span></a>"#,
+        r#"<button><span tabindex="0">"Add"</span></button>"#,
+    ] {
+        assert!(
+            check(source)
+                .errors
+                .iter()
+                .any(|e| e.to_string().contains("cannot appear")),
+            "{source}"
+        );
+    }
+    for source in [
+        r#"<details><summary>"More"</summary><a href="/">"Home"</a></details>"#,
+        r#"<label>"Country"<select><option>"USA"</option></select></label>"#,
+        r#"<a href="/"><input type="HIDDEN"/>"Home"</a>"#,
+        r#"<button><span tabindex={maybe_tabindex}>"Add"</span></button>"#,
+    ] {
+        assert!(check(source).errors.is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn check_required_numeric_aria_attributes_and_image_control_types() {
+    for source in [
+        r#"<div aria-valuemin="2" aria-valuemax="1"/>"#,
+        r#"<div aria-valuenow="11" aria-valuemax="10"/>"#,
+        r#"<div aria-valuenow="-1" aria-valuemin="0"/>"#,
+        r#"<div aria-colindex="0"/>"#,
+        r#"<div role="switch" aria-checked="mixed"/>"#,
+        r#"<input type="IMAGE" src="/x" />"#,
+    ] {
+        assert!(!check(source).errors.is_empty(), "{source}");
+    }
+}

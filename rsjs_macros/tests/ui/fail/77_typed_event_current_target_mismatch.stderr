@@ -1,7 +1,7 @@
 error[E0277]: event current-target marker `rsjs::web::dom::HtmlButtonElement` does not match binding target `rsjs::HtmlInputElement`
   --> tests/ui/fail/77_typed_event_current_target_mismatch.rs:13:30
    |
-13 |             <input on_input={on_input()} />
+13 |             <input on_input={on_input()} aria-label="Text" />
    |                              ^^^^^^^^ this event target marker is incompatible with the `on_*` binding
    |
    = note: parameterize the event type with `rsjs::web::dom::Document` for `on_document_*`, `rsjs::web::dom::Window` for `on_window_*`, or the bound element marker for a local handler; `dom::Any` is element-local only

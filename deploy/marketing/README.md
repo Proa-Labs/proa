@@ -25,7 +25,12 @@ continue to use the source Dockerfile.
    [site Dockerfile](../../proa_marketing/Dockerfile). The HTTP and Chromium
    checks run against the local image ID. They exercise the site, public
    assets, interactive pages, Node and Bun companions and the exact
-   `x-proa-revision` on `/readyz`.
+   `x-proa-revision` on `/readyz`. The [accessibility checks](accessibility-smoke.mjs)
+   run axe on five pages in light, dark and narrow views, including the
+   panels revealed by the home page tabs and the search results. They also
+   exercise keyboard navigation, returning focus after search and the menu
+   at 200% text size. Review inconclusive results in the log manually.
+   These checks run in the test container only.
 4. [release.py](release.py) tags that image ID, pushes it and pulls the
    registry manifest by digest. The pulled image ID must match the tested
    one. The only deployment input is an immutable

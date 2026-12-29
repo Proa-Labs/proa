@@ -112,14 +112,15 @@ impl ChunkEstimator {
                 }
             }
         }
-        if el.self_closing && el.children.is_empty() {
+        if (self.is_xml && el.self_closing) || (!self.is_xml && proa_dsl::parse::is_svg_leaf(&tag))
+        {
             self.push_static(2); // `/>`
             return;
         }
         self.push_static(1); // `>`
         self.walk_nodes(&el.children);
         // Only HTML has void elements; XML vocabularies can reuse their names.
-        if self.is_xml || !crate::fmt::html_void_element(&tag) {
+        if self.is_xml || !proa_dsl::parse::is_html_void_element(&tag) {
             // `</tag>`
             self.push_static(3 + tag.len());
         }
@@ -225,6 +226,17 @@ mod tests {
         assert_eq!(
             reports[0].largest_run,
             r#"<?xml version="1.0" encoding="UTF-8"?><link enabled="">"#.len()
+        );
+    }
+
+    #[test]
+    fn counts_end_tags_for_empty_non_void_elements() {
+        let root = proa_dsl::parse_str("<div /><br /><svg><path /></svg>").unwrap();
+        let mut estimator = ChunkEstimator::default();
+        estimator.walk_nodes(&root.nodes);
+        assert_eq!(
+            estimator.finish().0,
+            ["<div></div><br><svg><path/></svg>".len()]
         );
     }
 

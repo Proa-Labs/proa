@@ -28,14 +28,17 @@ impl<L: proa_core::DataLoader, B: WriteBuf> WebRenderSync<L, B> for ConditionalT
                 }}>
                     "Check count"
                 </button>
-                <input on_input={|event| {
-                    let next = event.value();
-                    if next == "" {
-                        text_state.set("empty");
-                    } else {
-                        text_state.set("filled");
-                    }
-                }} />
+                <input
+                    aria-label="Text"
+                    on_input={|event| {
+                        let next = event.value();
+                        if next == "" {
+                            text_state.set("empty");
+                        } else {
+                            text_state.set("filled");
+                        }
+                    }}
+                />
                 <span>{count_state.get()}</span>
                 <span>{text_state.get()}</span>
             </div>

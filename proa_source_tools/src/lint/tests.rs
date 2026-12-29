@@ -1842,6 +1842,68 @@ impl<B: WriteBuf> WebRenderSync<::proa_core::NoLoader, B> for Page {
 }
 
 #[test]
+fn accessibility_hints_share_html_spans_and_skip_xml() {
+    let source = r#"fn render() {
+    html_sync! {
+        <button><svg aria-hidden="true" /></button>
+        <input placeholder="Name" />
+    };
+    html! { <div on_click={save}>"Save"</div> };
+    xml_sync! { <button/><input/><div role="listbox" /> };
+    html_sync! { <button aria-label="Delete">"Remove"</button> };
+    html! { <input aria-label="Name" autocomplete="first-name" /> };
+    html! { <div aria-label="Gallery" /> };
+}"#;
+    let diagnostics = lint_file(Path::new("sample.rs"), source);
+    let hints = diagnostics
+        .iter()
+        .filter(|d| d.code.starts_with("a11y/"))
+        .map(|d| (d.code, d.line, d.column, d.severity))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        hints,
+        [
+            ("a11y/button-name", 3, 10, Severity::Info),
+            ("a11y/form-label", 4, 10, Severity::Info),
+            ("a11y/click-keyboard", 6, 18, Severity::Info),
+            ("a11y/label-in-name", 8, 26, Severity::Info),
+            ("a11y/autocomplete", 9, 38, Severity::Info),
+            ("a11y/prohibited-name", 10, 18, Severity::Info),
+        ]
+    );
+}
+
+#[test]
+fn css_accessibility_hints_only_review_literal_declarations() {
+    let source = r##"fn render() {
+    html_sync! {
+        <button style="width: 18px; height: 24px; background: #fff; COLOR: #CCC">"Buy"</button>
+        <a href="/" style="display:block; width:24px; height:23px">"Home"</a>
+        <button style="width: 24px; height: 24px; color:#111; background-color:#fff">"OK"</button>
+        <button disabled style="width:12px; color:#ccc; background:#fff">"Buy"</button>
+        <button style={css}>"Save"</button>
+        <span style="color:#ccc;background:#fff; background-image:url(x)">"Photo"</span>
+        <span style="background:#fff;color:var(--ink)">"Variable"</span>
+        <span style="color:#ccc;color:#000;background:#fff">"Cascade"</span>
+        <span style="color:#ccc;background:#fff">{child}</span>
+        <button _a11y_ok style="width:12px; color:#ccc; background:#fff">"OK"</button>
+        <div _a11y_ok role="listbox"></div>
+    };
+    xml_sync! { <button style="width:1px; color:#ccc; background:#fff">"OK"</button> };
+}"##;
+    let diagnostics = lint_file(Path::new("sample.rs"), source);
+    let hints = diagnostics
+        .iter()
+        .filter(|d| d.code.starts_with("a11y/"))
+        .map(|d| (d.code, d.line, d.severity))
+        .collect::<Vec<_>>();
+    assert!(hints.contains(&("a11y/text-contrast", 3, Severity::Info)));
+    assert!(hints.contains(&("a11y/target-size", 3, Severity::Info)));
+    assert!(hints.contains(&("a11y/target-size", 4, Severity::Info)));
+    assert_eq!(hints.len(), 3, "{hints:?}");
+}
+
+#[test]
 fn lint_reports_uncontrolled_static_listbox() {
     let source = r#"
 fn render() {
@@ -1867,7 +1929,7 @@ fn lint_allows_listbox_with_static_controller() {
 fn render() {
     html_sync! {
         <div>
-            <input id="search-input" aria-controls="search-results" />
+            <input id="search-input" aria-controls="preview search-results" />
             <div id="search-results" role="listbox"></div>
         </div>
     };

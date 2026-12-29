@@ -56,15 +56,20 @@ impl<L: DataLoader> WebRenderSync<L> for Hero {
                         action={cx.url("/")}
                         class="flex items-stretch mt-[40px] max-w-[720px] border border-line-strong"
                     >
-                        <div class="flex items-center py-0 px-[14px] text-[10px] tracking-[0.14em] text-ink4 border-r border-line">
+                        <label
+                            for="origin-lookup"
+                            class="flex items-center py-0 px-[14px] text-[10px] tracking-[0.14em] text-ink4 border-r border-line"
+                        >
                             "LOOK UP"
-                        </div>
+                            <span class="sr-only">" a website or IP address"</span>
+                        </label>
                         <input
+                            id="origin-lookup"
                             name="q"
                             value={self.query.as_str()}
                             placeholder="github.com"
                             autocomplete="off"
-                            class="flex-1 bg-transparent border-0 outline-0 py-[17px] px-[16px] text-ink font-mono text-[14px]"
+                            class="flex-1 bg-transparent border-0 py-[17px] px-[16px] text-ink font-mono text-[14px]"
                         />
                         {Button {
                             button_type: ButtonType::Submit,

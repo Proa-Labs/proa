@@ -204,7 +204,10 @@ html.dark .theme-toggle-sun {
 }
 
 @media (max-width: 720px) {
-  .search-trigger-label,
+  .search-trigger-label {
+    @apply sr-only;
+  }
+
   .search-trigger-kbds {
     display: none;
   }
@@ -591,6 +594,7 @@ rsjs-island {
 
 .site-header {
   position: sticky;
+  container: site-header / inline-size;
   top: 0;
   z-index: 50;
   border-bottom: 1px solid var(--docs-line);
@@ -824,11 +828,20 @@ rsjs-island {
   :root {
     --site-header-height: 3.5rem;
   }
+}
+
+/* Enlarged text can exhaust the header's space even on a desktop.
+   Switch to the menu before links move out of reach (WCAG 1.4.4). */
+@container site-header (max-width: max(800px, 50rem)) {
+  /* Keep the visible label as the button name in icon-only layouts.
+     https://www.w3.org/TR/WCAG22/#label-in-name */
+  .site-header .search-trigger-label {
+    @apply sr-only;
+  }
 
   .site-header .marketing-nav,
   .site-header .site-header-actions > a,
   .site-header .theme-toggle-button,
-  .site-header .search-trigger-label,
   .site-header .search-trigger-kbds {
     display: none;
   }
@@ -2401,7 +2414,8 @@ rsjs-island {
   }
 }
 
-@media (max-width: 800px) {
+/* The header menu can also be opened with enlarged desktop text. */
+@media screen {
   .site-drawer {
     flex-direction: column;
     position: fixed;
@@ -2508,7 +2522,9 @@ rsjs-island {
     padding: 1rem 0.5rem;
     border-top: 1px solid var(--docs-line);
   }
+}
 
+@media (max-width: 800px) {
   .docs-layout {
     --docs-article-gutter: 0px;
     grid-template-areas: "outline" "main";
@@ -3795,8 +3811,12 @@ rsjs-island {
 
 .proa-hero-tabs [data-tabs-trigger] {
   background: transparent !important;
-  color: #777169 !important;
+  color: #69635c !important;
   box-shadow: none !important;
+}
+
+.dark .proa-hero-tabs [data-tabs-trigger] {
+  color: #b5afa6 !important;
 }
 
 .proa-hero-tabs [data-tabs-trigger][data-state="active"] {

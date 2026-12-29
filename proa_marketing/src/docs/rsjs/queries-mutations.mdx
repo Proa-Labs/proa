@@ -404,7 +404,7 @@ impl<L: DataLoader> WebRender<L> for CartEditor {
 
             proa::html! {
                 <div>
-                    <input value={draft.get()} on_input={update_draft()} />
+                    <label>"Cart note"<input value={draft.get()} on_input={update_draft()} /></label>
                     <button
                         type="button"
                         disabled={save.is_pending()}

@@ -6,6 +6,9 @@ use rsjs_ir::client::{client_block_json, ClientObjectField, ClientType};
 
 fn test_analyzer() -> Analyzer {
     Analyzer {
+        skip_click_checks: false,
+        accessibility_warnings: Vec::new(),
+        element_spans: HashMap::new(),
         builder: IslandBuilder::new(),
         context_ident: syn::parse_quote!(cx),
         shared_stores: HashMap::new(),
@@ -4497,6 +4500,49 @@ fn authored_rsjs_marker_namespace_is_reserved_after_html_normalization() {
             "{message}"
         );
         assert!(message.contains("data-app-*"), "{message}");
+    }
+}
+
+#[test]
+fn missing_attribute_values_do_not_mask_other_diagnostics() {
+    let root: HtmlRoot = syn::parse_quote! { <img data_rsjs_key="reserved" alt src /> };
+    let Node::Element(element) = &root.nodes[0] else {
+        panic!("expected an image");
+    };
+    let mut analyzer = test_analyzer();
+    let id = analyzer.builder.element("img", None);
+    let errors = analyzer
+        .process_attributes(element, id)
+        .expect_err("reserved key and missing values must all fail")
+        .into_iter()
+        .map(|error| error.to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(errors.len(), 3);
+    assert!(errors[0].contains("data-rsjs-key"));
+    assert!(errors[1].contains("`alt` requires a value"));
+    assert!(errors[2].contains("`src` requires a value"));
+}
+
+#[test]
+fn accessibility_marker_never_bypasses_keyed_event_restrictions() {
+    for marker in [quote::quote! {}, quote::quote! { _a11y_ok }] {
+        let root: HtmlRoot = syn::parse_quote! {
+            <li key={item}><span #marker on_click={remove()}>"Remove"</span></li>
+        };
+        let Node::Element(element) = &root.nodes[0] else {
+            panic!("expected list item");
+        };
+        let mut analyzer = test_analyzer();
+        let parent = analyzer.builder.element("ul", None);
+        let error = analyzer
+            .lower_keyed_item_element(element, parent, "item", true, &mut None)
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("event handlers inside keyed list"),
+            "{error}"
+        );
     }
 }
 

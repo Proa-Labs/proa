@@ -364,6 +364,8 @@ fn expand_rsjs(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
             .collect();
     let analysis = analyze::analyze(&parsed)?;
     let analyze::AnalysisOutput {
+        accessibility_warnings,
+        element_spans,
         mut island,
         hir_sidecar,
         signal_initializers,
@@ -836,6 +838,7 @@ fn expand_rsjs(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
         &signal_initializers,
         &shared_state_initializers,
         emit_rust::ServerSources {
+            element_spans: Some(&element_spans),
             queries: &query_initializers,
             helpers: &direct_helper_edges,
             memos: &memo_sources,
@@ -950,6 +953,12 @@ fn expand_rsjs(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
     // completions, workspace rust-analyzer config ignores the `rsjs` attribute
     // macro so the analyzer can use its tolerant parser on the original body.
     let mut out = impl_tokens;
+    if !accessibility_warnings.is_empty() {
+        let warnings = accessibility_warnings
+            .iter()
+            .map(|warning| warning.into_tokens());
+        out.extend(quote! { const _: () = { #(#warnings)* }; });
+    }
     out.extend(component_abi_tokens);
     out.extend(component_payload_tokens);
     out.extend(component_edge_tokens);
@@ -4995,6 +5004,42 @@ mod tests {
                 "expected {rejected} not to match"
             );
         }
+    }
+
+    #[test]
+    fn rsjs_reports_click_only_controls_before_replacing_their_handlers() {
+        let out = expand_rsjs(
+            quote! { component, client },
+            quote! {
+                impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for KeyboardProbe {
+                    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+                        let labels = ["Today", "Tomorrow"];
+                        let open = rsjs::signal(false);
+                        html_sync! {
+                            <section>
+                                <button on_click={|_| open.set(true)}>"Open"</button>
+                                <div aria-hidden="true" on_click={|_| open.set(false)} />
+                                <div inert><span on_click={|_| open.set(false)}>"Backdrop"</span></div>
+                                <span on_click={|_| open.set(false)}>"Close"</span>
+                                {if open.get() {
+                                    html_sync! { <span on_click={|_| open.set(false)}>"Hide"</span> }
+                                } else {
+                                    html_sync! { <button on_click={|_| open.set(true)}>"Show"</button> }
+                                }}
+                                {for label in labels {
+                                    html_sync! { <div on_click={|_| open.set(true)}>{rsjs::server_only(label)}</div> }
+                                }}
+                            </section>
+                        }
+                        .render(cx)
+                    }
+                }
+            },
+        )
+        .unwrap()
+        .to_string();
+        assert_eq!(out.matches("a11y/click-keyboard").count(), 3, "{out}");
+        assert!(out.contains("WCAG 2.1.1"));
     }
 
     #[test]

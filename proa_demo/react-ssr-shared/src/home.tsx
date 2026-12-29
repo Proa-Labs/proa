@@ -200,7 +200,7 @@ function RailCard({
   }
 
   return (
-    <a href={href} className="home-rail-card group">
+    <div className="home-rail-card group">
       <div className="air-card-image relative aspect-[1.03/1] bg-[var(--air-soft)]">
         <AirImage
           src={image}
@@ -215,13 +215,14 @@ function RailCard({
         <button
           className="heart-btn absolute right-3 top-3"
           aria-label="Save to favorites"
+          aria-pressed="false"
         >
           <HeartSvg />
         </button>
       </div>
       <div className="mt-3">
         <p className="truncate text-[17px] font-medium leading-5 text-[#222]">
-          {title}
+          <a href={href} className="air-card-link">{title}</a>
         </p>
         <p className="mt-1 text-[15px] leading-5 text-[var(--air-muted)]">
           {label}
@@ -232,7 +233,7 @@ function RailCard({
           <span>{rating}</span>
         </p>
       </div>
-    </a>
+    </div>
   );
 }
 
@@ -439,7 +440,7 @@ export function HomePage({ data }: { data?: Partial<HomePageData> } = {}) {
               >
                 <GlobeSvg />
               </button>
-              <button className="air-search-pill flex items-center gap-3 rounded-full border border-[var(--air-line)] bg-white pl-3 pr-2.5 py-1.5">
+              <button aria-label="Account menu" className="air-search-pill flex items-center gap-3 rounded-full border border-[var(--air-line)] bg-white pl-3 pr-2.5 py-1.5">
                 <svg
                   xmlns="http://www.w3.org/2000/svg"
                   width="16"
