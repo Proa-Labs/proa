@@ -201,11 +201,14 @@ html_sync! {
 
 ## Rendering happens on the server
 
-Everything on this page renders on the server. That is not a mode you select per
-route or per component: a component writes bytes into the response, the reader
-gets a complete page, and nothing on it needs JavaScript to appear. There is no
-hydration pass by default, and a page ships no client JavaScript at all until you
-add an [island](/docs/guides/islands), which is opt-in per component.
+Proa renders HTML on the server. A direct visit returns a complete document
+that the browser can display without JavaScript. Components need no hydration
+by default. Add an [island](/docs/guides/islands) to make a component interactive.
+
+Pages that share a `.layout()` can also use [built-in client-side navigation](/docs/framework/linking#persistent-layouts).
+`FrameworkBuilder` includes the navigation module for these Pages even when
+they have no islands. It keeps matching layouts mounted while the browser
+updates the Page inside them.
 
 ## Choosing a render trait
 

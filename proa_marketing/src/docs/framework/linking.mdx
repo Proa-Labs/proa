@@ -1,10 +1,12 @@
 ---
 title: Linking and navigating
-description: Get SPA-like navigation from ordinary links. Shared layouts stay mounted between Pages, and you choose when to reload the whole document.
-keywords: [cx.url, "cx.url()", base_path, BasePath, AppUrl, link, navigation, SPA, "single-page app", "client-side navigation", "soft navigation", "Navigation API", "persistent layouts", "data-proa-reload", "proa:render"]
+description: Proa has built-in client-side navigation for Pages that share a layout. Learn how persistent layouts and partial rendering work with ordinary links.
+keywords: [cx.url, "cx.url()", base_path, BasePath, AppUrl, link, navigation, SPA, "single-page app", "client-side navigation", "soft navigation", "Navigation API", "persistent layouts", "partial rendering", "data-proa-reload", "proa:render"]
 ---
 
-Use an anchor tag. When two Pages share a [`.layout()`](/docs/framework/page-router#share-navigation-with-a-layout), the link behaves like one in a single-page app: the layout stays on screen and only the content inside it changes. This is built in. You write no client router, and the server still renders every Page.
+Proa has **built-in client-side navigation** for Pages that share a [`.layout()`](/docs/framework/page-router#share-navigation-with-a-layout). `FrameworkBuilder` serves a JavaScript module that handles ordinary links with the browser’s [Navigation API](#browser-support). You can use it without a special link component or Turbo Drive.
+
+In a supported browser, try [switching guides in the same section](#keeping-the-docs-sidebar-in-place). A [persistent layout](#persistent-layouts) preserves the sidebar’s scroll position. The browser uses [partial rendering](#partial-rendering) to replace the article.
 
 ```rust filename="src/components/nav.rs"
 html_sync! {
@@ -17,7 +19,7 @@ html_sync! {
 
 ## Why there is no Link component
 
-Every link has a real URL. It works before JavaScript loads, in a new tab and when a crawler follows it. If both Pages share a layout, Proa can [keep that part of the screen in place](#persistent-layouts).
+Axum matches the URL on the server. You register each route once, and the browser follows an ordinary `<a>` tag. The same link loads a complete document in a new tab, before JavaScript loads, or when the Pages have no matching layout.
 
 ## Resolving URLs with `cx.url` under a path prefix
 
@@ -115,7 +117,7 @@ returns the error before that row is written.
 
 ## Persistent layouts
 
-Imagine scrolling down a long list of projects, opening a folder and selecting a file. A full page load builds a fresh sidebar. You lose the open folder and have to scroll back to the file. Put the sidebar in a layout and the file in its child `Outlet`. Proa can then change the file while keeping the sidebar you are using.
+A **persistent layout** keeps the same elements mounted in the browser as you move between Pages. Put shared controls such as the sidebar in [`.layout()`](/docs/framework/page-router#share-navigation-with-a-layout). Put the changing content in its child `Outlet`.
 
 ```rust filename="src/app/workspace/mod.rs"
 Router::new()
@@ -133,7 +135,13 @@ html_sync! {
 }
 ```
 
-`FrameworkBuilder` includes the navigation module on Pages with a layout. In a [supported browser](#browser-support), the module intercepts the browser's own [`navigate` event](https://developer.mozilla.org/en-US/docs/Web/API/Navigation/navigate_event) when you follow the link and requests the destination from the same server. Extractors and access checks still run. The browser compares the layouts in the two server responses, starting at the outside. It replaces the contents of the deepest matching outlet and updates the title and page metadata.
+### Partial rendering
+
+Follow the Billing link for the same account. The URL changes and the billing details replace the overview. The browser keeps the same document and sidebar. This is a **soft navigation**.
+
+**Partial rendering** describes what changes in the browser. Proa compares the layouts from the outside in, keeps the ones that match, and replaces the content of the deepest shared `Outlet`. It also updates the title and page metadata. If no layout matches, the browser loads a new document.
+
+By default, the server still runs extractors and access checks and renders the destination on each visit. The sidebar can stay mounted even when the server sends fresh HTML for it. [Reusing a public Page](#reusing-a-public-page) is a separate opt-in.
 
 | Where you go | What stays mounted |
 |---|---|
@@ -150,7 +158,7 @@ RSJS disposes islands in the outgoing content and starts the new islands. A visi
 
 ### Browser support
 
-Layout visits use the browser's [Navigation API](https://developer.mozilla.org/en-US/docs/Web/API/Navigation_API), so the browser keeps control of the address bar, history and the Stop button.
+Proa uses the browser’s [Navigation API](https://developer.mozilla.org/en-US/docs/Web/API/Navigation_API) to intercept the [`navigate` event](https://developer.mozilla.org/en-US/docs/Web/API/Navigation/navigate_event) for eligible links. The browser keeps control of the address bar, history and the Stop button.
 
 | Browser | First version with layout visits |
 |---|---|
@@ -320,7 +328,9 @@ The browser handles scrolling to a heading and restoring your place on Back and 
 
 ## Using Turbo Drive instead
 
-You don't need another library for SPA-like navigation between Pages that share a layout. If your site already uses [Turbo Drive](https://turbo.hotwired.dev/handbook/drive), or you want similar navigation in older browsers, Turbo works with Proa's existing HTML responses. It is not bundled with Proa. It intercepts eligible same-origin links, fetches the destination document, replaces the `<body>`, merges the `<head>`, and updates browser history. The server still owns routing and renders every destination; if JavaScript is unavailable, the anchors continue to perform normal document navigation.
+Proa’s [persistent layouts](#persistent-layouts) work without Turbo. [Turbo Drive](https://turbo.hotwired.dev/handbook/drive) is an optional alternative for sites that already use it or need SPA-like navigation in older browsers.
+
+Turbo intercepts eligible same-origin links, fetches the destination document, replaces the `<body>`, merges the `<head>`, and updates browser history. To preserve a specific element across Turbo visits, see [Turbo’s permanent elements](https://turbo.hotwired.dev/handbook/building#persisting-elements-across-page-loads).
 
 Install Turbo and import it once from your browser entry module:
 

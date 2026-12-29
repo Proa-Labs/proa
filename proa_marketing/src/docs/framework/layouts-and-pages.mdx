@@ -1,12 +1,14 @@
 ---
 title: Layouts and Pages
-description: Build a shop with .page(), .page_html(), .layout() and .document(). See what stays in place when a visitor follows a link.
-keywords: [PageRoutes, "src/app", ".layout()", ".document()", Outlet, ComponentRole, PAGE, LAYOUT, "nested layouts", "persistent layouts", Shell]
+description: Build a shop with .page(), .page_html(), .layout() and .document(). Use a persistent layout to keep the sidebar open between Pages.
+keywords: [PageRoutes, "src/app", ".layout()", ".document()", Outlet, ComponentRole, PAGE, LAYOUT, "nested layouts", "persistent layouts", "partial rendering", Shell]
 ---
 
-Open a shop's product list, expand the delivery information and choose a product. The product details should replace the list. The delivery information should stay open.
+Open the shop, expand **Delivery** in the sidebar and choose a product. The product details replace the catalog while Delivery stays open.
 
-Put the shop sidebar in a **layout** and the changing content in a **Page**. A **document** supplies the outer HTML, including the head and body. Here is the entire route tree for the shop.
+Put the sidebar in a [persistent layout](/docs/framework/linking#persistent-layouts) and the changing content in a **Page**. A **document** supplies the outer HTML, including the head and body.
+
+Register the Pages on the router, then call `.layout(ShopLayout)` once. Proa wraps each matching Page in `ShopLayout` for you. Here is the entire route tree for the shop.
 
 ```rust filename="src/app/mod.rs" check="shop/mod"
 mod catalog;
@@ -37,7 +39,7 @@ The router assigns each component its role. **Leave `const ROLE` out of the shop
 
 ![SiteDocument owns the head and body. ShopLayout keeps its sidebar while the outlet changes from Catalog at /shop to ProductPage at /shop/products/42.](public/images/docs/nested-layouts-content.svg)
 
-To run this example, use the [manifest](/docs/framework/page-router#organize-the-app) and [main.rs](/docs/framework/page-router#start-the-server) from the Page router guide. Replace its `src/app/` folder with the four files on this page and [product.rs](/docs/framework/routing#give-a-new-page-a-url) from Routing. The documentation tests compile this exact combination.
+Start with the [setup commands](/docs/framework/page-router#organize-the-app) and [src/main.rs](/docs/framework/page-router#start-the-server) from the Page router guide. For the shop, put the four files on this page and [product.rs](/docs/framework/routing#give-a-new-page-a-url) from Routing in `src/app/`.
 
 ## Create a Page
 
@@ -162,7 +164,9 @@ impl<C: WebRender> WebRender for SiteDocument<C> {
 
 ## Connect Pages to routes
 
-Run `cargo run` and open `http://127.0.0.1:3000/shop`. Expand **Delivery**, follow **Product 42**, then press Back. In a [supported browser](/docs/framework/linking#persistent-layouts), the title and main content change while Delivery stays open. Refresh the tab to see a fresh document.
+Run `cargo run` and open `http://127.0.0.1:3000/shop`. Expand **Delivery**, follow **Product 42**, then press Back.
+
+In a [supported browser](/docs/framework/linking#browser-support), `ShopLayout` keeps the same `<aside>` element, so Delivery stays open. The browser replaces the Page at `{self.0}` and updates the tab title. This is [partial rendering](/docs/framework/linking#partial-rendering). Refresh the tab to load a fresh document.
 
 | Request | What to look for |
 | --- | --- |

@@ -5,7 +5,9 @@ description: Register Pages in src/app, share a URL prefix, and read a path para
 keywords: [PageRoutes, "src/app", ".page()", ".page_html()", ".nest()", routes.rs, router_from_spec, "Route::endpoint", "proa:route-specs", "file-based routing", "filesystem routing", "src/pages", "path parameters"]
 ---
 
-A visitor opens `/shop/products/42`. Which Rust component runs? Start in `src/app/mod.rs` and follow the path from the outer router to the Page.
+A visitor opens `/shop/products/42`. Which Rust component runs? In a new Proa site, start in `src/app/mod.rs`. You register URLs explicitly on an Axum router. The file tree organizes your code.
+
+Follow the path from the outer router to the Page.
 
 ```rust filename="src/app/mod.rs"
 use axum::Router;
@@ -33,12 +35,12 @@ Import `proa::axum::PageRoutes` in the module that builds the router. Pick the m
 | --- | --- |
 | `.page("/", Catalog)` | HTML at `/shop` and [Markdown](/docs/framework/content-negotiation) at `/shop/index.md` |
 | `.page_html("/products/{id}", ProductPage)` | HTML at URLs such as `/shop/products/42` |
-| `.layout(ShopLayout)` | A shared wrapper around both Pages above it |
+| `.layout(ShopLayout)` | A [persistent layout](/docs/framework/linking#persistent-layouts) shared by both Pages above it |
 | `.route("/cart", post(add_item))` | An ordinary [Axum handler](/docs/framework/route-handlers) for a form submission |
 
-`.nest()` groups URLs. `.layout()` groups what people see. Use either one on its own or combine them. A `.route()` handler still controls its own response.
+`.nest()` groups URLs. `.layout()` groups what people see. Here, both shop Pages share `ShopLayout`. Proa’s [built-in navigation](/docs/framework/linking#partial-rendering) can keep the sidebar in place while a visitor moves from the catalog to a product. A `.route()` handler still controls its own response.
 
-For a complete runnable app, follow [Page router](/docs/framework/page-router). To build this shop, save the product file below and continue with [Layouts and Pages](/docs/framework/layouts-and-pages). Use a checkout containing `PageRoutes` for both examples. The published `proa` 0.4.5 predates this API.
+To run the shop, start with the [setup commands](/docs/framework/page-router#organize-the-app) from the Page router guide. Save the product file below and follow [Layouts and Pages](/docs/framework/layouts-and-pages) for the rest of the shop.
 
 ## Give a new page a URL
 

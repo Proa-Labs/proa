@@ -8,6 +8,8 @@ A person opens `/guide` and sees a formatted page with navigation. A tool opens 
 
 Register the component once with [`.page()`](/docs/framework/page-router). Proa also registers `/guide.md` for clients that need a link they can follow without setting headers.
 
+To run this example, use the [setup commands](/docs/framework/page-router#organize-the-app) and [src/main.rs](/docs/framework/page-router#start-the-server) from the Page router guide. Put the three files on this page in `src/app/`.
+
 ```rust filename="src/app/mod.rs" check="formats/mod"
 mod guide;
 mod issue;
@@ -66,23 +68,6 @@ impl MdRenderSync for GuidePage {
 }
 ```
 
-Try all three requests with the [server from the Page router guide](/docs/framework/page-router#start-the-server).
-
-```bash
-curl -i http://127.0.0.1:3000/guide
-curl -i -H 'Accept: text/markdown' http://127.0.0.1:3000/guide
-curl -i http://127.0.0.1:3000/guide.md
-```
-
-The first response advertises the other format. The next two return the same Markdown heading and paragraph.
-
-```http
-HTTP/1.1 200 OK
-Content-Type: text/html; charset=utf-8
-Vary: Accept
-Link: </guide.md>; rel="alternate"; type="text/markdown"
-```
-
 ## Dynamic routes
 
 The last segment of the registered pattern determines the Markdown URL. An index or a final capture needs a separate `index.md` segment. That keeps the captured value intact, even if the value already contains a dot.
@@ -118,6 +103,25 @@ impl MdRenderSync for Issue {
 ```
 
 `.page_html()` adds no Markdown URL. Use it for a catch-all such as `/files/{*path}` because that capture consumes every remaining segment. Registering a catch-all with `.page()` fails at startup.
+
+## Try the requests
+
+Run `cargo run` in the project directory. In another terminal, request the same guide three ways.
+
+```bash
+curl -i http://127.0.0.1:3000/guide
+curl -i -H 'Accept: text/markdown' http://127.0.0.1:3000/guide
+curl -i http://127.0.0.1:3000/guide.md
+```
+
+The first response advertises the other format. The next two return the same Markdown heading and paragraph.
+
+```http
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+Vary: Accept
+Link: </guide.md>; rel="alternate"; type="text/markdown"
+```
 
 ## Pages that load data
 

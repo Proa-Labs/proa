@@ -1,14 +1,12 @@
 ---
 title: Page router
 description: Register Pages on an Axum router, share a layout across a section, and serve HTML and Markdown from one component.
-keywords: [PageRoutes, "src/app", ".page()", ".page_html()", ".layout()", ".document()", Outlet, PageState, Shell, route_url, "app router", SPA, "client-side navigation", "persistent layouts", without_layout_navigation]
+keywords: [PageRoutes, "src/app", ".page()", ".page_html()", ".layout()", ".document()", Outlet, PageState, Shell, route_url, "app router", SPA, "client-side navigation", "persistent layouts", "partial rendering", without_layout_navigation]
 ---
 
 Suppose a project has a web page and a Markdown version. If you add a navigation bar, every project page should pick it up. If you restrict access, the same rule needs to protect both versions. With `PageRoutes`, you register the project once and put the shared behavior on the router that owns it.
 
-**Using `proa` 0.4.5?** That release predates `PageRoutes`. Keep using your
-[route table](/docs/framework/routing#route-specifications) in `src/routes.rs`
-or [run this example from a source checkout](#organize-the-app).
+You can [run this example](#organize-the-app) with Cargo and [Proa from crates.io](https://crates.io/crates/proa).
 
 ```rust filename="src/app/mod.rs" check="app/mod"
 mod document;
@@ -44,23 +42,20 @@ Follow a request for `/projects/atlas`. Axum captures `atlas` and passes it to `
 
 ## Organize the app
 
-To run this example from source, create `examples/projects/` in a [Proa checkout](https://github.com/Proa-Labs/proa) that contains this guide. Save the manifest there and put the five Rust files under `examples/projects/src/`. The documentation tests compile those files together using this manifest.
+With [Rust 1.98 or newer](/docs#1-install-proa), create a project and add the dependencies.
 
-```toml filename="Cargo.toml" check="manifest"
-[workspace]
-
-[package]
-name = "projects"
-version = "0.1.0"
-edition = "2024"
-
-[dependencies]
-proa = { path = "../../proa", features = ["axum"] }
-axum = { version = "0.8" }
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
+```bash check="setup"
+cargo new projects --bin
+cd projects
+mkdir src/app
+cargo add proa --features axum
+cargo add axum@0.8
+cargo add tokio@1 --features macros,net,rt-multi-thread
 ```
 
-The empty `[workspace]` table keeps this example independent of the repository's workspace members. In an existing application, enable the `axum` feature on a version of `proa` that exports `PageRoutes`.
+In a new project, `cargo add proa` selects the latest compatible release from crates.io and writes the dependency to `Cargo.toml`. The `axum` feature enables `PageRoutes`. Cargo saves the resolved versions in `Cargo.lock` for repeatable builds.
+
+Save the router above as `src/app/mod.rs`. Copy the remaining four files from this guide, replacing the generated `src/main.rs` with the [server](#start-the-server).
 
 ```text
 src/
@@ -166,11 +161,11 @@ impl<C: WebRender> WebRender for Projects<C> {
 
 The router supplies an `Outlet` as the child. It can contain a synchronous or streaming Page, so a router layout implements `WebRender`. In this example the layout supplies a title template, the Page supplies `atlas`, and the resulting browser title is `atlas | Projects`.
 
-Open Atlas and select Orbit. In a [browser that supports the Navigation API](/docs/framework/linking#browser-support), the same `<nav>` stays on screen while the project and title change. The browser replaces the content inside `Projects` at `{self.0}`. All projects goes to `/`, which sits outside this layout and loads a new document.
+Open **Atlas** and select **Orbit**. In a [browser that supports the Navigation API](/docs/framework/linking#browser-support), `Projects` acts as a [persistent layout](/docs/framework/linking#persistent-layouts). The browser keeps the same `<nav>` and uses [partial rendering](/docs/framework/linking#partial-rendering) to replace the Page at `{self.0}`. The title changes too. **All projects** goes to `/`, which sits outside this layout and loads a new document.
 
 With `FrameworkBuilder`, `.layout()` supplies this behavior automatically. If you assemble a custom Axum stack, apply `context.wrap(routes)` once to the combined Page router, where `context` is your `RouteContextLayer`. This also serves the versioned navigation module. A plain `routes.layer(context)` keeps ordinary document visits.
 
-Every visit goes through the server. When the account, permissions or other visible layout data changes, Proa replaces the affected layout too. See [persistent layouts](/docs/framework/linking#persistent-layouts) for nested sections, island state and how to force a full reload.
+By default, the server renders the destination on each visit. If the account or permissions change the sidebar’s markup, Proa replaces the affected layout too. You can [request a full reload](/docs/framework/linking#choosing-a-full-document-visit) for an individual link.
 
 ## Choose the document
 
@@ -224,7 +219,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Run `cargo run` from `examples/projects/`, then try all three requests in another terminal. The first response advertises its Markdown URL in the `Link` header. The last two print the same heading.
+From the `projects` directory, start the server.
+
+```bash
+cargo run
+```
+
+Open [Atlas](http://127.0.0.1:3000/projects/atlas) in your browser or try these requests in another terminal. The first response advertises its Markdown URL in the `Link` header. The last two print the same heading.
 
 ```bash
 curl -i http://127.0.0.1:3000/projects/atlas
@@ -256,6 +257,8 @@ For stateful routers, implement `PageState` to choose a loader for each request.
 [Desk](https://github.com/Proa-Labs/proa/tree/main/examples/desk/src/app) shows a workspace layout that rejects an unknown account and shares one account lookup with its billing Page. Run `cargo run -p proa_desk` from the repository root.
 
 ## Migrate one section at a time
+
+`PageRoutes` first shipped in [Proa 0.4.6](https://crates.io/crates/proa/0.4.6). If your app uses an older version, [upgrade Proa](/docs/guides/upgrading) and enable the `axum` feature. You can keep the [route table](/docs/framework/routing#route-specifications) in `src/routes.rs` while you add Pages.
 
 1. Keep the existing HTML and Markdown renderers together. Move the title and canonical URL into the Page's `render_head` if the handler supplied them.
 2. Replace the GET handler and its explicit Markdown route with one `.page` call. Check the table above before removing an old alias. Keep a compatibility route for any different public URL.

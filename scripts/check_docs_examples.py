@@ -20,6 +20,13 @@ DOCS = ROOT / "proa_marketing/src/docs"
 CODE = re.compile(r'^```(\w+)([^\n]*)\n(.*?)^```[ \t]*$', re.M | re.S)
 CHECK = re.compile(r'\bcheck="(\w+(?:/\w+)*)"')
 
+# Check the guide against these arguments. Never execute shell text from MDX.
+ROUTER_DEPS = (
+    ("proa", "--features", "axum"),
+    ("axum@0.8",),
+    ("tokio@1", "--features", "macros,net,rt-multi-thread"),
+)
+
 
 def check_corpus(project, env):
     project.mkdir()
@@ -115,24 +122,44 @@ def check(project, group, modules, dependencies, cli, env, config_imports=""):
     subprocess.run(command, cwd=project, env=env, check=True)
 
 
-def check_page_router(project, files, pages, env):
-    # Use the guide's own manifest and module tree. target/<temp>/ has the
-    # same depth as examples/projects/, so its relative path works verbatim.
-    expected = {"Cargo.toml", "src/main.rs", "src/app/mod.rs", *pages}
+def check_page_router(workspace, files, pages, env):
+    expected = {"src/main.rs", "src/app/mod.rs", *pages}
     if files.keys() != expected:
         raise ValueError(f"Page router guide has unexpected or missing files: {sorted(expected ^ files.keys())}")
+
+    # Keep cargo new from adding the example to the repository workspace.
+    (workspace / "Cargo.toml").write_text('[workspace]\nresolver = "3"\n')
+    subprocess.run(["cargo", "new", "projects", "--bin", "--vcs", "none"], cwd=workspace, env=env, check=True)
+    project = workspace / "projects"
+    (project / "src/app").mkdir()
+    for args in ROUTER_DEPS:
+        subprocess.run(["cargo", "add", *args], cwd=project, env=env, check=True)
     for name, body in files.items():
-        path = project / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(body)
-    print(f"Compiling the Page router example with {', '.join(sorted(pages))}", flush=True)
-    subprocess.run(["cargo", "check"], cwd=project, env=env, check=True)
+        (project / name).write_text(body)
+
+    def locked_proa():
+        packages = tomllib.loads((workspace / "Cargo.lock").read_text())["package"]
+        return next(package for package in packages if package["name"] == "proa")
+
+    released = locked_proa()
+    if released.get("source") != "registry+https://github.com/rust-lang/crates.io-index":
+        raise ValueError("Expected the Page router guide to use proa from crates.io")
+    print(f"Checking {', '.join(sorted(pages))} with proa {released['version']} and the checkout", flush=True)
+    subprocess.run(["cargo", "check", "--locked"], cwd=project, env=env, check=True)
+
+    # Switch only the temporary project to the checkout. A [patch] could
+    # silently leave the published crate in use on a new minor version.
+    subprocess.run(["cargo", "add", "--path", ROOT / "proa"], cwd=project, env=env, check=True)
+    if "source" in locked_proa():
+        raise ValueError("Cargo did not select the local proa candidate for the Page router guide")
+    subprocess.run(["cargo", "check", "--locked"], cwd=project, env=env, check=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", type=Path, required=True)
     args = parser.parse_args()
+    router_setups = []
     router_files = {}
     walkthroughs = {"shop": {}, "formats": {}}
     groups = {name: defaultdict(list) for name in ("doc-islands", "doc-framework")}
@@ -144,9 +171,10 @@ def main():
             group, _, module = name.partition("/")
             if group in walkthroughs or page == DOCS / "framework/page-router.mdx":
                 files = walkthroughs.get(group, router_files)
-                if language == "toml" and name == "manifest":
-                    filename = "Cargo.toml"
-                elif language == "rust":
+                if language == "bash" and name == "setup":
+                    router_setups.append(body.splitlines())
+                    continue
+                if language == "rust":
                     filename = f"src/app/{module}.rs" if group in walkthroughs else f"src/{name}.rs"
                 else:
                     raise ValueError(f"{page}: unexpected example {name}")
@@ -164,6 +192,11 @@ def main():
                 groups["doc-framework"][name].append(body)
             else:
                 groups["doc-islands"][name].append(body)
+
+    setup = ["cargo new projects --bin", "cd projects", "mkdir src/app"]
+    setup.extend("cargo add " + " ".join(args) for args in ROUTER_DEPS)
+    if router_setups != [setup]:
+        raise ValueError("Expected one checked Page router setup with these commands:\n" + "\n".join(setup))
 
     # Keep the low-level README dependencies out of the facade-only guide build.
     readme = (ROOT / "rsjs/README.md").read_text()
@@ -202,7 +235,7 @@ def main():
         hooks, config_imports = check_corpus(project / "syntax", env)
         shared = {"src/app/layout.rs", "src/app/document.rs"}
         check_page_router(project, router_files, shared | {"src/app/project.rs"}, env)
-        # Each walkthrough reuses the guide's manifest and main.rs. Compile
+        # Each walkthrough reuses the guide's setup and main.rs. Compile
         # it in a fresh tree so no modules from the previous example leak in.
         for group, expected in [
             ("shop", shared | {"src/app/catalog.rs", "src/app/product.rs"}),
@@ -210,8 +243,7 @@ def main():
         ]:
             with tempfile.TemporaryDirectory(dir=scratch, prefix=f"proa-doc-{group}-") as root:
                 files = walkthroughs[group]
-                for name in ("Cargo.toml", "src/main.rs"):
-                    files[name] = router_files[name]
+                files["src/main.rs"] = router_files["src/main.rs"]
                 check_page_router(Path(root), files, expected, env)
         groups["doc-framework"].update(hooks)
         check(project / "framework", "doc-framework", groups["doc-framework"], framework_deps, args.cli.resolve(), env)
