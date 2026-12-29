@@ -16,6 +16,11 @@ type Env = BTreeMap<String, Value>;
 pub(super) struct MarkdownScopes {
     pub block: Option<MarkdownBlock>,
     pub inline_children: Vec<(MarkdownChild, SourceRange)>,
+    // Receiver identities of values rendered directly. Content coverage
+    // alone cannot tell Section from &Section or label(Section).
+    pub receivers: Vec<String>,
+    // Only method calls allow Rust to borrow the receiver implicitly.
+    pub method_call: bool,
     // A return before the first block can select an inline representation.
     pub exits_inline: bool,
 }
@@ -49,12 +54,57 @@ struct Value {
     template: bool,
     elements: Vec<Value>,
     fields: BTreeMap<String, Value>,
+    // Mutability of each reference around a struct or tuple, inside out.
+    // A pattern borrows its fields implicitly, but a field access does not.
+    pattern_borrows: Vec<bool>,
     /// A proven Proa metadata handle; mutations here do not write the body.
     metadata: bool,
     /// A deferred callback/future; handing it to opaque code may execute writes.
     callback: bool,
 }
 impl Value {
+    fn borrow(&mut self, mutable: bool) {
+        if !self.fields.is_empty() || !self.elements.is_empty() {
+            self.pattern_borrows.push(mutable);
+        }
+        for ty in &mut self.markdown.receivers {
+            ty.insert_str(0, if mutable { "&mut " } else { "&" });
+        }
+    }
+
+    fn dereference(&mut self) {
+        self.pattern_borrows.pop();
+        // Do not guess the target of a user-defined Deref implementation.
+        self.markdown.receivers.retain_mut(|ty| {
+            if let Some(inner) = ty.strip_prefix("&mut ").or_else(|| ty.strip_prefix('&')) {
+                *ty = inner.to_owned();
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    /// Content can flow through a helper even when its result is plain text.
+    /// Retain control flow, but only infer scopes for known render adapters.
+    fn without_markdown_output(mut self) -> Self {
+        self.clear_markdown_output();
+        self
+    }
+
+    fn clear_markdown_output(&mut self) {
+        self.markdown = MarkdownScopes {
+            exits_inline: self.markdown.exits_inline,
+            ..MarkdownScopes::default()
+        };
+        // A helper can also change a field's type or ownership. Keep its
+        // content provenance without inferring a later binding's receiver.
+        self.pattern_borrows.clear();
+        for child in self.fields.values_mut().chain(&mut self.elements) {
+            child.clear_markdown_output();
+        }
+    }
+
     fn append(&mut self, other: Value) {
         if !self.markdown.always_block() {
             self.markdown.exits_inline |= other.markdown.exits_inline;
@@ -66,6 +116,8 @@ impl Value {
         self.markdown
             .inline_children
             .extend(other.markdown.inline_children);
+        self.markdown.method_call |= other.markdown.method_call;
+        self.markdown.receivers.extend(other.markdown.receivers);
         self.parts.extend(other.parts);
         self.boundaries.extend(other.boundaries);
         self.deps.extend(other.deps);
@@ -231,16 +283,33 @@ fn predicate_expression(expr: &Expr, env: &Env) -> Option<String> {
         _ => None,
     }
 }
+fn bind_field(parent: &Value, pat: &Pat, mut field: Value, env: &mut Env) {
+    let explicit = matches!(pat, Pat::Reference(_))
+        || matches!(pat, Pat::Ident(p) if p.by_ref.is_some() || p.mutability.is_some());
+    if !explicit && !parent.pattern_borrows.is_empty() {
+        field.borrow(parent.pattern_borrows.iter().all(|mutable| *mutable));
+    }
+    bind(pat, field, env);
+}
+
 fn bind(pat: &Pat, value: Value, env: &mut Env) {
     match pat {
         Pat::Ident(p) => {
-            env.insert(p.ident.to_string(), value.clone());
+            let mut binding = value.clone();
+            if p.by_ref.is_some() {
+                binding.borrow(p.mutability.is_some());
+            }
+            env.insert(p.ident.to_string(), binding);
             if let Some((_, pattern)) = &p.subpat {
                 bind(pattern, value, env);
             }
         }
         Pat::Type(p) => bind(&p.pat, value, env),
-        Pat::Reference(p) => bind(&p.pat, value, env),
+        Pat::Reference(p) => {
+            let mut value = value;
+            value.dereference();
+            bind(&p.pat, value, env);
+        }
         Pat::Struct(p) => {
             for field in &p.fields {
                 let member = syntax(&field.member);
@@ -266,7 +335,7 @@ fn bind(pat: &Pat, value: Value, env: &mut Env) {
                     v.parts.clear();
                     v.predicate = None;
                 }
-                bind(&field.pat, v, env);
+                bind_field(&value, &field.pat, v, env);
             }
         }
         Pat::Tuple(p) => {
@@ -293,7 +362,7 @@ fn bind(pat: &Pat, value: Value, env: &mut Env) {
                     v.parts.clear();
                     v.predicate = None;
                 }
-                bind(pat, v, env);
+                bind_field(&value, pat, v, env);
             }
         }
         _ => {
@@ -360,7 +429,14 @@ impl Analyzer<'_> {
         }
     }
     fn part(&self, key: ContentKey, expr: &Expr, override_range: Option<&SourceRange>) -> Value {
+        let mut markdown = MarkdownScopes::default();
+        if matches!(self.target.syntax, TemplateSyntax::Markdown) {
+            if let ContentKey::Child { ty, .. } = &key {
+                markdown.receivers.push(ty.clone());
+            }
+        }
         Value {
+            markdown,
             deps: key.inputs(),
             parts: vec![Contribution {
                 key,
@@ -604,9 +680,15 @@ impl Analyzer<'_> {
         match expr {
             Expr::Paren(p) => self.expr(&p.expr, env, override_range),
             Expr::Group(g) => self.expr(&g.expr, env, override_range),
-            Expr::Reference(r) => self.expr(&r.expr, env, override_range),
+            Expr::Reference(r) => {
+                let mut value = self.expr(&r.expr, env, override_range);
+                value.borrow(r.mutability.is_some());
+                value
+            }
             Expr::Unary(u) if matches!(u.op, syn::UnOp::Deref(_)) => {
-                self.expr(&u.expr, env, override_range)
+                let mut value = self.expr(&u.expr, env, override_range);
+                value.dereference();
+                value
             }
             Expr::Try(t) => self.expr(&t.expr, env, override_range),
             Expr::Path(p) => {
@@ -875,7 +957,7 @@ impl Analyzer<'_> {
                     && matches!(&m.args[0], Expr::Lit(lit) if matches!(&lit.lit, syn::Lit::Str(text) if text.value().is_empty()))
                     && matches!(&m.args[1], Expr::Path(path) if self.resolver.path(&path.path) == "proa_core::MdCodeContent::md_code_content")
                 {
-                    return receiver;
+                    return receiver.without_markdown_output();
                 }
 
                 if m.args.is_empty()
@@ -892,7 +974,7 @@ impl Analyzer<'_> {
                             | "unwrap_or_default"
                     )
                 {
-                    return receiver;
+                    return receiver.without_markdown_output();
                 }
                 if m.args.is_empty() && m.method == "len" {
                     if let Some(symbol) = receiver.symbol {
@@ -1210,7 +1292,7 @@ impl Analyzer<'_> {
                     }
                 }
             }
-            output.append(input);
+            output.append(input.without_markdown_output());
         }
         if output.parts.is_empty() && output.boundaries.is_empty() {
             return self.boundary(
@@ -1487,13 +1569,8 @@ impl Analyzer<'_> {
                         slots.push((MarkdownChild::Template(block), range));
                     } else if !child.template {
                         // Nested templates already checked their own slots.
-                        for part in &child.parts {
-                            if let ContentKey::Child { ty, .. } = &part.key {
-                                slots.push((
-                                    MarkdownChild::Component(ty.clone()),
-                                    part.range.clone(),
-                                ));
-                            }
+                        for ty in child.markdown.receivers.drain(..) {
+                            slots.push((MarkdownChild::Component(ty), range.clone()));
                         }
                     }
                 }
@@ -1764,7 +1841,10 @@ impl Analyzer<'_> {
                     && self.output_arg(&m.args[0], env) =>
             {
                 self.record_bindings(env, &m.receiver);
-                self.expr(&m.receiver, env, None).guarded(guards)
+                let mut output = self.expr(&m.receiver, env, None).guarded(guards);
+                output.markdown.method_call =
+                    !output.markdown.receivers.is_empty() && !output.template;
+                output
             }
             Expr::MethodCall(method)
                 if self.target.methods.contains(&method.method.to_string())

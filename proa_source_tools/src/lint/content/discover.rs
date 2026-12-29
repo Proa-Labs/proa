@@ -1502,12 +1502,12 @@ fn lint_markdown_scopes(
         if !matches!(view.target.syntax, TemplateSyntax::Markdown) {
             continue;
         }
-        let Type::Path(ty) = view.item.self_ty.as_ref() else {
-            continue;
-        };
-        let Some(ty) = view.resolver.known_type(&ty.path) else {
-            continue;
-        };
+        // type_key retains reference layers and mutability. Constructors
+        // don't tell us generic arguments, so keep specializations ambiguous.
+        let ty = view
+            .identity
+            .split_once('<')
+            .map_or(view.identity.as_str(), |(ty, _)| ty);
         providers
             .entry(view.context.crate_id.as_str())
             .or_insert_with(HashMap::new)
@@ -1519,17 +1519,19 @@ fn lint_markdown_scopes(
     // mode. Stop at branches, ambiguous providers, or a delegation cycle.
     let resolve = |crate_id: &str, ty: &str| {
         let providers = providers.get(crate_id)?;
-        let mut current = ty;
+        let mut index = (*providers.get(ty)?)?;
         let mut via = Vec::new();
         loop {
-            let index = (*providers.get(current)?)?;
             let scope = &scopes[index];
             let summary = &summaries[index];
             if let Some(block) = &scope.block {
                 return Some((&summary.source, block, via));
             }
+            let [next] = scope.receivers.as_slice() else {
+                return None;
+            };
             let [Contribution {
-                key: ContentKey::Child { ty: next, .. },
+                key: ContentKey::Child { .. },
                 presence,
                 ..
             }] = summary.contributions.as_slice()
@@ -1544,7 +1546,17 @@ fn lint_markdown_scopes(
                 return None;
             }
             via.push(index);
-            current = next;
+            // Rust tries the exact receiver first, then shared and mutable
+            // borrows for method syntax. An ambiguous provider stops lookup.
+            let provider = providers.get(next.as_str()).or_else(|| {
+                if !scope.method_call {
+                    return None;
+                }
+                providers
+                    .get(format!("&{next}").as_str())
+                    .or_else(|| providers.get(format!("&mut {next}").as_str()))
+            })?;
+            index = (*provider)?;
         }
     };
     for ((view, summary), scope) in views.iter().zip(summaries).zip(scopes) {

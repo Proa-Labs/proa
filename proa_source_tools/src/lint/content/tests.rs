@@ -2190,6 +2190,242 @@ impl MdRenderSync for Page {
 }
 
 #[test]
+fn markdown_receivers_distinguish_owned_borrowed_and_mutable_children() {
+    let source = r##"
+use proa::{MdRenderSync, md_sync};
+struct Section;
+struct OnlyBorrowed;
+struct Wrapper;
+struct Page;
+impl MdRenderSync for Section {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        md_sync! { r#"
+            ## Details
+            "# }.render_md(cx)
+    }
+}
+impl MdRenderSync for &Section {
+    fn render_md(self, cx: &mut Cx) -> Result { md_sync! { "ok" }.render_md(cx) }
+}
+impl MdRenderSync for &mut Section {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        md_sync! { r#"
+            ## Editing
+            "# }.render_md(cx)
+    }
+}
+impl<'a> MdRenderSync for &'a OnlyBorrowed {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        md_sync! { r#"
+            ## Preview
+            "# }.render_md(cx)
+    }
+}
+impl MdRenderSync for Wrapper {
+    fn render_md(self, cx: &mut Cx) -> Result { (&Section).render_md(cx) }
+}
+impl MdRenderSync for Page {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        let child = &Section;
+        let ref borrowed = Section;
+        let preview = &OnlyBorrowed;
+        md_sync! { "{&Section} {child} {borrowed} {Wrapper}" }.render_md(cx)?;
+        md_sync! { "{Some(Section).as_ref()}" }.render_md(cx)?;
+        let pair = Some((Section, 1));
+        if let Some((label, _)) = pair.as_ref() {
+            md_sync! { "{label}" }.render_md(cx)?;
+        }
+        md_sync! { "{Section}" }.render_md(cx)?;
+        md_sync! { "{&mut Section}" }.render_md(cx)?;
+        md_sync! { "{preview}" }.render_md(cx)?;
+        md_sync! { "{&OnlyBorrowed}" }.render_md(cx)
+    }
+}
+"##;
+    let ds = lint(source);
+    let messages: Vec<_> = ds
+        .iter()
+        .filter(|d| d.code == "render/markdown-block-in-inline")
+        .map(|d| (d.line, d.message.split('`').nth(1).unwrap()))
+        .collect();
+    let line = |s: &str| source.lines().position(|l| l.contains(s)).unwrap() + 1;
+    assert_eq!(
+        messages,
+        [
+            (line("{Section}"), "crate::Section"),
+            (line("{&mut Section}"), "&mut crate::Section"),
+            (line("{preview}"), "&crate::OnlyBorrowed"),
+            (line("{&OnlyBorrowed}"), "&crate::OnlyBorrowed"),
+        ]
+    );
+}
+
+#[test]
+fn markdown_helpers_do_not_inherit_the_scope_of_their_inputs() {
+    let source = r##"
+use proa::{MdRenderSync, md_sync};
+struct Section;
+struct Wrapper;
+struct Page;
+fn label<T>(_: T) -> &'static str { "ok" }
+impl Section {
+    fn as_str(&self) -> &'static str { "ok" }
+}
+impl MdRenderSync for Section {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        md_sync! { r#"
+            ## Section
+            "# }.render_md(cx)
+    }
+}
+impl MdRenderSync for Wrapper {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        label(Section).render_md(cx)
+    }
+}
+impl MdRenderSync for Page {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        let block = md_sync! { r#"
+            ## Discarded
+            "# };
+        let child = label(block);
+        let unused = md_sync! { "{Section}" };
+        md_sync! { "{Section.as_str()}" }.render_md(cx)?;
+        md_sync! { "{child} {label(Section)} {label(unused)} {Wrapper}" }.render_md(cx)
+    }
+}
+"##;
+    let diagnostics = lint(source);
+    assert_eq!(
+        code(&diagnostics, "render/markdown-block-in-inline"),
+        0,
+        "{diagnostics:#?}"
+    );
+    let direct = source.replace("{label(Section)}", "{Section}");
+    assert_eq!(code(&lint(&direct), "render/markdown-block-in-inline"), 1);
+}
+
+#[test]
+fn markdown_bindings_follow_borrowed_struct_and_tuple_patterns() {
+    let source = r##"
+use proa::{MdRenderSync, md_sync};
+#[derive(Clone, Copy)]
+struct Section;
+struct Parts { section: Section }
+struct Page;
+impl MdRenderSync for Section {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        md_sync! { r#"
+            ## Details
+            "# }.render_md(cx)
+    }
+}
+impl MdRenderSync for &Section {
+    fn render_md(self, cx: &mut Cx) -> Result { md_sync! { "ok" }.render_md(cx) }
+}
+impl MdRenderSync for &mut Section {
+    fn render_md(self, cx: &mut Cx) -> Result { md_sync! { "ok" }.render_md(cx) }
+}
+impl MdRenderSync for Page {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        let parts = &Parts { section: Section };
+        let Parts { section: a } = parts;
+        let Parts { section: b } = &mut Parts { section: Section };
+        let (c, _) = &(Section, 1);
+        let (d, _) = &mut (Section, 1);
+        let &(e, _) = &(Section, 1);
+        md_sync! { "{a} {b} {c} {d}" }.render_md(cx)?;
+        md_sync! { "{parts.section}" }.render_md(cx)?;
+        md_sync! { "{e}" }.render_md(cx)
+    }
+}
+"##;
+    let ds = lint(source);
+    let lines: Vec<_> = ds
+        .iter()
+        .filter(|d| d.code == "render/markdown-block-in-inline")
+        .map(|d| source.lines().nth(d.line - 1).unwrap().trim())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            r#"md_sync! { "{parts.section}" }.render_md(cx)?;"#,
+            r#"md_sync! { "{e}" }.render_md(cx)"#
+        ]
+    );
+}
+
+#[test]
+fn markdown_wrapper_method_can_borrow_a_child_implicitly() {
+    let source = r##"
+use proa::{MdRenderSync, md_sync};
+struct Section;
+struct Wrapper;
+struct Page;
+impl MdRenderSync for &Section {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        md_sync! { r#"
+            ## Details
+            "# }.render_md(cx)
+    }
+}
+impl MdRenderSync for Wrapper {
+    fn render_md(self, cx: &mut Cx) -> Result { Section.render_md(cx) }
+}
+impl MdRenderSync for Page {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        md_sync! { "{Wrapper}" }.render_md(cx)
+    }
+}
+"##;
+    for ty in ["&Section", "&mut Section"] {
+        let borrowed = source.replace("for &Section", &format!("for {ty}"));
+        let ds = lint(&borrowed);
+        assert_eq!(code(&ds, "render/markdown-block-in-inline"), 1, "{ds:#?}");
+    }
+    let owned = format!(
+        r#"{source}
+impl MdRenderSync for Section {{
+    fn render_md(self, cx: &mut Cx) -> Result {{ md_sync! {{ "ok" }}.render_md(cx) }}
+}}"#
+    );
+    assert_eq!(code(&lint(&owned), "render/markdown-block-in-inline"), 0);
+}
+
+#[test]
+fn markdown_projections_drop_nested_receiver_assumptions() {
+    let source = r##"
+use proa::{MdRenderSync, md_sync};
+#[derive(Clone, Copy)]
+struct Section;
+#[derive(Clone)]
+struct Parts { section: Section }
+struct Page;
+impl MdRenderSync for &Section {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        md_sync! { r#"
+            ## Details
+            "# }.render_md(cx)
+    }
+}
+impl MdRenderSync for Section {
+    fn render_md(self, cx: &mut Cx) -> Result { md_sync! { "ok" }.render_md(cx) }
+}
+impl MdRenderSync for Page {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        let parts = &Parts { section: Section };
+        let Parts { section } = parts.clone();
+        let (other, _) = (&(Section, 1)).clone();
+        let (&owned, _) = &(&Section, 1);
+        md_sync! { "{section} {other} {owned}" }.render_md(cx)
+    }
+}
+"##;
+    let ds = lint(source);
+    assert_eq!(code(&ds, "render/markdown-block-in-inline"), 0, "{ds:#?}");
+}
+
+#[test]
 fn markdown_scope_check_uses_resolved_types_across_modules() {
     let files = [
         (
