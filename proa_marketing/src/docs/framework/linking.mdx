@@ -78,6 +78,41 @@ The first 128 bytes of the URL fit inline. Longer paths grow as needed.
 To reuse parameters from the current request, such as the organization in
 `/w/{org}/billing`, use `route_url` as shown below.
 
+### Build a link for every row in Markdown
+
+A Markdown template needs exclusive access to `cx` while it writes.
+If a loop inside `md_sync!` also calls `cx.url("/issues")`, Rust reports
+`E0502` at `.render_md(cx)`. Read the URL before starting the template.
+Each row can then append its own ID to a copy of that URL. Here `title`
+is a borrowed `&str` and `id` is a number.
+
+```rust filename="src/app/issues.rs"
+let issues = cx.url("/issues");
+md_sync! { r###"
+    {for item in &self.items {
+        let href = issues.clone().segment(item.id)?;
+        md_sync! { "- [{item.title}]({href})\n" }
+    }}
+    "###
+}
+.render_md(cx)
+```
+
+You can also put the loop around the template. This works even when
+the path varies by row. Build each link first, then render the row.
+
+```rust filename="src/app/issues.rs"
+for item in &self.items {
+    let href = cx.url("/issues").segment(item.id)?;
+    md_sync! { "- [{item.title}]({href})\n" }.render_md(cx)?;
+}
+Ok(())
+```
+
+The outer loop ends each row with a single newline. The multiline template
+also completes the paragraph after the list. If a slug is invalid, `?`
+returns the error before that row is written.
+
 ## Persistent layouts
 
 Imagine scrolling down a long list of projects, opening a folder and selecting a file. A full page load builds a fresh sidebar. You lose the open folder and have to scroll back to the file. Put the sidebar in a layout and the file in its child `Outlet`. Proa can then change the file while keeping the sidebar you are using.

@@ -151,6 +151,25 @@ Because plain Markdown is never parsed inside a slot, `if`, `for`, and `match` a
 
 > **Good to know**: Interpolation, slots, and children follow the same rules as the HTML macros. See [Components](/docs/core/components) for the composition model; the difference here is that a Markdown template is one string literal, so control flow lives inside it.
 
+### Links in a loop
+
+Calling `cx.url()` inside a `for` slot captures the render context for
+reading. Then `.render_md(cx)` needs to write to the same context, and Rust
+reports `E0502`. Put the Rust loop around `md_sync!` so each row finishes
+building its link before the template starts writing.
+
+```rust filename="src/app/issues.rs"
+for item in &self.items {
+    let href = cx.url("/issues").segment(item.id)?;
+    md_sync! { "- [{item.title}]({href})\n" }.render_md(cx)?;
+}
+```
+
+To keep the loop inside a larger template, build the base URL once
+before the template and call `issues.clone().segment(item.id)?` inside
+the loop. See [links for every row](/docs/framework/linking#build-a-link-for-every-row-in-markdown)
+for the full example.
+
 ## Composing documents from components
 
 A slot holds a component, not a string. Give the child an `MdRenderSync` impl:
