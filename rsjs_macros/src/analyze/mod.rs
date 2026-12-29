@@ -2093,6 +2093,9 @@ pub(crate) struct DirectHelperSourceEdge {
     /// erases distinctions like `Some(x)` vs `x` and `String` vs `&str`.
     /// This never becomes part of the linked artifact.
     pub(crate) arguments: Vec<syn::Expr>,
+    /// SSR replay substitutes aliases. Point diagnostics at the original call
+    /// arguments, even if their initializer was written on another line.
+    pub(crate) argument_spans: Vec<Span>,
     /// Fixed-width return domain inferred from an enclosing typed Rust
     /// boundary (for example, `u32_signal.set(helper(...))`). `None` keeps the
     /// helper result intentionally unknown until it reaches such a boundary.
