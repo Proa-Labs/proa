@@ -2331,6 +2331,10 @@ impl MdRenderSync for Page {
         let parts = &Parts { section: Section };
         let Parts { section: a } = parts;
         let Parts { section: b } = &mut Parts { section: Section };
+        let pair = (Section, 1);
+        let (from_block, _) = { &pair };
+        let (from_branch, _) = if self.short { &pair } else { &pair };
+        md_sync! { "{from_block} {from_branch}" }.render_md(cx)?;
         let (c, _) = &(Section, 1);
         let (d, _) = &mut (Section, 1);
         let &(e, _) = &(Section, 1);
@@ -2954,8 +2958,41 @@ impl MdRenderSync for Page {
 }
 
 #[test]
-fn markdown_scope_resolves_all_candidates_in_one_slot_before_deciding_severity() {
-    let source = r###"
+fn markdown_tuple_slots_do_not_change_content_coverage_for_opaque_projections() {
+    // The two views may choose the same field through different syntax.
+    // Retaining just one symbol would drop the other branch or lose its guard.
+    for (left, right) in [
+        ("self.title", "self.abbr"),
+        ("self.abbr", "self.title"),
+        ("self.title", r#""""#),
+        (r#""""#, "self.title"),
+    ] {
+        let html = format!("html_sync! {{{{if self.short {{ html_sync! {{{{{left}}}}} }} else {{ html_sync! {{{{{right}}}}} }} }}}}.render(cx)");
+        for binding in [
+            "let (title, _) = PAIR;",
+            "let pair = PAIR; let title = pair.0;",
+        ] {
+            let pair = format!("if self.short {{ ({left}, 1) }} else {{ ({right}, 2) }}");
+            let md = format!(
+                r#"{} md_sync! {{ "{{title}}" }}.render_md(cx)"#,
+                binding.replace("PAIR", &pair)
+            );
+            let source = fixture(&html, &md).replace(
+                "title: String",
+                "title: &'static str, abbr: &'static str, short: bool",
+            );
+            let ds = lint(&source);
+            assert_eq!(code(&ds, "render/content-coverage"), 0, "{md}: {ds:#?}");
+            assert_eq!(
+                code(&ds, "render/content-coverage-unchecked"),
+                1,
+                "{md}: {ds:#?}"
+            );
+        }
+    }
+}
+
+const MARKDOWN_SLOT: &str = r###"
 use proa::{md_sync, MdRenderSync};
 struct Heading;
 struct Details;
@@ -2983,6 +3020,123 @@ impl MdRenderSync for Page {
     }
 }
 "###;
+
+#[test]
+fn markdown_scope_checks_tuple_members_independently_of_optional_siblings() {
+    let optional = "if self.full { Some(Details) } else { None }";
+    for (slot, definite, notes) in [
+        ("(Heading, OPT)", "Heading", 1),
+        ("({ let pair = (Heading, OPT); pair })", "Heading", 1),
+        (
+            "if a { (Heading, OPT) } else { (Heading, OPT) }",
+            "Heading",
+            1,
+        ),
+        (
+            "if a { (Heading, OPT) } else { (Heading, None) }",
+            "Heading",
+            1,
+        ),
+        ("if a { (Some(Heading), OPT) } else { (None, OPT) }", "", 2),
+        ("(OPT, Heading)", "Heading", 1),
+        ("((OPT, short), (Heading, short))", "Heading", 1),
+        ("(OPT, Details)", "Details", 0),
+        ("(Details, OPT)", "Details", 0),
+        ("(OPT, block)", "this template", 1),
+        ("(block, OPT)", "this template", 1),
+        (
+            "(OPT, if self.header { Some(Heading) } else { None })",
+            "",
+            2,
+        ),
+        (
+            "if self.header { Some((Heading, OPT)) } else { None }",
+            "",
+            2,
+        ),
+    ] {
+        let slot = slot.replace("OPT", optional);
+        for local in [false, true] {
+            let case = if local {
+                MARKDOWN_SLOT.replace("CHOICE", "pair").replace(
+                    "md_sync! { r##",
+                    &format!("let pair = {slot}; md_sync! {{ r##"),
+                )
+            } else {
+                MARKDOWN_SLOT.replace("CHOICE", &slot)
+            };
+            let ds = lint(&case);
+            let slots: Vec<_> = ds
+                .iter()
+                .filter(|d| d.code == "render/markdown-block-in-inline")
+                .collect();
+            assert_eq!(
+                slots.len(),
+                notes + usize::from(!definite.is_empty()),
+                "{case}: {ds:#?}"
+            );
+            assert_eq!(
+                slots
+                    .iter()
+                    .filter(|d| d.severity == Severity::Info)
+                    .count(),
+                notes,
+                "{case}: {ds:#?}"
+            );
+            if !definite.is_empty() {
+                assert!(
+                    slots
+                        .iter()
+                        .any(|d| d.severity == Severity::Warning && d.message.contains(definite)),
+                    "{case}: {ds:#?}"
+                );
+            }
+        }
+    }
+    let mutated = MARKDOWN_SLOT
+        .replace("CHOICE", "if bold { pair } else { pair }")
+        .replace(
+            "md_sync! { r##",
+            r#"let mut pair = ("brief", Some(Details));
+                if compact { pair.1 = None; }
+                md_sync! { r##"#,
+        );
+    let ds = lint(&mutated);
+    assert!(
+        ds.iter()
+            .any(|d| d.code == "render/markdown-block-in-inline"
+                && d.message.contains("Details")
+                && d.severity == Severity::Info),
+        "{ds:#?}"
+    );
+    for (binding, expected) in [
+        (
+            "let mut pair = Some((Heading, Details)); if compact { pair = None; }",
+            0,
+        ),
+        (
+            "let mut pair = (Heading, Some(Details)); if compact { pair.1 = None; }",
+            1,
+        ),
+    ] {
+        let case = MARKDOWN_SLOT
+            .replace("CHOICE", "pair")
+            .replace("md_sync! { r##", &format!("{binding} md_sync! {{ r##"));
+        let ds = lint(&case);
+        assert_eq!(
+            ds.iter()
+                .filter(|d| d.code == "render/markdown-block-in-inline"
+                    && d.severity == Severity::Warning)
+                .count(),
+            expected,
+            "{case}: {ds:#?}"
+        );
+    }
+}
+
+#[test]
+fn markdown_scope_resolves_all_candidates_in_one_slot_before_deciding_severity() {
+    let source = MARKDOWN_SLOT;
     for slot in ["self.full.then(|| Heading)", "self.title.map(|t| Heading)"] {
         let ds = lint(&source.replace("CHOICE", slot));
         assert!(

@@ -1659,7 +1659,7 @@ fn lint_markdown_scopes(
         }
     };
     for ((view, summary), scope) in views.iter().zip(summaries).zip(scopes) {
-        let mut seen = BTreeSet::new();
+        let mut seen: HashMap<_, usize> = HashMap::new();
         for slot in &scope.inline_children {
             let range = &slot.range;
             let mut candidates = Vec::new();
@@ -1681,18 +1681,27 @@ fn lint_markdown_scopes(
                 candidates.push((format!("`{ty}`"), source, block, via));
             }
             for (name, source, block, via) in candidates {
-                // Reusing a local template can bring the same inner slot to
-                // multiple output paths. Only report each authored use once.
-                if !seen.insert((
+                // A tuple can use the same child both optionally and
+                // unconditionally. Report it once at the stronger severity.
+                let conditional = match slot.branches {
+                    Branches::Single => block.conditional,
+                    Branches::Optional | Branches::AllHaveCandidates => optional,
+                } || via.iter().any(|&i| scopes[i].may_skip_child());
+                let key = (
                     range.line,
                     range.column,
                     name.clone(),
                     &block.range.path,
                     block.range.line,
                     block.range.column,
-                )) {
+                );
+                if let Some(&index) = seen.get(&key) {
+                    if !conditional {
+                        diagnostics[index].severity = Severity::Warning;
+                    }
                     continue;
                 }
+                seen.insert(key, diagnostics.len());
                 let mut diagnostic = diag(
                     summary,
                     range.clone(),
@@ -1710,12 +1719,7 @@ fn lint_markdown_scopes(
                     "put the child on its own line in a multiline raw Markdown template, or \
                      use an inline child in a heading, link label or table cell",
                 );
-                let mut conditional = match slot.branches {
-                    Branches::Single => block.conditional,
-                    Branches::Optional | Branches::AllHaveCandidates => optional,
-                };
                 for index in via {
-                    conditional |= scopes[index].may_skip_child();
                     let wrapper = &summaries[index];
                     diagnostic = diagnostic.with_label(SourceLabel::new(
                         wrapper.contributions[0].range.clone(),

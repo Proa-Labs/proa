@@ -92,6 +92,9 @@ struct Value {
     predicate: Option<String>,
     template: bool,
     elements: Vec<Value>,
+    // Block tails preserve tuple order for inline diagnostics, not the
+    // provenance, guards or borrows needed to project individual members.
+    tuple_for_slots_only: bool,
     fields: BTreeMap<String, Value>,
     // Mutability of each reference around a struct or tuple, inside out.
     // A pattern borrows its fields implicitly, but a field access does not.
@@ -102,6 +105,13 @@ struct Value {
     callback: bool,
 }
 impl Value {
+    fn projected_element(&self, index: usize) -> Option<&Self> {
+        if self.tuple_for_slots_only {
+            return None;
+        }
+        self.elements.get(index)
+    }
+
     fn borrow(&mut self, mutable: bool) {
         if mutable {
             self.mark_mutable_output();
@@ -184,6 +194,19 @@ impl Value {
     // Unlike sequential output, alternatives guarantee a block only if
     // both sides establish one. An omitted else is an empty alternative.
     fn alternative(&mut self, mut other: Self) {
+        // Match tuple positions across branches, never adjacent members.
+        // If a path omits the whole tuple, use the optional aggregate.
+        if self.elements.len() == other.elements.len() {
+            for (left, right) in self
+                .elements
+                .iter_mut()
+                .zip(std::mem::take(&mut other.elements))
+            {
+                left.alternative(right);
+            }
+        } else {
+            self.elements.clear();
+        }
         let both = self.markdown.always_block() && other.markdown.always_block();
         let exits_inline = self.markdown.exits_inline || other.markdown.exits_inline;
         let both_candidates = self.markdown.has_candidate() && other.markdown.has_candidate();
@@ -202,11 +225,43 @@ impl Value {
         }
     }
 
+    // Tuple members render in sequence. Keep each member's alternatives in
+    // its own slot, even when the tuple came from a local binding. The
+    // aggregate still describes content, but must not be rendered twice.
+    fn take_inline_slots(&mut self, range: &SourceRange, slots: &mut Vec<MarkdownSlot>) {
+        let scope = &mut self.markdown;
+        if scope.block.is_none() && (self.template || scope.receivers.is_empty()) {
+            return;
+        }
+        let branches = std::mem::take(&mut scope.branches);
+        let template = scope.block.take();
+        let receivers = std::mem::take(&mut scope.receivers);
+        if self.elements.is_empty() {
+            slots.push(MarkdownSlot {
+                range: range.clone(),
+                branches,
+                template,
+                receivers,
+            });
+        } else {
+            for member in &mut self.elements {
+                member.take_inline_slots(range, slots);
+            }
+        }
+    }
+
+    fn mark_conditional(&mut self) {
+        self.markdown.mark_conditional();
+        for member in &mut self.elements {
+            member.mark_conditional();
+        }
+    }
+
     // A branch-local assignment can remove a child without updating the
     // outer environment. Include projections through structs and tuples.
     fn mark_mutable_output(&mut self) {
-        if self.markdown.in_option && self.markdown.has_candidate() {
-            self.alternative(Value::default());
+        if self.markdown.in_option {
+            self.mark_conditional();
         }
         for field in self.fields.values_mut().chain(&mut self.elements) {
             field.mark_mutable_output();
@@ -434,7 +489,7 @@ fn bind(pat: &Pat, value: Value, env: &mut Env) {
         }
         Pat::Tuple(p) => {
             for (index, pat) in p.elems.iter().enumerate() {
-                let mut v = value.elements.get(index).cloned().unwrap_or_else(|| {
+                let mut v = value.projected_element(index).cloned().unwrap_or_else(|| {
                     if value.symbol.is_some() {
                         value.clone()
                     } else {
@@ -520,10 +575,7 @@ impl Analyzer<'_> {
         if exits.may_exit() {
             yes.markdown.exits_inline |= exits.exits_inline;
             yes.markdown.breaks.extend(exits.breaks);
-            yes.markdown.branches = Branches::Optional;
-            if let Some(block) = &mut yes.markdown.block {
-                block.conditional = true;
-            }
+            yes.mark_conditional();
         }
         yes
     }
@@ -920,7 +972,7 @@ impl Analyzer<'_> {
                 let base = self.expr(&f.base, env, override_range);
                 let projected = match &f.member {
                     syn::Member::Named(name) => base.fields.get(&name.to_string()),
-                    syn::Member::Unnamed(index) => base.elements.get(index.index as usize),
+                    syn::Member::Unnamed(index) => base.projected_element(index.index as usize),
                 };
                 if let Some(projected) = projected {
                     let mut value = projected.clone();
@@ -1193,7 +1245,7 @@ impl Analyzer<'_> {
             Expr::Block(b) => {
                 let mut value = self.value_block(&b.block, env, override_range);
                 if b.label.is_some() && self.markdown_exits(expr).may_exit() {
-                    value.markdown.mark_conditional();
+                    value.mark_conditional();
                 }
                 value
             }
@@ -1217,6 +1269,8 @@ impl Analyzer<'_> {
                     output.elements.push(value.clone());
                     output.append(value);
                 }
+                // (A, Option<B>) can lose B. Only Option<(A, B)> can lose both.
+                output.markdown.in_option = false;
                 output
             }
             Expr::Closure(_) | Expr::Async(_) => {
@@ -1291,7 +1345,13 @@ impl Analyzer<'_> {
                 Stmt::Local(local) => self.local(local, &mut env, override_range),
                 // Match the shared macro lowering: only the block tail renders.
                 Stmt::Expr(expr, None) if is_tail => {
-                    result.append(self.expr(expr, &env, override_range))
+                    let mut tail = self.expr(expr, &env, override_range);
+                    if matches!(self.target.syntax, TemplateSyntax::Markdown) {
+                        // Only the tail supplies the tuple rendered by this block.
+                        result.elements = std::mem::take(&mut tail.elements);
+                        result.tuple_for_slots_only = !result.elements.is_empty();
+                    }
+                    result.append(tail)
                 }
                 Stmt::Expr(Expr::Assign(a), _) => {
                     if let Some(name) = bare(&a.left) {
@@ -1347,7 +1407,7 @@ impl Analyzer<'_> {
         if has_early_exit(block) {
             // A labelled break can supply a value other than the tail,
             // including None in place of an otherwise definite block.
-            result.markdown.mark_conditional();
+            result.mark_conditional();
             result.boundaries.push(Boundary {
                 may_hide_content: true,
                 message: "early exit inside output changes presence/iteration reachability".into(),
@@ -1739,23 +1799,14 @@ impl Analyzer<'_> {
                 let mut cfg = Cfg(false);
                 syn::visit::Visit::visit_expr(&mut cfg, &e.expr);
                 if cfg.0 {
-                    child.markdown.mark_conditional();
+                    child.mark_conditional();
                 }
                 let inline = literal.is_some()
                     && contexts.as_mut().is_none_or(|slots| {
                         slots.next().expect("one context per expression").inline
                     });
                 if inline {
-                    let scope = &mut child.markdown;
-                    // Nested templates already checked their own slots.
-                    if scope.block.is_some() || (!child.template && !scope.receivers.is_empty()) {
-                        result.markdown.inline_children.push(MarkdownSlot {
-                            range,
-                            branches: std::mem::take(&mut scope.branches),
-                            template: scope.block.take(),
-                            receivers: std::mem::take(&mut scope.receivers),
-                        });
-                    }
+                    child.take_inline_slots(&range, &mut result.markdown.inline_children);
                 }
                 result.append(child);
             }
