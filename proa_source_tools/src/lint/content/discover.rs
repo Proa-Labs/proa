@@ -1281,7 +1281,7 @@ pub(super) fn lint_parsed(
             .insert(view.target.name.clone());
     }
     let no_components = Components::default();
-    let summaries: Vec<_> = views
+    let (summaries, scopes): (Vec<_>, Vec<_>) = views
         .iter()
         .map(|view| {
             analyze::summarize(
@@ -1295,7 +1295,8 @@ pub(super) fn lint_parsed(
                 view.policy.skip,
             )
         })
-        .collect();
+        .unzip();
+    lint_markdown_scopes(&views, &summaries, &scopes, &mut diagnostics);
     for (target_index, target) in views.iter().enumerate() {
         if options.report_status && reporting.contains(&target.context.path) {
             let paired = views.iter().any(|other| {
@@ -1485,4 +1486,127 @@ pub(super) fn lint_parsed(
                 .any(|l| reporting.contains(&absolute(&l.range.path)))
     });
     diagnostics
+}
+
+/// Relate an inline slot to the Markdown implementation of its child. Skip
+/// ambiguous targets (such as separate sync and async implementations).
+fn lint_markdown_scopes(
+    views: &[View],
+    summaries: &[ViewSummary],
+    scopes: &[analyze::MarkdownScopes],
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    use analyze::MarkdownChild;
+    let mut providers = HashMap::new();
+    for (index, view) in views.iter().enumerate() {
+        if !matches!(view.target.syntax, TemplateSyntax::Markdown) {
+            continue;
+        }
+        let Type::Path(ty) = view.item.self_ty.as_ref() else {
+            continue;
+        };
+        let Some(ty) = view.resolver.known_type(&ty.path) else {
+            continue;
+        };
+        providers
+            .entry(view.context.crate_id.as_str())
+            .or_insert_with(HashMap::new)
+            .entry(ty)
+            .and_modify(|provider| *provider = None)
+            .or_insert(Some(index));
+    }
+    // A wrapper that delegates its entire output to one child shares its
+    // mode. Stop at branches, ambiguous providers, or a delegation cycle.
+    let resolve = |crate_id: &str, ty: &str| {
+        let providers = providers.get(crate_id)?;
+        let mut current = ty;
+        let mut via = Vec::new();
+        loop {
+            let index = (*providers.get(current)?)?;
+            let scope = &scopes[index];
+            let summary = &summaries[index];
+            if let Some(block) = &scope.block {
+                return Some((&summary.source, block, via));
+            }
+            let [Contribution {
+                key: ContentKey::Child { ty: next, .. },
+                presence,
+                ..
+            }] = summary.contributions.as_slice()
+            else {
+                return None;
+            };
+            if !presence.is_empty()
+                || !summary.boundaries.is_empty()
+                || !scope.inline_children.is_empty()
+                || via.contains(&index)
+            {
+                return None;
+            }
+            via.push(index);
+            current = next;
+        }
+    };
+    for ((view, summary), scope) in views.iter().zip(summaries).zip(scopes) {
+        let mut seen = BTreeSet::new();
+        for (child, range) in &scope.inline_children {
+            let (name, source, block, via) = match child {
+                MarkdownChild::Template(block) => (
+                    "this template".to_owned(),
+                    &summary.source,
+                    block,
+                    Vec::new(),
+                ),
+                MarkdownChild::Component(ty) => {
+                    let Some((source, block, via)) = resolve(&view.context.crate_id, ty) else {
+                        continue;
+                    };
+                    (format!("`{ty}`"), source, block, via)
+                }
+            };
+            // Reusing a local template can bring the same inner slot to
+            // multiple output paths. Only report each authored use once.
+            if !seen.insert((
+                range.line,
+                range.column,
+                name.clone(),
+                &block.range.path,
+                block.range.line,
+                block.range.column,
+            )) {
+                continue;
+            }
+            let mut diagnostic = diag(
+                summary,
+                range.clone(),
+                "render/markdown-block-in-inline",
+                format!("{name} can render a Markdown block inside an inline slot"),
+                "this slot only accepts inline Markdown",
+            )
+            .with_label(SourceLabel::new(
+                block.range.clone(),
+                source,
+                "this multiline template renders a block",
+                false,
+            ))
+            .with_help("put the child on its own line in a multiline raw Markdown template, or use an inline child in a heading, link label or table cell");
+            let mut conditional = block.conditional;
+            for index in via {
+                conditional |= scopes[index].exits_inline;
+                let wrapper = &summaries[index];
+                diagnostic = diagnostic.with_label(SourceLabel::new(
+                    wrapper.contributions[0].range.clone(),
+                    &wrapper.source,
+                    "this component delegates to its child",
+                    false,
+                ));
+            }
+            // The caller may deliberately select an inline branch. Show the
+            // risk without rejecting a valid build under --deny warnings.
+            if conditional && matches!(child, MarkdownChild::Component(_)) {
+                diagnostic.severity = Severity::Info;
+            }
+            diagnostics.push(diagnostic);
+        }
+    }
 }
