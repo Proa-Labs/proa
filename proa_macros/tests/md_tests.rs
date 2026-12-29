@@ -1178,3 +1178,82 @@ fn markdown_url_calls_with_temporary_arguments_stay_in_the_render_closure() {
         .unwrap();
     assert_eq!(cx.into_output().into_string(), "[Docs](/docs/a_b)");
 }
+
+#[test]
+fn markdown_issue_rows_can_resolve_each_record_before_rendering() {
+    use proa_core::{BasePath, MdRenderSync, WebContext, WriteError};
+
+    fn write_rows(cx: &mut WebContext, items: &[(&str, &str)]) -> Result<(), WriteError> {
+        for &(id, title) in items {
+            let href = cx.url("/issues").segment(id)?;
+            md_sync! { "- [{title}]({href})\n" }.render_md(cx)?;
+        }
+        Ok(())
+    }
+
+    let mut cx = WebContext::new();
+    cx.request_mut()
+        .set_base_path(BasePath::new("/tracker").unwrap());
+    write_rows(&mut cx, &[]).unwrap();
+    write_rows(&mut cx, &[("42", "One"), ("a/b", "Two")]).unwrap();
+    assert!(write_rows(&mut cx, &[("..", "Invalid")]).is_err());
+    assert_eq!(
+        cx.into_output().into_string(),
+        "- [One](/tracker/issues/42)\n- [Two](/tracker/issues/a%2Fb)\n"
+    );
+}
+
+#[test]
+fn markdown_loop_resolves_the_base_once_and_encodes_each_record() {
+    use proa_core::{BasePath, MdRenderSync, WebContext, WriteError};
+
+    struct Issue<'a> {
+        id: &'a str,
+        title: &'a str,
+    }
+
+    fn write_rows(cx: &mut WebContext, items: &[Issue<'_>]) -> Result<(), WriteError> {
+        let issues = cx.url("/issues");
+        md_sync! { r###"
+            {for item in items {
+                let href = issues.clone().segment(item.id)?;
+                md_sync! { "- [{item.title}]({href})\n" }
+            }}
+            "###
+        }
+        .render_md(cx)
+    }
+
+    for mount in ["", "/tracker"] {
+        let mut cx = WebContext::new();
+        cx.request_mut()
+            .set_base_path(BasePath::new(mount).unwrap());
+        write_rows(&mut cx, &[]).unwrap();
+        write_rows(
+            &mut cx,
+            &[
+                Issue {
+                    id: "42",
+                    title: "One",
+                },
+                Issue {
+                    id: "a/b",
+                    title: "Two",
+                },
+            ],
+        )
+        .unwrap();
+        assert!(write_rows(
+            &mut cx,
+            &[Issue {
+                id: "..",
+                title: "Invalid"
+            }]
+        )
+        .is_err());
+        assert_eq!(
+            cx.into_output().into_string(),
+            format!("- [One]({mount}/issues/42)\n- [Two]({mount}/issues/a%2Fb)\n\n")
+        );
+    }
+}

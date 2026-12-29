@@ -370,6 +370,38 @@ pub fn md(input: TokenStream) -> TokenStream {
 ///     "###
 /// };
 /// ```
+///
+/// A loop inside the template cannot borrow the same context that renders
+/// the fragment. A URL lookup in the loop captures `cx` for reading.
+///
+/// ```compile_fail,E0502
+/// use proa_core::{MdRenderSync, WebContext, WriteError};
+/// use proa_macros::md_sync;
+/// fn links(cx: &mut WebContext, ids: &[u32]) -> Result<(), WriteError> {
+///     md_sync! { r###"
+///         {for id in ids {
+///             let href = cx.url("/issues").segment(id)?;
+///             md_sync! { "- [{id}]({href})\n" }
+///         }}
+///         "###
+///     }.render_md(cx)
+/// }
+/// ```
+///
+/// Build each link before rendering the row, or move `let issues = cx.url("/issues");`
+/// above the template and call `issues.clone().segment(id)?` in the loop.
+///
+/// ```
+/// use proa_core::{MdRenderSync, WebContext, WriteError};
+/// use proa_macros::md_sync;
+/// fn links(cx: &mut WebContext, ids: &[u32]) -> Result<(), WriteError> {
+///     for id in ids {
+///         let href = cx.url("/issues").segment(id)?;
+///         md_sync! { "- [{id}]({href})\n" }.render_md(cx)?;
+///     }
+///     Ok(())
+/// }
+/// ```
 #[cfg(feature = "markdown")]
 #[proc_macro]
 pub fn md_sync(input: TokenStream) -> TokenStream {

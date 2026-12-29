@@ -9227,3 +9227,64 @@ fn value_type_names_can_also_be_imported_components() {
         );
     }
 }
+
+#[test]
+fn markdown_loop_url_borrow_points_at_the_conflicting_render_call() {
+    let source = r####"
+use proa::{MdRenderSync, WebContext, md_sync};
+struct Page;
+impl MdRenderSync for Page {
+    fn render_md(self, cx: &mut WebContext) -> Result {
+        md_sync! { r###"
+            {for item in &self.items {
+                let href = cx.url("/issues").segment(item.id)?;
+                md_sync! { "- [{item.title}]({href})\n" }
+            }}
+            "###
+        }
+        .render_md(cx)
+    }
+}
+"####;
+    let diagnostics = lint_file(Path::new("page.rs"), source);
+    let found: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.code == "md/loop-url-borrow")
+        .collect();
+    assert_eq!(found.len(), 1, "{diagnostics:#?}");
+    let d = found[0];
+    assert!(source
+        .lines()
+        .nth(d.line - 1)
+        .unwrap()
+        .contains(".render_md(cx)"));
+    assert!(d.help.as_deref().unwrap().contains("before"));
+    let mut split = source.to_owned();
+    let start = split.find("md_sync!").unwrap();
+    let end = split.find(".render_md(cx)").unwrap() + ".render_md(cx)".len();
+    split.replace_range(
+        start..end,
+        r#"
+        for item in &self.items {
+            let href = cx.url("/issues").segment(item.id)?;
+            md_sync! { "- [{item.title}]({href})\n" }.render_md(cx)?;
+        }
+        Ok(())"#,
+    );
+    for valid in [
+        split,
+        source.replace("cx.url", "links.url"),
+        source.replace("for item in", "for (cx, item) in"),
+        source.replace("let href =", "let cx = resolver; let href ="),
+        source.replace("cx.url(\"/issues\")", "issues.clone()"),
+        source.replace("\"###\n        }", "\"###, cx = links\n        }"),
+    ] {
+        assert!(
+            !has_code(
+                &lint_file(Path::new("page.rs"), &valid),
+                "md/loop-url-borrow"
+            ),
+            "{valid}"
+        );
+    }
+}

@@ -1000,6 +1000,19 @@ impl<'ast> Visit<'ast> for MarkdownRenderVisitor<'_> {
     }
 
     fn visit_expr_method_call(&mut self, node: &'ast ExprMethodCall) {
+        if markdown_loop_borrows_output(node) {
+            push_expr_diag_with_severity(
+                self.path,
+                SpanOrigin::File,
+                self.diagnostics,
+                self.suppressions,
+                node.method.span(),
+                Severity::Warning,
+                "md/loop-url-borrow",
+                "the loop captures the render context to build a URL while render_md needs to write to it (E0502)",
+                "render each row from a Rust loop and keep any surrounding Markdown in separate templates. If rows share a path, build the base URL before the template and use base.clone().segment(id)? in the loop",
+            );
+        }
         let method = node.method.to_string();
         let is_raw_context_write = matches!(
             method.as_str(),
@@ -1024,6 +1037,79 @@ impl<'ast> Visit<'ast> for MarkdownRenderVisitor<'_> {
         }
         visit::visit_expr_method_call(self, node);
     }
+}
+
+/// Detect the direct borrow conflict in `md_sync! { ... }.render_md(cx)`.
+/// Only investigate the same receiver as the output. Other URL resolvers can
+/// intentionally change on every iteration and must retain their call order.
+fn markdown_loop_borrows_output(render: &ExprMethodCall) -> bool {
+    use proa_dsl::md::{parse_template_input, TplNode};
+    if render.method != "render_md" || render.args.len() != 1 {
+        return false;
+    }
+    let Expr::Macro(template) = render.receiver.as_ref() else {
+        return false;
+    };
+    if !path_ends(&template.mac.path, &["md_sync"]) {
+        return false;
+    }
+    let Some(cx) = expr_path_single_ident(&render.args[0]) else {
+        return false;
+    };
+    let Ok(input) = parse_template_input("md_sync", template.mac.tokens.clone()) else {
+        return false;
+    };
+    if input.args.iter().any(|arg| arg.name == cx) {
+        return false;
+    }
+    let Ok(nodes) = input.parse_nodes() else {
+        return false;
+    };
+    nodes.iter().any(|node| {
+        matches!(node, TplNode::Expr(slot) if matches!(&slot.expr,
+            Expr::ForLoop(rows) if loop_reads_url(rows, &cx)))
+    })
+}
+
+fn loop_reads_url(rows: &syn::ExprForLoop, cx: &str) -> bool {
+    let shadows = |pat: &Pat| pattern_bindings(pat).iter().any(|name| name == cx);
+    if shadows(&rows.pat)
+        || !rows.attrs.is_empty()
+        || rows
+            .body
+            .stmts
+            .iter()
+            .any(|s| matches!(s, syn::Stmt::Item(_)))
+    {
+        return false;
+    }
+    for stmt in &rows.body.stmts {
+        let syn::Stmt::Local(local) = stmt else {
+            continue;
+        };
+        if let Some(init) = &local.init {
+            let mut value = init.expr.as_ref();
+            while let Expr::Try(append) = value {
+                let Expr::MethodCall(call) = append.expr.as_ref() else {
+                    break;
+                };
+                if call.method != "segment" {
+                    break;
+                }
+                value = &call.receiver;
+            }
+            if matches!(value, Expr::MethodCall(call)
+                if call.method == "url" && expr_path_single_ident(&call.receiver).as_deref() == Some(cx))
+                && local.attrs.is_empty()
+            {
+                return true;
+            }
+        }
+        if shadows(&local.pat) {
+            break;
+        }
+    }
+    false
 }
 
 fn push_manual_markdown_write(
