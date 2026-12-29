@@ -1,7 +1,7 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use super::discover::Resolver;
+use super::discover::{Cfg, Resolver};
 use super::*;
 use proa_dsl::content::{OmitContent, OmitSelector};
 use proa_dsl::md::{parse_template_input, ExprLocation, TemplateExpr, TplNode};
@@ -15,17 +15,44 @@ type Env = BTreeMap<String, Value>;
 #[derive(Clone, Default)]
 pub(super) struct MarkdownScopes {
     pub block: Option<MarkdownBlock>,
-    pub inline_children: Vec<(MarkdownChild, SourceRange)>,
+    pub inline_children: Vec<MarkdownSlot>,
+    branches: Branches,
+    // Some(child) can become None when accessed through a mutable binding.
+    in_option: bool,
     // Receiver identities of values rendered directly. Content coverage
     // alone cannot tell Section from &Section or label(Section).
     pub receivers: Vec<String>,
     // Only method calls allow Rust to borrow the receiver implicitly.
     pub method_call: bool,
     // A return before the first block can select an inline representation.
-    pub exits_inline: bool,
+    exits_inline: bool,
+    // A labelled break can skip a block inside its target, never one after it.
+    breaks: BTreeSet<String>,
 }
 
 impl MarkdownScopes {
+    fn may_exit(&self) -> bool {
+        self.exits_inline || !self.breaks.is_empty()
+    }
+
+    pub fn may_skip_child(&self) -> bool {
+        self.may_exit() || self.branches == Branches::Optional
+    }
+
+    fn has_candidate(&self) -> bool {
+        self.always_block() || (!self.receivers.is_empty() && !self.may_skip_child())
+    }
+
+    pub fn mark_conditional(&mut self) {
+        self.branches = Branches::Optional;
+        if let Some(block) = &mut self.block {
+            block.conditional = true;
+        }
+        for slot in &mut self.inline_children {
+            slot.branches = Branches::Optional;
+        }
+    }
+
     fn always_block(&self) -> bool {
         self.block.as_ref().is_some_and(|b| !b.conditional)
     }
@@ -37,10 +64,22 @@ pub(super) struct MarkdownBlock {
     pub conditional: bool,
 }
 
+/// A conditional can select different components, a local template, or
+/// neither. Resolve their render modes together before deciding severity.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Branches {
+    #[default]
+    Single,
+    AllHaveCandidates,
+    Optional,
+}
+
 #[derive(Clone)]
-pub(super) enum MarkdownChild {
-    Component(String),
-    Template(MarkdownBlock),
+pub(super) struct MarkdownSlot {
+    pub range: SourceRange,
+    pub branches: Branches,
+    pub template: Option<MarkdownBlock>,
+    pub receivers: Vec<String>,
 }
 
 #[derive(Clone, Default)]
@@ -64,6 +103,9 @@ struct Value {
 }
 impl Value {
     fn borrow(&mut self, mutable: bool) {
+        if mutable {
+            self.mark_mutable_output();
+        }
         if !self.fields.is_empty() || !self.elements.is_empty() {
             self.pattern_borrows.push(mutable);
         }
@@ -95,6 +137,7 @@ impl Value {
     fn clear_markdown_output(&mut self) {
         self.markdown = MarkdownScopes {
             exits_inline: self.markdown.exits_inline,
+            breaks: std::mem::take(&mut self.markdown.breaks),
             ..MarkdownScopes::default()
         };
         // A helper can also change a field's type or ownership. Keep its
@@ -106,13 +149,29 @@ impl Value {
     }
 
     fn append(&mut self, other: Value) {
+        // A guard that only returns an error doesn't make the next child
+        // optional. Keep branch information with the output it describes.
+        if other.markdown.branches != Branches::Single
+            && (other.markdown.block.is_some() || !other.markdown.receivers.is_empty())
+        {
+            self.markdown.branches = other.markdown.branches;
+        }
         if !self.markdown.always_block() {
-            self.markdown.exits_inline |= other.markdown.exits_inline;
+            // The incoming block already accounts for its own control flow.
+            // Only an earlier exit can make it conditional here.
+            // A delegated child's block is resolved later, after the enclosing
+            // label has consumed the break that can skip this call.
+            if !other.markdown.receivers.is_empty() && self.markdown.may_exit() {
+                self.markdown.branches = Branches::Optional;
+            }
             if let Some(mut block) = other.markdown.block {
-                block.conditional |= self.markdown.exits_inline;
+                block.conditional |= self.markdown.may_exit();
                 self.markdown.block = Some(block);
             }
+            self.markdown.exits_inline |= other.markdown.exits_inline;
+            self.markdown.breaks.extend(other.markdown.breaks);
         }
+        self.markdown.in_option |= other.markdown.in_option;
         self.markdown
             .inline_children
             .extend(other.markdown.inline_children);
@@ -124,13 +183,33 @@ impl Value {
     }
     // Unlike sequential output, alternatives guarantee a block only if
     // both sides establish one. An omitted else is an empty alternative.
-    fn alternative(&mut self, other: Self) {
+    fn alternative(&mut self, mut other: Self) {
         let both = self.markdown.always_block() && other.markdown.always_block();
         let exits_inline = self.markdown.exits_inline || other.markdown.exits_inline;
+        let both_candidates = self.markdown.has_candidate() && other.markdown.has_candidate();
+        // A break on either branch can skip later output, even if the
+        // other branch has already rendered a block.
+        self.markdown.breaks.append(&mut other.markdown.breaks);
         self.append(other);
+        self.markdown.branches = if both_candidates {
+            Branches::AllHaveCandidates
+        } else {
+            Branches::Optional
+        };
         self.markdown.exits_inline = exits_inline;
         if let Some(block) = &mut self.markdown.block {
             block.conditional = !both;
+        }
+    }
+
+    // A branch-local assignment can remove a child without updating the
+    // outer environment. Include projections through structs and tuples.
+    fn mark_mutable_output(&mut self) {
+        if self.markdown.in_option && self.markdown.has_candidate() {
+            self.alternative(Value::default());
+        }
+        for field in self.fields.values_mut().chain(&mut self.elements) {
+            field.mark_mutable_output();
         }
     }
 
@@ -161,6 +240,7 @@ struct Analyzer<'a> {
     sink_range: Option<SourceRange>,
     /// The raw Markdown slot being analyzed, for sub-expression locations.
     slots: Vec<TemplateExpr>,
+    local_items: Vec<String>,
 }
 fn bare(expr: &Expr) -> Option<String> {
     match expr {
@@ -177,10 +257,13 @@ fn syntax<T: ToTokens>(t: &T) -> String {
     t.to_token_stream().to_string()
 }
 #[derive(Default)]
-struct Exits {
+struct Exits<'a> {
+    // Only the Markdown scope analysis needs to consider opaque macros.
+    markdown: Option<&'a Analyzer<'a>>,
     local: bool,
     nonlocal: bool,
     labels: Vec<syn::Ident>,
+    breaks: BTreeSet<String>,
 }
 
 fn returns_error(exit: &syn::ExprReturn) -> bool {
@@ -188,7 +271,12 @@ fn returns_error(exit: &syn::ExprReturn) -> bool {
         if matches!(c.func.as_ref(), Expr::Path(p) if p.path.is_ident("Err")))
 }
 
-impl<'ast> syn::visit::Visit<'ast> for Exits {
+impl<'ast> syn::visit::Visit<'ast> for Exits<'_> {
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        self.nonlocal |= self
+            .markdown
+            .is_some_and(|analyzer| analyzer.macro_may_exit(mac));
+    }
     fn visit_expr(&mut self, expr: &'ast Expr) {
         let label = match expr {
             Expr::Block(b) => b.label.as_ref(),
@@ -209,13 +297,17 @@ impl<'ast> syn::visit::Visit<'ast> for Exits {
         self.local = true;
         // An error never provides a successful inline representation.
         self.nonlocal |= !returns_error(exit);
+        syn::visit::visit_expr_return(self, exit);
     }
     fn visit_expr_break(&mut self, expr: &'ast syn::ExprBreak) {
         self.local = true;
-        self.nonlocal |= expr
-            .label
-            .as_ref()
-            .is_some_and(|label| !self.labels.contains(&label.ident));
+        if let Some(label) = &expr.label {
+            if !self.labels.contains(&label.ident) {
+                self.breaks.insert(label.ident.to_string());
+            }
+        }
+        // The break value can return from the enclosing function before the break.
+        syn::visit::visit_expr_break(self, expr);
     }
     fn visit_expr_continue(&mut self, _: &'ast syn::ExprContinue) {
         self.local = true;
@@ -298,6 +390,8 @@ fn bind(pat: &Pat, value: Value, env: &mut Env) {
             let mut binding = value.clone();
             if p.by_ref.is_some() {
                 binding.borrow(p.mutability.is_some());
+            } else if p.mutability.is_some() {
+                binding.mark_mutable_output();
             }
             env.insert(p.ident.to_string(), binding);
             if let Some((_, pattern)) = &p.subpat {
@@ -402,6 +496,38 @@ impl Analyzer<'_> {
             .cloned()
             .unwrap_or_else(|| span_range(self.path, span))
     }
+    // Conditions and opaque expressions can still exit before a later
+    // block. Scan just the control flow without adding content evidence.
+    fn markdown_exits(&self, expr: &Expr) -> MarkdownScopes {
+        if !matches!(self.target.syntax, TemplateSyntax::Markdown) {
+            return MarkdownScopes::default();
+        }
+        let mut exits = Exits {
+            markdown: Some(self),
+            ..Exits::default()
+        };
+        syn::visit::Visit::visit_expr(&mut exits, expr);
+        MarkdownScopes {
+            exits_inline: exits.nonlocal,
+            breaks: exits.breaks,
+            ..MarkdownScopes::default()
+        }
+    }
+
+    fn if_output(&self, condition: &Expr, mut yes: Value, no: Option<Value>) -> Value {
+        yes.alternative(no.unwrap_or_default());
+        let exits = self.markdown_exits(condition);
+        if exits.may_exit() {
+            yes.markdown.exits_inline |= exits.exits_inline;
+            yes.markdown.breaks.extend(exits.breaks);
+            yes.markdown.branches = Branches::Optional;
+            if let Some(block) = &mut yes.markdown.block {
+                block.conditional = true;
+            }
+        }
+        yes
+    }
+
     fn boundary(
         &self,
         expr: &Expr,
@@ -409,17 +535,8 @@ impl Analyzer<'_> {
         override_range: Option<&SourceRange>,
     ) -> Value {
         let message = message.into();
-        // Unresolved control flow (e.g. a match or loop) can still return
-        // before a later block. A local continue/break only leaves the loop.
-        let mut exits = Exits::default();
-        if matches!(self.target.syntax, TemplateSyntax::Markdown) {
-            syn::visit::Visit::visit_expr(&mut exits, expr);
-        }
         Value {
-            markdown: MarkdownScopes {
-                exits_inline: exits.nonlocal,
-                ..MarkdownScopes::default()
-            },
+            markdown: self.markdown_exits(expr),
             boundaries: vec![Boundary {
                 may_hide_content: !message.starts_with("unnamed static"),
                 message,
@@ -428,13 +545,58 @@ impl Analyzer<'_> {
             ..Value::default()
         }
     }
-    fn part(&self, key: ContentKey, expr: &Expr, override_range: Option<&SourceRange>) -> Value {
-        let mut markdown = MarkdownScopes::default();
+    fn enter_block(&mut self, block: &syn::Block) -> usize {
+        let start = self.local_items.len();
         if matches!(self.target.syntax, TemplateSyntax::Markdown) {
-            if let ContentKey::Child { ty, .. } = &key {
-                markdown.receivers.push(ty.clone());
+            super::discover::local_item_names(block, &mut self.local_items);
+        }
+        start
+    }
+
+    fn markdown_receiver(&self, ty: &str, expr: &Expr) -> MarkdownScopes {
+        let mut scope = MarkdownScopes::default();
+        // A constructor tells us the path, but not which type or const
+        // arguments Rust inferred. A specialized impl might lose to an
+        // implicit borrow. Lifetimes alone are fine.
+        if self.resolver.generic_children.contains(ty) {
+            return scope;
+        }
+        let constructor = match expr {
+            Expr::Call(call) => call.func.as_ref(),
+            other => other,
+        };
+        let path = match constructor {
+            Expr::Path(path) => &path.path,
+            Expr::Struct(item) => &item.path,
+            _ => return scope,
+        };
+        if !self.local_items.is_empty() && path.leading_colon.is_none() {
+            if let Some(first) = path.segments.first() {
+                let name = first.ident.to_string();
+                if !matches!(name.as_str(), "crate" | "self" | "super")
+                    && self
+                        .local_items
+                        .iter()
+                        .any(|item| item == "*" || item == &name)
+                {
+                    return scope;
+                }
             }
         }
+        scope.receivers.push(ty.to_owned());
+        if self.resolver.conditional_import(path) {
+            scope.branches = Branches::Optional;
+        }
+        scope
+    }
+
+    fn part(&self, key: ContentKey, expr: &Expr, override_range: Option<&SourceRange>) -> Value {
+        let markdown = match (&self.target.syntax, &key) {
+            (TemplateSyntax::Markdown, ContentKey::Child { ty, .. }) => {
+                self.markdown_receiver(ty, expr)
+            }
+            _ => MarkdownScopes::default(),
+        };
         Value {
             markdown,
             deps: key.inputs(),
@@ -806,7 +968,10 @@ impl Analyzer<'_> {
                         }
                     }
                     if c.args.len() == 1 && self.option_variant(&function.path, env, "Some") {
-                        return self.expr(&c.args[0], env, override_range);
+                        let mut value = self.expr(&c.args[0], env, override_range);
+                        value.markdown.in_option =
+                            matches!(self.target.syntax, TemplateSyntax::Markdown);
+                        return value;
                     }
                     if self.target.adapters.contains(&path) && c.args.len() == 1 {
                         return self.expr(&c.args[0], env, override_range);
@@ -1016,17 +1181,22 @@ impl Analyzer<'_> {
                 if let Expr::Let(binding) = i.cond.as_ref() {
                     self.bind_condition(binding, env, &mut branch_env, override_range);
                 }
-                let mut v = self
+                let v = self
                     .value_block(&i.then_branch, &branch_env, override_range)
                     .guarded(&[condition]);
                 let other = i.else_branch.as_ref().map(|(_, other)| {
                     let condition = self.predicate(&i.cond, env, true, override_range);
                     self.expr(other, env, override_range).guarded(&[condition])
                 });
-                v.alternative(other.unwrap_or_default());
-                v
+                self.if_output(&i.cond, v, other)
             }
-            Expr::Block(b) => self.value_block(&b.block, env, override_range),
+            Expr::Block(b) => {
+                let mut value = self.value_block(&b.block, env, override_range);
+                if b.label.is_some() && self.markdown_exits(expr).may_exit() {
+                    value.markdown.mark_conditional();
+                }
+                value
+            }
             Expr::ForLoop(f) => self.loop_value(&f.pat, &f.expr, &f.body, env, override_range),
             Expr::Array(a) => {
                 let mut v = Value::default();
@@ -1112,6 +1282,7 @@ impl Analyzer<'_> {
         env: &Env,
         override_range: Option<&SourceRange>,
     ) -> Value {
+        let local_start = self.enter_block(block);
         let mut env = env.clone();
         let mut result = Value::default();
         for (index, stmt) in block.stmts.iter().enumerate() {
@@ -1174,12 +1345,16 @@ impl Analyzer<'_> {
             }
         }
         if has_early_exit(block) {
+            // A labelled break can supply a value other than the tail,
+            // including None in place of an otherwise definite block.
+            result.markdown.mark_conditional();
             result.boundaries.push(Boundary {
                 may_hide_content: true,
                 message: "early exit inside output changes presence/iteration reachability".into(),
                 range: span_range(self.path, block.span()),
             });
         }
+        self.local_items.truncate(local_start);
         result
     }
     /// A registered render call on the output context, written as a statement
@@ -1267,11 +1442,13 @@ impl Analyzer<'_> {
             },
             &mut child,
         );
-        self.value_block(body, &child, override_range)
-            .guarded(&[Presence {
-                expression: format!("for {symbol}"),
-                range: self.range(iter.span(), override_range),
-            }])
+        let mut output = self.value_block(body, &child, override_range);
+        // An empty collection renders no child.
+        output.alternative(Value::default());
+        output.guarded(&[Presence {
+            expression: format!("for {symbol}"),
+            range: self.range(iter.span(), override_range),
+        }])
     }
     // Receiving a rendered input counts as coverage. This deliberately does
     // not claim to prove what an arbitrary helper does with that input.
@@ -1557,26 +1734,37 @@ impl Analyzer<'_> {
                 self.slots.push(e.clone());
                 let mut child = self.expr(&e.expr, env, Some(&range));
                 self.slots.pop();
+                // The outer Rust AST sees the macro literal, not attributes
+                // attached to Rust bindings parsed from inside its slots.
+                let mut cfg = Cfg(false);
+                syn::visit::Visit::visit_expr(&mut cfg, &e.expr);
+                if cfg.0 {
+                    child.markdown.mark_conditional();
+                }
                 let inline = literal.is_some()
                     && contexts.as_mut().is_none_or(|slots| {
                         slots.next().expect("one context per expression").inline
                     });
                 if inline {
-                    let slots = &mut result.markdown.inline_children;
-                    if let Some(block) = child.markdown.block.take() {
-                        // A template in a local can have a known mode even
-                        // when the compiler cannot see its definition here.
-                        slots.push((MarkdownChild::Template(block), range));
-                    } else if !child.template {
-                        // Nested templates already checked their own slots.
-                        for ty in child.markdown.receivers.drain(..) {
-                            slots.push((MarkdownChild::Component(ty), range.clone()));
-                        }
+                    let scope = &mut child.markdown;
+                    // Nested templates already checked their own slots.
+                    if scope.block.is_some() || (!child.template && !scope.receivers.is_empty()) {
+                        result.markdown.inline_children.push(MarkdownSlot {
+                            range,
+                            branches: std::mem::take(&mut scope.branches),
+                            template: scope.block.take(),
+                            receivers: std::mem::take(&mut scope.receivers),
+                        });
                     }
                 }
                 result.append(child);
             }
         }
+        // The template's own mode is fixed by its literal. A loop or
+        // conditional in its body only affects what goes inside.
+        result.markdown.branches = Branches::Single;
+        result.markdown.in_option = false;
+        result.markdown.receivers.clear();
         result
     }
     fn marker(&mut self, mac: &syn::Macro, env: &Env, guards: &[Presence]) {
@@ -1647,7 +1835,63 @@ impl Analyzer<'_> {
             presence: guards.into(),
         });
     }
+    // An opaque macro can expand to an early return. Don't infer that
+    // every successful path reaches a block that follows such a macro.
+    fn macro_may_exit(&self, mac: &syn::Macro) -> bool {
+        if !matches!(self.target.syntax, TemplateSyntax::Markdown)
+            || self
+                .target
+                .templates
+                .contains(&self.resolver.path(&mac.path))
+        {
+            return false;
+        }
+        // Standard formatting and assertion macros evaluate caller
+        // expressions. Those may themselves return or invoke an opaque macro.
+        if mac.path.is_ident("vec") {
+            // Array syntax covers both a list and a repeated element.
+            let tokens = &mac.tokens;
+            return syn::parse2::<Expr>(quote::quote!([#tokens]))
+                .map_or(true, |array| self.markdown_exits(&array).may_exit());
+        }
+        if mac.path.is_ident("matches") {
+            let arguments = |input: syn::parse::ParseStream<'_>| -> syn::Result<bool> {
+                let value = input.parse::<Expr>()?;
+                input.parse::<syn::Token![,]>()?;
+                Pat::parse_multi_with_leading_vert(input)?;
+                let mut exits = self.markdown_exits(&value).may_exit();
+                if input.peek(syn::Token![if]) {
+                    input.parse::<syn::Token![if]>()?;
+                    exits |= self.markdown_exits(&input.parse::<Expr>()?).may_exit();
+                }
+                input.parse::<Option<syn::Token![,]>>()?;
+                Ok(exits)
+            };
+            return mac.parse_body_with(arguments).unwrap_or(true);
+        }
+        if mac.path.get_ident().is_some_and(|name| {
+            matches!(
+                name.to_string().as_str(),
+                "assert"
+                    | "assert_eq"
+                    | "assert_ne"
+                    | "debug_assert"
+                    | "debug_assert_eq"
+                    | "debug_assert_ne"
+                    | "format"
+                    | "println"
+                    | "eprintln"
+            )
+        }) {
+            let args = syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated;
+            if let Ok(args) = mac.parse_body_with(args) {
+                return args.iter().any(|arg| self.markdown_exits(arg).may_exit());
+            }
+        }
+        true
+    }
     fn statements(&mut self, block: &syn::Block, env: &Env, guards: &[Presence]) -> Value {
+        let local_start = self.enter_block(block);
         let mut env = env.clone();
         let mut result = Value::default();
         for stmt in &block.stmts {
@@ -1677,6 +1921,9 @@ impl Analyzer<'_> {
                 Stmt::Expr(e, _) => result.append(self.sinks(e, &mut env, guards)),
                 Stmt::Item(_) => {}
                 Stmt::Macro(m) => {
+                    if !result.markdown.always_block() {
+                        result.markdown.exits_inline |= self.macro_may_exit(&m.mac);
+                    }
                     result.boundaries.push(Boundary {
                         may_hide_content: true,
                         message: format!(
@@ -1688,6 +1935,7 @@ impl Analyzer<'_> {
                 }
             }
         }
+        self.local_items.truncate(local_start);
         result
     }
     fn record_bindings(&mut self, env: &Env, expr: &Expr) {
@@ -1915,7 +2163,13 @@ impl Analyzer<'_> {
             Expr::Paren(p) => self.sinks(&p.expr, env, guards),
             Expr::Group(g) => self.sinks(&g.expr, env, guards),
             Expr::Reference(reference) => self.sinks(&reference.expr, env, guards),
-            Expr::Block(b) => self.statements(&b.block, env, guards),
+            Expr::Block(b) => {
+                let mut output = self.statements(&b.block, env, guards);
+                if let Some(label) = &b.label {
+                    output.markdown.breaks.remove(&label.name.ident.to_string());
+                }
+                output
+            }
             Expr::If(i) => {
                 let mut yes = guards.to_vec();
                 yes.push(self.predicate(&i.cond, env, false, None));
@@ -1923,14 +2177,13 @@ impl Analyzer<'_> {
                 if let Expr::Let(binding) = i.cond.as_ref() {
                     self.bind_condition(binding, env, &mut branch_env, None);
                 }
-                let mut v = self.statements(&i.then_branch, &branch_env, &yes);
+                let v = self.statements(&i.then_branch, &branch_env, &yes);
                 let other = i.else_branch.as_ref().map(|(_, other)| {
                     let mut no = guards.to_vec();
                     no.push(self.predicate(&i.cond, env, true, None));
                     self.sinks(other, env, &no)
                 });
-                v.alternative(other.unwrap_or_default());
-                v
+                self.if_output(&i.cond, v, other)
             }
             Expr::ForLoop(f) => {
                 let iterator = self.expr(&f.expr, env, None);
@@ -1952,6 +2205,9 @@ impl Analyzer<'_> {
                         range: span_range(self.path, f.expr.span()),
                     });
                     let mut output = self.statements(&f.body, &child, &presence);
+                    if let Some(label) = &f.label {
+                        output.markdown.breaks.remove(&label.name.ident.to_string());
+                    }
                     if let Some(block) = &mut output.markdown.block {
                         block.conditional = true;
                     }
@@ -1970,7 +2226,7 @@ impl Analyzer<'_> {
                     .as_ref()
                     .map(|e| self.sinks(e, env, guards))
                     .unwrap_or_default();
-                v.markdown.exits_inline = !returns_error(r) && !v.markdown.always_block();
+                v.markdown.exits_inline |= !returns_error(r) && !v.markdown.always_block();
                 v.boundaries.push(Boundary {
                     may_hide_content: true,
                     message:
@@ -2023,7 +2279,10 @@ impl Analyzer<'_> {
                         None,
                     );
                 }
-                Value::default()
+                Value {
+                    markdown: self.markdown_exits(&a.right),
+                    ..Value::default()
+                }
             }
             Expr::Macro(m) if self.resolver.path(&m.mac.path) == "proa_macros::omit" => {
                 self.marker(&m.mac, env, guards);
@@ -2135,7 +2394,10 @@ impl Analyzer<'_> {
                 "render control flow is outside the supported subset",
                 None,
             ),
-            _ => Value::default(),
+            _ => Value {
+                markdown: self.markdown_exits(expr),
+                ..Value::default()
+            },
         }
     }
 }
@@ -2204,6 +2466,7 @@ pub(super) fn summarize(
         bindings_initialized: false,
         sink_range: None,
         slots: Vec::new(),
+        local_items: Vec::new(),
     };
     let mut env = Env::new();
     env.insert(
