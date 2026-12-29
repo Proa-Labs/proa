@@ -7,9 +7,8 @@ mod structured_data;
 
 use axum::extract::OriginalUri;
 use proa_core::{
-    raw_text_ok, DataLoader, HeadConfig, HeadMedia, HeadMetadata, HeadUrlPolicy, OpenGraph,
-    RenderOutcome, StaticRaw, Twitter, TwitterCard, WebContext, WebRender, WebRenderSync, WriteBuf,
-    WriteError,
+    DataLoader, HeadConfig, HeadMedia, HeadMetadata, HeadUrlPolicy, OpenGraph, RenderOutcome,
+    StaticRaw, Twitter, TwitterCard, WebContext, WebRender, WebRenderSync, WriteBuf, WriteError,
 };
 use proa_fonts::Font;
 use proa_fonts_macros::local_font;
@@ -172,15 +171,10 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for SiteMetadata<'_> {
                     }
                 }}
                 {if self.path == routes::HOME {
-                        html_sync! {
-                            <script type="application/ld+json">{raw_text_ok(structured_data::document(cx.request())?)}</script>
-                        }
-                    }}
-                {if let Some(data) = structured_data::for_documentation(self.path) {
-                        html_sync! {
-                            <script type="application/ld+json">{raw_text_ok(data)}</script>
-                        }
-                    }}
+                    Some(structured_data::document(cx.request())?)
+                } else {
+                    structured_data::for_documentation(self.path)
+                }}
                 {google_analytics()}
             },
             cx,
@@ -295,7 +289,7 @@ mod tests {
     use tower::ServiceExt;
 
     #[tokio::test]
-    async fn shells_load_the_published_fonts_and_search_islands_once() {
+    async fn shells_load_expected_assets_and_structured_data_once() {
         let mut cx = WebContext::new();
         SearchModal.render(&mut cx).resolve().await.unwrap();
         let search_assets: Vec<_> = cx.rsjs_artifacts_snapshot().rendered_islands().collect();
@@ -322,6 +316,12 @@ mod tests {
             assert!(response.status().is_success(), "{path}");
             let bytes = to_bytes(response.into_body(), 2_000_000).await.unwrap();
             let html = std::str::from_utf8(&bytes).unwrap();
+            assert_eq!(
+                html.matches(r#"<script type="application/ld+json">"#)
+                    .count(),
+                usize::from(matches!(path, routes::HOME | routes::DOCS)),
+                "JSON-LD on {path}"
+            );
             assert_eq!(
                 html.matches(&format!(
                     r#"<script src="{}" defer"#,

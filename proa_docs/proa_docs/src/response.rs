@@ -87,7 +87,7 @@ pub fn render_with_base_path(
             if normalized == normalize_path(search.manifest_path)
                 || normalized == normalize_path(search.documents_path)
             {
-                return mounted_search_response(search, &normalized, base_path);
+                return mounted_search_response(search, normalized, base_path);
             }
         }
     }

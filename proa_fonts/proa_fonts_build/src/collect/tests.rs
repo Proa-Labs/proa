@@ -203,7 +203,7 @@ fn files_named_by_an_earlier_release_are_renamed_from_the_bytes_on_disk() {
 
     let renamed = run(&opts).unwrap();
     assert!(renamed.reports[0].refreshed);
-    assert_eq!(renamed.removed, [legacy.clone()]);
+    assert_eq!(renamed.removed, std::slice::from_ref(&legacy));
     assert_eq!(std::fs::read(fonts.join(&current)).unwrap(), bytes);
     assert!(!fonts.join(&legacy).exists());
     assert!(std::fs::read_to_string(&lock_path)

@@ -3605,7 +3605,6 @@ dependencies = [
 name = "proa_framework_axum"
 version = "0.4.6"
 dependencies = [
- "anyhow",
  "async-stream",
  "axum",
  "base16ct",
@@ -3770,7 +3769,6 @@ dependencies = [
  "pkg-config",
  "png",
  "thiserror",
- "tracing",
 ]
 
 [[package]]

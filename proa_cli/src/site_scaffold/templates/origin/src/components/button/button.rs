@@ -151,21 +151,9 @@ impl<L: ::proa::DataLoader, B: WriteBuf, C: WebRenderSync<L, B>> WebRenderSync<L
             variant: self.variant,
             radius: self.radius,
         });
-        let onclick_action = if let Some(action) = self.onclick.as_ref() {
-            Some(action.action)
-        } else {
-            None
-        };
-        let onblur_action = if let Some(action) = self.onblur.as_ref() {
-            Some(action.action)
-        } else {
-            None
-        };
-        let onfocus_action = if let Some(action) = self.onfocus.as_ref() {
-            Some(action.action)
-        } else {
-            None
-        };
+        let onclick_action = self.onclick.as_ref().map(|action| action.action);
+        let onblur_action = self.onblur.as_ref().map(|action| action.action);
+        let onfocus_action = self.onfocus.as_ref().map(|action| action.action);
         let is_disabled = self.disabled.default || self.loading.default;
         let disabled_binding_string = binding_to_js_attr(&self.disabled.binding);
         let loading_binding_string = binding_to_js_attr(&self.loading.binding);

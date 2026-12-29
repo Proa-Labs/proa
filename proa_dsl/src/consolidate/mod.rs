@@ -28,7 +28,9 @@ use crate::parse::{Attribute, Element, HtmlRoot, MarkupName, Node};
 use proc_macro2::TokenStream;
 use quote::quote;
 use std::{cell::Cell, fmt::Write as _};
-use syn::{spanned::Spanned, Expr};
+#[cfg(not(feature = "no-perf-hints"))]
+use syn::spanned::Spanned;
+use syn::Expr;
 
 pub mod sink;
 pub mod walk;

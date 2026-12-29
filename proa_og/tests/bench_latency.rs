@@ -80,7 +80,7 @@ fn main() {
 
 fn encode_png(bgra: &[u8], width: u32, height: u32) -> Vec<u8> {
     let mut rgba = Vec::with_capacity(bgra.len());
-    for chunk in bgra.chunks_exact(4) {
+    for chunk in bgra.as_chunks::<4>().0 {
         rgba.push(chunk[2]);
         rgba.push(chunk[1]);
         rgba.push(chunk[0]);

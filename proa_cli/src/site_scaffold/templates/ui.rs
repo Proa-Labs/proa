@@ -56,7 +56,13 @@ impl<L: proa::DataLoader, B: WriteBuf> MdRenderSync<L, B> for Badge {
 }
 
 pub fn badge_mod_rs() -> &'static str {
-    "mod badge;\nmod md;\nmod recipe;\n\npub use badge::Badge;\n"
+    r#"#[expect(clippy::module_inception, reason = "keep component files named after their module")]
+mod badge;
+mod md;
+mod recipe;
+
+pub use badge::Badge;
+"#
 }
 
 pub fn button_rs() -> &'static str {
@@ -123,7 +129,13 @@ impl<L: proa::DataLoader, B: WriteBuf> MdRenderSync<L, B> for Button {
 }
 
 pub fn button_mod_rs() -> &'static str {
-    "mod button;\nmod md;\nmod recipe;\n\npub use button::Button;\n"
+    r#"#[expect(clippy::module_inception, reason = "keep component files named after their module")]
+mod button;
+mod md;
+mod recipe;
+
+pub use button::Button;
+"#
 }
 
 pub fn card_rs() -> &'static str {
@@ -188,5 +200,11 @@ impl<L: proa::DataLoader, B: WriteBuf> MdRenderSync<L, B> for Card {
 }
 
 pub fn card_mod_rs() -> &'static str {
-    "mod card;\nmod md;\nmod recipe;\n\npub use card::Card;\n"
+    r#"#[expect(clippy::module_inception, reason = "keep component files named after their module")]
+mod card;
+mod md;
+mod recipe;
+
+pub use card::Card;
+"#
 }
