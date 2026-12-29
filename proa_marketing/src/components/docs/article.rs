@@ -30,7 +30,14 @@ pub(super) struct DocsArticleContent {
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsArticleContent {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
-        StaticRaw(self.page.article_html).render(cx)
+        // Cloudflare mistakes package versions like axum@0.8 for email addresses.
+        // Keep examples readable without its decoder, including in raw HTML.
+        html_sync! {
+            {StaticRaw("<!--email_off-->")}
+            {StaticRaw(self.page.article_html)}
+            {StaticRaw("<!--/email_off-->")}
+        }
+        .render(cx)
     }
 }
 

@@ -43,6 +43,20 @@ fn check_estimates(headers: &HeaderMap, page: &proa_docs::DocPage) {
 }
 
 #[tokio::test]
+async fn cloudflare_email_masking_is_disabled_only_inside_the_compiled_docs_article() {
+    let app = crate::app();
+    for path in ["/docs/framework/page-router", "/docs/api"] {
+        let page = docs::docs().page_for_path(path).unwrap();
+        let html = text(get(&app, path, "text/html", "Browser").await).await;
+        assert_eq!(html.matches("<!--email_off-->").count(), 1, "{path}");
+        assert_eq!(html.matches("<!--/email_off-->").count(), 1, "{path}");
+        let (_, rest) = html.split_once("<!--email_off-->").unwrap();
+        let (article, _) = rest.split_once("<!--/email_off-->").unwrap();
+        assert_eq!(article, page.article_html, "{path}");
+    }
+}
+
+#[tokio::test]
 async fn every_compiled_page_keeps_its_public_urls_body_and_token_counts() {
     let app = crate::app();
     for page in docs::docs().pages.iter().chain(blog::docs().pages) {
