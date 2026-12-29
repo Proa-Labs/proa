@@ -139,7 +139,6 @@ struct RecordingBuf {
 }
 
 #[allow(unsafe_code)]
-
 impl WriteBuf for RecordingBuf {
     fn capacity(&self) -> usize {
         usize::MAX
@@ -396,9 +395,7 @@ fn derive_consolidates_compile_time_tag_and_attribute_fragments() {
 #[tokio::test]
 async fn async_render_opt_in_provides_an_immediate_web_render_bridge() {
     let rendered = proa_core::render_to_string_async(html! {
-        <main>
-            {Card::<() > { id: None, class: None, children: None, }.with_children("Hello")}
-        </main>
+        <main>{Card::<() > { id: None, class: None, children: None, }.with_children("Hello")}</main>
     })
     .await;
     assert_eq!(

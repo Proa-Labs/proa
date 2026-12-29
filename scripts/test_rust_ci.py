@@ -176,8 +176,11 @@ class RustSelectionTests(unittest.TestCase):
         )
         self.assertIn("--workspace", library)
         self.assertIn("--doc", integration[1])
-        self.assertIn("--all-targets", commands("clippy", plan)[0])
-        self.assertIn("clippy::correctness", commands("clippy", plan)[0])
+        default, all_features = commands("clippy", plan)
+        self.assertEqual(default[-4:], ["--all-targets", "--", "-D", "warnings"])
+        self.assertEqual(
+            all_features, default[:-3] + ["--all-features", "--", "-D", "warnings"]
+        )
 
     def test_leaf_selection_does_not_run_core_docs_or_feature_matrix(self):
         plan = make_plan(metadata(), ["proa_og/src/lib.rs"])
@@ -185,7 +188,9 @@ class RustSelectionTests(unittest.TestCase):
         self.assertEqual(len(commands("integration", plan)), 1)
         self.assertNotIn("--doc", commands("integration", plan)[0])
         self.assertNotIn("--features", commands("integration", plan)[0])
-        self.assertEqual(commands("clippy", plan)[0].count("-p"), 1)
+        for command in commands("clippy", plan):
+            self.assertEqual(command.count("-p"), 1)
+            self.assertEqual(command[command.index("-p") + 1], "proa_og")
 
 
 class RunnerBenchmarkTests(unittest.TestCase):

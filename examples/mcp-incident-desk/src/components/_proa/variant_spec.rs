@@ -487,11 +487,8 @@ impl ComponentMetadata {
                 }
             }
 
-            for previous in 0..compound_index {
-                if same_compound_conditions(
-                    &self.compound_variants[previous].conditions,
-                    &compound.conditions,
-                ) {
+            for (previous, rule) in self.compound_variants[..compound_index].iter().enumerate() {
+                if same_compound_conditions(&rule.conditions, &compound.conditions) {
                     return Err(MetadataValidationError::DuplicateCompoundRule {
                         first: previous,
                         second: compound_index,

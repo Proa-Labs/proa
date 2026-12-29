@@ -8,8 +8,7 @@
 //! the lossless tail rewrite is proven for every accepted spelling.
 
 use std::future::Future;
-use std::sync::Arc;
-use std::task::{Context, Poll, Wake, Waker};
+use std::task::{Context, Poll, Waker};
 
 use proa_core::{
     render_to_string, render_to_string_async, DataLoader, NoLoader, RenderOutcome, WebContext,
@@ -17,15 +16,8 @@ use proa_core::{
 };
 use rsjs::{event_handler, rsjs, signal};
 
-struct NoopWake;
-
-impl Wake for NoopWake {
-    fn wake(self: Arc<Self>) {}
-}
-
 fn block_on<F: Future>(future: F) -> F::Output {
-    let waker = Waker::from(Arc::new(NoopWake));
-    let mut cx = Context::from_waker(&waker);
+    let mut cx = Context::from_waker(Waker::noop());
     let mut future = Box::pin(future);
     loop {
         match future.as_mut().poll(&mut cx) {
@@ -111,6 +103,10 @@ struct ReturningSync {
 
 #[rsjs(component)]
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for ReturningSync {
+    #[expect(
+        clippy::needless_return,
+        reason = "exercise the RSJS rewrite of an explicit return"
+    )]
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         let visible = self.visible;
         return WebRenderSync::render(

@@ -200,6 +200,14 @@ fn collect_ranges(source: &str, literal: Range<usize>, ranges: &mut Vec<Range<us
     }
 }
 
+const fn is_identifier_start(byte: u8) -> bool {
+    byte.is_ascii_alphabetic() || byte == b'_'
+}
+
+const fn is_identifier_continue(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,12 +251,4 @@ mod tests {
             assert!(rust_ranges(source).is_empty(), "{source}");
         }
     }
-}
-
-const fn is_identifier_start(byte: u8) -> bool {
-    byte.is_ascii_alphabetic() || byte == b'_'
-}
-
-const fn is_identifier_continue(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
 }

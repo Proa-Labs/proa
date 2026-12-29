@@ -822,15 +822,10 @@ mod shared_context_tests {
         loads: AtomicUsize,
     }
     impl DataLoader for Loader {
-        fn load(
-            &self,
-            _: &LoadRequest,
-        ) -> impl Future<Output = Result<LoadValue, LoadError>> + Send {
-            async move {
-                tokio::task::yield_now().await;
-                self.loads.fetch_add(1, Ordering::Relaxed);
-                Ok(LoadValue::arc(Arc::new(String::from("*loaded*"))))
-            }
+        async fn load(&self, _: &LoadRequest) -> Result<LoadValue, LoadError> {
+            tokio::task::yield_now().await;
+            self.loads.fetch_add(1, Ordering::Relaxed);
+            Ok(LoadValue::arc(Arc::new(String::from("*loaded*"))))
         }
     }
 

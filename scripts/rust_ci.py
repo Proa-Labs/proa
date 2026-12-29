@@ -143,10 +143,10 @@ def commands(phase: str, plan: dict) -> list[list[str]]:
     packages = set(plan["packages"])
     cargo = ["cargo", phase, "--locked", "--timings"]
     if phase == "clippy":
+        targets = selection(plan, set(), plan["packages"]) + ["--all-targets"]
         return [
-            cargo
-            + selection(plan, set(), plan["packages"])
-            + ["--all-targets", "--", "-A", "clippy::all", "-D", "clippy::correctness"]
+            cargo + targets + features + ["--", "-D", "warnings"]
+            for features in ([], ["--all-features"])
         ]
     if phase == "features":
         return [
