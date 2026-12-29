@@ -493,7 +493,7 @@ async fn run_request(app: axum::Router, path: &'static str) -> Result<Observatio
                 .map_err(|err| err.to_string())?,
         )
         .await
-        .map_err(|err| err.to_string())?;
+        .unwrap_or_else(|never| match never {});
     let response_ready_ns = nanos(started.elapsed());
     if response.status() != StatusCode::OK {
         return Err(format!("{path} returned {}", response.status()));

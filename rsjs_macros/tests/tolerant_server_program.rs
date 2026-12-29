@@ -8,8 +8,7 @@
 use std::cell::RefCell;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
-use std::task::{Context, Poll, Wake, Waker};
+use std::task::{Context, Poll, Waker};
 
 use proa_core::{render_to_string, DataLoader, WebContext, WriteBuf, WriteError};
 use rsjs_macros::rsjs;
@@ -502,12 +501,6 @@ fn hydrated_server_program_preserves_early_return_and_try() {
     });
 }
 
-struct NoopWake;
-
-impl Wake for NoopWake {
-    fn wake(self: Arc<Self>) {}
-}
-
 #[test]
 fn async_server_program_starts_only_when_polled_and_keeps_await_boundary() {
     TRACE.with(|trace| trace.borrow_mut().clear());
@@ -517,8 +510,7 @@ fn async_server_program_starts_only_when_polled_and_keeps_await_boundary() {
     let outcome = AsyncHydratedServerProgram.render(&mut cx);
     TRACE.with(|trace| assert!(trace.borrow().is_empty()));
 
-    let waker = Waker::from(Arc::new(NoopWake));
-    let mut task_cx = Context::from_waker(&waker);
+    let mut task_cx = Context::from_waker(Waker::noop());
     let mut future = Box::pin(outcome.resolve());
     assert!(matches!(future.as_mut().poll(&mut task_cx), Poll::Pending));
     TRACE.with(|trace| {
@@ -557,8 +549,7 @@ fn query_and_mutation_metadata_stay_at_their_authored_declaration_sites() {
     let outcome = AsyncQueryMutationOrder.render(&mut cx);
     TRACE.with(|trace| assert!(trace.borrow().is_empty()));
 
-    let waker = Waker::from(Arc::new(NoopWake));
-    let mut task_cx = Context::from_waker(&waker);
+    let mut task_cx = Context::from_waker(Waker::noop());
     let mut future = Box::pin(outcome.resolve());
     assert!(matches!(
         future.as_mut().poll(&mut task_cx),

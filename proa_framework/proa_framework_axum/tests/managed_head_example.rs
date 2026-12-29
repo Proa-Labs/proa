@@ -58,7 +58,7 @@ impl<L: DataLoader> WebRender<L> for ProductPage {
         let product = cx.load_typed::<Product>(product_key(self.id)).await?;
         cx.head_mut().title(product.name.clone())?;
         cx.head_mut().description(product.summary.clone())?;
-        cx.head_mut().canonical(&format!("/products/{}", self.id))?;
+        cx.head_mut().canonical(format!("/products/{}", self.id))?;
         cx.head_mut().open_graph(
             OpenGraph::new()
                 .kind("product")

@@ -105,6 +105,10 @@ fn inside_range(day: u32, start: u32, end: u32) -> bool {
 }
 
 #[rsjs::client]
+#[expect(
+    clippy::implicit_saturating_sub,
+    reason = "RSJS client helpers cannot lower u32::saturating_sub"
+)]
 fn stay_length(start: u32, end: u32) -> u32 {
     if end > start {
         end - start

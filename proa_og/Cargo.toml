@@ -19,7 +19,6 @@ wpe = []  # Select WPE when the SDK provides Cairo snapshots
 [dependencies]
 libc = { workspace = true }
 thiserror = { workspace = true }
-tracing = { workspace = true }
 
 [build-dependencies]
 bindgen = { version = "0.73.2" }
