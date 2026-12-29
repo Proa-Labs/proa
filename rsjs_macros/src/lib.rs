@@ -5019,7 +5019,38 @@ mod tests {
                             <section>
                                 <button on_click={|_| open.set(true)}>"Open"</button>
                                 <div aria-hidden="true" on_click={|_| open.set(false)} />
+                                <fieldset disabled>
+                                    <legend><div on_click={|_| open.set(true)}><button>"Edit"</button></div></legend>
+                                    <div on_click={|_| open.set(true)}><button>"Current"</button></div>
+                                </fieldset>
                                 <div inert><span on_click={|_| open.set(false)}>"Backdrop"</span></div>
+                                <ul role="listbox" tabindex="0" aria-label="City"
+                                    aria-activedescendant="city" on_keydown={|_| open.set(true)}>
+                                    <li role="option" id="city" aria-selected="true"
+                                        on_click={|_| open.set(true)}>"New York"</li>
+                                </ul>
+                                <input role="combobox" aria-label="Place" aria-expanded="true"
+                                    aria-controls="places" aria-activedescendant="paris"
+                                    on_keydown={|_| open.set(true)} />
+                                <ul id="places" role="listbox" aria-label="Places">
+                                    <li role="option" id="paris" aria-selected="true"
+                                        on_click={|_| open.set(true)}>"Paris"</li>
+                                </ul>
+                                <table role="grid" aria-label="Date" on_keydown={|_| open.set(true)}>
+                                    <tbody><tr>
+                                        <td tabindex="0" on_click={|_| open.set(true)}>"13"</td>
+                                    </tr></tbody>
+                                </table>
+                                <table role="grid" aria-label="Month" on_keydown={|_| open.set(true)}
+                                    on_click={|_| open.set(true)}>
+                                    <tbody><tr><td tabindex="0">"April"</td></tr></tbody>
+                                </table>
+                                <input role="combobox" aria-label="Animal" aria-expanded="true"
+                                    aria-controls="pets" aria-activedescendant="otter"
+                                    disabled={open.get()} on_keydown={|_| open.set(true)} />
+                                <ul id="pets" role="listbox" aria-label="Pets" on_click={|_| open.set(true)}>
+                                    <li role="option" id="otter" aria-selected="true">"Otter"</li>
+                                </ul>
                                 <span on_click={|_| open.set(false)}>"Close"</span>
                                 {if open.get() {
                                     html_sync! { <span on_click={|_| open.set(false)}>"Hide"</span> }
@@ -5038,8 +5069,85 @@ mod tests {
         )
         .unwrap()
         .to_string();
-        assert_eq!(out.matches("a11y/click-keyboard").count(), 3, "{out}");
+        assert_eq!(out.matches("a11y/click-keyboard").count(), 4, "{out}");
         assert!(out.contains("WCAG 2.1.1"));
+    }
+
+    #[test]
+    fn keyboard_checks_preserve_the_first_legend_in_each_alternative() {
+        let out = expand_rsjs(
+            quote! { component, client },
+            quote! {
+                impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Plans {
+                    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+                        let editing = rsjs::signal(false);
+                        html_sync! {
+                            <fieldset disabled>
+                                {if editing.get() {
+                                    html_sync! {
+                                        <legend>
+                                            <div on_click={|_| editing.set(false)}><button>"Done"</button></div>
+                                        </legend>
+                                    }
+                                } else {
+                                    html_sync! {
+                                        <legend>
+                                            <div on_click={|_| editing.set(true)}><button>"Edit"</button></div>
+                                        </legend>
+                                    }
+                                }}
+                            </fieldset>
+                        }
+                        .render(cx)
+                    }
+                }
+            },
+        )
+        .unwrap()
+        .to_string();
+        assert!(!out.contains("a11y/click-keyboard"), "{out}");
+    }
+
+    #[test]
+    fn keyboard_controllers_are_scoped_to_their_rsjs_branch() {
+        let out = expand_rsjs(
+            quote! { component, client },
+            quote! {
+                impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for CitySearch {
+                    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+                        let open = rsjs::signal(false);
+                        html_sync! {
+                            <div>
+                                {if open.get() {
+                                    html_sync! {
+                                        <div>
+                                            <input role="combobox" aria-expanded="true" aria-label="City"
+                                                aria-controls="cities" aria-activedescendant="city"
+                                                on_keydown={|_| open.set(false)} />
+                                            <ul id="cities" role="listbox" aria-label="Cities">
+                                                <li role="option" id="city" aria-selected="true"
+                                                    on_click={|_| open.set(false)}>"Paris"</li>
+                                            </ul>
+                                        </div>
+                                    }
+                                } else {
+                                    html_sync! {
+                                        <ul id="cities" role="listbox" aria-label="Cities">
+                                            <li role="option" aria-selected="true"
+                                                on_click={|_| open.set(true)}>"London"</li>
+                                        </ul>
+                                    }
+                                }}
+                            </div>
+                        }
+                        .render(cx)
+                    }
+                }
+            },
+        )
+        .unwrap()
+        .to_string();
+        assert_eq!(out.matches("a11y/click-keyboard").count(), 1, "{out}");
     }
 
     #[test]

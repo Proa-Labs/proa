@@ -548,6 +548,9 @@ async function assertDocsNavigation(page, mobile) {
     header.isConnected && search.isConnected && !previous.isConnected
   ), "A section switch must replace the docs menu and keep the parent layout");
   await site.dispose();
+  // The persistent header must now skip to the new article.
+  await page.locator('header a[href="#main-content"]').press("Enter");
+  await page.locator('main[data-docs-root="/docs/cli"] article h1#main-content:focus').waitFor();
 
   const drawer = mobile.locator("#docs-mobile-navigation");
   await mobile.locator('[data-site-header] [popovertarget="docs-mobile-navigation"]').tap();

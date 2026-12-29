@@ -29,6 +29,43 @@ async function scan(page, view, failures) {
   if (incomplete.length) console.log("Review manually", view, incomplete);
 }
 
+// WCAG 2.4.1 https://www.w3.org/TR/WCAG22/#bypass-blocks
+// Start with a real Tab. Calling focus() could hide a broken tab order.
+async function checkSkipLink(page, view, docs) {
+  await page.keyboard.press("Tab");
+  const skip = page.locator('header a[href="#main-content"]');
+  assert.ok(await skip.evaluate(link => {
+    const box = link.getBoundingClientRect();
+    return link === document.activeElement && box.width > 1 && box.height > 1 &&
+      box.left >= 0 && box.right <= innerWidth &&
+      document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === link;
+  }), view);
+  // The docs close open menus on hashchange. Wait for the actual event
+  // before opening search, even when fragment focus lands one frame earlier.
+  const visit = await page.evaluateHandle(() => {
+    const state = {};
+    window.addEventListener("hashchange", () => { state.hash = location.hash; }, { once: true });
+    return state;
+  });
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(state => state.hash === "#main-content", visit);
+  await visit.dispose();
+  assert.equal(await page.locator("#main-content").count(), 1, view);
+  if (docs) {
+    // The sticky header must leave the article title in view.
+    const title = page.locator("article h1#main-content:focus");
+    assert.ok(await title.evaluate(heading => {
+      const top = heading.getBoundingClientRect().top;
+      return top >= document.querySelector("[data-site-header]").getBoundingClientRect().bottom - 1 &&
+        top < innerHeight;
+    }), view);
+    await page.keyboard.press("Tab");
+    assert.equal(await page.locator("article .docs-article-actions :focus").count(), 1, view);
+  } else {
+    await page.locator("main#main-content:focus").waitFor();
+  }
+}
+
 async function checkTabs(page, view, failures) {
   // Hidden panels are absent from the initial scan.
   // WCAG 2.1.1 https://www.w3.org/TR/WCAG22/#keyboard
@@ -73,6 +110,25 @@ async function checkSearch(page, view, failures) {
   assert.ok(await trigger.evaluate(el => el === document.activeElement), view);
 }
 
+// WCAG 1.4.12 https://www.w3.org/TR/WCAG22/#text-spacing
+// A long source path used to disappear behind an ellipsis as spacing grew.
+async function checkTextSpacing(page, base) {
+  const response = await page.goto(new URL("/docs/guides/forms-actions", base).href);
+  assert.equal(response?.status(), 200);
+  await page.addStyleTag({
+    content: "*{line-height:1.5!important;letter-spacing:.12em!important;word-spacing:.16em!important}p{margin-block-end:2em!important}",
+  });
+  await page.evaluate(() => document.fonts.ready.then(() => true));
+  const paths = page.locator("[data-code-filename]:visible");
+  assert.ok(await paths.count() > 0, "Expected filenames on the forms guide");
+  assert.ok(await paths.evaluateAll(elements => elements.every(el =>
+    parseFloat(getComputedStyle(el).letterSpacing) > 0 &&
+    el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1
+  )), "Keep code filenames readable with custom text spacing");
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+    "Custom spacing must not introduce horizontal page scrolling");
+}
+
 export async function checkAccessibility(browser, base) {
   const failures = [];
   for (const { width, height, colorScheme } of settings) {
@@ -88,6 +144,7 @@ export async function checkAccessibility(browser, base) {
         await page.evaluate(() => document.fonts.ready.then(() => true));
         await page.evaluate(axe.source);
         await scan(page, view, failures);
+        await checkSkipLink(page, view, path === "/docs/guides/accessibility");
         if (path === "/") {
           await checkTabs(page, view, failures);
           // A 200% text-size regression can push the header out of reach
@@ -100,10 +157,11 @@ export async function checkAccessibility(browser, base) {
         }
         if (path === "/docs/guides/accessibility") await checkSearch(page, view, failures);
       }
+      if (width === 320) await checkTextSpacing(page, base);
     } finally {
       await context.close();
     }
   }
   assert.deepEqual(failures, [], "WCAG A/AA violations in the packaged site");
-  console.log("Accessibility scans, keyboard navigation and enlarged header passed.");
+  console.log("Accessibility scans, keyboard navigation, enlarged header and text spacing passed.");
 }

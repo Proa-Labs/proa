@@ -6,7 +6,8 @@ use rsjs_ir::client::{client_block_json, ClientObjectField, ClientType};
 
 fn test_analyzer() -> Analyzer {
     Analyzer {
-        skip_click_checks: false,
+        clicks: Default::default(),
+        keyboard_targets: Vec::new(),
         accessibility_warnings: Vec::new(),
         element_spans: HashMap::new(),
         builder: IslandBuilder::new(),

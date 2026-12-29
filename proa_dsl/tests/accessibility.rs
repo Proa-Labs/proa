@@ -223,8 +223,17 @@ fn click_only_controls_need_a_keyboard_path() {
         r#"<div role="button" onclick="save()" onkeypress="activate(event)">"Save"</div>"#,
         r#"<a on_click={save}>"Save"</a>"#,
         r#"<div on_click={save}>{label}</div>"#,
+        r#"<div on_click={save}>{LABEL}</div>"#,
+        r#"<div on_click={save}>{strings::LABEL}</div>"#,
+        r#"<div on_click={save}>{Some(label)}</div>"#,
+        r#"<div on_click={save}>{Option::Some(label)}</div>"#,
+        r#"<div on_click={save}>{String::from(label)}</div>"#,
+        r#"<div on_click={save}>{SafeText::from_trusted(label)}</div>"#,
+        r#"<div on_click={save}>{Plan::Pro.label()}</div>"#,
         r#"<div on_click={save}>{rsjs::server_only(label)}</div>"#,
         r#"<div on_click={save}>{label.trim()}</div>"#,
+        r#"<div on_click={save}>{show.then_some(label)}</div>"#,
+        r#"<div on_click={save}>{show.then(|| label.trim())}</div>"#,
         r#"<div role="button" on_click={save}><button>"Cancel"</button></div>"#,
         r#"<div tabindex="0" on_click={save}><button>"Cancel"</button></div>"#,
         r#"<div on_click={save}>{if done { "Done" } else { "Save" }}</div>"#,
@@ -250,10 +259,180 @@ fn click_only_controls_need_a_keyboard_path() {
         r#"<div on_click={delegate}>{Link::new("Open", url)}</div>"#,
         r#"<div on_click={delegate}>{ui::Link::new("Open", url).class("strong")}</div>"#,
         r#"<div on_click={delegate}>{Button { children: Some("Save") }}</div>"#,
+        r#"<div on_click={delegate}>{SaveButton}</div>"#,
+        r#"<div on_click={delegate}>{ui::SaveButton}</div>"#,
+        r#"<div on_click={delegate}>{ActionButton("Save")}</div>"#,
+        r#"<div on_click={delegate}>{ui::ActionButton("Save")}</div>"#,
+        r#"<div on_click={delegate}>{to_async(Button::new("Save"))}</div>"#,
+        r#"<div on_click={delegate}>{Some(SaveButton)}</div>"#,
+        r#"<div on_click={delegate}>{show.then_some(SaveButton)}</div>"#,
+        r#"<div on_click={delegate}>{show.then(|| SaveButton)}</div>"#,
+        r#"<div on_click={delegate}>{(SaveButton, CancelButton)}</div>"#,
         r#"<div on_click={delegate}>{if show { html_sync! { <button>"Open"</button> } }}</div>"#,
     ] {
         assert!(hints(source).is_empty(), "{source}");
     }
+}
+
+#[test]
+fn disabled_children_cannot_receive_delegated_clicks() {
+    assert_eq!(
+        hints(
+            r#"<fieldset disabled>
+            <legend><div on_click={delegate}><button>"Enable"</button></div></legend>
+            <div on_click={save}><button>"Current"</button></div>
+        </fieldset>"#
+        ),
+        ["a11y/click-keyboard"]
+    );
+    for child in [
+        r#"<button disabled>"Current"</button>"#,
+        r#"<input aria-label="Edit" disabled />"#,
+        r#"<label>"Edit"<input disabled /></label>"#,
+        r#"<select aria-label="Plan" disabled><option>"Basic"</option></select>"#,
+        r#"<textarea aria-label="Notes" disabled />"#,
+        r#"<fieldset disabled><button>"Current"</button></fieldset>"#,
+        r#"<fieldset disabled><fieldset disabled><legend><button>"Current"</button></legend></fieldset></fieldset>"#,
+    ] {
+        let source = format!(r#"<div on_click={{select}}>"Pro plan"{child}</div>"#);
+        assert_eq!(hints(&source), ["a11y/click-keyboard"], "{child}");
+    }
+    for child in [
+        r#"<button disabled={saving}>"Save"</button>"#,
+        r#"<label>"Edit"<input /></label>"#,
+        r#"<button disabled>"Saving"</button><button>"Undo"</button>"#,
+        r#"<fieldset disabled={saving}><button>"Save"</button></fieldset>"#,
+        r#"<fieldset disabled><><legend><button>"Edit"</button></legend></></fieldset>"#,
+        r#"<fieldset disabled><a href="/">"Help"</a></fieldset>"#,
+    ] {
+        let source = format!(r#"<div on_click={{delegate}}>{child}</div>"#);
+        assert!(hints(&source).is_empty(), "{child}");
+    }
+}
+
+#[test]
+fn composite_keyboard_handlers_only_cover_their_own_items() {
+    for source in [
+        r#"<ul role="listbox" tabindex="0" aria-label="City" aria-activedescendant={active} on_keydown={keys}>
+            <li id="nyc" role="option" aria-selected="true" on_click={pick}>"New York"</li>
+        </ul>"#,
+        r#"<div role="tablist" on_keydown={keys}>
+            <div role="tab" tabindex="0" aria-selected="true" on_click={pick}>"A"</div>
+            <div role="tab" tabindex="-1" aria-selected="false" on_click={pick}>"B"</div>
+        </div>"#,
+        r#"<div role="menu" tabindex="0" on_keydown={keys}>
+            <><div role="group"><div role="menuitem" on_click={pick}>"Save"</div></div></>
+        </div>"#,
+    ] {
+        assert!(hints(source).is_empty(), "{source}");
+    }
+    for source in [
+        r#"<div role="listbox" tabindex="0">
+            <div role="option" aria-selected="true" on_click={pick}>"A"</div>
+        </div>"#,
+        r#"<div role="listbox" on_keydown={keys}>
+            <div role="option" aria-selected="true" on_click={pick}>"A"</div>
+        </div>"#,
+        r#"<div role="menu" tabindex="0" on_keydown={keys}>
+            <div role="button" on_click={pick}>"Delete"</div>
+        </div>"#,
+        r#"<div role="menu" tabindex="0" on_keydown={keys}>
+            <div role="menu">
+                <div role="menuitem" on_click={pick}>"Delete"</div>
+            </div>
+        </div>"#,
+    ] {
+        assert_eq!(hints(source), ["a11y/click-keyboard"], "{source}");
+    }
+}
+
+#[test]
+fn keyboard_controller_can_be_a_sibling_of_the_popup() {
+    let popup = r#"<ul id="cities" role="listbox" aria-label="Cities">
+        <li id="nyc" role="option" aria-selected="true" on_click={pick}>"New York"</li>
+    </ul>"#;
+    let input = r#"<input role="combobox" aria-label="City" aria-expanded="true"
+        aria-controls="cities" aria-activedescendant={active} on_keydown={keys} />"#;
+    for source in [
+        format!("<div>{input}{popup}</div>"),
+        format!("<div><fieldset disabled><legend>{input}</legend></fieldset>{popup}</div>"),
+        format!(
+            "<div>{}{popup}</div>",
+            input.replace("<input", "<input disabled={loading}")
+        ),
+        format!(
+            "<div>{input}{}</div>",
+            popup
+                .replace(" on_click={pick}", "")
+                .replace("<ul", "<ul on_click={pick}")
+        ),
+        format!("<>{popup}<>{input}</></>"),
+        format!(
+            "<div>{}{popup}</div>",
+            input.replace("cities", "districts cities")
+        ),
+    ] {
+        assert!(hints(&source).is_empty(), "{source}");
+    }
+    for other in [
+        input.replace("cities", "other-cities"),
+        input.replace("on_keydown={keys}", ""),
+        input.replace("on_keydown", "on_click"),
+        input.replace("<input", "<input disabled"),
+        format!("<fieldset disabled>{input}</fieldset>"),
+        format!("<div inert>{input}</div>"),
+        format!("<template>{input}</template>"),
+    ] {
+        assert_eq!(
+            hints(&format!("<div>{other}{popup}</div>")),
+            ["a11y/click-keyboard"],
+            "{other}"
+        );
+    }
+    let delegated = popup
+        .replace(" on_click={pick}", "")
+        .replace("<ul", "<ul on_click={pick}");
+    assert_eq!(hints(&delegated), ["a11y/click-keyboard"]);
+}
+
+#[test]
+fn native_grid_cells_can_delegate_keys_to_the_grid() {
+    let grid = r#"<table role="grid" aria-label="Choose a date" on_keydown={keys}>
+        <tbody><tr>
+            <th scope="row" tabindex="-1" on_click={pick}>"Week 1"</th>
+            <td tabindex="-1" on_click={pick}>"12"</td>
+            <td tabindex="0" on_click={pick}>"13"</td>
+        </tr></tbody>
+    </table>"#;
+    assert!(hints(grid).is_empty());
+    let delegated = grid
+        .replace(" on_click={pick}", "")
+        .replace("<table", "<table on_click={pick}");
+    assert!(hints(&delegated).is_empty());
+    assert_eq!(
+        hints(&delegated.replace("on_keydown={keys}", "")),
+        ["a11y/click-keyboard"]
+    );
+    assert_eq!(
+        hints(
+            &delegated
+                .replace("tabindex=\"0\"", "")
+                .replace("tabindex=\"-1\"", "")
+        ),
+        ["a11y/click-keyboard"]
+    );
+    assert!(!check(grid)
+        .warnings
+        .iter()
+        .any(|warning| warning.title.contains("tabindex=0 but no role")));
+    assert_eq!(
+        hints(&grid.replace("on_keydown={keys}", "")),
+        ["a11y/click-keyboard"; 3]
+    );
+    assert_eq!(
+        hints(&grid.replace("role=\"grid\"", "")),
+        ["a11y/click-keyboard"; 3]
+    );
 }
 
 #[test]
@@ -291,6 +470,7 @@ fn optional_attributes_alone_do_not_establish_focusability() {
             <span tabindex={maybe_tabindex}>"Icon"</span>
             <a href={maybe_url}>"Open"</a>
             <video controls={show_controls} />
+            <input type={kind} />
         </div>
     "#
     )
@@ -528,6 +708,11 @@ fn interactive_nesting_follows_each_containers_content_model() {
         r#"<a href="/"><span><button>"Save"</button></span></a>"#,
         r#"<a href="/"><span tabindex="-1">"Home"</span></a>"#,
         r#"<button><span tabindex="0">"Add"</span></button>"#,
+        r#"<a href="/"><video controls /></a>"#,
+        r#"<a href="/"><audio controls="" /></a>"#,
+        r##"<a href="/"><img alt="Map" src="/map" usemap="#map" /></a>"##,
+        r#"<a href="/"><input /></a>"#,
+        r#"<a href="/"><input type="text" /></a>"#,
     ] {
         assert!(
             check(source)
@@ -542,6 +727,11 @@ fn interactive_nesting_follows_each_containers_content_model() {
         r#"<label>"Country"<select><option>"USA"</option></select></label>"#,
         r#"<a href="/"><input type="HIDDEN"/>"Home"</a>"#,
         r#"<button><span tabindex={maybe_tabindex}>"Add"</span></button>"#,
+        r#"<a href="/watch"><video controls={show_controls} /></a>"#,
+        r#"<a href="/listen"><audio controls={show_controls} /></a>"#,
+        r#"<a href="/"><img alt="Map" src="/map" usemap={maybe_map} /></a>"#,
+        r#"<a href="/"><input type={kind} /></a>"#,
+        r#"<button><a href={maybe_href}>"Home"</a></button>"#,
     ] {
         assert!(check(source).errors.is_empty(), "{source}");
     }

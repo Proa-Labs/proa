@@ -784,18 +784,18 @@ fn is_always_interactive(tag: &str) -> bool {
     )
 }
 
-/// Check if an element is interactive based on tag + attributes.
-fn is_interactive(tag: &str, attrs: &ElementAttrs) -> bool {
+/// Only reject nesting when the [interactive content category](https://html.spec.whatwg.org/multipage/dom.html#interactive-content)
+/// is known. An expression can omit an optional attribute, disable media
+/// controls or choose a hidden input at render time.
+fn is_interactive(tag: &str, el: &Element) -> bool {
     if is_always_interactive(tag) {
         return true;
     }
     match tag {
-        "a" => attrs.has("href"),
-        "input" => !attrs
-            .static_value("type")
-            .is_some_and(|v| v.eq_ignore_ascii_case("hidden")),
-        "audio" | "video" => attrs.has("controls"),
-        "img" => attrs.has("usemap"),
+        "a" => accessibility::statically_present(el, "href"),
+        "input" => accessibility::static_input_control(el),
+        "audio" | "video" => accessibility::statically_present(el, "controls"),
+        "img" => accessibility::statically_present(el, "usemap"),
         _ => false,
     }
 }
@@ -1090,7 +1090,7 @@ fn validate_element(
     // -----------------------------------------------------------------------
     // Content model nesting validation (HTML Living Standard §3.2.5)
     // -----------------------------------------------------------------------
-    validate_nesting(&tag, &attrs, ctx, span, errors);
+    validate_nesting(el, &tag, &attrs, ctx, errors);
     if errors.exhausted() {
         return;
     }
@@ -1226,15 +1226,16 @@ fn validate_child_indentation(
 /// admits flow content.
 // proa-perf-ok(scope): compile-time diagnostic messages quote markup; nothing renders here
 fn validate_nesting(
+    el: &Element,
     tag: &str,
     attrs: &ElementAttrs,
     ctx: &AncestorCtx<'_>,
-    span: proc_macro2::Span,
     errors: &mut BoundedDiagnostics<'_, syn::Error>,
 ) {
     if errors.exhausted() {
         return;
     }
+    let span = el.name.span();
     // Category 1: Self-nesting prohibitions
     match tag {
         "a" if ctx.has_ancestor("a") => {
@@ -1345,7 +1346,7 @@ fn validate_nesting(
     }
 
     // Category 4: Interactive content nesting
-    let interactive = is_interactive(tag, attrs);
+    let interactive = is_interactive(tag, el);
     // An Option-valued expression can omit tabindex altogether. Only a
     // literal establishes this particular content-model violation.
     if interactive || attrs.static_value("tabindex").is_some() {
@@ -2541,6 +2542,9 @@ fn validate_a11y(
                 match tag {
                     "a" if attrs.has("href") => {} // already interactive
                     "input" | "select" | "textarea" | "button" | "summary" => {}
+                    // Native cells and rows already have roles, including in a
+                    // grid with roving tabindex. Check click handling separately.
+                    "td" | "th" | "tr" => {}
                     "pre" => {} // Keyboard access to a scrollable code sample.
                     _ => {
                         warnings.push(emit_warning(

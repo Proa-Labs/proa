@@ -8,6 +8,8 @@ A sighted visitor can recognize a magnifying glass. A screen reader might announ
 
 The name, label, keyboard, autofill, language-of-parts, and inline style checks on this page were added after `proa` 0.4.6 and `proa-cli` 0.2.6. Earlier versions already check image alternatives, many ARIA attributes, and some HTML nesting rules.
 
+**Upgrading an existing site?** Some templates that used to compile now produce errors. Move buttons outside [links](https://html.spec.whatwg.org/multipage/text-level-semantics.html#the-a-element) and remove `tabindex` from elements inside a link or [button](https://html.spec.whatwg.org/multipage/form-elements.html#the-button-element), even when it’s `-1`. Give a custom [scrollbar](https://www.w3.org/TR/wai-aria-1.2/#scrollbar) an `aria-controls` reference to the region it scrolls. Count columns from 1 when setting [`aria-colindex`](https://www.w3.org/TR/wai-aria-1.2/#aria-colindex). Run `cargo check` during the upgrade. If your crate uses `#![deny(warnings)]`, new accessibility warnings can also stop the build.
+
 ## Start with a native control
 
 This example uses a clickable `div` and relies on a placeholder to label a field. The `div` has no built-in keyboard activation. The hint in the field disappears as soon as someone types.
@@ -76,11 +78,19 @@ proa lint --min-severity info src
 proa lint --min-severity info --deny a11y/button-name src
 ```
 
-`proa lint` inspects source without running the Rust compiler. It complements macro expansion. A clean run of either tool cannot establish [WCAG conformance](https://www.w3.org/TR/WCAG22/#conformance-reqs).
+`proa lint` inspects source without running the Rust compiler. It complements macro expansion.
+
+### Does using Proa make a site WCAG conformant?
+
+No. Proa helps you work toward WCAG 2.2 AA. For example, it can flag an image missing `alt`, but only someone who understands the image’s purpose can judge the description.
+
+WCAG [conformance requirements](https://www.w3.org/TR/WCAG22/#conformance-reqs) apply to full pages and complete processes. Test the entire checkout, including validation errors, payment and confirmation. A clean build or an [automated scan](https://www.w3.org/WAI/test-evaluate/) cannot establish conformance or legal compliance. If you publish a [conformance claim](https://www.w3.org/TR/WCAG22/#conformance-claims), identify the tested pages, date, WCAG version, level and technologies you relied on.
 
 ### WCAG 2.2 coverage
 
-Each row describes a **partial check**. The last column gives an example of a decision that still needs the composed page or a person.
+For [WCAG 2.2 Level AA](https://www.w3.org/TR/WCAG22/#cc1), a page must meet 31 Level A criteria and 24 additional Level AA criteria. Proa checks for common mistakes related to **15 of those 55 criteria**. The compiler covers parts of 13, and `proa lint` adds hints for text contrast and target size.
+
+Each row describes a **partial check**. A passing build gives you no conformance score. The last column shows what still needs the rendered page or a person.
 
 | Criterion | What Proa flags | What to verify |
 |---|---|---|
@@ -136,6 +146,10 @@ For example, `aria-relevant="removals additions"` is a valid token list. A switc
 
 [Native HTML](https://www.w3.org/TR/html-aria/) can supply state. An `input type="checkbox"` already exposes its checked state. A [spin button](https://www.w3.org/TR/wai-aria-1.2/#spinbutton) can have no current value. When it has one, expose it with `aria-valuenow`.
 
+In a listbox, the parent can handle arrow keys for its options. Proa looks for a key handler on the parent and a focus target on the parent or item. Check that keys move the active option and that assistive technology announces the change. The ARIA Authoring Practices Guide explains [focus on the container](https://www.w3.org/WAI/ARIA/apg/practices/keyboard-interface/#kbd_focus_activedescendant) and [moving focus between items](https://www.w3.org/WAI/ARIA/apg/practices/keyboard-interface/#kbd_roving_tabindex).
+
+An editable [combobox](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/) can keep focus on the input beside the popup. Proa recognizes a key handler there when `aria-controls` names the popup’s literal `id` in the same template and `aria-activedescendant` identifies the active item. Check dynamic IDs and relationships across separate templates in the browser.
+
 ### Contrast and target size
 
 The following button prompts two source hints.
@@ -178,6 +192,8 @@ proa::html_sync! {
 The button stays outside the hidden backdrop. For older versions of Proa, write `<div class="backdrop" aria-hidden="true"></div>` explicitly. [HTML void elements](https://html.spec.whatwg.org/multipage/syntax.html#void-elements) such as `img` and `input` never take an end tag.
 
 ## Test the rendered page
+
+Try this on the guide you’re reading. From the top of the page, press Tab to reveal “Skip to main content”. Press Enter to focus the article title, then Tab again to reach the first article action. In Safari on Mac you may need [Option-Tab](https://support.apple.com/guide/safari/keyboard-shortcuts-and-gestures-cpsh003/mac). The link lets you skip the header, sidebar and page outline. This is one way to meet [WCAG 2.4.1 Bypass Blocks](https://www.w3.org/TR/WCAG22/#bypass-blocks), described in [Technique G1](https://www.w3.org/WAI/WCAG22/Techniques/general/G1).
 
 Run an automated scan in each theme and at narrow widths. Exercise open menus, validation errors and other states that a first-load scan misses. With Playwright and `@axe-core/playwright` installed, this test uses the application’s configured base URL.
 

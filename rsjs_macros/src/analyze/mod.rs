@@ -117,7 +117,8 @@ use template::*;
 pub(crate) fn analyze(parsed: &ParsedIsland) -> syn::Result<AnalysisOutput> {
     let generic_static_slot = generic_static_slot_field(parsed);
     let mut a = Analyzer {
-        skip_click_checks: false,
+        clicks: Default::default(),
+        keyboard_targets: Vec::new(),
         accessibility_warnings: Vec::new(),
         element_spans: HashMap::new(),
         builder: IslandBuilder::new(),
@@ -586,7 +587,8 @@ pub(crate) fn expand_server_prelude_expr_for_descriptor(expr: &Expr, lets: &[Loc
 
 #[derive(Clone)]
 struct Analyzer {
-    skip_click_checks: bool,
+    clicks: proa_dsl::consolidate::accessibility::ClickScope,
+    keyboard_targets: Vec<HashSet<String>>,
     accessibility_warnings: Vec<proa_dsl::consolidate::Warning>,
     // Keep source coordinates beside the server program, out of the portable IR.
     element_spans: HashMap<NodeId, Span>,

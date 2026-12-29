@@ -1510,7 +1510,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for HeroRepoPanel {
                     </span>
                     <span class="size-6 shrink-0 rounded-full bg-[linear-gradient(135deg,#8b949e,#d0d7de)]"></span>
                 </div>
-                <div class="flex min-h-9 items-center gap-3 overflow-hidden border-b border-[#d8dee4] bg-white px-3 text-[11px] text-[#57606a]">
+                <div class="flex min-h-9 flex-wrap items-center gap-x-3 border-b border-[#d8dee4] bg-white px-3 text-[11px] text-[#57606a]">
                     <span class="inline-flex h-9 items-center gap-1 border-b-2 border-transparent">
                         "Code"
                     </span>
@@ -1535,7 +1535,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for HeroRepoPanel {
                 <div class="border-b border-[#d8dee4] bg-white px-3 pt-3">
                     <div class="flex items-start justify-between gap-3">
                         <div class="min-w-0">
-                            <h3 class="truncate text-[18px] font-normal leading-6 text-[#24292f]">
+                            <h3 class="[overflow-wrap:anywhere] text-[18px] font-normal leading-6 text-[#24292f]">
                                 "[tracking] Zig/C++ fork: Rust->Zig port progress "
                                 <span class="text-[#57606a]">"#31136"</span>
                             </h3>
@@ -1554,20 +1554,20 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for HeroRepoPanel {
                             "New issue"
                         </span>
                     </div>
-                    <div class="mt-3 flex items-end gap-0 overflow-hidden text-[11px] text-[#57606a]">
-                        <span class="inline-flex h-8 items-center gap-1 border border-transparent px-2">
+                    <div class="mt-3 flex flex-wrap items-end gap-0 text-[11px] text-[#57606a]">
+                        <span class="inline-flex min-h-8 items-center gap-1 border border-transparent px-2">
                             "Conversation"
                             <span class="rounded-full bg-[#afb8c133] px-1.5">"9"</span>
                         </span>
-                        <span class="inline-flex h-8 items-center gap-1 border border-transparent px-2">
+                        <span class="inline-flex min-h-8 items-center gap-1 border border-transparent px-2">
                             "Commits"
                             <span class="rounded-full bg-[#afb8c133] px-1.5">"8"</span>
                         </span>
-                        <span class="hidden h-8 items-center gap-1 border border-transparent px-2 sm:inline-flex">
+                        <span class="hidden min-h-8 items-center gap-1 border border-transparent px-2 sm:inline-flex">
                             "Checks"
                             <span class="rounded-full bg-[#afb8c133] px-1.5">"1"</span>
                         </span>
-                        <span class="-mb-px inline-flex h-8 items-center gap-1 rounded-t-md border border-[#d0d7de] border-b-white bg-white px-2 font-medium text-[#24292f]">
+                        <span class="-mb-px inline-flex min-h-8 items-center gap-1 rounded-t-md border border-[#d0d7de] border-b-white bg-white px-2 font-medium text-[#24292f]">
                             "Files changed"
                             <span class="rounded-full bg-[#afb8c133] px-1.5 font-normal">"16"</span>
                         </span>
@@ -1584,13 +1584,13 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for HeroRepoPanel {
                         </span>
                     </div>
                 </div>
-                <div class="grid min-h-[236px] bg-white sm:grid-cols-[150px_minmax(0,1fr)]">
+                <div class="grid min-h-[236px] bg-white sm:grid-cols-[164px_minmax(0,1fr)]">
                     <aside class="hidden border-r border-[#d8dee4] bg-white p-2 text-[10.5px] text-[#57606a] sm:block">
-                        <div class="flex h-7 items-center gap-1 rounded-md border border-[#d0d7de] bg-white px-2 text-[11px] text-[#57606a]">
+                        <div class="flex min-h-7 items-center gap-1 rounded-md border border-[#d0d7de] bg-white px-2 text-[11px] text-[#57606a]">
                             <span aria-hidden="true">"⌕"</span>
-                            <span class="truncate">"Filter changed files"</span>
+                            <span class="min-w-0">"Filter changed files"</span>
                         </div>
-                        <div class="mt-2 space-y-0.5">
+                        <div class="mt-2 space-y-0.5 [overflow-wrap:anywhere]">
                             <p class="rounded-md px-2 py-1 text-[#24292f]">"src"</p>
                             <p class="rounded-md px-2 py-1 text-[#24292f]">"install"</p>
                             <p class="rounded-md bg-[#f6f8fa] px-2 py-1 text-[#24292f]">
@@ -1604,77 +1604,77 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for HeroRepoPanel {
                     <div class="min-w-0 bg-[#f6f8fa] p-2">
                         <div class="overflow-hidden rounded-md border border-[#d0d7de] bg-white">
                             <div class="flex min-h-9 items-center gap-2 border-b border-[#d0d7de] bg-[#f6f8fa] px-2 text-[11px] text-[#57606a]">
-                                <span class="font-semibold text-[#24292f]">
+                                <span class="font-semibold text-[#24292f] [overflow-wrap:anywhere]">
                                     "src/install/PackageManager/PackageJSONEditor.zig"
                                 </span>
-                                <span class="ml-auto text-[#1a7f37]">"+3"</span>
-                                <span class="text-[#cf222e]">"-1"</span>
+                                <span class="ml-auto shrink-0 text-[#1a7f37]">"+3"</span>
+                                <span class="shrink-0 text-[#cf222e]">"-1"</span>
                             </div>
                             <div class="font-mono text-[10.5px] leading-[18px] text-[#24292f]">
                                 <div class="grid grid-cols-[34px_34px_minmax(0,1fr)] bg-[#ddf4ff]">
-                                    <span class="border-r border-[#b6e3ff] px-2 text-right text-[#57606a]"></span>
-                                    <span class="border-r border-[#b6e3ff] px-2 text-right text-[#57606a]"></span>
-                                    <span class="truncate px-2 text-[#57606a]">
+                                    <span class="border-r border-[#b6e3ff] px-1 text-right text-[#57606a]"></span>
+                                    <span class="border-r border-[#b6e3ff] px-1 text-right text-[#57606a]"></span>
+                                    <span class="px-2 [overflow-wrap:anywhere] text-[#57606a]">
                                         "@@ -459,7 +459,9 @@ pub fn edit("
                                     </span>
                                 </div>
                                 <div class="grid grid-cols-[34px_34px_minmax(0,1fr)]">
-                                    <span class="border-r border-[#d8dee4] px-2 text-right text-[#57606a]">
+                                    <span class="border-r border-[#d8dee4] px-1 text-right text-[#57606a]">
                                         "459"
                                     </span>
-                                    <span class="border-r border-[#d8dee4] px-2 text-right text-[#57606a]">
+                                    <span class="border-r border-[#d8dee4] px-1 text-right text-[#57606a]">
                                         "459"
                                     </span>
-                                    <span class="truncate px-2">
+                                    <span class="px-2 [overflow-wrap:anywhere]">
                                         "                                }"
                                     </span>
                                 </div>
                                 <div class="grid grid-cols-[34px_34px_minmax(0,1fr)]">
-                                    <span class="border-r border-[#d8dee4] px-2 text-right text-[#57606a]">
+                                    <span class="border-r border-[#d8dee4] px-1 text-right text-[#57606a]">
                                         "460"
                                     </span>
-                                    <span class="border-r border-[#d8dee4] px-2 text-right text-[#57606a]">
+                                    <span class="border-r border-[#d8dee4] px-1 text-right text-[#57606a]">
                                         "460"
                                     </span>
-                                    <span class="truncate px-2">
+                                    <span class="px-2 [overflow-wrap:anywhere]">
                                         "                                break;"
                                     </span>
                                 </div>
                                 <div class="grid grid-cols-[34px_34px_minmax(0,1fr)] bg-[#ffebe9]">
-                                    <span class="border-r border-[#ffcecb] bg-[#ffcecb] px-2 text-right">
+                                    <span class="border-r border-[#ffcecb] bg-[#ffcecb] px-1 text-right">
                                         "462"
                                     </span>
-                                    <span class="border-r border-[#ffcecb] px-2 text-right"></span>
-                                    <span class="truncate px-2">
+                                    <span class="border-r border-[#ffcecb] px-1 text-right"></span>
+                                    <span class="px-2 [overflow-wrap:anywhere]">
                                         "-                                if (request.version.tag == .github or request.version.tag == .git) {"
                                     </span>
                                 </div>
                                 <div class="grid grid-cols-[34px_34px_minmax(0,1fr)] bg-[#dafbe1]">
-                                    <span class="border-r border-[#aceebb] px-2 text-right"></span>
-                                    <span class="border-r border-[#aceebb] bg-[#aceebb] px-2 text-right">
+                                    <span class="border-r border-[#aceebb] px-1 text-right"></span>
+                                    <span class="border-r border-[#aceebb] bg-[#aceebb] px-1 text-right">
                                         "462"
                                     </span>
-                                    <span class="truncate px-2">
+                                    <span class="px-2 [overflow-wrap:anywhere]">
                                         "+                                if (request.e_string == null and !request.is_aliased and"
                                     </span>
                                 </div>
                                 <div class="grid grid-cols-[34px_34px_minmax(0,1fr)] bg-[#dafbe1]">
-                                    <span class="border-r border-[#aceebb] px-2 text-right"></span>
-                                    <span class="border-r border-[#aceebb] bg-[#aceebb] px-2 text-right">
+                                    <span class="border-r border-[#aceebb] px-1 text-right"></span>
+                                    <span class="border-r border-[#aceebb] bg-[#aceebb] px-1 text-right">
                                         "463"
                                     </span>
-                                    <span class="truncate px-2">
+                                    <span class="px-2 [overflow-wrap:anywhere]">
                                         "+                                    (request.version.tag == .github or request.version.tag == .git or request.version.tag == .tarball))"
                                     </span>
                                 </div>
                                 <div class="grid grid-cols-[34px_34px_minmax(0,1fr)]">
-                                    <span class="border-r border-[#d8dee4] px-2 text-right text-[#57606a]">
+                                    <span class="border-r border-[#d8dee4] px-1 text-right text-[#57606a]">
                                         "463"
                                     </span>
-                                    <span class="border-r border-[#d8dee4] px-2 text-right text-[#57606a]">
+                                    <span class="border-r border-[#d8dee4] px-1 text-right text-[#57606a]">
                                         "465"
                                     </span>
-                                    <span class="truncate px-2">
+                                    <span class="px-2 [overflow-wrap:anywhere]">
                                         "                                    for (query.expr.data.e_object.properties.slice()) |item| {"
                                     </span>
                                 </div>
@@ -2092,7 +2092,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for CapabilitiesSection {
             <section class={SECTION_SHELL}>
                 <div class={SECTION_CONTAINER}>
                     {CapabilitiesHeading::new()}
-                    <div class="mt-12 grid gap-4 sm:mt-14 lg:grid-cols-3">
+                    <div class="mt-12 grid grid-cols-1 gap-4 [overflow-wrap:anywhere] sm:mt-14 lg:grid-cols-3">
                         {for column in self.columns {
                             CapabilityColumnView { column }
                         }}

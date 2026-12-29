@@ -256,11 +256,21 @@ fn input_purpose(el: &Element, tag: &str) -> Option<Finding> {
 
 /// A dynamic attribute can evaluate to `None` and disappear entirely.
 /// Only a literal or a bare attribute establishes presence before rendering.
-fn statically_present(el: &Element, key: &str) -> bool {
+pub(super) fn statically_present(el: &Element, key: &str) -> bool {
     matches!(
         attr(el, key),
         Some(Attribute::Bool { .. } | Attribute::Static { .. })
     )
+}
+
+/// A missing input type defaults to text. A dynamic one may resolve to
+/// [the hidden state](https://html.spec.whatwg.org/multipage/input.html#hidden-state-(type=hidden)).
+pub(super) fn static_input_control(el: &Element) -> bool {
+    match attr(el, "type") {
+        Some(Attribute::Dynamic { .. }) => false,
+        Some(Attribute::Static { value, .. }) => !value.value().eq_ignore_ascii_case("hidden"),
+        _ => true,
+    }
 }
 
 fn hidden(el: &Element) -> bool {
@@ -337,6 +347,7 @@ impl Labels {
 struct Template<'a> {
     root: &'a HtmlRoot,
     labels: OnceCell<Labels>,
+    controlled: OnceCell<HashSet<String>>,
 }
 
 impl Template<'_> {
@@ -460,9 +471,7 @@ impl Template<'_> {
     }
 }
 
-/// RSJS visits children of the original tree (including branches) before
-/// HTML expansion. Propagate visibility while the event names are available.
-pub fn skips_click_checks(el: &Element) -> bool {
+fn skips_click_checks(el: &Element) -> bool {
     hidden(el) || aria_hidden(el) || el.name == "template"
 }
 
@@ -481,6 +490,17 @@ fn native_control(el: &Element) -> bool {
 // A delegated click may come from a child component, including a template
 // in a conditional. Keep checking ordinary text slots such as {label}.
 fn possible_component(expr: &syn::Expr) -> bool {
+    // Unit and tuple structs use the same expression syntax as variables
+    // and free functions. Preserve checks on ordinary text and LABEL constants.
+    fn type_name(ident: &syn::Ident) -> bool {
+        let name = ident.to_string();
+        name.starts_with(char::is_uppercase)
+            && name.contains(char::is_lowercase)
+            && !matches!(
+                name.as_str(),
+                "Some" | "None" | "Ok" | "Err" | "Option" | "Result" | "String" | "SafeText"
+            )
+    }
     fn html(mac: &syn::Macro) -> bool {
         mac.path
             .segments
@@ -496,14 +516,28 @@ fn possible_component(expr: &syn::Expr) -> bool {
     }
     match expr {
         syn::Expr::Struct(_) | syn::Expr::ForLoop(_) => true,
-        // A type's constructor or builder may return an interactive
-        // component. Keep ordinary free functions (e.g. rsjs::server_only)
-        // and text transformations subject to the check.
-        syn::Expr::Call(call) => matches!(call.func.as_ref(), syn::Expr::Path(path)
-            if path.path.segments.iter().rev().nth(1).is_some_and(|s|
-                s.ident.to_string().starts_with(char::is_uppercase))),
-        syn::Expr::MethodCall(call) => possible_component(&call.receiver),
+        syn::Expr::Path(path) => {
+            // ui::SaveButton may render a control. Plan::Pro in Plan::Pro.label()
+            // looks like an enum variant and isn't evidence of a child control.
+            let mut parts = path.path.segments.iter().rev();
+            parts.next().is_some_and(|s| type_name(&s.ident))
+                && !parts.next().is_some_and(|s| type_name(&s.ident))
+        }
+        // Follow both constructors and wrappers such as to_async(SaveButton).
+        // A plain server_only(label) is still just a text slot.
+        syn::Expr::Call(call) => {
+            matches!(call.func.as_ref(), syn::Expr::Path(path)
+                if path.path.segments.iter().rev().nth(1).is_some_and(|s| type_name(&s.ident)))
+                || possible_component(&call.func)
+                || call.args.iter().any(possible_component)
+        }
+        // Conditional children often use show.then_some(Button) or show.then(|| Button).
+        syn::Expr::MethodCall(call) => {
+            possible_component(&call.receiver) || call.args.iter().any(possible_component)
+        }
+        syn::Expr::Closure(closure) => possible_component(&closure.body),
         syn::Expr::Paren(expr) => possible_component(&expr.expr),
+        syn::Expr::Tuple(tuple) => tuple.elems.iter().any(possible_component),
         syn::Expr::Macro(m) => html(&m.mac),
         syn::Expr::If(branch) => {
             tail(&branch.then_branch)
@@ -538,8 +572,8 @@ fn editable(el: &Element, inherited: bool) -> bool {
 
 /// Existing handlers can use the [legacy keypress event](https://www.w3.org/TR/uievents/#event-type-keypress).
 /// Verify actual key handling in a browser.
-fn keyboard_path(el: &Element) -> bool {
-    let key = [
+fn key_handler(el: &Element) -> bool {
+    [
         "on-keydown",
         "on-keyup",
         "on-keypress",
@@ -548,18 +582,72 @@ fn keyboard_path(el: &Element) -> bool {
         "onkeypress",
     ]
     .iter()
-    .any(|k| attr(el, k).is_some());
-    key && (attr(el, "tabindex").is_some()
-        || editable(el, false)
-        || matches!(attr(el, "contenteditable"), Some(Attribute::Dynamic { .. })))
+    .any(|k| attr(el, k).is_some())
 }
 
-fn contains_control(nodes: &[Node]) -> bool {
-    nodes.iter().any(|node| match node {
-        Node::Element(el) if !hidden(el) && !aria_hidden(el) => {
-            native_control(el) || keyboard_path(el) || contains_control(&el.children)
+fn focus_target(el: &Element) -> bool {
+    attr(el, "tabindex").is_some()
+        || editable(el, false)
+        || matches!(attr(el, "contenteditable"), Some(Attribute::Dynamic { .. }))
+}
+
+fn keyboard_path(el: &Element) -> bool {
+    key_handler(el) && focus_target(el)
+}
+
+/// A [disabled fieldset](https://html.spec.whatwg.org/multipage/form-elements.html#attr-fieldset-disabled)
+/// exempts its first legend child. Fragments share that slot with their siblings.
+/// A nested fieldset cannot undo an [outer disabled ancestor](https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#concept-fe-disabled).
+#[derive(Clone, Copy, Default)]
+struct Fieldset {
+    disabled: bool,
+    first_legend: bool,
+}
+
+impl Fieldset {
+    fn enter(&mut self, tag: &str, disabled_here: bool) -> Self {
+        // A hidden legend still occupies the first slot.
+        let exempt = tag == "legend" && std::mem::take(&mut self.first_legend);
+        let inherited = self.disabled && !exempt;
+        Self {
+            disabled: inherited || disabled_here,
+            first_legend: !inherited && disabled_here,
         }
-        Node::Fragment(children) => contains_control(children),
+    }
+
+    /// A [disabled control](https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#concept-fe-disabled)
+    /// cannot supply a keyboard path. An optional disabled attribute can disappear.
+    fn keyboard_child(&mut self, el: &Element) -> Option<Self> {
+        let tag = el.name.as_markup_str();
+        let form = self.enter(tag, tag == "fieldset" && statically_present(el, "disabled"));
+        if skips_click_checks(el)
+            || (matches!(tag, "input" | "button" | "select" | "textarea" | "option")
+                && (form.disabled || statically_present(el, "disabled")))
+        {
+            return None;
+        }
+        Some(form)
+    }
+}
+
+fn contains_control(
+    nodes: &[Node],
+    scope: &mut ClickScope,
+    controlled: &impl Fn(&str) -> bool,
+) -> bool {
+    nodes.iter().any(|node| match node {
+        Node::Element(el) => {
+            let Some(mut children) = scope.child_scope(el, controlled) else {
+                return false;
+            };
+            // A wrapping label needs a usable control of its own.
+            (native_control(el) && (el.name != "label" || attr(el, "for").is_some()))
+                || keyboard_path(el)
+                || scope.handles(el)
+                || (!el.children.is_empty()
+                    && contains_control(&el.children, &mut children, controlled))
+        }
+        Node::Fragment(children) => contains_control(children, scope, controlled),
         Node::Block(expr) => possible_component(expr),
         _ => false,
     })
@@ -568,8 +656,12 @@ fn contains_control(nodes: &[Node]) -> bool {
 // A toolbar can listen for clicks bubbling up from its buttons. Container
 // roles and a programmatic focus target do not imply a separate action.
 // A widget or a tab stop on the parent itself still needs a keyboard path.
-fn delegates_click(el: &Element) -> bool {
-    if !contains_control(&el.children) {
+fn delegates_click(
+    el: &Element,
+    mut children: ClickScope,
+    controlled: &impl Fn(&str) -> bool,
+) -> bool {
+    if !contains_control(&el.children, &mut children, controlled) {
         return false;
     }
     if attr(el, "tabindex").is_some()
@@ -603,30 +695,163 @@ fn delegates_click(el: &Element) -> bool {
     })
 }
 
-/// [WCAG 2.1.1 Keyboard](https://www.w3.org/TR/WCAG22/#keyboard).
-/// Check the authored event names before RSJS replaces handlers with IDs.
-/// Only flag likely controls. A container may delegate clicks to native
-/// controls, and the handler body or an external shortcut needs runtime review.
-pub fn click_finding(el: &Element) -> Option<Finding> {
-    let event = attr(el, "on-click").or_else(|| attr(el, "onclick"))?;
-    if skips_click_checks(el)
-        || attr(el, "-a11y-ok").is_some()
-        || native_control(el)
-        || el.name == "dialog"
-        || keyboard_path(el)
-        || delegates_click(el)
-    {
-        return None;
+/// A [combobox](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/) may keep
+/// focus on the input while handling keys for a sibling popup. Only associate
+/// static [aria-controls ID references](https://www.w3.org/TR/wai-aria-1.2/#aria-controls)
+/// with a plausible keyboard controller. The actual active item can be dynamic.
+pub fn keyboard_targets(root: &HtmlRoot, mut scope: ClickScope) -> HashSet<String> {
+    fn collect(nodes: &[Node], ids: &mut HashSet<String>, form: &mut Fieldset) {
+        for node in nodes {
+            match node {
+                Node::Element(el) => {
+                    let Some(mut children) = form.keyboard_child(el) else {
+                        continue;
+                    };
+                    if let Some(controls) = value(el, "aria-controls") {
+                        let focus = match el.name.as_markup_str() {
+                            "input" => static_input_control(el),
+                            "textarea" | "button" => true,
+                            _ => focus_target(el),
+                        };
+                        if focus && has_text(el, "aria-activedescendant") && key_handler(el) {
+                            ids.extend(controls.split_ascii_whitespace().map(str::to_owned));
+                        }
+                    }
+                    collect(&el.children, ids, &mut children);
+                }
+                Node::Fragment(children) => collect(children, ids, form),
+                _ => {}
+            }
+        }
     }
-    let (Attribute::Static { name, .. }
-    | Attribute::Dynamic { name, .. }
-    | Attribute::Bool { name }) = event;
-    Some(Finding {
-        span: name.span(),
-        code: "a11y/click-keyboard",
-        message: "click handler has no apparent keyboard equivalent on this element",
-        help: "Use a native button for actions. For custom controls check focusability and handle the expected keys (WCAG 2.1.1).",
-    })
+    let mut ids = HashSet::new();
+    collect(&root.nodes, &mut ids, &mut scope.form);
+    ids
+}
+
+/// The HTML and RSJS walkers must see the same keyboard context, including
+/// before RSJS replaces the original event handlers with IDs.
+#[derive(Clone, Copy, Default)]
+pub struct ClickScope {
+    hidden: bool,
+    form: Fieldset,
+    items: &'static [&'static str],
+    container_focus: bool,
+}
+
+impl ClickScope {
+    /// Visit siblings in order so a disabled fieldset can recognize its first legend.
+    /// Return the scope inherited by descendants and any warning on this element.
+    /// A composite can handle both clicks and keystrokes on the container while
+    /// a child receives focus. Use the same item rules for either event location.
+    pub fn inspect(
+        &mut self,
+        el: &Element,
+        controlled: impl Fn(&str) -> bool,
+    ) -> (Self, Option<Finding>) {
+        let Some(children) = self.child_scope(el, &controlled) else {
+            return (
+                Self {
+                    hidden: true,
+                    ..Self::default()
+                },
+                None,
+            );
+        };
+        (children, self.finding(el, children, &controlled))
+    }
+
+    fn child_scope(&mut self, el: &Element, controlled: &impl Fn(&str) -> bool) -> Option<Self> {
+        if self.hidden {
+            return None;
+        }
+        let form = self.form.keyboard_child(el)?;
+        let mut scope = if el.children.is_empty() {
+            Self::default()
+        } else {
+            self.children(el, controlled)
+        };
+        scope.form = form;
+        Some(scope)
+    }
+
+    /// A composite can handle keys for its items while focus stays on the
+    /// [container with aria-activedescendant](https://www.w3.org/WAI/ARIA/apg/practices/keyboard-interface/#kbd_focus_activedescendant)
+    /// or moves between [items with roving tabindex](https://www.w3.org/WAI/ARIA/apg/practices/keyboard-interface/#kbd_roving_tabindex).
+    /// A nested composite needs its own handler, even for the same item role.
+    fn children(self, el: &Element, controlled: &impl Fn(&str) -> bool) -> Self {
+        let role = value(el, "role");
+        let items: &'static [&'static str] = match role
+            .as_deref()
+            .and_then(|r| r.split_ascii_whitespace().next())
+        {
+            Some("listbox") => &["option"],
+            Some("tree") => &["treeitem"],
+            Some("menu" | "menubar") => &["menuitem", "menuitemcheckbox", "menuitemradio"],
+            Some("tablist") => &["tab"],
+            Some("radiogroup") => &["radio"],
+            Some("grid" | "treegrid") => &["row", "gridcell", "columnheader", "rowheader"],
+            _ if el.name == "table" => return Self::default(),
+            _ => return self,
+        };
+        let external = value(el, "id").is_some_and(|id| controlled(&id));
+        if !external && !key_handler(el) {
+            return Self::default();
+        }
+        Self {
+            items,
+            container_focus: external || focus_target(el),
+            ..Self::default()
+        }
+    }
+
+    /// In a native table with a grid role, [cells](https://www.w3.org/TR/html-aam-1.0/#el-td-gridcell),
+    /// [headers](https://www.w3.org/TR/html-aam-1.0/#el-th-columnheader) and
+    /// [rows](https://www.w3.org/TR/html-aam-1.0/#el-tr) have implicit roles.
+    fn handles(self, el: &Element) -> bool {
+        if self.items.is_empty() || !(self.container_focus || focus_target(el)) {
+            return false;
+        }
+        if attr(el, "role").is_none() {
+            return matches!(el.name.as_markup_str(), "td" | "th" | "tr")
+                && self.items.contains(&"gridcell");
+        }
+        value(el, "role").is_some_and(|role| {
+            role.split_ascii_whitespace()
+                .next()
+                .is_some_and(|item| self.items.contains(&item))
+        })
+    }
+
+    /// [WCAG 2.1.1 Keyboard](https://www.w3.org/TR/WCAG22/#keyboard).
+    /// Only flag likely controls. A container may delegate clicks to native
+    /// controls, and the handler body or an external shortcut needs runtime review.
+    fn finding(
+        self,
+        el: &Element,
+        children: Self,
+        controlled: &impl Fn(&str) -> bool,
+    ) -> Option<Finding> {
+        let event = attr(el, "on-click").or_else(|| attr(el, "onclick"))?;
+        if attr(el, "-a11y-ok").is_some()
+            || native_control(el)
+            || el.name == "dialog"
+            || keyboard_path(el)
+            || self.handles(el)
+            || delegates_click(el, children, controlled)
+        {
+            return None;
+        }
+        let (Attribute::Static { name, .. }
+        | Attribute::Dynamic { name, .. }
+        | Attribute::Bool { name }) = event;
+        Some(Finding {
+            span: name.span(),
+            code: "a11y/click-keyboard",
+            message: "click handler has no apparent keyboard equivalent on this element",
+            help: "Use a native button for actions. For custom controls check focusability and handle the expected keys (WCAG 2.1.1).",
+        })
+    }
 }
 
 /// [ARIA in HTML](https://www.w3.org/TR/html-aria/#att-hidden) prohibits hiding
@@ -636,8 +861,7 @@ fn focusable(el: &Element, tag: &str, controls_disabled: bool, editor: bool) -> 
     if matches!(tag, "input" | "button" | "select" | "textarea") {
         return !controls_disabled
             && attr(el, "disabled").is_none()
-            && !(tag == "input"
-                && value(el, "type").is_some_and(|s| s.eq_ignore_ascii_case("hidden")));
+            && (tag != "input" || static_input_control(el));
     }
     editor
         || statically_present(el, "tabindex")
@@ -647,17 +871,14 @@ fn focusable(el: &Element, tag: &str, controls_disabled: bool, editor: bool) -> 
 }
 
 /// Fragments share the parent's context because they emit no wrapping element.
-/// A [disabled fieldset](https://html.spec.whatwg.org/multipage/form-elements.html#attr-fieldset-disabled)
-/// exempts its first legend child. The exemption cannot undo an outer
-/// [disabled ancestor](https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#concept-fe-disabled).
 #[derive(Clone, Copy, Default)]
 struct Scope<'a> {
+    clicks: ClickScope,
     wrapping_label_used: Option<&'a Cell<bool>>,
     concealed: bool,
     in_svg: bool,
     editable: bool,
-    controls_disabled: bool,
-    first_legend: Option<&'a Cell<bool>>,
+    form: Fieldset,
 }
 
 /// Report source-level hints in document order. Returning `Break` stops
@@ -669,7 +890,7 @@ pub fn visit(
     fn walk(
         t: &Template<'_>,
         nodes: &[Node],
-        scope: Scope<'_>,
+        scope: &mut Scope<'_>,
         report: &mut impl FnMut(Finding) -> ControlFlow<()>,
     ) -> ControlFlow<()> {
         for node in nodes {
@@ -677,13 +898,19 @@ pub fn visit(
                 Node::Fragment(children) => walk(t, children, scope, report)?,
                 Node::Element(el) => {
                     let tag = el.name.as_markup_str();
-                    // Even a hidden legend occupies the first legend slot.
-                    let exempt = tag == "legend"
-                        && scope.first_legend.is_some_and(|first| first.replace(false));
+                    // For a hidden-focus warning, require a definitely enabled control.
+                    // For delegated events, a possibly enabled one can provide the path.
+                    let form = scope
+                        .form
+                        .enter(tag, tag == "fieldset" && attr(el, "disabled").is_some());
+                    let (clicks, click) = scope.clicks.inspect(el, |id| {
+                        t.controlled
+                            .get_or_init(|| keyboard_targets(t.root, ClickScope::default()))
+                            .contains(id)
+                    });
                     if tag == "template" || hidden(el) {
                         continue;
                     }
-                    let disabled = scope.controls_disabled && !exempt;
                     let editable = editable(el, scope.editable);
                     let concealed = scope.concealed || aria_hidden(el);
                     let svg = scope.in_svg || tag == "svg";
@@ -698,7 +925,9 @@ pub fn visit(
                         labelable && !used.replace(true)
                     });
                     if attr(el, "-a11y-ok").is_none() {
-                        if concealed && focusable(el, tag, disabled, editable && !scope.editable) {
+                        if concealed
+                            && focusable(el, tag, form.disabled, editable && !scope.editable)
+                        {
                             report(Finding {
                                 span: el.name.span(), code: "a11y/hidden-focus",
                                 message: "a focusable element is inside aria-hidden=\"true\"",
@@ -716,10 +945,13 @@ pub fn visit(
                             if let Some(finding) = input_purpose(el, tag) {
                                 report(finding)?;
                             }
-                            if let Some(finding) = click_finding(el) {
+                            if let Some(finding) = click {
                                 report(finding)?;
                             }
                         }
+                    }
+                    if el.children.is_empty() {
+                        continue;
                     }
                     let used = Cell::new(false);
                     let label = if tag == "label" {
@@ -730,17 +962,15 @@ pub fn visit(
                     };
                     let child_svg =
                         svg && !matches!(tag, "foreignObject" | "foreignobject" | "desc" | "title");
-                    let fieldset = !disabled && tag == "fieldset" && attr(el, "disabled").is_some();
-                    let first = Cell::new(true);
-                    let children = Scope {
+                    let mut children = Scope {
+                        clicks,
                         wrapping_label_used: label,
                         concealed,
                         in_svg: child_svg,
                         editable,
-                        controls_disabled: disabled || fieldset,
-                        first_legend: fieldset.then_some(&first),
+                        form,
                     };
-                    walk(t, &el.children, children, report)?;
+                    walk(t, &el.children, &mut children, report)?;
                 }
                 _ => {}
             }
@@ -750,6 +980,7 @@ pub fn visit(
     let t = Template {
         root,
         labels: OnceCell::new(),
+        controlled: OnceCell::new(),
     };
-    walk(&t, &root.nodes, Scope::default(), &mut report)
+    walk(&t, &root.nodes, &mut Scope::default(), &mut report)
 }

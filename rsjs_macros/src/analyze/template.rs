@@ -3,7 +3,7 @@
 
 //! View-tree walking: elements, attributes, children, conditionals, loops, keyed lists, and server/island boundaries.
 use super::*;
-use proa_dsl::consolidate::{accessibility, attr_requires_value};
+use proa_dsl::consolidate::attr_requires_value;
 
 fn reserved_rsjs_attribute_error(raw_name: &str, span: proc_macro2::Span) -> Option<syn::Error> {
     let normalized = raw_name
@@ -103,9 +103,30 @@ impl Analyzer {
         }
 
         let root_element = elements[0];
-        let root_id = self.walk_element(root_element, None)?;
+        let root_id = self.with_keyboard_targets(root, |a| a.walk_element(root_element, None))?;
         self.builder.set_root(root_id);
         Ok(())
+    }
+
+    // An outer input may control a popup rendered inside a branch. Keep
+    // controllers declared inside that branch out of its sibling branches.
+    // A conditional or loop may emit nothing, so visiting its template cannot
+    // consume the disabled fieldset's first legend in an alternative or sibling.
+    fn with_keyboard_targets<T>(
+        &mut self,
+        root: &HtmlRoot,
+        visit: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let parent = self.clicks;
+        let ids = proa_dsl::consolidate::accessibility::keyboard_targets(root, parent);
+        let depth = self.keyboard_targets.len();
+        if !ids.is_empty() {
+            self.keyboard_targets.push(ids);
+        }
+        let result = visit(self);
+        self.keyboard_targets.truncate(depth);
+        self.clicks = parent;
+        result
     }
 
     /// Walk an element: allocate a NodeId, process attributes, recurse
@@ -132,10 +153,24 @@ impl Analyzer {
                 None => accumulated = Some(e),
             }
         }
-        let parent_skips_clicks = self.skip_click_checks;
-        self.skip_click_checks |= accessibility::skips_click_checks(el);
+        let mut parent_clicks = self.clicks;
+        let (child_clicks, click) = parent_clicks.inspect(el, |id| {
+            self.keyboard_targets.iter().any(|ids| ids.contains(id))
+        });
+        // Only RSJS events disappear before the HTML macro sees this element.
+        // Keyed list bodies reject event handlers altogether.
+        if let Some(finding) = click {
+            if el
+                .attrs
+                .iter()
+                .any(|attr| matches!(attr, Attribute::Dynamic { name, .. } if name == "on_click"))
+            {
+                self.accessibility_warnings.push(finding.warning());
+            }
+        }
+        self.clicks = child_clicks;
         let children = self.process_children(&el.children, id);
-        self.skip_click_checks = parent_skips_clicks;
+        self.clicks = parent_clicks;
         if let Err(e) = children {
             match &mut accumulated {
                 Some(existing) => existing.combine(e),
@@ -183,19 +218,6 @@ impl Analyzer {
     /// earlier check's success (e.g. signal lookup): those still
     /// short-circuit.
     pub(super) fn process_attributes(&mut self, el: &Element, id: NodeId) -> syn::Result<()> {
-        // Only RSJS events disappear before the HTML macro sees this element.
-        // Check them here, including elements in conditionals and static
-        // loops. Keyed list bodies reject event handlers altogether.
-        if !self.skip_click_checks
-            && el
-                .attrs
-                .iter()
-                .any(|attr| matches!(attr, Attribute::Dynamic { name, .. } if name == "on_click"))
-        {
-            if let Some(finding) = accessibility::click_finding(el) {
-                self.accessibility_warnings.push(finding.warning());
-            }
-        }
         let mut input_binding_seen: Option<proc_macro2::Span> = None;
         let mut accumulated: Option<syn::Error> = None;
         let push_err = |slot: &mut Option<syn::Error>, err: syn::Error| match slot {
@@ -2144,7 +2166,8 @@ impl Analyzer {
             locals: loop_locals,
             integer_domains,
         });
-        let process_result = self.process_children(&inner.nodes, loop_node);
+        let process_result =
+            self.with_keyboard_targets(&inner, |a| a.process_children(&inner.nodes, loop_node));
         self.loop_scopes.pop();
         process_result
     }
@@ -2728,11 +2751,11 @@ impl Analyzer {
         })?;
 
         self.component_lifecycle_stack.push(lifecycle);
-        let result = (|| {
+        let result = self.with_keyboard_targets(&inner, |a| {
             let mut ids = Vec::new();
-            self.collect_conditional_root_nodes(&inner.nodes, parent, &mut ids)?;
+            a.collect_conditional_root_nodes(&inner.nodes, parent, &mut ids)?;
             Ok(ids)
-        })();
+        });
         let popped = self
             .component_lifecycle_stack
             .pop()
