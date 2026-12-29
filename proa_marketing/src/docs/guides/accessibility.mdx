@@ -156,6 +156,10 @@ A pointer target should ordinarily be at least 24 by 24 CSS pixels. A smaller ta
 
 ### Empty elements and focus
 
+An [`aria-hidden` subtree](https://www.w3.org/TR/html-aria/#att-hidden) can still receive focus. Proa warns about likely focus targets there, including [editable text](https://html.spec.whatwg.org/multipage/interaction.html#editing-host) without `tabindex`.
+
+A [disabled fieldset](https://html.spec.whatwg.org/multipage/form-elements.html#attr-fieldset-disabled) disables ordinary controls outside its first legend. Links and editable text can still receive focus. Proa defers checks that depend on optional attributes such as `tabindex={maybe_tabindex}`. Test both Tab and Shift+Tab in a browser.
+
 Even a decorative overlay can hide the controls that follow it. In HTML, a trailing slash does not close a `div`. A browser reading `<div aria-hidden="true" />` as raw HTML can place the rest of the dialog inside the hidden element.
 
 Proa accepts the short form in a template and emits a matching end tag for ordinary HTML elements.

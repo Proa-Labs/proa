@@ -5,7 +5,13 @@
 //!
 //! Look for missing *sources* of a name within one template. The browser
 //! computes the actual name after composition, CSS, and script execution.
-//! See [Accessible Name and Description Computation §4.3](https://www.w3.org/TR/accname-1.2/#computation-steps).
+//! See [Accessible Name and Description Computation §4.3.2](https://www.w3.org/TR/accname-1.2/#computation-steps).
+//!
+//! [WCAG 4.1.2 Name, Role, Value](https://www.w3.org/TR/WCAG22/#name-role-value)
+//! calls for programmatically determinable names. The checks below look for
+//! likely omissions. Test the final name and
+//! [keyboard operation (SC 2.1.1)](https://www.w3.org/TR/WCAG22/#keyboard)
+//! in the composed document.
 
 use super::{is_heading, Attribute, Element, HtmlRoot, Node, Warning};
 use proc_macro2::Span;
@@ -68,6 +74,12 @@ fn named(el: &Element) -> bool {
 /// [name from](https://www.w3.org/TR/wai-aria-1.2/#namefromprohibited) is prohibited.
 /// Limit implicit roles to unambiguous HTML elements. Header, footer,
 /// editable content and custom elements can have context-dependent roles.
+///
+/// - The [HTML `time` element](https://www.w3.org/TR/html-aria/#el-time)
+///   prohibits naming even though the standalone [ARIA 1.2 `time` role](https://www.w3.org/TR/wai-aria-1.2/#time)
+///   permits author names. Repeating the native role preserves the HTML rule.
+/// - [HTML-AAM §3.6.108](https://www.w3.org/TR/html-aam-1.0/#att-popover)
+///   maps an implicit generic role to a nameable group on a popover.
 fn prohibits_name(el: &Element) -> bool {
     if let Some(role) = attr(el, "role") {
         let Attribute::Static { value, .. } = role else {
@@ -75,10 +87,6 @@ fn prohibits_name(el: &Element) -> bool {
         };
         let value = value.value();
         let first = value.split_ascii_whitespace().next();
-        // The HTML <time> row prohibits naming even though ARIA 1.2
-        // allows author names for the standalone role. Repeating its
-        // native role does not change the element's semantics.
-        // https://www.w3.org/TR/html-aria/#el-time
         return (first == Some("time") && el.name.as_markup_str() == "time")
             || matches!(
                 first,
@@ -101,9 +109,6 @@ fn prohibits_name(el: &Element) -> bool {
     if attr(el, "contenteditable").is_some() {
         return false;
     }
-    // A popover changes an implicit generic role to a nameable group.
-    // It leaves explicit roles and other native semantics unchanged.
-    // https://www.w3.org/TR/html-aam-1.0/#att-popover
     const GENERIC: &[&str] = &[
         "b", "bdi", "bdo", "body", "data", "div", "i", "pre", "q", "samp", "small", "span", "u",
     ];
@@ -150,10 +155,11 @@ fn prohibited_name(el: &Element) -> Option<Finding> {
     })
 }
 
-/// [SC 2.5.3](https://www.w3.org/WAI/WCAG22/Understanding/label-in-name.html).
+/// [WCAG 2.5.3 Label in Name](https://www.w3.org/TR/WCAG22/#label-in-name).
 /// A literal aria-label replaces the text a speech-input user sees.
 /// Restrict this comparison to plain labels. Punctuation, case, single
-/// letters used as icons, and other symbolic text are unreliable evidence.
+/// letters used as icons, and other [symbolic text](https://www.w3.org/WAI/WCAG22/Understanding/label-in-name.html)
+/// are unreliable evidence.
 /// aria-labelledby takes precedence and may refer outside the template.
 fn label_in_name(el: &Element, tag: &str) -> Option<Finding> {
     if !(matches!(tag, "button" | "summary") || (tag == "a" && attr(el, "href").is_some())) {
@@ -190,7 +196,8 @@ fn label_in_name(el: &Element, tag: &str) -> Option<Finding> {
 /// [HTML autofill detail tokens](https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#autofill).
 /// Check spelling and order only. Whether a field collects the user's own
 /// details and the chosen purpose matches them needs context. See
-/// [SC 1.3.5, F107](https://www.w3.org/WAI/WCAG22/Techniques/failures/F107).
+/// [WCAG 1.3.5 Identify Input Purpose](https://www.w3.org/TR/WCAG22/#identify-input-purpose)
+/// and [failure F107](https://www.w3.org/WAI/WCAG22/Techniques/failures/F107).
 fn valid_autocomplete(tag: &str, value: &str) -> bool {
     const FIELDS: &str = "name honorific-prefix given-name additional-name family-name \
         honorific-suffix nickname username new-password current-password one-time-code \
@@ -247,15 +254,19 @@ fn input_purpose(el: &Element, tag: &str) -> Option<Finding> {
     })
 }
 
+/// A dynamic attribute can evaluate to `None` and disappear entirely.
+/// Only a literal or a bare attribute establishes presence before rendering.
+fn statically_present(el: &Element, key: &str) -> bool {
+    matches!(
+        attr(el, key),
+        Some(Attribute::Bool { .. } | Attribute::Static { .. })
+    )
+}
+
 fn hidden(el: &Element) -> bool {
     // Dynamic hidden/inert can flip at runtime. A toggle whose two labels
     // alternate visibility still has a possible name.
-    ["hidden", "inert"].iter().any(|key| {
-        matches!(
-            attr(el, key),
-            Some(Attribute::Bool { .. } | Attribute::Static { .. })
-        )
-    })
+    statically_present(el, "hidden") || statically_present(el, "inert")
 }
 
 fn aria_hidden(el: &Element) -> bool {
@@ -290,8 +301,10 @@ fn svg_title(nodes: &[Node]) -> bool {
     })
 }
 
-/// Index explicit [HTML labels](https://html.spec.whatwg.org/multipage/forms.html#the-label-element)
-/// once, on demand. A label can follow the control or be in a sibling fragment.
+/// [HTML §4.10.4](https://html.spec.whatwg.org/multipage/forms.html#the-label-element)
+/// associates a wrapping label with its first labelable descendant. Explicit
+/// labels can follow the control or appear in sibling fragments, so index
+/// them once on demand. See [WCAG 1.3.1 Info and Relationships](https://www.w3.org/TR/WCAG22/#info-and-relationships).
 #[derive(Default)]
 struct Labels {
     ids: HashSet<String>,
@@ -345,9 +358,20 @@ impl Template<'_> {
         }
     }
 
-    /// [WCAG 4.1.2](https://www.w3.org/TR/WCAG22/#name-role-value) requires
-    /// programmatic names. A name alone cannot establish that visible labels
-    /// or instructions satisfy [3.3.2](https://www.w3.org/TR/WCAG22/#labels-or-instructions).
+    /// Check for a name source under [WCAG 4.1.2](https://www.w3.org/TR/WCAG22/#name-role-value).
+    /// A name alone cannot establish that visible labels or instructions
+    /// satisfy [SC 3.3.2](https://www.w3.org/TR/WCAG22/#labels-or-instructions).
+    ///
+    /// - [HTML-AAM §4.1.10](https://www.w3.org/TR/html-aam-1.0/#img-element-accessible-name-computation)
+    ///   uses an image's `alt` even when the image acts as a button.
+    ///   See [SC 1.1.1 Non-text Content](https://www.w3.org/TR/WCAG22/#non-text-content).
+    /// - [HTML-AAM §4.1.7](https://www.w3.org/TR/html-aam-1.0/#other-form-elements-accessible-name-computation)
+    ///   distinguishes a meter or progress indicator's label from its value.
+    /// - [Technique H64](https://www.w3.org/WAI/WCAG22/Techniques/html/H64)
+    ///   describes using `title` to identify an iframe.
+    /// - Empty content warrants review under [SC 2.4.2 Page Titled](https://www.w3.org/TR/WCAG22/#page-titled),
+    ///   [SC 2.4.4 Link Purpose](https://www.w3.org/TR/WCAG22/#link-purpose-in-context)
+    ///   and [SC 2.4.6 Headings and Labels](https://www.w3.org/TR/WCAG22/#headings-and-labels).
     fn name_finding(&self, el: &Element, tag: &str, wrapped: bool, svg: bool) -> Option<Finding> {
         let role = value(el, "role");
         let role = role
@@ -384,15 +408,10 @@ impl Template<'_> {
         if named(el) && tag != "title" {
             return None;
         }
-        // An image's own text alternative can name it even with an
-        // explicit widget role, e.g. an image used as a button.
-        // https://www.w3.org/TR/html-aam-1.0/#img-element-accessible-name-computation
         if tag == "img" && has_text(el, "alt") {
             return None;
         }
         let (code, message, help) = match tag {
-            // Fallback text inside progress and meter represents the value,
-            // not the name. https://www.w3.org/TR/html-aam-1.0/#other-form-elements-accessible-name-computation
             "input" | "select" | "textarea" | "meter" | "progress" => {
                 if tag == "input" {
                     if matches!(attr(el, "type"), Some(Attribute::Dynamic { .. })) {
@@ -499,10 +518,27 @@ fn possible_component(expr: &syn::Expr) -> bool {
     }
 }
 
+/// An [HTML editing host](https://html.spec.whatwg.org/multipage/interaction.html#editing-host)
+/// can receive focus without a tabindex. Missing and invalid
+/// [contenteditable values](https://html.spec.whatwg.org/multipage/interaction.html#attr-contenteditable)
+/// inherit editability. An opaque expression alone cannot establish an editor.
+fn editable(el: &Element, inherited: bool) -> bool {
+    match attr(el, "contenteditable") {
+        Some(Attribute::Bool { .. }) => true,
+        Some(Attribute::Static { value, .. }) => {
+            let v = value.value();
+            v.is_empty()
+                || v.eq_ignore_ascii_case("true")
+                || v.eq_ignore_ascii_case("plaintext-only")
+                || (inherited && !v.eq_ignore_ascii_case("false"))
+        }
+        _ => inherited,
+    }
+}
+
+/// Existing handlers can use the [legacy keypress event](https://www.w3.org/TR/uievents/#event-type-keypress).
+/// Verify actual key handling in a browser.
 fn keyboard_path(el: &Element) -> bool {
-    // Existing handlers can use the legacy keypress event. Its presence
-    // is a reason to defer to keyboard testing, not proof that every
-    // expected key works. https://www.w3.org/TR/uievents/#event-type-keypress
     let key = [
         "on-keydown",
         "on-keyup",
@@ -513,10 +549,9 @@ fn keyboard_path(el: &Element) -> bool {
     ]
     .iter()
     .any(|k| attr(el, k).is_some());
-    let focusable = attr(el, "tabindex").is_some()
-        || (attr(el, "contenteditable").is_some()
-            && !value(el, "contenteditable").is_some_and(|v| v.eq_ignore_ascii_case("false")));
-    key && focusable
+    key && (attr(el, "tabindex").is_some()
+        || editable(el, false)
+        || matches!(attr(el, "contenteditable"), Some(Attribute::Dynamic { .. })))
 }
 
 fn contains_control(nodes: &[Node]) -> bool {
@@ -594,17 +629,35 @@ pub fn click_finding(el: &Element) -> Option<Finding> {
     })
 }
 
-/// [ARIA in HTML](https://www.w3.org/TR/html-aria/#att-hidden) prohibits
-/// hiding a focusable element from assistive technology.
-fn focusable(el: &Element, tag: &str) -> bool {
+/// [ARIA in HTML](https://www.w3.org/TR/html-aria/#att-hidden) prohibits hiding
+/// [focusable areas](https://html.spec.whatwg.org/multipage/interaction.html#focusable-area)
+/// from assistive technology, including targets of programmatic focus.
+fn focusable(el: &Element, tag: &str, controls_disabled: bool, editor: bool) -> bool {
     if matches!(tag, "input" | "button" | "select" | "textarea") {
-        return attr(el, "disabled").is_none()
+        return !controls_disabled
+            && attr(el, "disabled").is_none()
             && !(tag == "input"
                 && value(el, "type").is_some_and(|s| s.eq_ignore_ascii_case("hidden")));
     }
-    attr(el, "tabindex").is_some()
+    editor
+        || statically_present(el, "tabindex")
+        || (matches!(tag, "audio" | "video") && statically_present(el, "controls"))
         || matches!(tag, "summary" | "iframe")
-        || (matches!(tag, "a" | "area") && attr(el, "href").is_some())
+        || (matches!(tag, "a" | "area") && statically_present(el, "href"))
+}
+
+/// Fragments share the parent's context because they emit no wrapping element.
+/// A [disabled fieldset](https://html.spec.whatwg.org/multipage/form-elements.html#attr-fieldset-disabled)
+/// exempts its first legend child. The exemption cannot undo an outer
+/// [disabled ancestor](https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#concept-fe-disabled).
+#[derive(Clone, Copy, Default)]
+struct Scope<'a> {
+    wrapping_label_used: Option<&'a Cell<bool>>,
+    concealed: bool,
+    in_svg: bool,
+    editable: bool,
+    controls_disabled: bool,
+    first_legend: Option<&'a Cell<bool>>,
 }
 
 /// Report source-level hints in document order. Returning `Break` stops
@@ -616,26 +669,25 @@ pub fn visit(
     fn walk(
         t: &Template<'_>,
         nodes: &[Node],
-        wrapping_label_used: Option<&Cell<bool>>,
-        concealed: bool,
-        in_svg: bool,
+        scope: Scope<'_>,
         report: &mut impl FnMut(Finding) -> ControlFlow<()>,
     ) -> ControlFlow<()> {
         for node in nodes {
             match node {
-                Node::Fragment(children) => {
-                    walk(t, children, wrapping_label_used, concealed, in_svg, report)?
-                }
-                Node::Element(el) if !hidden(el) => {
+                Node::Fragment(children) => walk(t, children, scope, report)?,
+                Node::Element(el) => {
                     let tag = el.name.as_markup_str();
-                    if tag == "template" {
+                    // Even a hidden legend occupies the first legend slot.
+                    let exempt = tag == "legend"
+                        && scope.first_legend.is_some_and(|first| first.replace(false));
+                    if tag == "template" || hidden(el) {
                         continue;
                     }
-                    let concealed = concealed || aria_hidden(el);
-                    let svg = in_svg || tag == "svg";
-                    // HTML §4.10.4 associates a wrapping label with the first
-                    // labelable descendant only, even across a fragment.
-                    let wrapped = wrapping_label_used.is_some_and(|used| {
+                    let disabled = scope.controls_disabled && !exempt;
+                    let editable = editable(el, scope.editable);
+                    let concealed = scope.concealed || aria_hidden(el);
+                    let svg = scope.in_svg || tag == "svg";
+                    let wrapped = scope.wrapping_label_used.is_some_and(|used| {
                         let labelable = match tag {
                             "button" | "meter" | "output" | "progress" | "select" | "textarea" => {
                                 true
@@ -646,7 +698,7 @@ pub fn visit(
                         labelable && !used.replace(true)
                     });
                     if attr(el, "-a11y-ok").is_none() {
-                        if concealed && focusable(el, tag) {
+                        if concealed && focusable(el, tag, disabled, editable && !scope.editable) {
                             report(Finding {
                                 span: el.name.span(), code: "a11y/hidden-focus",
                                 message: "a focusable element is inside aria-hidden=\"true\"",
@@ -674,11 +726,21 @@ pub fn visit(
                         (attr(el, "for").is_none() && (content(&el.children) || named(el)))
                             .then_some(&used)
                     } else {
-                        wrapping_label_used
+                        scope.wrapping_label_used
                     };
                     let child_svg =
                         svg && !matches!(tag, "foreignObject" | "foreignobject" | "desc" | "title");
-                    walk(t, &el.children, label, concealed, child_svg, report)?;
+                    let fieldset = !disabled && tag == "fieldset" && attr(el, "disabled").is_some();
+                    let first = Cell::new(true);
+                    let children = Scope {
+                        wrapping_label_used: label,
+                        concealed,
+                        in_svg: child_svg,
+                        editable,
+                        controls_disabled: disabled || fieldset,
+                        first_legend: fieldset.then_some(&first),
+                    };
+                    walk(t, &el.children, children, report)?;
                 }
                 _ => {}
             }
@@ -689,5 +751,5 @@ pub fn visit(
         root,
         labels: OnceCell::new(),
     };
-    walk(&t, &root.nodes, None, false, false, &mut report)
+    walk(&t, &root.nodes, Scope::default(), &mut report)
 }

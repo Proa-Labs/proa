@@ -831,10 +831,11 @@ rsjs-island {
 }
 
 /* Enlarged text can exhaust the header's space even on a desktop.
-   Switch to the menu before links move out of reach (WCAG 1.4.4). */
+   Switch to the menu before links move out of reach.
+   WCAG 1.4.4 https://www.w3.org/TR/WCAG22/#resize-text */
 @container site-header (max-width: max(800px, 50rem)) {
   /* Keep the visible label as the button name in icon-only layouts.
-     https://www.w3.org/TR/WCAG22/#label-in-name */
+     WCAG 2.5.3 https://www.w3.org/TR/WCAG22/#label-in-name */
   .site-header .search-trigger-label {
     @apply sr-only;
   }

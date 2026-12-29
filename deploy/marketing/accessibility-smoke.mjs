@@ -30,7 +30,9 @@ async function scan(page, view, failures) {
 }
 
 async function checkTabs(page, view, failures) {
-  // SC 2.1.1, 1.4.3. Hidden panels are absent from the initial scan.
+  // Hidden panels are absent from the initial scan.
+  // WCAG 2.1.1 https://www.w3.org/TR/WCAG22/#keyboard
+  // WCAG 1.4.3 https://www.w3.org/TR/WCAG22/#contrast-minimum
   for (const group of ["hero", "benchmark"]) {
     const tabs = page.locator(`[id^="${group}-tab-"][role=tab]`);
     await tabs.first().focus();
@@ -51,7 +53,10 @@ async function checkTabs(page, view, failures) {
 }
 
 async function checkSearch(page, view, failures) {
-  // SC 2.1.1, 2.1.2, 2.4.3. Follow focus into the dialog and back.
+  // Follow focus into the dialog and back.
+  // WCAG 2.1.1 https://www.w3.org/TR/WCAG22/#keyboard
+  // WCAG 2.1.2 https://www.w3.org/TR/WCAG22/#no-keyboard-trap
+  // WCAG 2.4.3 https://www.w3.org/TR/WCAG22/#focus-order
   const trigger = page.locator("[data-search-open]:visible").first();
   assert.match(await trigger.ariaSnapshot(), /button "Search"/, view);
   await trigger.press("Enter");
@@ -86,7 +91,7 @@ export async function checkAccessibility(browser, base) {
         if (path === "/") {
           await checkTabs(page, view, failures);
           // A 200% text-size regression can push the header out of reach
-          // even at desktop widths (SC 1.4.4).
+          // even at desktop widths. WCAG 1.4.4 https://www.w3.org/TR/WCAG22/#resize-text
           await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
           assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), view);
           await page.locator('[data-site-header] [popovertarget="site-mobile-navigation"]').press("Enter");

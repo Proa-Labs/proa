@@ -9,7 +9,9 @@ const base = process.argv[2] || "http://127.0.0.1:5000";
 const browser = await chromium.launch({ headless: true });
 
 // Keep the stretched link and favorite button independently operable
-// without relying on third-party scripts or styles (WCAG 2.1.1, 4.1.2).
+// without relying on third-party scripts or styles.
+// WCAG 2.1.1 https://www.w3.org/TR/WCAG22/#keyboard
+// WCAG 4.1.2 https://www.w3.org/TR/WCAG22/#name-role-value
 async function checkListingCard() {
   const cards = await browser.newPage();
   try {

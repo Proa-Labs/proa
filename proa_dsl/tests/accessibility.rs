@@ -257,6 +257,75 @@ fn click_only_controls_need_a_keyboard_path() {
 }
 
 #[test]
+fn hidden_editors_and_media_controls_can_receive_focus_without_tabindex() {
+    for source in [
+        r#"<div aria-hidden="true"><div contenteditable="true"></div></div>"#,
+        r#"<div aria-hidden="true" contenteditable />"#,
+        r#"<section aria-hidden="true"><div contenteditable="" /></section>"#,
+        r#"<span contenteditable="PLAINTEXT-ONLY" aria-hidden="true" />"#,
+        r#"<div aria-hidden="true" contenteditable><div contenteditable="true" /></div>"#,
+        r#"<div contenteditable><div contenteditable="false"><span contenteditable aria-hidden="true" /></div></div>"#,
+        r#"<div contenteditable><span contenteditable aria-hidden="true" tabindex="-1" /></div>"#,
+        r#"<audio controls aria-hidden="true" />"#,
+        r#"<video controls aria-hidden="true" />"#,
+    ] {
+        assert_eq!(hints(source), ["a11y/hidden-focus"], "{source}");
+    }
+    for source in [
+        r#"<div aria-hidden="true" contenteditable="FaLsE" />"#,
+        r#"<div aria-hidden="true" contenteditable="invalid" />"#,
+        r#"<div aria-hidden="true" contenteditable={mode} />"#,
+        r#"<div contenteditable><span aria-hidden="true" contenteditable /></div>"#,
+        r#"<div inert aria-hidden="true"><div contenteditable /></div>"#,
+        r#"<audio aria-hidden="true" /><video aria-hidden="true" />"#,
+    ] {
+        assert!(hints(source).is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn optional_attributes_alone_do_not_establish_focusability() {
+    assert!(hints(
+        r#"
+        <div aria-hidden="true">
+            <span tabindex={maybe_tabindex}>"Icon"</span>
+            <a href={maybe_url}>"Open"</a>
+            <video controls={show_controls} />
+        </div>
+    "#
+    )
+    .is_empty());
+    // A button needs no tabindex to receive focus.
+    assert_eq!(
+        hints(r#"<button aria-hidden="true" tabindex={maybe_tabindex}>"Save"</button>"#),
+        ["a11y/hidden-focus"]
+    );
+}
+
+#[test]
+fn disabled_fieldsets_exempt_the_first_legend_and_leave_other_focus_targets_alone() {
+    for source in [
+        r#"<fieldset disabled aria-hidden="true"><button>"Save"</button></fieldset>"#,
+        r#"<fieldset disabled><div aria-hidden="true"><input tabindex="0" /><textarea /><select /></div></fieldset>"#,
+        r#"<fieldset disabled aria-hidden="true"><legend><button disabled>"Edit"</button></legend><button>"Save"</button></fieldset>"#,
+        r#"<fieldset disabled aria-hidden="true"><fieldset disabled><legend><button>"Edit"</button></legend></fieldset></fieldset>"#,
+        r#"<fieldset disabled aria-hidden="true"><><legend hidden /><legend><button>"Edit"</button></legend></></fieldset>"#,
+    ] {
+        assert!(hints(source).is_empty(), "{source}");
+    }
+    for source in [
+        r#"<fieldset disabled aria-hidden="true"><legend><span><button>"Edit"</button></span></legend><button>"Save"</button></fieldset>"#,
+        r#"<fieldset disabled><><legend><input aria-hidden="true" /></legend></><input aria-hidden="true" /></fieldset>"#,
+        r#"<fieldset disabled aria-hidden="true"><a href="/">"Help"</a></fieldset>"#,
+        r#"<fieldset disabled aria-hidden="true"><div contenteditable /></fieldset>"#,
+        r#"<fieldset disabled aria-hidden="true"><span tabindex="0" /></fieldset>"#,
+        r#"<fieldset aria-hidden="true"><button>"Save"</button></fieldset>"#,
+    ] {
+        assert_eq!(hints(source), ["a11y/hidden-focus"], "{source}");
+    }
+}
+
+#[test]
 fn hidden_focus_and_opt_out_have_local_scope_and_respect_the_budget() {
     assert_eq!(
         hints(

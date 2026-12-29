@@ -39,7 +39,8 @@ fn px(s: &str) -> Option<f64> {
 
 /// [SC 1.4.3](https://www.w3.org/TR/WCAG22/#contrast-minimum). Use the
 /// lower threshold when size or weight could make this large text. Compare
-/// before rounding. 14 pt bold and 18 pt are 18⅔ and 24 CSS px respectively.
+/// before rounding. The [large text thresholds](https://www.w3.org/TR/WCAG22/#dfn-large-scale)
+/// of 14 pt bold and 18 pt are 18⅔ and 24 [CSS px](https://www.w3.org/TR/css-values-4/#absolute-lengths).
 fn low_contrast(style: &HashMap<&str, &str>) -> Option<f64> {
     let fg = luminance(style.get("color")?)?;
     let bg = luminance(style.get("background-color")?)?;

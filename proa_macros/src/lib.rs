@@ -97,11 +97,16 @@ pub fn omit(input: TokenStream) -> TokenStream {
 ///
 /// The HTML macros check static roles and selected required states against
 /// [WAI-ARIA 1.2 §5.4](https://www.w3.org/TR/wai-aria-1.2/#role_definitions).
-/// Invalid roles are errors. A button without an apparent name or a custom
-/// click target without a keyboard path raises a warning. Verify the computed
-/// name ([WCAG 4.1.2](https://www.w3.org/TR/WCAG22/#name-role-value)) and
-/// [keyboard operation](https://www.w3.org/TR/WCAG22/#keyboard) in a browser.
-/// Empty non-void elements such as `<div />` emit both start and end tags.
+/// Invalid roles are errors. Warnings cover likely gaps such as
+/// [unnamed buttons (WCAG 4.1.2)](https://www.w3.org/TR/WCAG22/#name-role-value),
+/// [missing labels (WCAG 3.3.2)](https://www.w3.org/TR/WCAG22/#labels-or-instructions)
+/// and [click targets without a keyboard path (WCAG 2.1.1)](https://www.w3.org/TR/WCAG22/#keyboard).
+/// Check the [computed name](https://www.w3.org/TR/accname-1.2/#computation-steps)
+/// and actual keyboard behavior in a browser.
+///
+/// [HTML §13.1.2.1](https://html.spec.whatwg.org/multipage/syntax.html#start-tags)
+/// gives a trailing slash no closing effect on an ordinary HTML element.
+/// Proa therefore emits `<div></div>` for `<div />`.
 ///
 /// ## Performance
 ///
@@ -127,8 +132,8 @@ pub fn html(input: TokenStream) -> TokenStream {
 
 /// The send-capable HTML macro for `WebRenderSend` component trees.
 ///
-/// Its syntax and compile-time validation match [`html`], but interpolated
-/// children are driven through `WebRenderSend` and the generated continuation
+/// It shares the syntax and [accessibility checks](macro@html#accessibility)
+/// of `html!`. Interpolated children use `WebRenderSend` and the generated continuation
 /// carries a compiler-checked `Send` bound.
 #[proc_macro]
 pub fn html_send(input: TokenStream) -> TokenStream {
@@ -146,7 +151,7 @@ pub fn html_send(input: TokenStream) -> TokenStream {
 ///
 /// This preserves Proa's original zero-overhead `WebRenderSync` codegen. Use
 /// it for existing sync components and for hot paths that do not need async
-/// child composition. It shares the [accessibility checks](macro@html)
+/// child composition. It shares the [accessibility checks](macro@html#accessibility)
 /// and HTML serialization rules of `html!`.
 #[proc_macro]
 pub fn html_sync(input: TokenStream) -> TokenStream {

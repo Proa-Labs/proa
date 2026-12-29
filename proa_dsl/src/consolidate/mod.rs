@@ -276,10 +276,10 @@ pub use proa_html_policy::has_dangerous_url_scheme as is_dangerous_url_value;
 struct AncestorCtx<'a> {
     /// Stack of ancestor tag names (outermost first).
     stack: &'a [String],
-    /// Whether we're inside a <script> or <style> element.
+    /// Whether we're inside a `<script>` or `<style>` element.
     in_script_or_style: bool,
-    /// Whether we're inside a raw-text element (<xmp>, <noscript>,
-    /// <noframes>). These do not decode character references, so an
+    /// Whether we're inside a raw-text element (`<xmp>`, `<noscript>`,
+    /// `<noframes>`). These do not decode character references, so an
     /// HTML-escaped value is displayed with its entities. See CVE review Gap B.
     in_raw_text_element: bool,
     /// Whether we're inside an SVG/MathML/foreignObject subtree.
@@ -331,8 +331,8 @@ fn is_raw_text_element(tag: &str) -> bool {
 /// Whether to emit one `\n` right after this element's start tag.
 ///
 /// The HTML parser drops a line feed that directly follows a `<textarea>`
-/// start tag (HTML §13.2.6.4.7). A value that begins with a newline would
-/// lose it, and a form would strip a leading blank line on every save. One
+/// start tag ([HTML §13.2.6.4.7](https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-inbody)).
+/// A form would strip a leading blank line on every save. One
 /// emitted `\n` gives the parser its newline to drop and keeps the value
 /// exact. A dynamic first child may render a newline, so it always gets one.
 fn emits_textarea_newline(tag: &str, el: &Element, dialect: MarkupDialect) -> bool {
@@ -444,8 +444,12 @@ impl<'budget, T> BoundedDiagnostics<'budget, T> {
     }
 }
 
-/// Run the full validation pass and return structured errors and
-/// warnings.
+/// Run the full validation pass and return structured errors and warnings.
+///
+/// The [accessibility] pass reports likely omissions such as missing
+/// [control names (WCAG 4.1.2)](https://www.w3.org/TR/WCAG22/#name-role-value).
+/// The HTML validator also checks [role definitions](https://www.w3.org/TR/wai-aria-1.2/#role_definitions)
+/// and selected [ARIA in HTML requirements](https://www.w3.org/TR/html-aria/#docconformance).
 pub fn validate(root: &HtmlRoot) -> Validation {
     validate_with_limit(root, None).validation
 }
@@ -772,7 +776,7 @@ fn is_block_level(tag: &str) -> bool {
     )
 }
 
-/// Always-interactive elements (HTML §3.2.5.2.7).
+/// Elements that are always [interactive content (HTML §3.2.5.2.7)](https://html.spec.whatwg.org/multipage/dom.html#interactive-content).
 fn is_always_interactive(tag: &str) -> bool {
     matches!(
         tag,
@@ -1100,7 +1104,7 @@ fn validate_element(
     }
 
     // -----------------------------------------------------------------------
-    // Accessibility validation (WCAG 2.2, WAI-ARIA 1.2, ARIA in HTML)
+    // Check the element's ARIA attributes, language and focus order.
     // -----------------------------------------------------------------------
     validate_a11y(el, &tag, &attrs, span, errors, warnings);
     if errors.exhausted() {
@@ -1213,6 +1217,13 @@ fn validate_child_indentation(
 // Category 3: Block-in-inline violations
 // Category 4: Interactive content nesting
 // ---------------------------------------------------------------------------
+/// Check [HTML §3.2.5 content models](https://html.spec.whatwg.org/multipage/dom.html#content-models).
+/// [Anchors (§4.5.1)](https://html.spec.whatwg.org/multipage/text-level-semantics.html#the-a-element)
+/// and [buttons (§4.10.6)](https://html.spec.whatwg.org/multipage/form-elements.html#the-button-element)
+/// restrict interactive descendants. [Forms (§4.10.3)](https://html.spec.whatwg.org/multipage/forms.html#the-form-element)
+/// cannot nest. [Labels (§4.10.4)](https://html.spec.whatwg.org/multipage/forms.html#the-label-element)
+/// can wrap their control, and [details (§4.11.1)](https://html.spec.whatwg.org/multipage/interactive-elements.html#the-details-element)
+/// admits flow content.
 // proa-perf-ok(scope): compile-time diagnostic messages quote markup; nothing renders here
 fn validate_nesting(
     tag: &str,
@@ -1224,7 +1235,7 @@ fn validate_nesting(
     if errors.exhausted() {
         return;
     }
-    // Category 1: Self-nesting prohibitions (HTML §4.5.1, §4.10.3, §4.10.4, etc.)
+    // Category 1: Self-nesting prohibitions
     match tag {
         "a" if ctx.has_ancestor("a") => {
             errors.push(syn::Error::new(span, diagnostic(
@@ -1312,7 +1323,7 @@ fn validate_nesting(
         return;
     }
 
-    // Category 3: Block-in-inline (HTML §3.2.5)
+    // Category 3: Block-in-inline
     // Phrasing-only parents cannot contain block-level (flow) children.
     if let Some(parent) = ctx.parent() {
         if is_phrasing_only_parent(parent) && is_block_level(tag) {
@@ -1333,11 +1344,7 @@ fn validate_nesting(
         return;
     }
 
-    // HTML restricts descendants of anchors and buttons, not every
-    // interactive container. For example, details admits flow content.
-    // https://html.spec.whatwg.org/multipage/text-level-semantics.html#the-a-element
-    // https://html.spec.whatwg.org/multipage/form-elements.html#the-button-element
-    // https://html.spec.whatwg.org/multipage/interactive-elements.html#the-details-element
+    // Category 4: Interactive content nesting
     let interactive = is_interactive(tag, attrs);
     // An Option-valued expression can omit tabindex altogether. Only a
     // literal establishes this particular content-model violation.
@@ -1549,10 +1556,11 @@ fn validate_child_ordering(
     }
 }
 
-/// Validate required attributes per the HTML Living Standard.
-///
-/// Each check references its spec section and follows the error message quality
-/// standard: what's wrong, why it matters, how to fix, correct span.
+/// Validate required HTML attributes. The text alternative checks support
+/// [WCAG 1.1.1 Non-text Content](https://www.w3.org/TR/WCAG22/#non-text-content)
+/// for [images](https://html.spec.whatwg.org/multipage/embedded-content.html#the-img-element),
+/// [linked areas](https://html.spec.whatwg.org/multipage/image-maps.html#the-area-element)
+/// and [image buttons](https://html.spec.whatwg.org/multipage/input.html#image-button-state-(type=image)).
 fn validate_required_attrs(
     tag: &str,
     attrs: &ElementAttrs,
@@ -1761,7 +1769,7 @@ fn validate_required_attrs(
         // -----------------------------------------------------------------
         // <area> — requires alt when href is present
         // HTML §4.8.15: https://html.spec.whatwg.org/multipage/image-maps.html#the-area-element
-        // WCAG 1.1.1
+        // WCAG 1.1.1: https://www.w3.org/TR/WCAG22/#non-text-content
         // -----------------------------------------------------------------
         "area" if attrs.has("href") && !attrs.has("alt") => {
             errors.push(syn::Error::new(
@@ -1777,8 +1785,8 @@ fn validate_required_attrs(
 
         // -----------------------------------------------------------------
         // <input type="image"> — requires src AND alt
-        // HTML §4.10.5.1.19
-        // WCAG 1.1.1
+        // HTML §4.10.5.1.19: https://html.spec.whatwg.org/multipage/input.html#image-button-state-(type=image)
+        // WCAG 1.1.1: https://www.w3.org/TR/WCAG22/#non-text-content
         // -----------------------------------------------------------------
         "input"
             if attrs
@@ -1814,7 +1822,7 @@ fn validate_required_attrs(
 }
 
 // ===========================================================================
-// Accessibility validation (WCAG 2.2, WAI-ARIA 1.2, ARIA in HTML)
+// Accessibility validation
 // ===========================================================================
 
 /// Concrete roles in [WAI-ARIA 1.2 §5.4](https://www.w3.org/TR/wai-aria-1.2/#role_definitions).
@@ -1907,7 +1915,9 @@ const VALID_ARIA_ROLES: &[&str] = &[
     "search",
 ];
 
-/// Abstract ARIA roles that must not be used directly in content.
+/// [WAI-ARIA 1.2 §5.2.1](https://www.w3.org/TR/wai-aria-1.2/#isAbstract)
+/// prohibits using [abstract roles](https://www.w3.org/TR/wai-aria-1.2/#abstract_roles)
+/// directly in content.
 const ABSTRACT_ARIA_ROLES: &[&str] = &[
     "command",
     "composite",
@@ -1923,7 +1933,7 @@ const ABSTRACT_ARIA_ROLES: &[&str] = &[
     "window",
 ];
 
-/// [WAI-ARIA 1.2 §6](https://www.w3.org/TR/wai-aria-1.2/#state_prop_def)
+/// [WAI-ARIA 1.2 §6.7](https://www.w3.org/TR/wai-aria-1.2/#state_prop_def)
 /// plus the description and braille attributes from the
 /// [ARIA 1.3 draft](https://www.w3.org/TR/wai-aria-1.3/#state_prop_def).
 const VALID_ARIA_ATTRS: &[&str] = &[
@@ -1983,10 +1993,13 @@ const VALID_ARIA_ATTRS: &[&str] = &[
     "setsize",
 ];
 
-/// Elements that prohibit all ARIA roles and attributes.
+/// Elements that prohibit all ARIA roles and attributes under
+/// [ARIA in HTML §4](https://www.w3.org/TR/html-aria/#docconformance),
+/// for example [`meta`](https://www.w3.org/TR/html-aria/#el-meta).
 const ARIA_PROHIBITED_ELEMENTS: &[&str] = &["meta", "head", "style", "script", "col", "colgroup"];
 
-/// Required states and properties in the [ARIA role definitions](https://www.w3.org/TR/wai-aria-1.2/#role_definitions).
+/// [Required states and properties](https://www.w3.org/TR/wai-aria-1.2/#requiredState)
+/// come from the [ARIA role definitions](https://www.w3.org/TR/wai-aria-1.2/#role_definitions).
 /// A [scrollbar](https://www.w3.org/TR/wai-aria-1.2/#scrollbar) must identify
 /// what it scrolls. A [spinbutton](https://www.w3.org/TR/wai-aria-1.2/#spinbutton)
 /// can have no current value, so `aria-valuenow` is conditional guidance there.
@@ -2032,7 +2045,7 @@ fn similar_prefix(name: &str, candidate: &str, width: usize) -> bool {
     n > 0 && name.as_bytes()[..n] == candidate.as_bytes()[..n]
 }
 
-/// The [ARIA value types](https://www.w3.org/TR/wai-aria-1.2/#propcharacteristic_value)
+/// The [WAI-ARIA 1.2 §6.2.4 value types](https://www.w3.org/TR/wai-aria-1.2/#propcharacteristic_value)
 /// distinguish a single keyword from a space-separated list of keywords.
 fn valid_aria_values(attr: &str) -> Option<&'static [&'static str]> {
     match attr {
@@ -2053,6 +2066,7 @@ fn valid_aria_values(attr: &str) -> Option<&'static [&'static str]> {
     }
 }
 
+/// Check each token of a [multi-value ARIA attribute](https://www.w3.org/TR/wai-aria-1.2/#enumerated-attribute-values).
 fn valid_aria_tokens(attr: &str, value: &str, allowed: &[&str]) -> bool {
     let accepts = |token: &str| allowed.iter().any(|v| v.eq_ignore_ascii_case(token));
     if matches!(attr, "relevant" | "dropeffect") {
@@ -2131,9 +2145,11 @@ fn aria_constraint(attr: &str, value: &str, attrs: &ElementAttrs) -> Option<&'st
     }
 }
 
-/// Screen for impossible subtag shapes, including locale identifiers such
-/// as en_US. Registry membership and language detection are out of scope.
-/// [BCP 47 / RFC 5646 §2.1](https://www.rfc-editor.org/rfc/rfc5646.html#section-2.1)
+/// Use the [BCP 47 grammar (RFC 5646 §2.1)](https://www.rfc-editor.org/rfc/rfc5646.html#section-2.1)
+/// to rule out impossible subtag shapes such as `en_US`. The [HTML `lang` attribute](https://html.spec.whatwg.org/multipage/dom.html#attr-lang)
+/// supports [WCAG 3.1.1 Language of Page](https://www.w3.org/TR/WCAG22/#language-of-page)
+/// and [SC 3.1.2 Language of Parts](https://www.w3.org/TR/WCAG22/#language-of-parts).
+/// Registry membership and language detection require separate checks.
 fn plausible_language_tag(tag: &str) -> bool {
     let mut parts = tag.split('-');
     let first = parts.next().unwrap_or_default();
@@ -2143,7 +2159,8 @@ fn plausible_language_tag(tag: &str) -> bool {
         && parts.all(|p| (1..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
-/// Implicit ARIA role for an element (simplified — doesn't handle all conditional cases).
+/// Subset of the [HTML-AAM §3.5 role mappings](https://www.w3.org/TR/html-aam-1.0/#html-element-role-mappings)
+/// used to flag [redundant roles](https://www.w3.org/TR/html-aria/#avoid-specifying-redundant-roles).
 fn implicit_role(tag: &str, attrs: &ElementAttrs) -> Option<&'static str> {
     match tag {
         "a" if attrs.has("href") => Some("link"),
@@ -2204,7 +2221,7 @@ fn implicit_role(tag: &str, attrs: &ElementAttrs) -> Option<&'static str> {
     }
 }
 
-/// Native element equivalents for common ARIA roles — used for "prefer native element" hints.
+/// Native alternatives for common roles, following the [ARIA in HTML author requirements](https://www.w3.org/TR/html-aria/#rules-wd).
 fn native_element_for_role(role: &str) -> Option<&'static str> {
     match role {
         "button" => Some("<button>"),
@@ -2231,7 +2248,12 @@ fn native_element_for_role(role: &str) -> Option<&'static str> {
     }
 }
 
-/// Validate accessibility rules (WCAG 2.2, WAI-ARIA 1.2, ARIA in HTML).
+/// Check [roles and states (WCAG 4.1.2)](https://www.w3.org/TR/WCAG22/#name-role-value)
+/// against [WAI-ARIA 1.2 §5.4](https://www.w3.org/TR/wai-aria-1.2/#role_definitions)
+/// and the element restrictions in [ARIA in HTML §4](https://www.w3.org/TR/html-aria/#docconformance).
+/// [Focus order (SC 2.4.3)](https://www.w3.org/TR/WCAG22/#focus-order) and
+/// [keyboard access (SC 2.1.1)](https://www.w3.org/TR/WCAG22/#keyboard) also
+/// depend on the rendered page.
 fn validate_a11y(
     el: &Element,
     tag: &str,
@@ -2262,7 +2284,7 @@ fn validate_a11y(
     }
 
     // -------------------------------------------------------------------
-    // P0: ARIA role validation (WAI-ARIA 1.2 §5.4)
+    // P0: ARIA role validation
     // -------------------------------------------------------------------
     if let Some(role_value) = attrs.static_value("role") {
         // Check each role in the value (space-separated token list)
@@ -2305,7 +2327,7 @@ fn validate_a11y(
             }
         }
 
-        // P1: Required ARIA attributes per role (WAI-ARIA 1.2 §5.4)
+        // P1: Required ARIA attributes per role
         let first_role = role_value.split_whitespace().next().unwrap_or("");
         if let Some(required) = required_aria_attrs_for_role(first_role) {
             for req_attr in required {
@@ -2347,7 +2369,7 @@ fn validate_a11y(
             ));
         }
 
-        // P2: Redundant role — explicit role matches implicit role (HTML-AAM)
+        // P2: Redundant role — explicit role matches implicit role
         if let Some(implicit) = implicit_role(tag, attrs) {
             if role_value == implicit {
                 warnings.push(emit_warning(
@@ -2388,8 +2410,8 @@ fn validate_a11y(
     }
 
     // -------------------------------------------------------------------
-    // P0: ARIA attribute name validation (WAI-ARIA 1.2 §6)
-    // P1: ARIA attribute value validation (WAI-ARIA 1.2 §6.2)
+    // P0: ARIA attribute names
+    // P1: ARIA attribute values
     // -------------------------------------------------------------------
     for attr in &el.attrs {
         if errors.exhausted() {
@@ -2471,7 +2493,7 @@ fn validate_a11y(
     }
 
     // -------------------------------------------------------------------
-    // P2: ARIA prohibited on certain elements (ARIA in HTML §3)
+    // P2: ARIA prohibited on certain elements
     // -------------------------------------------------------------------
     if ARIA_PROHIBITED_ELEMENTS.contains(&tag) {
         let has_role = attrs.has("role");
@@ -2484,7 +2506,7 @@ fn validate_a11y(
                     &format!("a11y: <{tag}> does not allow ARIA roles or attributes"),
                     "this element is not exposed to the accessibility tree, so ARIA attributes have no effect and indicate a structural error",
                     "remove the role and aria-* attributes from this element",
-                    "ARIA in HTML §3",
+                    "ARIA in HTML §4",
                 ),
             ));
         }
@@ -2519,7 +2541,7 @@ fn validate_a11y(
                 match tag {
                     "a" if attrs.has("href") => {} // already interactive
                     "input" | "select" | "textarea" | "button" | "summary" => {}
-                    "pre" => {} // Keyboard access to a scrollable code sample (WCAG 2.1.1).
+                    "pre" => {} // Keyboard access to a scrollable code sample.
                     _ => {
                         warnings.push(emit_warning(
                             span,

@@ -4282,6 +4282,11 @@ fn lint_node_perf(
     }
 }
 
+/// Report the HTML compiler's hints and check for a possible
+/// [listbox controller](https://www.w3.org/WAI/ARIA/apg/patterns/listbox/).
+/// Focus can stay on a controller using [aria-activedescendant](https://www.w3.org/TR/wai-aria-1.2/#aria-activedescendant).
+/// Verify actual [keyboard operation (WCAG 2.1.1)](https://www.w3.org/TR/WCAG22/#keyboard)
+/// in the browser, especially across template boundaries.
 fn lint_template_accessibility(
     path: &Path,
     inv: &MacroInvocation,

@@ -877,8 +877,8 @@ pub(super) fn lint_sources(
     lint_parsed(sources, &parsed, reporting, include_tests, options)
 }
 
-/// [`lint_sources`] over files already parsed on this thread, so the content
-/// and asset-URL passes share one parse.
+/// Lint the files returned by [`super::parse_sources`] so the content
+/// and asset URL passes share one parse.
 pub(super) fn lint_parsed(
     sources: &[(PathBuf, String)],
     parsed: &[Option<&syn::File>],

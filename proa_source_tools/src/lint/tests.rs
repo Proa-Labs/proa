@@ -1853,6 +1853,8 @@ fn accessibility_hints_share_html_spans_and_skip_xml() {
     html_sync! { <button aria-label="Delete">"Remove"</button> };
     html! { <input aria-label="Name" autocomplete="first-name" /> };
     html! { <div aria-label="Gallery" /> };
+    html! { <div contenteditable="true" aria-hidden="true" /> };
+    html_sync! { <fieldset disabled aria-hidden="true"><button>"Save"</button></fieldset> };
 }"#;
     let diagnostics = lint_file(Path::new("sample.rs"), source);
     let hints = diagnostics
@@ -1869,6 +1871,7 @@ fn accessibility_hints_share_html_spans_and_skip_xml() {
             ("a11y/label-in-name", 8, 26, Severity::Info),
             ("a11y/autocomplete", 9, 38, Severity::Info),
             ("a11y/prohibited-name", 10, 18, Severity::Info),
+            ("a11y/hidden-focus", 11, 14, Severity::Info),
         ]
     );
 }
