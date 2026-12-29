@@ -848,8 +848,7 @@ impl Analyzer {
                 }
             }
         }
-        let arguments = c.args.iter().map(|arg| self.replay_source(arg)).collect();
-        let edge = self.record_direct_helper_call(path, arguments)?;
+        let edge = self.record_direct_helper_call(path, c)?;
 
         Ok(FrontendExpr::ClientCall {
             edge,
@@ -865,7 +864,7 @@ impl Analyzer {
     fn record_direct_helper_call(
         &mut self,
         helper_path: &syn::Path,
-        arguments: Vec<syn::Expr>,
+        call: &ExprCall,
     ) -> syn::Result<HelperCallEdgeId> {
         let local_id = u32::try_from(self.direct_helper_edges.len()).map_err(|_| {
             syn::Error::new(
@@ -873,10 +872,16 @@ impl Analyzer {
                 "an analyzed RSJS component cannot contain more than 2^32 client-helper calls",
             )
         })?;
+        let (arguments, argument_spans) = call
+            .args
+            .iter()
+            .map(|arg| (self.replay_source(arg), arg.span()))
+            .unzip();
         self.direct_helper_edges.push(DirectHelperSourceEdge {
             local_id,
             helper_path: helper_path.clone(),
             arguments,
+            argument_spans,
             expected_return_domain: None,
         });
         Ok(HelperCallEdgeId::new(local_id))

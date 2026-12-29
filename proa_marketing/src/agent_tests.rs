@@ -554,6 +554,25 @@ async fn blog_links_compiled_posts_and_negotiates_their_representations() {
 }
 
 #[tokio::test]
+async fn agent_index_opens_with_links_to_the_docs_index_and_quickstart() {
+    let app = super::app();
+    for path in ["/llms.txt", "/.well-known/llms.txt"] {
+        for accept in ["text/markdown", "text/plain", "*/*"] {
+            let (status, headers, body) = fetch(&app, path, accept).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(headers[header::CONTENT_TYPE], "text/plain; charset=utf-8");
+            let first_paragraph = body.split("\n\n").nth(1).unwrap();
+            for target in ["/docs/llms.txt", "/docs.md"] {
+                assert!(
+                    first_paragraph.contains(&format!("]({target})")),
+                    "{path} with {accept} should link to {target} immediately below the title"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn homepage_negotiates_markdown_and_keeps_html_for_browsers() {
     let app = super::app();
     let (_, headers, html) = fetch(&app, "/", "text/html").await;

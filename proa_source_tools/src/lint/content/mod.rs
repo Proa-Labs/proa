@@ -329,7 +329,9 @@ fn diag(
         range.column,
         match code {
             "render/content-policy-invalid" | "render/content-coverage" => Severity::Error,
-            "render/content-coverage-unchecked" => Severity::Warning,
+            "render/content-coverage-unchecked" | "render/markdown-block-in-inline" => {
+                Severity::Warning
+            }
             _ => Severity::Info,
         },
         code,

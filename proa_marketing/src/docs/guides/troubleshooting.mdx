@@ -184,6 +184,19 @@ let filter = rsjs::signal("all".to_string());
 let endpoint: rsjs::Signal<String> = rsjs::signal(cx.url("/api/issues").to_string());
 ```
 
+A loop variable is different. Suppose a search box filters a list of titles.
+Rust knows that `title` is a `&str`, but RSJS may be unable to infer its type
+when it crosses into a client helper. If `rsjs/helper-argument-type` points
+to `title` in `matches_query(query.get(), title)`, you can write the comparison
+where the value is used. The list still updates when the query changes.
+
+```rust
+let title = self.titles[idx].as_str();
+html_sync! {
+    <li hidden={!title.contains(query.get().trim())}>{title}</li>
+}
+```
+
 Some constructs fail earlier during plain `cargo check`. Resolve these
 errors before retrying the linked build.
 

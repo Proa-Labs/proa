@@ -3239,6 +3239,23 @@ fn client_helper_prelude_local_with_signal_arg_becomes_alias() {
 }
 
 #[test]
+fn helper_replay_keeps_the_argument_location_at_the_call() {
+    let mut a = test_analyzer();
+    let id = a.builder.signal(Value::Int(0));
+    a.client_prelude_locals
+        .insert("amount".into(), FrontendExpr::SignalRead(id));
+    a.replay_aliases
+        .insert("amount".into(), syn::parse_str("count.get()").unwrap());
+    let expr: Expr = syn::parse_str("price(\n    amount\n)").unwrap();
+    a.lower_reactive_expr(&expr).unwrap();
+
+    let edge = &a.direct_helper_edges[0];
+    assert_eq!(edge.arguments[0].span().start().line, 1);
+    assert_eq!(edge.argument_spans[0].start().line, 2);
+    assert_eq!(edge.argument_spans[0].start().column, 4);
+}
+
+#[test]
 fn client_helper_calls_retain_authored_alias_and_reexport_paths() {
     let mut a = test_analyzer();
     let id = a.builder.signal(Value::Int(0));

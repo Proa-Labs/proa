@@ -690,6 +690,69 @@ fn main() {
     .unwrap();
     assert_success(&run_check(temp.path(), &target));
 
+    // A loop-local server value has no signal binding to annotate. The linked
+    // diagnostic should identify the argument, even when it isn't the first.
+    let loop_input = r#"use proa_core::{DataLoader, WebContext, WebRenderSync, WriteError};
+use rsjs::rsjs;
+
+#[rsjs::client]
+fn matches_query(query: String, title: &str) -> bool {
+    title.contains(query.trim())
+}
+
+struct Filter { titles: Vec<String> }
+
+#[rsjs(component, client)]
+impl<L: DataLoader> WebRenderSync<L> for Filter {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let query = rsjs::signal(String::new());
+        let count = self.titles.len();
+        proa_macros::html_sync! {
+            <ul hidden={matches_query(query.get(), "none")}>
+                {for idx in 0..count {
+                    let title = self.titles[idx].as_str();
+                    proa_macros::html_sync! {
+                        <li hidden={!matches_query(query.get(), title)}>{title}</li>
+                    }
+                }}
+            </ul>
+        }
+        .render(cx)
+    }
+}
+
+fn main() { let _ = Filter { titles: vec![] }; }
+"#;
+    let (line, expression) = loop_input
+        .lines()
+        .enumerate()
+        .find(|(_, text)| text.contains("!matches_query("))
+        .unwrap();
+    let column = expression.find("title)").unwrap() + 1;
+    fs::write(&source, loop_input).unwrap();
+    let failed = run_check(temp.path(), &target);
+    let message = String::from_utf8_lossy(&failed.stderr).replace('\\', "/");
+    assert!(
+        !failed.status.success()
+            && message.contains(&format!("src/main.rs:{}:{column}", line + 1))
+            && message
+                .contains("rsjs/helper-argument-type: argument 2 of `matches_query` expects text")
+            && message.contains("write the helper logic inline")
+            && !message.contains("HelperArgument")
+            && !message.contains("HelperCallEdgeId")
+            && !message.contains("final-helper-emission"),
+        "{message}"
+    );
+    fs::write(
+        &source,
+        loop_input.replace(
+            "!matches_query(query.get(), title)",
+            "!title.contains(query.get().trim())",
+        ),
+    )
+    .unwrap();
+    assert_success(&run_check(temp.path(), &target));
+
     let supported = initial_source.replace(
         "on_input={update()}",
         "on_input={rsjs::debounce(|event| value.set(event.value()), 300)}",

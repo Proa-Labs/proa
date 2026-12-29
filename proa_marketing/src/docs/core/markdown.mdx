@@ -304,7 +304,16 @@ md_sync! { "{self.children}" }.render_md(cx)?;
 
 The mode is selected when the template renders, not when it is constructed. Nested scopes restore their enclosing mode on success, error, and panic unwinding. Async `md!` also restores it when a pending render is dropped. No closure or manual `md_set_inline` restoration is needed. Partial bytes and boundary tracking remain live after failure; error cleanup adds no trailing boundary.
 
-Block templates inside an inline scope are errors, including typed children in link labels and table cells. A directly rendered qualified block macro is rejected at compile time when detectable; other block children fail at render time before writing their boundary or body. Earlier prefix bytes remain. Supply an inline representation instead of silently flattening a block.
+A heading or list needs a line of its own. Even a single placeholder like `md_sync! { "{heading}" }` creates an inline scope. If `heading` renders the block above, use a multiline raw template.
+
+```rust
+md_sync! { r###"
+    {heading}
+    "###
+}.render_md(cx)?;
+```
+
+`proa check` reports `render/markdown-block-in-inline` when it can trace an inline slot to a component that renders a block. It shows the slot and the block template. If the block is conditional, the checker gives an informational note so a valid inline branch can still build. For a link label, heading, or table cell, use an inline child. The compiler also rejects directly nested block macros when detectable. If the child is opaque to both checks, rendering still rejects the block before writing its boundary or body. Earlier output remains.
 
 Raw-string hashes only control delimiting. All physically multiline raw literals select block mode, including `r"..."`; single-line raw literals select inline mode. Ordinary strings stay inline even when they contain newlines. Existing dedenting and authored whitespace are unchanged: only automatic boundaries are deduplicated, and an empty block can still establish a boundary after preceding prose. The line breaks directly after a slot at block position are boundaries too: written after inline text, skipped after a child that already ended its line or paragraph, so a block child on its own line keeps exactly one blank line after it.
 
