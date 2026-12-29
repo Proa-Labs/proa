@@ -130,7 +130,7 @@ on_document_click={|event: rsjs::MouseEvent| {
 **Fix:** parameterize the event with the exact global target:
 
 ```rust
-use rsjs::web::dom;
+use proa::rsjs::{self, web::dom};
 
 on_document_click={|event: rsjs::MouseEvent<dom::Document>| {
     if event.closest_attr("data-menu-id") == "main" {

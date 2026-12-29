@@ -13,6 +13,8 @@ On each page, islands with the same query key share the cached value and any
 in-flight request. Use [`rsjs::mutation(...)`](#running-mutations) to write
 changes to the server and invalidate related queries on success.
 
+The data types below use Serde to read and write JSON. If your project doesn't already include it, run `cargo add serde --features derive`.
+
 ## Seeding a query from server data
 
 Pass a serializable server value to `query_with_initial(...)`. This synchronous
@@ -21,7 +23,7 @@ and refetches immediately when you click **Refresh**.
 
 ```rust check="components/stock_tile" filename="src/components/stock_tile.rs"
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
-use rsjs::{event_handler, rsjs};
+use proa::rsjs::{self, event_handler, rsjs};
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct StockPrice {
@@ -93,7 +95,7 @@ use std::future::Future;
 use proa::{
     DataLoader, LoadKey, RenderOutcome, WebContext, WebRender, WriteError,
 };
-use rsjs::rsjs;
+use proa::rsjs::{self, rsjs};
 use crate::components::stock_tile::StockPrice;
 
 pub struct AsyncStockTile;
@@ -258,7 +260,7 @@ server already has, then asks the endpoint again every five seconds:
 
 ```rust check="queue" filename="src/components/queue_badge.rs"
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
-use rsjs::rsjs;
+use proa::rsjs::{self, rsjs};
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct QueueDepth {
@@ -364,7 +366,7 @@ successful run.
 ```rust check="cart" filename="src/components/cart_editor.rs"
 use std::future::Future;
 use proa::{DataLoader, RenderOutcome, WebContext, WebRender, WriteError};
-use rsjs::rsjs;
+use proa::rsjs::{self, rsjs};
 
 pub struct CartEditor;
 

@@ -6,6 +6,8 @@ keywords: [bind_value, bind_checked, two-way binding]
 
 A binding synchronizes one form-control DOM property with one writable RSJS cell. This page covers binding [text inputs](#binding-text-inputs), [checkboxes](#binding-checkboxes), [select values](#binding-select-values), and [SharedState fields](#binding-sharedstate-fields).
 
+These examples run inside an [island](/docs/guides/islands). If you started with the first island in that guide, replace its RSJS import with `use proa::rsjs::{self, rsjs, signal};` so you can also use `rsjs::` paths.
+
 ## Binding text inputs
 
 Use `bind_value` for an input element's string `value` property. That cell is an owner-local `Signal` or a field handle you acquire from typed [SharedState](/docs/rsjs/shared-state). User edits flow into the cell, and later cell writes flow back to the DOM.

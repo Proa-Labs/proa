@@ -162,6 +162,8 @@ Rust knows the type of `self.amount`, but the RSJS linker may only see
 that the initial value came from the server.
 
 ```rust
+use proa::rsjs;
+
 #[rsjs::client]
 fn half_price(amount: f64) -> f64 {
     amount * 0.5

@@ -227,7 +227,7 @@ conditionals in their own containers (the user_form pattern).
 ### Closures in `on_*` handler slots
 
 ```rust
-use rsjs::{elem, web::dom};
+use proa::rsjs::{self, elem, web::dom};
 
 on_click={|_| count.update(|c| c + 1)}
 on_submit={|_| submitting.set(true)}

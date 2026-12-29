@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
 use proa::html_sync;
-use rsjs::{rsjs, signal};
+use proa::rsjs::{self, rsjs};
 
 use crate::model::RESOLVED;
 
@@ -219,7 +219,7 @@ struct PauseControl;
 #[rsjs(component, client)]
 impl<L: DataLoader> WebRenderSync<L> for PauseControl {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let paused = signal(false);
+        let paused = rsjs::signal(false);
         html_sync! {
             <button
                 type="button"

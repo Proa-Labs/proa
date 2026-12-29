@@ -9,7 +9,7 @@ Include these imports in each component module below:
 
 ```rust check="component_props"
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
-use rsjs::{rsjs, signal};
+use proa::rsjs::{self, rsjs, signal};
 ```
 
 ## Passing a required callback

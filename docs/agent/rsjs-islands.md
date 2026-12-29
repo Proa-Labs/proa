@@ -57,7 +57,7 @@ library still follows the rule above.
 ```rust
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
 use proa::html_sync;
-use rsjs::{rsjs, signal};
+use proa::rsjs::{rsjs, signal};
 
 pub struct Counter;
 
@@ -445,7 +445,7 @@ parameter is the event, and it may take one payload argument that you pass from
 the attribute invocation:
 
 ```rust
-use rsjs::web::dom;
+use proa::rsjs::{self, web::dom};
 
 let refresh_on_click = rsjs::event_handler(|_: rsjs::Event| {
     price.refetch();
@@ -770,7 +770,7 @@ query/mutation declarations can be dropped along with their metadata and runtime
 imports.
 
 ```rust
-use rsjs::elem;
+use proa::rsjs::{self, elem, rsjs, signal};
 
 #[rsjs(component, client)]
 impl<L: DataLoader> WebRender<L> for StockTicker {

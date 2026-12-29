@@ -109,7 +109,7 @@ def check(project, group, modules, dependencies, cli, env, config_imports=""):
         f'[workspace]\n[package]\nname = "{group}"\nversion = "0.0.0"\nedition = "2024"\n'
         + "[dependencies]\n" + dependencies
     )
-    if group in {"doc-islands", "doc-readme"}:
+    if group in {"doc-islands", "doc-queries", "doc-readme"}:
         (project / "proa.config.rs").write_text(
             '#![allow(unused_imports)]\n' + config_imports + '\nuse proa::config::{ApplicationConfig, Config, Result};\n'
             'pub async fn config() -> Result<Config> { Ok(Config { application: Some('
@@ -162,7 +162,8 @@ def main():
     router_setups = []
     router_files = {}
     walkthroughs = {"shop": {}, "formats": {}}
-    groups = {name: defaultdict(list) for name in ("doc-islands", "doc-framework")}
+    server_data = {"data/loader", "data/product", "components/product_page", "endpoints/products"}
+    groups = {name: defaultdict(list) for name in ("doc-islands", "doc-queries", "doc-framework")}
     for page in sorted(DOCS.rglob("*.mdx")):
         for language, attrs, body in CODE.findall(page.read_text()):
             if not (checked := CHECK.search(attrs)):
@@ -188,8 +189,11 @@ def main():
                 continue  # Each service guide compiles with its own documented dependencies.
             if language != "rust":
                 raise ValueError(f"{page}: {name} must be a Rust example")
-            if page.stem == "errors" or name == "live_server":
+            if page.stem == "errors" or name == "live_server" or name in server_data:
                 groups["doc-framework"][name].append(body)
+            elif page.stem in {"data-loading", "queries-mutations", "live-queries"} or name == "islands_stock_price":
+                # Keep data models and the components that import them together.
+                groups["doc-queries"][name].append(body)
             else:
                 groups["doc-islands"][name].append(body)
 
@@ -206,20 +210,29 @@ def main():
     readme_modules = {"readme_counter": [quick_start[1]]}
 
     # Renaming a fence must not silently remove the regression from CI.
-    for group, expected in [("doc-islands", {"workbench", "shipping", "components/stock_tile", "cart", "queue", "search_preview", "live_count", "live_receipt"}),
-                            ("doc-framework", {"live_server", "not_found"})]:
+    for group, expected in [
+        ("doc-islands", {
+            "intro_islands", "islands_inputs", "islands_children", "workbench", "shipping",
+            "search_preview", "results", "pricing_helpers", "subtotal_helper",
+        }),
+        ("doc-queries", {"islands_stock_price", "components/stock_tile", "cart", "queue", "live_count", "live_receipt"}),
+        ("doc-framework", {"live_server", "not_found"} | server_data),
+    ]:
         if missing := expected.difference(groups[group]):
             raise ValueError(f"{group} missing checked examples: {sorted(missing)}")
 
-    libraries = "".join(f'{name} = {{ path = {json.dumps(str(ROOT / name))} }}\n'
-                        for name in ("proa", "rsjs"))
-    readme_deps = libraries + "".join(f'{name} = {{ path = {json.dumps(str(ROOT / name))} }}\n'
-                                    for name in ("proa_core", "proa_macros"))
-    libraries += 'serde = { version = "1", features = ["derive"] }\n'
+    # The Axum handler and the browser query share the guide's Product definition.
+    groups["doc-queries"]["data/product"] = groups["doc-framework"]["data/product"]
+    libraries = f'proa = {{ path = {json.dumps(str(ROOT / "proa"))} }}\n'
+    readme_deps = libraries + "".join(
+        f'{name} = {{ path = {json.dumps(str(ROOT / name))} }}\n'
+        for name in ("rsjs", "proa_core", "proa_macros")
+    )
+    query_deps = libraries + 'serde = { version = "1", features = ["derive"] }\n'
     framework_deps = 'axum = { version = "0.8" }\nfutures = { version = "0.3" }\nserde = { version = "1", features = ["derive"] }\n' + "\n".join(
         f'{name} = {{path = {json.dumps(str(ROOT / directory))}, features = {json.dumps(features)}}}'
         for name, directory, features in (
-            ("proa", "proa", ["axum", "actions", "rt-tokio"]), ("rsjs", "rsjs", []),
+            ("proa", "proa", ["axum", "actions", "rt-tokio"]),
             ("proa_docs", "proa_docs/proa_docs", ["axum"]), ("proa_docs_build", "proa_docs/proa_docs_build", []),
             ("proa_fonts", "proa_fonts/proa_fonts", []), ("proa_fonts_macros", "proa_fonts/proa_fonts_macros", []),
             ("proa_third_party", "proa_third_party", []),
@@ -251,6 +264,7 @@ def main():
         # path-specific caches when the generated project goes away.
         env["CARGO_TARGET_DIR"] = str(project / "target")
         check(project / "islands", "doc-islands", groups["doc-islands"], libraries, args.cli.resolve(), env, config_imports)
+        check(project / "queries", "doc-queries", groups["doc-queries"], query_deps, args.cli.resolve(), env)
         check(project / "readme", "doc-readme", readme_modules, readme_deps, args.cli.resolve(), env)
 
 

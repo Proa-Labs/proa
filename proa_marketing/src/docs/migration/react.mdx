@@ -254,8 +254,7 @@ export default function SearchFilters({ filters }: SearchFiltersProps) {
 **Proa (only the interactive part ships JS):**
 ```rust check="react_search_filters"
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
-use rsjs::{event_handler, signal};
-use rsjs::rsjs;
+use proa::rsjs::{self, event_handler, rsjs, signal};
 
 pub struct SearchFilters<'a> {
     pub filters: &'a [&'a str],

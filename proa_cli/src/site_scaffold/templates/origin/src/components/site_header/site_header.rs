@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
-use rsjs::{rsjs, signal};
+use proa::rsjs::{self, rsjs};
 
 use super::recipe::base;
 
@@ -232,8 +232,8 @@ struct CopyMarkdown {
 #[rsjs(component, client)]
 impl<L: DataLoader> WebRenderSync<L> for CopyMarkdown {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let md = signal(self.md_text.clone());
-        let copied = signal(false);
+        let md = rsjs::signal(self.md_text.clone());
+        let copied = rsjs::signal(false);
         proa::html_sync! {
             <button
                 type="button"

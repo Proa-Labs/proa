@@ -363,7 +363,7 @@ Turbo changes the page lifecycle, so custom browser code that runs after every n
 Filtering, sorting, and tab state belong in the URL so they survive a reload and a shared link. RSJS exposes the browser history API for exactly this:
 
 ```rust filename="src/components/sort_products.rs"
-use rsjs::{event_handler, rsjs};
+use proa::rsjs::{self, event_handler};
 
 let sort_ascending = event_handler(|_: rsjs::MouseEvent<rsjs::elem::Button>| {
     rsjs::history::push_state("?sort=asc");
