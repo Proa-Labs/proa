@@ -106,6 +106,8 @@ fn svg_titles_name_their_direct_parent_only() {
     for source in [
         r#"<svg><g role="img"><title>"Sales"</title><rect width="4" height="9"/></g></svg>"#,
         r#"<svg role="img"><><title>{label}</title></></svg>"#,
+        r#"<svg role="img"><TITLE>"Map"</TITLE></svg>"#,
+        r#"<SVG role="img"><Title>"Map"</Title></SVG>"#,
         r#"<svg role="img" aria-label="Sales"><text>"40"</text></svg>"#,
     ] {
         assert!(hints(source).is_empty(), "{source}");
@@ -113,6 +115,7 @@ fn svg_titles_name_their_direct_parent_only() {
     for source in [
         r#"<svg role="img"><text>"40"</text></svg>"#,
         r#"<svg role="img"><g><title>"Section"</title></g></svg>"#,
+        r#"<SVG><FOREIGNOBJECT><div role="img"><title>"HTML"</title></div></FOREIGNOBJECT></SVG>"#,
         r#"<svg><g role="img"><path d="M0 0"/></g></svg>"#,
     ] {
         assert_eq!(hints(source), ["a11y/image-name"], "{source}");

@@ -307,7 +307,9 @@ fn content(nodes: &[Node]) -> bool {
 /// A Rust slot may supply a title, just as it may supply a control label.
 fn svg_title(nodes: &[Node]) -> bool {
     nodes.iter().any(|node| match node {
-        Node::Element(el) => el.name == "title" && content(&el.children),
+        Node::Element(el) => {
+            el.name.as_markup_str().eq_ignore_ascii_case("title") && content(&el.children)
+        }
         Node::Fragment(children) => svg_title(children),
         Node::Block(_) => true,
         _ => false,
@@ -903,11 +905,10 @@ pub fn visit(
                     let tag = el.name.as_markup_str();
                     // Match the source linter's document-title check. An empty
                     // <TITLE> still needs the dedicated empty-title warning.
-                    let tag = if tag.eq_ignore_ascii_case("title") {
-                        "title"
-                    } else {
-                        tag
-                    };
+                    let tag = ["title", "svg", "foreignobject", "desc"]
+                        .into_iter()
+                        .find(|name| tag.eq_ignore_ascii_case(name))
+                        .unwrap_or(tag);
                     // For a hidden-focus warning, require a definitely enabled control.
                     // For delegated events, a possibly enabled one can provide the path.
                     let form = scope

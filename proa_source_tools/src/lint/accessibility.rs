@@ -144,21 +144,84 @@ pub(super) fn inline_style(el: &Element, mut hint: impl FnMut(&'static str, &str
 /// looks for an HTML title in the document, even when the head is implicit.
 /// Only hint in source tooling. An email subject or embedding context can
 /// supply the title, and `{cx.head()}` can supply it at render time.
+/// Follow scripting-enabled HTML parsing for fallback content. See
+/// [in head](https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-inhead)
+/// and [in body](https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-inbody).
+/// A slot inside `noscript` supplies text in that mode, never an HTML title.
 pub(super) fn missing_title(nodes: &[Node]) -> Option<proc_macro2::Span> {
-    fn possible_title(nodes: &[Node]) -> bool {
+    // A foreign title normally names a graphic. HTML parsing resumes
+    // inside [integration points](https://html.spec.whatwg.org/multipage/parsing.html#html-integration-point),
+    // including [MathML text](https://html.spec.whatwg.org/multipage/parsing.html#mathml-text-integration-point).
+    #[derive(Clone, Copy)]
+    enum Context {
+        Html,
+        Svg,
+        Math,
+        Annotation,
+    }
+
+    fn possible_title(nodes: &[Node], context: Context) -> bool {
         nodes.iter().any(|node| match node {
-            Node::Block(_) => true,
-            Node::Fragment(children) => possible_title(children),
+            Node::Block(_) => matches!(context, Context::Html),
+            Node::Fragment(children) => possible_title(children, context),
             Node::Element(el) => {
                 let tag = el.name.as_markup_str();
-                // Empty titles have a separate diagnostic.
-                tag.eq_ignore_ascii_case("title")
-                    || (![
-                        "svg", "math", "template", "iframe", "textarea", "style", "script",
-                    ]
-                    .iter()
-                    .any(|excluded| tag.eq_ignore_ascii_case(excluded))
-                        && possible_title(&el.children))
+                let is = |name: &str| tag.eq_ignore_ascii_case(name);
+                let child_context = match context {
+                    Context::Svg if is("foreignObject") || is("desc") || is("title") => {
+                        Context::Html
+                    }
+                    Context::Math | Context::Annotation
+                        if ["mi", "mo", "mn", "ms", "mtext"].into_iter().any(is) =>
+                    {
+                        Context::Html
+                    }
+                    Context::Math | Context::Annotation if is("annotation-xml") => {
+                        let encoding = el.attrs.iter().find(|a| {
+                            super::attr_name(a)
+                                .as_markup_str()
+                                .eq_ignore_ascii_case("encoding")
+                        });
+                        match encoding {
+                            Some(Attribute::Dynamic { .. }) => Context::Html,
+                            Some(Attribute::Static { value, .. })
+                                if ["text/html", "application/xhtml+xml"]
+                                    .iter()
+                                    .any(|v| value.value().eq_ignore_ascii_case(v)) =>
+                            {
+                                Context::Html
+                            }
+                            _ => Context::Annotation,
+                        }
+                    }
+                    // An immediate svg child of annotation-xml starts SVG
+                    // regardless of encoding. See [HTML §13.2.6](https://html.spec.whatwg.org/multipage/parsing.html#tree-construction).
+                    Context::Html | Context::Annotation if is("svg") => Context::Svg,
+                    Context::Annotation => Context::Math,
+                    Context::Html if is("math") => Context::Math,
+                    // Empty titles have a separate diagnostic.
+                    Context::Html if is("title") => return true,
+                    Context::Html
+                        if [
+                            "template",
+                            "iframe",
+                            "textarea",
+                            "style",
+                            "script",
+                            "noscript",
+                            "xmp",
+                            "noframes",
+                            "noembed",
+                            "plaintext",
+                        ]
+                        .into_iter()
+                        .any(is) =>
+                    {
+                        return false
+                    }
+                    _ => context,
+                };
+                possible_title(&el.children, child_context)
             }
             _ => false,
         })
@@ -173,7 +236,7 @@ pub(super) fn missing_title(nodes: &[Node]) -> Option<proc_macro2::Span> {
                         .as_markup_str()
                         .eq_ignore_ascii_case("-a11y-ok")
                 })
-                && !possible_title(&el.children) =>
+                && !possible_title(&el.children, Context::Html) =>
         {
             Some(el.name.span())
         }

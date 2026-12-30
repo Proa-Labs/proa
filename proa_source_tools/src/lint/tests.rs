@@ -1917,6 +1917,92 @@ fn page_checks_point_to_language_values_and_complete_documents_only() {
 }
 
 #[test]
+fn text_only_fallback_content_cannot_supply_a_document_title() {
+    // Check the HTML parser's scripting-enabled mode. In a template where
+    // a real head slot can supply a title, it still takes precedence.
+    for element in [
+        "noscript",
+        "xmp",
+        "noframes",
+        "noembed",
+        "plaintext",
+        "NOSCRIPT",
+    ] {
+        for fallback in ["{fallback}", r#"<title>"Fallback"</title>"#] {
+            let body = format!("<body><{element}>{fallback}</{element}></body>");
+            for (head, missing) in [("<head/>", true), ("<head>{cx.head()}</head>", false)] {
+                let source = format!(
+                    r#"fn render() {{ html_sync! {{ <html lang="en">{head}{body}</html> }}; }}"#
+                );
+                let diagnostics = lint_file(Path::new("sample.rs"), &source);
+                assert_eq!(
+                    diagnostics.iter().any(|d| d.code == "a11y/missing-title"),
+                    missing,
+                    "{source}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn foreign_titles_are_distinct_from_titles_in_embedded_html() {
+    for (inside, missing) in [
+        (r#"<svg><g><title>"Graphic"</title></g></svg>"#, true),
+        (
+            r#"<svg><foreignObject><title>"Page"</title></foreignObject></svg>"#,
+            false,
+        ),
+        (
+            r#"<SVG><FOREIGNOBJECT>{panel}</FOREIGNOBJECT></SVG>"#,
+            false,
+        ),
+        (r#"<svg><desc><title>"Page"</title></desc></svg>"#, false),
+        (r#"<svg><title><title>"Page"</title></title></svg>"#, false),
+        (
+            r#"<svg><foreignObject><svg><title>"Graphic"</title></svg></foreignObject></svg>"#,
+            true,
+        ),
+        (
+            r#"<math><mrow><title>"Formula"</title></mrow></math>"#,
+            true,
+        ),
+        (
+            r#"<math><mtext><title>"Page"</title></mtext></math>"#,
+            false,
+        ),
+        (
+            r#"<math><annotation-xml encoding="text/html"><title>"Page"</title></annotation-xml></math>"#,
+            false,
+        ),
+        (
+            r#"<math><annotation-xml encoding="application/xml"><title>"Formula"</title></annotation-xml></math>"#,
+            true,
+        ),
+        (
+            r#"<math><semantics><mi>"x"</mi><annotation-xml encoding="SVG1.1"><svg><foreignObject><title>"Page"</title></foreignObject></svg></annotation-xml></semantics></math>"#,
+            false,
+        ),
+        (
+            r#"<math><annotation-xml encoding="MathML-Presentation"><mtext><title>"Page"</title></mtext></annotation-xml></math>"#,
+            false,
+        ),
+        (r#"<svg><title>{label}</title></svg>"#, false),
+    ] {
+        let source = format!(
+            r#"fn render() {{ html_sync! {{ <html lang="en"><body>{inside}</body></html> }}; }}"#
+        );
+        assert_eq!(
+            lint_file(Path::new("sample.rs"), &source)
+                .iter()
+                .any(|d| d.code == "a11y/missing-title"),
+            missing,
+            "{inside}"
+        );
+    }
+}
+
+#[test]
 fn an_empty_uppercase_title_gets_one_empty_title_hint() {
     let source =
         r#"fn render() { html_sync! { <HTML lang="en"><HEAD><TITLE>" "</TITLE></HEAD></HTML> }; }"#;
