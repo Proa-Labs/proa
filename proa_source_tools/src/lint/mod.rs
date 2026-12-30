@@ -34,6 +34,7 @@ use crate::diagnostic::frames;
 mod head_lifecycle;
 pub mod live;
 mod predicates;
+mod relationships;
 mod route_paths;
 mod rsjs_strategy;
 mod scope;
@@ -4357,6 +4358,20 @@ fn lint_template_accessibility(
     for node in &root.nodes {
         collect_listbox_accessibility(node, &mut listboxes, &mut controlled_ids);
     }
+
+    relationships::check(&root.nodes, |span, code, message, help| {
+        push_expr_diag_with_severity(
+            path,
+            SpanOrigin::Macro(inv),
+            diagnostics,
+            suppressions,
+            span,
+            Severity::Info,
+            code,
+            message,
+            help,
+        );
+    });
 
     for listbox in listboxes {
         if listbox.focusable
