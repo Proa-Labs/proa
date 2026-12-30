@@ -8,7 +8,7 @@ use clap::Args;
 
 use super::selection::{selected_files, FileSelectionArgs};
 use crate::fmt;
-use crate::output::{file_count, has_errors, print_diagnostics};
+use crate::output::{file_count, print_report};
 
 #[derive(Debug, Args)]
 pub(crate) struct FmtArgs {
@@ -35,21 +35,18 @@ pub(crate) fn run(args: FmtArgs) -> Result<()> {
     } else {
         !args.no_verify
     };
-    let summary = fmt::format_files_with_options(&files, args.check, verify)?;
-    print_diagnostics(&summary.diagnostics, false, false)?;
+    let summary = fmt::format_files_with_source(&files, args.check, verify)?;
+    print_report(&summary.diagnostics, |_| true);
 
     if args.check && !summary.changed.is_empty() {
         for (path, diff) in &summary.diffs {
             println!("--- {}", path.display());
             print!("{diff}");
         }
-        for path in &summary.changed {
-            eprintln!("{}: Proa macro formatting differs", path.display());
-        }
         bail!("Proa formatting check failed");
     }
 
-    if has_errors(&summary.diagnostics) {
+    if summary.has_errors() {
         bail!("Proa formatting failed");
     }
 

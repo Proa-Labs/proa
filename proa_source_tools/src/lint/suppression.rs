@@ -174,7 +174,7 @@ impl SuppressionComments {
                     "perf/invalid-suppression",
                     "proa-perf-ok suppression comments must include a reason",
                 )
-                .with_lint_end(0, invalid.column + "proa-perf-ok".len())
+                .with_source_end(0, invalid.column + "proa-perf-ok".len())
                 .with_help(
                     "write `// proa-perf-ok: reason` on the same or previous line, or `// proa-perf-ok(scope): reason` directly above an item",
                 ),
@@ -193,7 +193,7 @@ impl SuppressionComments {
                     "perf/invalid-suppression",
                     "proa-perf-ok(scope) must be placed directly above a fn/impl/struct item",
                 )
-                .with_lint_end(0, *column + "proa-perf-ok(scope)".len())
+                .with_source_end(0, *column + "proa-perf-ok(scope)".len())
                 .with_help("move the comment to the line above the item it should cover"),
             );
         }

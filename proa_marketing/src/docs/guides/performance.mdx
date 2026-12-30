@@ -330,15 +330,27 @@ html! {
 }
 ```
 
-The hint surfaces as a rustc warning anchored to the offending expression:
+Run `cargo check` to locate the allocation. The warning points at `format!`.
+On stable Rust, Proa uses an internal macro named `proa_warning` to show the
+hint. The word `deprecated` refers to this helper. You can keep using `html!`.
 
+```console
+$ cargo check --quiet
+warning: use of deprecated macro `proa_warning`: perf: format!() inside html! allocates a String on every render
+         help: for text content, use inline segments: "$"{price}" / night" — for attributes, pre-compute the value before rendering
+         note: wrap in perf_ok() to suppress if intentional (https://proa.so/docs/guides/performance)
+ --> src/lib.rs:9:17
+  |
+9 |             <p>{format!("${} / night", price)}</p>
+  |                 ^^^^^^
+  |
+  = note: `#[warn(deprecated)]` on by default
 ```
-warning: use of deprecated function `_perf_format__inside_html_allocates_a_String_on_every_render_0`: perf: format!() inside html! allocates a String on every render. for text content, use inline segments: "$"{price}" / night" — for attributes, pre-compute the value before rendering (https://proa.so/docs/guides/performance). Wrap in perf_ok() to suppress if intentional
-  --> src/pages/room.rs:24:9
-   |
-24 |     <p>{format!("${} / night", price)}</p>
-   |         ^^^^^^
-```
+
+Write `<p>"$"{price}" / night"</p>` to render the price directly.
+Clippy also shows these compiler hints. With `cargo clippy -- -D warnings`,
+a hint can fail the build. The Rust `deprecated` lint level applies to this
+helper. To enforce the source rule separately, run `proa lint --deny perf/format src`.
 
 ### Silencing a hint with `perf_ok()`
 

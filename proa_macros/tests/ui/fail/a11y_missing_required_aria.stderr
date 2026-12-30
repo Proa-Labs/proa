@@ -1,5 +1,14 @@
 error: a11y: role="checkbox" requires the `aria-checked` attribute. add aria-checked="..." with the appropriate value (WAI-ARIA 1.2 §5.4)
- --> tests/ui/fail/a11y_missing_required_aria.rs:5:19
+ --> tests/ui/fail/a11y_missing_required_aria.rs:5:28
   |
 5 |     html_sync! { <div role="checkbox">"Accept terms"</div> };
-  |                   ^^^
+  |                            ^^^^^^^^^^
+
+warning: use of deprecated macro `proa_warning`: a11y: prefer <input type="checkbox"> over <div role="checkbox">
+         help: replace <div role="checkbox"> with <input type="checkbox"> (WCAG 4.1.2)
+ --> tests/ui/fail/a11y_missing_required_aria.rs:5:28
+  |
+5 |     html_sync! { <div role="checkbox">"Accept terms"</div> };
+  |                            ^^^^^^^^^^
+  |
+  = note: `#[warn(deprecated)]` on by default

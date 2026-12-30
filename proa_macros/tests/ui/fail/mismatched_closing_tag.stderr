@@ -1,5 +1,5 @@
-error: expected ident
- --> tests/ui/fail/mismatched_closing_tag.rs:8:25
+error: mismatched closing tag: expected `</h1>`, found `</span>`
+ --> tests/ui/fail/mismatched_closing_tag.rs:8:26
   |
 8 |             <h1>"Title"</span>
-  |                         ^
+  |                          ^^^^

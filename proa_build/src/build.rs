@@ -3483,6 +3483,15 @@ pub(crate) fn descriptor_out_dir_dependency_content_hash(path: &Path) -> io::Res
     hash_file(path, OUT_DIR_FILE_HASH_DOMAIN).map(|digest| hex_digest(&digest))
 }
 
+/// Compare the bytes we plan to show with the exact dependency observed by
+/// rustc. Use the file hash domain, without a second read of the path.
+pub(crate) fn matches_observed_source(input: &DescriptorSourceDependency, bytes: &[u8]) -> bool {
+    let mut hasher = Sha256::new();
+    hasher.update(OBSERVED_SOURCE_FILE_HASH_DOMAIN);
+    hasher.update(bytes);
+    hex_digest(&hasher.finalize().into()) == input.content_hash
+}
+
 #[cfg(test)]
 pub(crate) fn descriptor_source_dependency_content_hash(path: &Path) -> io::Result<String> {
     hash_file(path, OBSERVED_SOURCE_FILE_HASH_DOMAIN).map(|digest| hex_digest(&digest))

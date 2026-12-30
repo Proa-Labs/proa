@@ -69,7 +69,7 @@ If the button already says “Search”, let that text name it. Replacing it wit
 Both `html!` and `html_sync!` validate HTML. `html_send!` shares those checks. RSJS checks `on_click` while the original event names are still visible. HTML accessibility checks do not apply to XML templates.
 
 - **Compiler errors** stop the build. Examples include `role="buttn"`, the abstract role `widget`, `aria-hidden="yes"`, and a button inside a link.
-- **Compiler warnings** point to likely problems. A missing image `alt` or an unnamed button can compile. Run `cargo check` on the application to see the warnings. Test builds suppress the advisory macro warnings.
+- **Compiler warnings** point to likely problems. A missing image `alt` or an unnamed button can compile. Run `cargo check` on the application to see the warnings. The compiler omits these hints in targets built with `cfg(test)`.
 - **Source hints** appear in `proa lint --min-severity info`. They include template name and keyboard hints, selected inline style checks, and a listbox controller check. Use a specific code to make a hint fail CI.
 
 ```bash
@@ -78,7 +78,9 @@ proa lint --min-severity info src
 proa lint --min-severity info --deny a11y/button-name src
 ```
 
-`proa lint` inspects source without running the Rust compiler. It complements macro expansion.
+On stable Rust you may see “use of deprecated macro `proa_warning`” before the warning. This names a private helper. Read the message that follows it and the underlined part of your template. The helper follows [Rust’s lint levels](https://doc.rust-lang.org/rustc/lints/levels.html). Using `#![allow(deprecated)]` hides these hints. Using `deny(deprecated)` or `forbid(deprecated)` makes them errors.
+
+`proa lint` checks the source independently of those compiler settings.
 
 ### Does using Proa make a site WCAG conformant?
 

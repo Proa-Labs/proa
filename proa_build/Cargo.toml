@@ -14,6 +14,7 @@ homepage.workspace = true
 
 [dependencies]
 object = { workspace = true }
+proc-macro2 = { workspace = true, features = ["span-locations"] }
 rayon = { workspace = true }
 rsjs_ir = { workspace = true }
 rsjs_transport = { workspace = true, features = ["extract"] }
@@ -24,6 +25,7 @@ sha2 = { workspace = true }
 syn = { workspace = true, features = ["full"] }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
+unicode-width = { workspace = true }
 
 [dev-dependencies]
 object = { workspace = true, features = ["write"] }

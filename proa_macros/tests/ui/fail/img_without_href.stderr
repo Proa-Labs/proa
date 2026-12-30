@@ -3,3 +3,12 @@ error: `href` is not valid on <img>. use <a href="..."> for links, or move the U
   |
 7 |         <img src="/test.jpg" href="/link" />
   |                              ^^^^
+
+warning: use of deprecated macro `proa_warning`: a11y: <img> is missing `alt` attribute
+         help: add alt="description" for informative images, or alt="" for decorative images (WCAG 1.1.1, HTML §4.8.3)
+ --> tests/ui/fail/img_without_href.rs:7:10
+  |
+7 |         <img src="/test.jpg" href="/link" />
+  |          ^^^
+  |
+  = note: `#[warn(deprecated)]` on by default

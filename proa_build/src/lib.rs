@@ -16,5 +16,6 @@ pub mod pipeline;
 pub mod semantic_link;
 
 mod descriptor_objects;
+mod diagnostic;
 #[doc(hidden)]
 pub mod timing;

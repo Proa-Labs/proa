@@ -75,6 +75,36 @@ fn verify_rejects_formatted_output_that_no_longer_parses() {
 }
 
 #[test]
+fn verification_uses_the_original_invocation_even_when_lines_moved() {
+    let file = Path::new("view.rs");
+    let original = "fn f() {\n    html_sync! { <p>\"before\"</p> }\n}";
+    let changed = "\n\nfn f() {\n    html_sync! { <p>\"after\"</p> }\n}";
+    let mut report = DiagnosticReport::default();
+    report.append_file(verify_with_spans(file, original, changed), Some(original));
+    let (diagnostic, frame) = report.iter().next().unwrap();
+    assert_eq!((diagnostic.line, diagnostic.column), (2, 5));
+    assert!(diagnostic.labels.is_empty());
+    let text = frame.to_string();
+    // The explanation includes both literal values. The source frame must
+    // show only the original line, with the original macro underlined.
+    assert_eq!(
+        text.lines()
+            .filter(|line| line.starts_with(|c: char| c.is_ascii_digit()))
+            .collect::<Vec<_>>(),
+        ["2 |     html_sync! { <p>\"before\"</p> }"]
+    );
+    assert!(text.contains("|     ^^^^^^^^^\n"));
+
+    let mut count = DiagnosticReport::default();
+    count.append_file(
+        verify_with_spans(file, original, "fn f() {}"),
+        Some(original),
+    );
+    let (_, frame) = count.iter().next().unwrap();
+    assert!(frame.to_string().ends_with(" --> view.rs\n"));
+}
+
+#[test]
 fn preserves_multiline_raw_string_bytes_while_formatting_siblings() {
     let source = r###"fn render() {
     html_sync! {
@@ -878,4 +908,27 @@ fn comment_markers_inside_strings_do_not_disable_formatting() {
     assert!(formatted.contains("https://proa.so/*docs*/"));
     assert!(formatted.contains("\"Docs // now\""));
     assert!(verify_render_preserving(Path::new("sample.rs"), source, &formatted).is_empty());
+}
+
+#[test]
+fn format_diagnostics_retain_the_original_file_and_keep_metadata_private() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("sample.rs");
+    let source = "fn demo() {\r\n\tlet _ = \"界\"; html_sync! {<p>\"Hello\"</p>}\r\n}\r\n";
+    std::fs::write(&path, source).unwrap();
+
+    let report = format_files_with_source(std::slice::from_ref(&path), true, true).unwrap();
+    std::fs::write(&path, "// modified after format").unwrap();
+    let (diag, frame) = report.diagnostics.iter().next().unwrap();
+    assert_eq!((diag.line, diag.column), (2, 15));
+    assert!(diag.labels.is_empty());
+    let rendered = frame.to_string();
+    assert!(rendered.contains("2 |     let _ = \"界\"; html_sync!"));
+    assert!(
+        rendered.contains(&format!("\n  | {}^^^^^^^^^\n", " ".repeat(18))),
+        "{rendered}"
+    );
+    let invalid = format_file(&path, "fn f(){html!{<p></b>}}").unwrap();
+    assert_eq!(invalid.diagnostics.len(), 1);
+    assert!(invalid.diagnostics[0].labels.is_empty());
 }

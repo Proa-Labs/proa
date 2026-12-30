@@ -151,9 +151,10 @@ the failure can be distinguished from a compiler error or file-lock race.
 `unsupported_shapes` means the linked backend cannot represent a client
 expression or dependency in the selected component graph. It can appear after
 Rust compilation because the graph is only complete at link time. Open the
-source location printed beside the unsupported expression and apply the
-suggested change. When the compiler cannot recover an exact location, use the
-path it prints after `component`, such as
+location under `error[rsjs/unsupported-shape]` and follow the `help` line.
+A single caret marks the start of the expression. If the file changed during
+the build, Proa leaves out the source line. When the compiler cannot recover
+an exact location, use the path it prints after `component`, such as
 `my_site::components::search::Search`. Other feature names, such as
 `client_imports`, also refer to the component named in the diagnostic.
 

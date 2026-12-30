@@ -490,48 +490,92 @@ fn locate_unsupported_component(
     else {
         return;
     };
-    let mut matches = unit.sidecar.source_dependencies.iter().filter_map(|input| {
+    attach_source_points(
+        name,
+        shapes,
+        &unit.sidecar.source_dependencies,
+        working_directory,
+    );
+}
+
+fn attach_source_points(
+    name: &str,
+    shapes: &mut [crate::abi_adapter::UnsupportedClientShape],
+    dependencies: &[crate::build::DescriptorSourceDependency],
+    working_directory: &Path,
+) {
+    let mut matches = dependencies.iter().filter_map(|input| {
         let path = &input.absolute_path;
         if path.extension()?.to_str()? != "rs" {
             return None;
         }
         let source = std::fs::read_to_string(path).ok()?;
-        if !source.contains(name.as_str()) {
+        if !source.contains(name) {
             return None;
         }
         let parsed = syn::parse_file(&source).ok()?;
-        has_component_impl(&parsed.items, name).then_some(path)
+        let mut ranges = Vec::new();
+        component_impl_ranges(&parsed.items, name, &mut ranges);
+        (!ranges.is_empty()).then_some((input, source, ranges))
     });
-    if let (Some(path), None) = (matches.next(), matches.next()) {
+    if let (Some((input, source, ranges)), None) = (matches.next(), matches.next()) {
+        let path = input
+            .absolute_path
+            .strip_prefix(working_directory)
+            .unwrap_or(&input.absolute_path);
+        // The editor may have saved again while Cargo was running. Retain
+        // coordinates but never underline unrelated text in a newer version.
+        let lines = crate::build::matches_observed_source(input, source.as_bytes())
+            .then(|| source.lines().collect::<Vec<_>>());
         for shape in shapes {
-            shape.source_file = Some(
-                path.strip_prefix(working_directory)
-                    .unwrap_or(path)
-                    .to_owned(),
-            );
+            shape.source_file = Some(path.to_owned());
+            let Some(lines) = &lines else { continue };
+            shape.source_point = shape.source_anchor.and_then(|anchor| {
+                let position = proc_macro2::LineColumn {
+                    line: anchor.start_line,
+                    column: anchor.start_column.checked_sub(1)?,
+                };
+                if !ranges.iter().any(|range| range.contains(&position)) {
+                    return None;
+                }
+                let line = lines.get(anchor.start_line.checked_sub(1)?)?;
+                crate::diagnostic::SourcePoint::new(line, anchor.start_column)
+            });
+            // A macro can supply a token from outside this impl. When the
+            // compiled bytes disprove the location, report just the file.
+            if shape.source_point.is_none() {
+                shape.source_anchor = None;
+            }
         }
     }
 }
 
-fn has_component_impl(items: &[syn::Item], name: &str) -> bool {
-    items.iter().any(|item| match item {
-        syn::Item::Impl(item)
-            if item.attrs.iter().any(|attr| {
-                attr.path()
-                    .segments
-                    .last()
-                    .is_some_and(|seg| seg.ident == "rsjs")
-            }) =>
-        {
-            matches!(item.self_ty.as_ref(), syn::Type::Path(ty)
-            if ty.path.segments.last().is_some_and(|seg| seg.ident == name))
+fn component_impl_ranges(
+    items: &[syn::Item],
+    name: &str,
+    ranges: &mut Vec<std::ops::Range<proc_macro2::LineColumn>>,
+) {
+    for item in items {
+        match item {
+            syn::Item::Impl(item)
+                if item.attrs.iter().any(|attr| {
+                    attr.path()
+                        .segments
+                        .last()
+                        .is_some_and(|seg| seg.ident == "rsjs")
+                }) && matches!(item.self_ty.as_ref(), syn::Type::Path(ty)
+                        if ty.path.segments.last().is_some_and(|seg| seg.ident == name)) =>
+            {
+                ranges.push(item.impl_token.span.start()..item.brace_token.span.close().end());
+            }
+            syn::Item::Mod(module) => {
+                if let Some((_, items)) = &module.content {
+                    component_impl_ranges(items, name, ranges);
+                }
+            }
+            _ => {}
         }
-        syn::Item::Mod(module) => module
-            .content
-            .as_ref()
-            .is_some_and(|(_, items)| has_component_impl(items, name)),
-        _ => false,
-    })
+    }
 }
 
 fn prepare_linked_cargo(
