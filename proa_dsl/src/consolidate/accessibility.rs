@@ -599,15 +599,18 @@ fn keyboard_path(el: &Element) -> bool {
 /// exempts its first legend child. Fragments share that slot with their siblings.
 /// A nested fieldset cannot undo an [outer disabled ancestor](https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#concept-fe-disabled).
 #[derive(Clone, Copy, Default)]
-struct Fieldset {
+pub struct Fieldset {
     disabled: bool,
     first_legend: bool,
 }
 
 impl Fieldset {
-    fn enter(&mut self, tag: &str, disabled_here: bool) -> Self {
+    /// Walk siblings in document order. Set `disabled_here` only when this
+    /// element itself is a disabled fieldset. Pass the return value to its
+    /// children, sharing the original state across unwrapped fragments.
+    pub fn enter(&mut self, tag: &str, disabled_here: bool) -> Self {
         // A hidden legend still occupies the first slot.
-        let exempt = tag == "legend" && std::mem::take(&mut self.first_legend);
+        let exempt = tag.eq_ignore_ascii_case("legend") && std::mem::take(&mut self.first_legend);
         let inherited = self.disabled && !exempt;
         Self {
             disabled: inherited || disabled_here,
@@ -615,10 +618,17 @@ impl Fieldset {
         }
     }
 
+    /// Is this element in a disabled fieldset, outside the first legend?
+    /// Only form controls inherit this state. Links can still receive focus.
+    pub fn controls_disabled(self) -> bool {
+        self.disabled
+    }
+
     /// A [disabled control](https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#concept-fe-disabled)
     /// cannot supply a keyboard path. An optional disabled attribute can disappear.
     fn keyboard_child(&mut self, el: &Element) -> Option<Self> {
-        let tag = el.name.as_markup_str();
+        let normalized = keyboard::html_tag(el.name.as_markup_str());
+        let tag = normalized.as_ref();
         let form = self.enter(tag, tag == "fieldset" && statically_present(el, "disabled"));
         if skips_click_checks(el)
             || (matches!(tag, "input" | "button" | "select" | "textarea" | "option")
@@ -665,7 +675,7 @@ fn delegates_click(
         return false;
     }
     if attr(el, "tabindex").is_some()
-        && !value(el, "tabindex").is_some_and(|s| s.trim().parse::<i32>().is_ok_and(|i| i < 0))
+        && !value(el, "tabindex").is_some_and(|s| parse_tabindex(&s).is_some_and(|i| i < 0))
     {
         return false;
     }
@@ -854,19 +864,38 @@ impl ClickScope {
     }
 }
 
+mod keyboard;
+
+/// Parse the leading [HTML integer](https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#rules-for-parsing-integers)
+/// of a [tabindex](https://html.spec.whatwg.org/multipage/interaction.html#attr-tabindex).
+/// For example, browsers treat `-1px` as negative even though authors
+/// should use `-1`. Without an integer they fall back to native behavior.
+pub fn parse_tabindex(input: &str) -> Option<i32> {
+    let input = input.trim_ascii_start();
+    let digits = input.strip_prefix(['+', '-']).unwrap_or(input);
+    let suffix = digits.trim_start_matches(|c: char| c.is_ascii_digit());
+    input[..input.len() - suffix.len()].parse().ok()
+}
+
 /// [ARIA in HTML](https://www.w3.org/TR/html-aria/#att-hidden) prohibits hiding
 /// [focusable areas](https://html.spec.whatwg.org/multipage/interaction.html#focusable-area)
 /// from assistive technology, including targets of programmatic focus.
-fn focusable(el: &Element, tag: &str, controls_disabled: bool, editor: bool) -> bool {
+fn focusable(
+    el: &Element,
+    tag: &str,
+    controls_disabled: bool,
+    focus_host: bool,
+    tabindex: bool,
+) -> bool {
     if matches!(tag, "input" | "button" | "select" | "textarea") {
         return !controls_disabled
             && attr(el, "disabled").is_none()
             && (tag != "input" || static_input_control(el));
     }
-    editor
-        || statically_present(el, "tabindex")
+    focus_host
+        || tabindex
         || (matches!(tag, "audio" | "video") && statically_present(el, "controls"))
-        || matches!(tag, "summary" | "iframe")
+        || tag == "iframe"
         || (matches!(tag, "a" | "area") && statically_present(el, "href"))
 }
 
@@ -879,6 +908,8 @@ struct Scope<'a> {
     in_svg: bool,
     editable: bool,
     form: Fieldset,
+    keyboard: keyboard::Context,
+    first_summary: bool,
 }
 
 /// Report source-level hints in document order. Returning `Break` stops
@@ -900,9 +931,14 @@ pub fn visit(
                     let tag = el.name.as_markup_str();
                     // For a hidden-focus warning, require a definitely enabled control.
                     // For delegated events, a possibly enabled one can provide the path.
-                    let form = scope
-                        .form
-                        .enter(tag, tag == "fieldset" && attr(el, "disabled").is_some());
+                    let form = scope.form.enter(
+                        tag,
+                        tag.eq_ignore_ascii_case("fieldset") && attr(el, "disabled").is_some(),
+                    );
+                    // Only the [first summary child](https://html.spec.whatwg.org/multipage/interactive-elements.html#the-summary-element)
+                    // toggles its parent details. A hidden summary still counts.
+                    let disclosure = tag.eq_ignore_ascii_case("summary")
+                        && std::mem::take(&mut scope.first_summary);
                     let (clicks, click) = scope.clicks.inspect(el, |id| {
                         t.controlled
                             .get_or_init(|| keyboard_targets(t.root, ClickScope::default()))
@@ -912,6 +948,9 @@ pub fn visit(
                         continue;
                     }
                     let editable = editable(el, scope.editable);
+                    let focus_host = disclosure || (editable && !scope.editable);
+                    let keyboard_tag = keyboard::html_tag(tag);
+                    let keyboard = scope.keyboard.visible(el);
                     let concealed = scope.concealed || aria_hidden(el);
                     let svg = scope.in_svg || tag == "svg";
                     let wrapped = scope.wrapping_label_used.is_some_and(|used| {
@@ -926,7 +965,13 @@ pub fn visit(
                     });
                     if attr(el, "-a11y-ok").is_none() {
                         if concealed
-                            && focusable(el, tag, form.disabled, editable && !scope.editable)
+                            && focusable(
+                                el,
+                                tag,
+                                form.disabled,
+                                focus_host,
+                                statically_present(el, "tabindex"),
+                            )
                         {
                             report(Finding {
                                 span: el.name.span(), code: "a11y/hidden-focus",
@@ -934,6 +979,11 @@ pub fn visit(
                                 help: "Even tabindex=-1 can receive focus. Expose the control or make the hidden subtree inert (ARIA in HTML).",
                             })?;
                         } else if !concealed {
+                            if let Some(finding) =
+                                keyboard.nested(el, &keyboard_tag, form.disabled, focus_host)
+                            {
+                                report(finding)?;
+                            }
                             if let Some(finding) = prohibited_name(el)
                                 .or_else(|| t.name_finding(el, tag, wrapped, svg))
                             {
@@ -969,6 +1019,8 @@ pub fn visit(
                         in_svg: child_svg,
                         editable,
                         form,
+                        keyboard: keyboard.children(el, &keyboard_tag),
+                        first_summary: keyboard_tag == "details",
                     };
                     walk(t, &el.children, &mut children, report)?;
                 }

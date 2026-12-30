@@ -216,6 +216,12 @@ fn labels_match_only_their_controls_in_either_direction_across_fragments() {
 
 #[test]
 fn click_only_controls_need_a_keyboard_path() {
+    // The outer action lacks a keyboard path, and its role flattens
+    // the separate Cancel button. Report both issues in document order.
+    assert_eq!(
+        hints(r#"<div role="button" on_click={save}><button>"Cancel"</button></div>"#),
+        ["a11y/click-keyboard", "a11y/nested-focus"]
+    );
     for source in [
         r#"<div on_click={save}>"Save"</div>"#,
         r#"<span onclick="save()" tabindex="0">"Save"</span>"#,
@@ -234,7 +240,6 @@ fn click_only_controls_need_a_keyboard_path() {
         r#"<div on_click={save}>{label.trim()}</div>"#,
         r#"<div on_click={save}>{show.then_some(label)}</div>"#,
         r#"<div on_click={save}>{show.then(|| label.trim())}</div>"#,
-        r#"<div role="button" on_click={save}><button>"Cancel"</button></div>"#,
         r#"<div tabindex="0" on_click={save}><button>"Cancel"</button></div>"#,
         r#"<div on_click={save}>{if done { "Done" } else { "Save" }}</div>"#,
     ] {

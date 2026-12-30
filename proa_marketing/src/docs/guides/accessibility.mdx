@@ -176,6 +176,36 @@ An [`aria-hidden` subtree](https://www.w3.org/TR/html-aria/#att-hidden) can stil
 
 A [disabled fieldset](https://html.spec.whatwg.org/multipage/form-elements.html#attr-fieldset-disabled) disables ordinary controls outside its first legend. Links and editable text can still receive focus. Proa defers checks that depend on optional attributes such as `tabindex={maybe_tabindex}`. Test both Tab and Shift+Tab in a browser.
 
+### Give each action its own control
+
+A passenger needs to read the ticket conditions before agreeing to them. If you put the link inside an element with `role="checkbox"`, the Tab key may reach a link that assistive technology cannot identify separately. The compiler points to the nested target with `a11y/nested-focus`. The warning covers [roles with presentational children](https://www.w3.org/TR/wai-aria-1.2/#childrenArePresentational) and likely [Tab stops](https://www.w3.org/WAI/standards-guidelines/act/rules/307n5z/).
+
+```rust
+html_sync! {
+    <p>
+        <a href="/conditions">"Read the ticket conditions"</a>
+        " "
+        <label>
+            <input type="checkbox" name="terms" />
+            "I accept the ticket conditions"
+        </label>
+    </p>
+}
+```
+
+Tab to the link and press Enter to read the conditions. If Tab skips links in Safari on a Mac, use [Option-Tab](https://support.apple.com/guide/safari/keyboard-and-other-shortcuts-cpsh003/mac). On return, move to the checkbox and press Space. Check that it changes state without following the link.
+
+For [keyboard access](https://www.w3.org/TR/WCAG22/#keyboard), run `proa lint --min-severity info src` and review two more hints.
+
+- `a11y/hover-keyboard` flags pointer entry or exit without a matching keyboard path. Use a control that can take focus, such as a link with an `href`. Adding `on_focus` to a plain `span` won’t let a keyboard user reach it. If hovering shows a preview, [show it on focus too](https://www.w3.org/WAI/WCAG22/Techniques/client-side-script/SCR20). In RSJS, pair `on_mouseover` with `on_focus` and `on_mouseout` with `on_blur`. Test what happens when the pointer moves away while focus remains.
+- `a11y/key-target` flags a key handler on plain text that cannot normally receive focus. Put the action on a button. A container can also listen for events from a focusable child.
+
+If a preview appears, check that people can move the pointer onto it and keep it open while reading. If it covers or replaces other content, provide a way to dismiss it without moving the pointer or focus. See [WCAG 1.4.13](https://www.w3.org/TR/WCAG22/#content-on-hover-or-focus) for the conditions and exceptions.
+
+These hints cannot tell whether two handlers do the same thing. Proa can also skip a control or fieldset with a dynamic `disabled` attribute. Test it in the enabled state. Try the entire task with the keyboard and listen for each control’s name, role and state ([WCAG 4.1.2](https://www.w3.org/TR/WCAG22/#name-role-value)).
+
+### Keep a hidden overlay separate
+
 Even a decorative overlay can hide the controls that follow it. In HTML, a trailing slash does not close a `div`. A browser reading `<div aria-hidden="true" />` as raw HTML can place the rest of the dialog inside the hidden element.
 
 Proa accepts the short form in a template and emits a matching end tag for ordinary HTML elements.

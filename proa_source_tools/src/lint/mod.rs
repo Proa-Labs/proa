@@ -31,6 +31,7 @@ mod asset_urls;
 mod async_templates;
 pub mod content;
 use crate::diagnostic::frames;
+mod focus;
 mod head_lifecycle;
 pub mod live;
 mod predicates;
@@ -192,6 +193,7 @@ fn lint_file_with_cache(
                     lint_indentation(&display, inv, root, &mut diagnostics);
                 }
                 lint_template_accessibility(&display, inv, root, &suppressions, &mut diagnostics);
+                focus::check(&display, inv, root, &suppressions, &mut diagnostics);
                 lint_perf(
                     &display,
                     inv,
