@@ -314,7 +314,7 @@ A language warning can flag invalid HTML even when pronunciation is unaffected. 
 
 Run `proa lint --min-severity info src` for `a11y/missing-title`. It looks for a complete `<html>` document without an HTML `<title>`. A title in an SVG names the graphic. With scripting enabled, a browser treats `<noscript>` content as text, so a slot there cannot supply the title. Titles inside inert templates and ordinary SVG or MathML content do not name the page. A browser reads everything after an HTML [`<plaintext>` start tag](https://html.spec.whatwg.org/multipage/parsing.html#plaintext-state) as text, even an apparent closing tag. A later `<title>` cannot name the tab.
 
-Inside HTML, including content inside SVG `foreignObject`, `desc` and `title` elements, any Rust slot that could emit markup turns off this hint. That includes `{cx.head()}` and even `<p>{name}</p>`. Check the tab name after rendering and navigation. [HTML also allows a title supplied by another protocol](https://html.spec.whatwg.org/multipage/semantics.html#the-title-element), such as the subject of an email.
+Proa skips the hint when a Rust slot could supply an HTML title. Examples include `{cx.head()}` and even `<p>{name}</p>`. This rule also applies where HTML resumes inside SVG `foreignObject`, `desc` or `title` elements. Slots inside an inert `<template>` or after an HTML `<plaintext>` start tag cannot supply the title. Check the tab name after rendering and navigation. [HTML also allows a title supplied by another protocol](https://html.spec.whatwg.org/multipage/semantics.html#the-title-element), such as the subject of an email.
 
 ## Test the rendered page
 

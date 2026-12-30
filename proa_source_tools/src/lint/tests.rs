@@ -2043,6 +2043,80 @@ fn plaintext_consumes_the_rest_of_the_document_even_across_elements() {
 }
 
 #[test]
+fn dynamic_math_annotations_can_use_either_parsing_mode() {
+    for (inside, after, missing) in [
+        // In MathML the first element does not consume the following SVG.
+        (
+            r#"<plaintext /><svg><foreignObject><title>"Page"</title></foreignObject></svg>"#,
+            "",
+            false,
+        ),
+        // The HTML path has no title, even without plaintext.
+        (
+            r#"<textarea><mtext><title>"Page"</title></mtext></textarea>"#,
+            "",
+            false,
+        ),
+        (r#"<title>"Page"</title><plaintext />"#, "", false),
+        (r#"<plaintext /><title>"Page"</title>"#, "", true),
+        (r#"<svg><title>"Graphic"</title></svg>"#, "", true),
+        // Both modes return to HTML here, so no later title can be parsed.
+        (
+            r#"<svg><foreignObject><plaintext /></foreignObject></svg>"#,
+            r#"<title>"Later"</title>"#,
+            true,
+        ),
+        // Only the MathML path enters plaintext. HTML can still supply the title.
+        (
+            r#"<textarea><mtext><plaintext /></mtext></textarea>"#,
+            r#"<title>"Later"</title>"#,
+            false,
+        ),
+        // The same inner annotation can appear in a template in just one mode.
+        (
+            r#"<template><mtext><math><annotation-xml encoding={inner}><title>"Page"</title></annotation-xml></math></mtext></template>"#,
+            "",
+            false,
+        ),
+    ] {
+        let source = format!(
+            r#"fn render() {{ html_sync! {{
+                <html lang="en"><body><math><annotation-xml encoding={{kind}}>
+                    {inside}
+                </annotation-xml></math>{after}</body></html>
+            }}; }}"#
+        );
+        assert_eq!(
+            lint_file(Path::new("sample.rs"), &source)
+                .iter()
+                .any(|d| d.code == "a11y/missing-title"),
+            missing,
+            "{inside} then {after}"
+        );
+    }
+}
+
+#[test]
+fn nested_dynamic_encodings_still_find_the_innermost_title() {
+    // Both modes reach each inner annotation. Rechecking both paths from
+    // scratch would visit the innermost element over 16 million times.
+    let open = "<math><annotation-xml encoding={kind}>".repeat(24);
+    let close = "</annotation-xml></math>".repeat(24);
+    for (inside, expected) in [(r#"<title>"Page"</title>"#, 0), ("", 1)] {
+        let source = format!(
+            r#"fn render() {{ html_sync! {{ <html lang="en">{open}{inside}{close}</html> }}; }}"#
+        );
+        assert_eq!(
+            lint_file(Path::new("sample.rs"), &source)
+                .iter()
+                .filter(|d| d.code == "a11y/missing-title")
+                .count(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn foreign_titles_are_distinct_from_titles_in_embedded_html() {
     for (inside, missing) in [
         (r#"<svg><g><title>"Graphic"</title></g></svg>"#, true),

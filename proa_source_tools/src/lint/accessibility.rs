@@ -301,6 +301,8 @@ fn inline_style(el: &Element, style: &str, mut hint: impl FnMut(&'static str, &s
 /// A slot inside `noscript` supplies text in that mode, never an HTML title.
 /// In the [PLAINTEXT state](https://html.spec.whatwg.org/multipage/parsing.html#plaintext-state),
 /// even closing tags are text. Only an earlier title can name the page.
+/// This check follows the authored tree. It does not model browser recovery
+/// from malformed nesting in foreign content or `select` elements.
 pub(super) fn missing_title(nodes: &[Node]) -> Option<proc_macro2::Span> {
     // A foreign title normally names a graphic. HTML parsing resumes
     // inside [integration points](https://html.spec.whatwg.org/multipage/parsing.html#html-integration-point),
@@ -316,19 +318,58 @@ pub(super) fn missing_title(nodes: &[Node]) -> Option<proc_macro2::Span> {
 
     // The first of these in document order ends the search, even when
     // it appears inside a fragment or a deeply nested element.
+    #[derive(Clone, Copy)]
     enum Stop {
         PossibleTitle,
         Plaintext,
     }
 
-    fn search(nodes: &[Node], context: Context, in_template: bool) -> Option<Stop> {
+    // Nested dynamic annotations can reach the same subtree in both modes.
+    // Cache by node identity in this immutable tree and by template state
+    // to avoid exponential work. The addresses are never dereferenced.
+    type Annotations = HashMap<(*const Element, bool), Option<Stop>>;
+
+    /// The encoding decides whether `annotation-xml` is an
+    /// [HTML integration point](https://html.spec.whatwg.org/multipage/parsing.html#html-integration-point).
+    /// A Rust expression can choose either interpretation at render time.
+    fn dynamic_annotation(
+        el: &Element,
+        in_template: bool,
+        cache: &mut Annotations,
+    ) -> Option<Stop> {
+        let key = (std::ptr::from_ref(el), in_template);
+        if let Some(&stop) = cache.get(&key) {
+            return stop;
+        }
+
+        // Either mode can supply a title. Only stop looking at later
+        // siblings if both modes have irrevocably entered plaintext.
+        let html = search(&el.children, Context::Html, in_template, cache);
+        let math = search(&el.children, Context::Annotation, in_template, cache);
+        let stop = match (html, math) {
+            (Some(Stop::PossibleTitle), _) | (_, Some(Stop::PossibleTitle)) => {
+                Some(Stop::PossibleTitle)
+            }
+            (Some(Stop::Plaintext), Some(Stop::Plaintext)) => Some(Stop::Plaintext),
+            _ => None,
+        };
+        cache.insert(key, stop);
+        stop
+    }
+
+    fn search(
+        nodes: &[Node],
+        context: Context,
+        in_template: bool,
+        cache: &mut Annotations,
+    ) -> Option<Stop> {
         nodes.iter().find_map(|node| match node {
             Node::Block(_)
                 if !in_template && matches!(context, Context::Html | Context::MathText) =>
             {
                 Some(Stop::PossibleTitle)
             }
-            Node::Fragment(children) => search(children, context, in_template),
+            Node::Fragment(children) => search(children, context, in_template, cache),
             Node::Element(el) => {
                 let tag = el.name.as_markup_str();
                 let is = |name: &str| tag.eq_ignore_ascii_case(name);
@@ -356,12 +397,8 @@ pub(super) fn missing_title(nodes: &[Node]) -> Option<proc_macro2::Span> {
                                 .eq_ignore_ascii_case("encoding")
                         });
                         match encoding {
-                            // A dynamic encoding might allow HTML, but it
-                            // cannot establish that plaintext consumes the
-                            // rest of the document.
                             Some(Attribute::Dynamic { .. }) => {
-                                return search(&el.children, Context::Html, in_template)
-                                    .filter(|stop| matches!(stop, Stop::PossibleTitle));
+                                return dynamic_annotation(el, in_template, cache);
                             }
                             Some(Attribute::Static { value, .. })
                                 if ["text/html", "application/xhtml+xml"]
@@ -382,7 +419,7 @@ pub(super) fn missing_title(nodes: &[Node]) -> Option<proc_macro2::Span> {
                     // Template titles are inert, but their surrounding markup
                     // can still switch the tokenizer to plaintext.
                     Context::Html if is("template") => {
-                        return search(&el.children, Context::Html, true);
+                        return search(&el.children, Context::Html, true, cache);
                     }
                     // Empty titles have a separate diagnostic.
                     Context::Html if is("title") => {
@@ -400,7 +437,7 @@ pub(super) fn missing_title(nodes: &[Node]) -> Option<proc_macro2::Span> {
                     }
                     _ => context,
                 };
-                search(&el.children, child_context, in_template)
+                search(&el.children, child_context, in_template, cache)
             }
             _ => None,
         })
@@ -416,7 +453,7 @@ pub(super) fn missing_title(nodes: &[Node]) -> Option<proc_macro2::Span> {
                         .eq_ignore_ascii_case("-a11y-ok")
                 })
                 && !matches!(
-                    search(&el.children, Context::Html, false),
+                    search(&el.children, Context::Html, false, &mut Annotations::new()),
                     Some(Stop::PossibleTitle)
                 ) =>
         {
