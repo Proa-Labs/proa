@@ -1974,6 +1974,56 @@ fn css_accessibility_hints_only_review_literal_declarations() {
 }
 
 #[test]
+fn role_advice_underlines_the_whole_attribute_in_the_cli() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("button.rs");
+    let source =
+        r#"fn render() { html_sync! { <a href="/help" aria-pressed="true">"Help"</a> }; }"#;
+    std::fs::write(&file, source).unwrap();
+    let diagnostics = lint_files_with_source(&[file], Default::default()).unwrap();
+    let (_, frame) = diagnostics
+        .iter()
+        .find(|(d, _)| d.code == "a11y/role-property")
+        .unwrap();
+    let prefix = source.split_once("aria-pressed").unwrap().0;
+    let expected = format!(
+        "\n  | {}{}\n",
+        " ".repeat(prefix.len()),
+        "^".repeat("aria-pressed".len())
+    );
+    assert!(frame.to_string().contains(&expected), "{frame}");
+}
+
+#[test]
+fn role_advice_pins_the_authored_attribute_and_skips_xml() {
+    let source = r#"fn controls() {
+    html! { <a href="/" aria-pressed="true">"Home"</a> };
+    html_sync! { <div role="future textbox">"Jane"</div> };
+    html_sync! { <button role="heading" aria-level="2">"Save"</button> };
+    html! { <div role="future listbox" aria-label="Size" aria-activedescendant="s" /> };
+    xml! { <a href="/" aria-pressed="true">"Home"</a> };
+    html! { <div role="future listbox" aria-label="Size"/> };
+    html! { <div role="note listbox">"Only a note"</div> };
+}"#;
+    let diagnostics = lint_file(Path::new("sample.rs"), source);
+    let hints = diagnostics
+        .iter()
+        .filter(|d| d.code.starts_with("a11y/"))
+        .map(|d| (d.code, d.line, d.column, d.severity))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        hints,
+        [
+            ("a11y/role-property", 2, 25, Severity::Info),
+            ("a11y/form-label", 3, 19, Severity::Info),
+            ("a11y/role-override", 4, 31, Severity::Info),
+            ("a11y/active-descendant-focus", 5, 58, Severity::Info),
+            ("a11y/listbox-control", 7, 14, Severity::Info),
+        ]
+    );
+}
+
+#[test]
 fn lint_reports_uncontrolled_static_listbox() {
     let source = r#"
 fn render() {

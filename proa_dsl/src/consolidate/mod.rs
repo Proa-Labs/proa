@@ -1883,6 +1883,56 @@ const VALID_ARIA_ROLES: &[&str] = &[
     "search",
 ];
 
+/// Roles defined outside the core vocabulary, including deprecated but
+/// still recognized publishing roles. See [DPUB-ARIA 1.1 §3.1](https://www.w3.org/TR/dpub-aria-1.1/#role_definitions)
+/// and [Graphics-ARIA 1.0 §4.1](https://www.w3.org/TR/graphics-aria-1.0/#role_definitions).
+const EXTENDED_ARIA_ROLES: &[&str] = &[
+    "doc-abstract",
+    "doc-acknowledgments",
+    "doc-afterword",
+    "doc-appendix",
+    "doc-backlink",
+    "doc-biblioentry",
+    "doc-bibliography",
+    "doc-biblioref",
+    "doc-chapter",
+    "doc-colophon",
+    "doc-conclusion",
+    "doc-cover",
+    "doc-credit",
+    "doc-credits",
+    "doc-dedication",
+    "doc-endnote",
+    "doc-endnotes",
+    "doc-epigraph",
+    "doc-epilogue",
+    "doc-errata",
+    "doc-example",
+    "doc-footnote",
+    "doc-foreword",
+    "doc-glossary",
+    "doc-glossref",
+    "doc-index",
+    "doc-introduction",
+    "doc-noteref",
+    "doc-notice",
+    "doc-pagebreak",
+    "doc-pagefooter",
+    "doc-pageheader",
+    "doc-pagelist",
+    "doc-part",
+    "doc-preface",
+    "doc-prologue",
+    "doc-pullquote",
+    "doc-qna",
+    "doc-subtitle",
+    "doc-tip",
+    "doc-toc",
+    "graphics-document",
+    "graphics-object",
+    "graphics-symbol",
+];
+
 /// [WAI-ARIA 1.2 §5.2.1](https://www.w3.org/TR/wai-aria-1.2/#isAbstract)
 /// prohibits using [abstract roles](https://www.w3.org/TR/wai-aria-1.2/#abstract_roles)
 /// directly in content.
@@ -2103,7 +2153,7 @@ fn aria_constraint(attr: &str, value: &str, attrs: &ElementAttrs) -> Option<&'st
                 && matches!(
                     attrs
                         .static_value("role")
-                        .and_then(|s| s.split_ascii_whitespace().next()),
+                        .and_then(accessibility::first_recognized_role),
                     Some("radio" | "menuitemradio" | "switch")
                 ) =>
         {
@@ -2172,19 +2222,31 @@ fn implicit_role(tag: &str, attrs: &ElementAttrs) -> Option<&'static str> {
             Some(_) => Some("img"),
             None => None,
         },
-        "input" => {
-            match attrs.static_value("type") {
-                Some("button") | Some("image") | Some("reset") | Some("submit") => Some("button"),
-                Some("checkbox") => Some("checkbox"),
-                Some("radio") => Some("radio"),
-                Some("range") => Some("slider"),
-                Some("number") => Some("spinbutton"),
-                Some("search") => Some("searchbox"),
-                Some("email") | Some("tel") | Some("text") | Some("url") | None => Some("textbox"),
-                Some("hidden") => None, // not exposed to accessibility tree
-                _ => None,
-            }
+        "input" => input_role(attrs.static_value("type")),
+        _ => None,
+    }
+}
+
+/// Known input roles without a list. HTML type keywords are ASCII case-insensitive.
+/// See [ARIA in HTML §4](https://www.w3.org/TR/html-aria/#el-input-text).
+fn input_role(kind: Option<&str>) -> Option<&'static str> {
+    let lower;
+    let kind = match kind {
+        Some(v) if v.bytes().any(|b| b.is_ascii_uppercase()) => {
+            lower = v.to_ascii_lowercase();
+            Some(lower.as_str())
         }
+        other => other,
+    };
+    match kind {
+        Some("button") | Some("image") | Some("reset") | Some("submit") => Some("button"),
+        Some("checkbox") => Some("checkbox"),
+        Some("radio") => Some("radio"),
+        Some("range") => Some("slider"),
+        Some("number") => Some("spinbutton"),
+        Some("search") => Some("searchbox"),
+        Some("email") | Some("tel") | Some("text") | Some("url") | None => Some("textbox"),
+        Some("hidden") => None, // not exposed to accessibility tree
         _ => None,
     }
 }
@@ -2255,12 +2317,17 @@ fn validate_a11y(
     // P0: ARIA role validation
     // -------------------------------------------------------------------
     if let Some((role_value, span)) = attrs.static_value_and_span("role") {
-        // Check each role in the value (space-separated token list)
-        for role in role_value.split_whitespace() {
+        // A later concrete fallback can serve browsers that do not know
+        // the first token. Authors still must not use abstract roles.
+        let recognized = accessibility::first_recognized_role(role_value);
+        for role in role_value.split_ascii_whitespace() {
             if errors.exhausted() {
                 return;
             }
-            if ABSTRACT_ARIA_ROLES.contains(&role) {
+            if ABSTRACT_ARIA_ROLES
+                .iter()
+                .any(|r| r.eq_ignore_ascii_case(role))
+            {
                 errors.push(syn::Error::new(
                     span,
                     diagnostic(
@@ -2270,11 +2337,18 @@ fn validate_a11y(
                         "WAI-ARIA 1.2 §5.4",
                     ),
                 ));
-            } else if !VALID_ARIA_ROLES.contains(&role) {
-                // Try to suggest a close match
+            } else if recognized.is_none() {
+                // Match beyond a shared namespace prefix. Otherwise the
+                // first suggestion for a mistyped doc-chapter is document.
+                let role_lower = role.to_ascii_lowercase();
+                let width = ["doc-", "graphics-"]
+                    .iter()
+                    .find(|prefix| role_lower.starts_with(**prefix))
+                    .map_or(3, |prefix| prefix.len() + 3);
                 let suggestion = VALID_ARIA_ROLES
                     .iter()
-                    .filter(|r| similar_prefix(role, r, 3))
+                    .chain(EXTENDED_ARIA_ROLES)
+                    .filter(|r| similar_prefix(&role_lower, r, width))
                     .take(3)
                     .map(|r| format!("\"{r}\""))
                     .collect::<Vec<_>>();
@@ -2288,7 +2362,7 @@ fn validate_a11y(
                     diagnostic(
                         &format!("a11y: \"{role}\" is not a valid ARIA role"),
                         "screen readers rely on valid roles to convey element semantics — an unrecognized role is ignored",
-                        &format!("use one of the 82 roles defined in WAI-ARIA 1.2.{hint}"),
+                        &format!("use a concrete ARIA role or supply a recognized fallback.{hint}"),
                         "WAI-ARIA 1.2 §5.4",
                     ),
                 ));
@@ -2296,7 +2370,7 @@ fn validate_a11y(
         }
 
         // P1: Required ARIA attributes per role
-        let first_role = role_value.split_whitespace().next().unwrap_or("");
+        let first_role = recognized.unwrap_or("");
         if let Some(required) = required_aria_attrs_for_role(first_role) {
             for req_attr in required {
                 if errors.exhausted() {

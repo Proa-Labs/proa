@@ -727,26 +727,26 @@ function GameTabs({ data }: { data: EspnGamecastData }) {
       <nav className="game-tabs" aria-label="Game details">
         <button
           type="button"
-          aria-selected={active === "gamecast"}
+          aria-pressed={active === "gamecast"}
           onClick={() => setActive("gamecast")}
         >
           Gamecast
         </button>
         <button
           type="button"
-          aria-selected={active === "box"}
+          aria-pressed={active === "box"}
           onClick={() => setActive("box")}
         >
           Box Score
         </button>
         <button
           type="button"
-          aria-selected={active === "plays"}
+          aria-pressed={active === "plays"}
           onClick={() => setActive("plays")}
         >
           Play-by-Play
         </button>
-        <button type="button" aria-selected={false}>
+        <button type="button" disabled>
           Videos
         </button>
       </nav>

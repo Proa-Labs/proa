@@ -383,26 +383,26 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for GameTabs<'_> {
                 <nav class="game-tabs" aria_label="Game details">
                     <button
                         type="button"
-                        aria_selected={active_tab.get() == "gamecast"}
+                        aria_pressed={active_tab.get() == "gamecast"}
                         on_click={show_gamecast()}
                     >
                         "Gamecast"
                     </button>
                     <button
                         type="button"
-                        aria_selected={active_tab.get() == "box"}
+                        aria_pressed={active_tab.get() == "box"}
                         on_click={show_box()}
                     >
                         "Box Score"
                     </button>
                     <button
                         type="button"
-                        aria_selected={active_tab.get() == "plays"}
+                        aria_pressed={active_tab.get() == "plays"}
                         on_click={show_plays()}
                     >
                         "Play-by-Play"
                     </button>
-                    <button type="button" aria_selected="false">"Videos"</button>
+                    <button type="button" disabled>"Videos"</button>
                 </nav>
                 <div class="espn-layout">
                     <div class="espn-primary">
