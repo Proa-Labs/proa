@@ -997,3 +997,198 @@ fn check_required_numeric_aria_attributes_and_image_control_types() {
         assert!(!check(source).errors.is_empty(), "{source}");
     }
 }
+
+#[test]
+fn zoom_limits_respect_viewport_keys_values_and_overrides() {
+    for limit in [
+        "width=device-width, USER-scalable = No",
+        "width=device-width user-scalable=no",
+        "width=device-width; maximum-scale = 1",
+        "width=device-width  maximum-scale = 1.5 user-scalable = yes",
+        "user-scalable=0",
+        "user-scalable=false",
+        "user-scalable=.5",
+        "maximum-scale=1.999",
+        "maximum-scale=yes",
+        "maximum-scale=none",
+        "maximum-scale=1.5x",
+        "maximum-scale=+15e-1x",
+        "maximum-scale=1, maximum-scale=",
+        "user-scalable= = no",
+        "maximum-scale=0",
+        "maximum-scale=3, maximum-scale=1",
+        "user-scalable=no, maximum-scale=3",
+        "user-scalable=yes,initial-scale=0.8,maximum-scale=1.5",
+    ] {
+        let source = format!(r#"<meta name="ViewPort" content="{limit}" />"#);
+        assert_eq!(hints(&source), ["a11y/viewport-zoom"], "{limit}");
+    }
+    for allowed in [
+        "width=device-width, initial-scale=1",
+        "maximum-scale=2.0",
+        "maximum-scale=2x",
+        "width=device-width, maximum-scale=",
+        "user-scalable=,maximum-scale==3",
+        "maximum-scale=2,maximum-scale=   ",
+        "maximum-scale=+2e0",
+        "maximum-scale=2e",
+        "maximum-scale=device-width",
+        "maximum-scale=-1",
+        "maximum-scale=3,user-scalable=yes",
+        "maximum-scale=1,maximum-scale=2",
+        "maximum-scale=1 maximum-scale=2",
+        "user-scalable=no, user-scalable=1",
+        "initial-scale=.5,minimum-scale=1",
+        "not-user-scalable=no,maximum-scale-extra=1",
+        "user-scalable=-1",
+        "user-scalable=device-height",
+        "user-scalable=device-width",
+    ] {
+        let source = format!(r#"<meta name="viewport" content="{allowed}" />"#);
+        assert!(hints(&source).is_empty(), "{allowed}");
+    }
+    assert!(hints(
+        r#"
+        <meta name="viewport" content={settings} />
+        <meta name={kind} content="user-scalable=no" />
+        <meta name="description" content="maximum-scale=1" />
+        <template><meta name="viewport" content="user-scalable=no" /></template>
+        <meta _a11y_ok name="viewport" content="user-scalable=no" />
+    "#
+    )
+    .is_empty());
+}
+
+#[test]
+fn refresh_checks_the_first_effective_timer_and_the_twenty_hour_boundary() {
+    for delay in [
+        "30",
+        " 005.75",
+        "5 ; URL='/next'",
+        "2, /results",
+        "3 /results",
+        "72000; https://example.org/",
+    ] {
+        let source = format!(r#"<meta http-equiv="Refresh" content="{delay}" />"#);
+        assert_eq!(hints(&source), ["a11y/timed-refresh"], "{delay}");
+    }
+    for allowed in [
+        "0",
+        "0; URL='/next'",
+        ".5",
+        "0.8",
+        "72001",
+        "9999999999999999999999999999",
+        "-5",
+        "+5",
+        "5: /next",
+        "5seconds",
+        "; 30",
+        "abc",
+    ] {
+        let source = format!(r#"<meta http-equiv="refresh" content="{allowed}" />"#);
+        assert!(hints(&source).is_empty(), "{allowed}");
+    }
+    let timed = r#"<meta http-equiv="refresh" content="5; /next" />"#;
+    // HTML validation rejects the bare attribute independently. Source
+    // tools must still see the next effective directive.
+    let bare = check(&format!(r#"<meta http-equiv="refresh" content />{timed}"#));
+    assert_eq!(bare.errors.len(), 1);
+    assert!(bare
+        .warnings
+        .iter()
+        .any(|w| w.title == "a11y/timed-refresh"));
+    for first in [
+        r#"<meta http-equiv="refresh" content="0; /here" />"#,
+        r#"<meta http-equiv="refresh" content="72001" />"#,
+        r#"<meta http-equiv="refresh" content={delay} />"#,
+        r#"<meta http-equiv={directive} content="5" />"#,
+        r#"<meta _a11y_ok http-equiv="refresh" content="30" />"#,
+    ] {
+        assert!(hints(&format!("{first}{timed}")).is_empty(), "{first}");
+    }
+    for ignored in [
+        r#"<meta http-equiv="refresh" content="0: /here" />"#,
+        r#"<meta http-equiv="refresh" content="" />"#,
+        r#"<noscript><meta http-equiv="refresh" content="0; /fallback" /></noscript>"#,
+        r#"<meta name="description" content="0" />"#,
+        r#"<meta http-equiv="refresh" content="-5" />"#,
+        r#"<template><meta http-equiv="refresh" content="0" /></template>"#,
+    ] {
+        assert_eq!(
+            hints(&format!("{ignored}{timed}{timed}")),
+            ["a11y/timed-refresh"],
+            "{ignored}"
+        );
+    }
+}
+
+#[test]
+fn check_audio_and_motion_separately_even_when_media_is_aria_hidden() {
+    assert_eq!(
+        hints(r#"<audio src="/song" autoplay />"#),
+        ["a11y/audio-autoplay"]
+    );
+    assert_eq!(
+        hints(r#"<video autoplay loop aria-hidden="true" />"#),
+        ["a11y/audio-autoplay", "a11y/auto-motion"]
+    );
+    assert_eq!(
+        hints(r#"<video muted autoplay="autoplay" loop />"#),
+        ["a11y/auto-motion"]
+    );
+    assert_eq!(
+        hints(r#"<marquee>"Offers"</marquee>"#),
+        ["a11y/auto-motion"]
+    );
+    assert!(hints(
+        r#"
+        <video controls loop autoplay />
+        <video controls={native} autoplay loop />
+        <video autoplay muted loop={repeat} />
+        <video autoplay={auto} loop />
+        <video _a11y_ok autoplay loop />
+        <video autoplay muted />
+        <audio autoplay muted={quiet} />
+        <audio autoplay controls />
+        <marquee hidden>"Offers"</marquee>
+        <template><audio autoplay /></template>
+    "#
+    )
+    .is_empty());
+}
+
+#[test]
+fn hidden_content_can_still_make_sound_and_inert_content_can_still_move() {
+    let source = r#"
+        <div hidden>
+            <audio autoplay controls />
+            <button />
+            <video muted autoplay loop />
+            <meta http-equiv="refresh" content="30" />
+        </div>
+        <div inert>
+            <button />
+            <video muted controls autoplay loop />
+        </div>
+        <marquee inert>"News"</marquee>
+    "#;
+    assert_eq!(
+        hints(source),
+        [
+            "a11y/audio-autoplay",
+            "a11y/timed-refresh",
+            "a11y/auto-motion",
+            "a11y/auto-motion",
+        ]
+    );
+    assert!(hints(
+        r#"
+        <noscript><meta http-equiv="refresh" content="0" /></noscript>
+        <noscript><meta http-equiv="refresh" content="5" /></noscript>
+        <meta http-equiv="refresh" content="0" />
+        <meta http-equiv="refresh" content="5" />
+    "#
+    )
+    .is_empty());
+}

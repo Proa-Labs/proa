@@ -1066,19 +1066,31 @@ pub(crate) fn expr_is_string_builder_init(expr: &Expr) -> bool {
     }
 }
 
-pub(crate) fn template_macro_dialect(node: &ExprMacro) -> Option<MacroDialect> {
-    let name = node.mac.path.segments.last()?.ident.to_string();
-    match name.as_str() {
-        "html" | "html_sync" => Some(MacroDialect::Html),
-        "xml" | "xml_sync" => Some(MacroDialect::Xml),
-        _ => None,
+/// Use the source scanner's markup grammar for both statement and expression
+/// visitors. Markdown has a different parser. A qualified macro owned by
+/// another crate need not interpret slots as Rust expressions. Preserve
+/// local re-exports in the Rust visitors. Arbitrary crate aliases would
+/// require resolving imports, which this path-only check cannot do.
+pub(super) fn markup_macro_dialect(path: &SynPath) -> Option<MacroDialect> {
+    let mut segments = path.segments.iter().rev();
+    let name = &segments.next()?.ident;
+    if let Some(owner) = segments.next() {
+        let local = path.segments.first().is_some_and(|root| {
+            root.ident == "crate" || root.ident == "self" || root.ident == "super"
+        });
+        if !local && owner.ident != "proa" && owner.ident != "proa_macros" {
+            return None;
+        }
     }
+    crate::source::macro_dialect(&name.to_string()).filter(|dialect| *dialect != MacroDialect::Md)
+}
+
+pub(crate) fn template_macro_dialect(node: &ExprMacro) -> Option<MacroDialect> {
+    markup_macro_dialect(&node.mac.path)
 }
 
 pub(crate) fn path_is_html_macro(path: &SynPath) -> bool {
-    path.segments
-        .last()
-        .is_some_and(|segment| matches!(segment.ident.to_string().as_str(), "html" | "html_sync"))
+    markup_macro_dialect(path) == Some(MacroDialect::Html)
 }
 
 pub(crate) fn expr_tail_html_macro(expr: &Expr) -> Option<&ExprMacro> {

@@ -106,6 +106,10 @@ pub fn omit(input: TokenStream) -> TokenStream {
 /// [unnamed buttons (WCAG 4.1.2)](https://www.w3.org/TR/WCAG22/#name-role-value),
 /// [missing labels (WCAG 3.3.2)](https://www.w3.org/TR/WCAG22/#labels-or-instructions)
 /// and [click targets without a keyboard path (WCAG 2.1.1)](https://www.w3.org/TR/WCAG22/#keyboard).
+/// The macros also warn about literal [zoom restrictions (WCAG 1.4.4)](https://www.w3.org/TR/WCAG22/#resize-text),
+/// [timed refreshes (WCAG 2.2.1)](https://www.w3.org/TR/WCAG22/#timing-adjustable),
+/// and autoplay without apparent controls for [audio (WCAG 1.4.2)](https://www.w3.org/TR/WCAG22/#audio-control)
+/// or [looping video (WCAG 2.2.2)](https://www.w3.org/TR/WCAG22/#pause-stop-hide).
 /// Check the [computed name](https://www.w3.org/TR/accname-1.2/#computation-steps)
 /// and actual keyboard behavior in a browser.
 ///
