@@ -20,7 +20,7 @@ impl<L: proa_core::DataLoader, B: WriteBuf> WebRenderSync<L, B> for NodeRefs {
 
         proa_macros::html_sync! {
             <div>
-                <input ref={input} />
+                <input aria-label="Text" ref={input} />
                 <form ref={form}></form>
                 <dialog ref={dialog}>"Dialog"</dialog>
                 <div popover="" ref={popover}>"Popover"</div>

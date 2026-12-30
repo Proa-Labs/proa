@@ -4,6 +4,73 @@
 use super::*;
 
 #[test]
+fn source_frames_keep_scalar_locations_and_align_display_cells() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("names.rs");
+    let line = "\tlet _ = html_sync! { <p>\"界🦀e\u{301}\x1b[33m\"</p><button></button> };";
+    let prefix = line.split_once("button").unwrap().0;
+    let source = format!("fn main() {{\r\n{line}\r\n}}\r\n");
+    std::fs::write(&file, &source).unwrap();
+    let diagnostics =
+        lint_files_with_source(std::slice::from_ref(&file), Default::default()).unwrap();
+    std::fs::write(&file, "// changed after lint").unwrap();
+    let (hint, presentation) = diagnostics
+        .iter()
+        .find(|(d, _)| d.code == "a11y/button-name")
+        .unwrap();
+    assert_eq!((hint.line, hint.column), (2, prefix.chars().count() + 1));
+    let rendered = presentation.to_string();
+    assert!(!rendered.contains(['\r', '\t', '\x1b']));
+    assert!(rendered.contains("2 |     let _ = html_sync! { <p>\"界🦀e\u{301}�[33m\"</p><button>"));
+    // Tab adds three cells, the two wide characters add one each and
+    // the combining accent shares the preceding cell.
+    let spaces = " ".repeat(prefix.chars().count() + 4);
+    assert!(
+        rendered.contains(&format!("\n  | {spaces}^^^^^^\n  = help: ")),
+        "{rendered}"
+    );
+
+    let (_, point) = diagnostics
+        .iter()
+        .find(|(d, _)| d.code == "format/macro-body")
+        .unwrap();
+    assert!(point.to_string().contains("\n  |             ^\n"));
+    assert!(lint_file(&file, &source)
+        .iter()
+        .all(|d| d.labels.is_empty()));
+}
+
+#[test]
+fn long_unicode_lines_preserve_absolute_columns_and_exact_snippet_offsets() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("unicode.rs");
+    let prefix = format!("fn f() {{ let _ = \"{}\"; }} // ", "🦀".repeat(200));
+    let source = format!("{prefix}proa-perf-ok {}", "界".repeat(150));
+    std::fs::write(&file, &source).unwrap();
+    let report = lint_files_with_source(std::slice::from_ref(&file), Default::default()).unwrap();
+    let (diagnostic, display) = report.iter().next().unwrap();
+    assert_eq!(diagnostic.code, "perf/invalid-suppression");
+    assert_eq!(diagnostic.column, prefix.chars().count() + 1);
+    assert!(diagnostic.labels.is_empty());
+    let rendered = display.to_string();
+    let line = rendered
+        .lines()
+        .find_map(|s| s.strip_prefix("1 | "))
+        .unwrap();
+    let underline = rendered
+        .lines()
+        .find_map(|s| s.strip_prefix("  | "))
+        .unwrap();
+    assert!(line.starts_with("… ") && line.ends_with(" …"));
+    assert_eq!(underline.trim(), "^".repeat("proa-perf-ok".len()));
+    let before = line.split_once("proa-perf-ok").unwrap().0;
+    assert_eq!(
+        underline.find('^'),
+        Some(unicode_width::UnicodeWidthStr::width(before))
+    );
+}
+
+#[test]
 fn public_asset_lints_follow_html_and_typed_component_url_fields() {
     let source = r#"
 impl WebRenderSync for Product {
@@ -1842,6 +1909,71 @@ impl<B: WriteBuf> WebRenderSync<::proa_core::NoLoader, B> for Page {
 }
 
 #[test]
+fn accessibility_hints_share_html_spans_and_skip_xml() {
+    let source = r#"fn render() {
+    html_sync! {
+        <button><svg aria-hidden="true" /></button>
+        <input placeholder="Name" />
+    };
+    html! { <div on_click={save}>"Save"</div> };
+    xml_sync! { <button/><input/><div role="listbox" /> };
+    html_sync! { <button aria-label="Delete">"Remove"</button> };
+    html! { <input aria-label="Name" autocomplete="first-name" /> };
+    html! { <div aria-label="Gallery" /> };
+    html! { <div contenteditable="true" aria-hidden="true" /> };
+    html_sync! { <fieldset disabled aria-hidden="true"><button>"Save"</button></fieldset> };
+}"#;
+    let diagnostics = lint_file(Path::new("sample.rs"), source);
+    let hints = diagnostics
+        .iter()
+        .filter(|d| d.code.starts_with("a11y/"))
+        .map(|d| (d.code, d.line, d.column, d.severity))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        hints,
+        [
+            ("a11y/button-name", 3, 10, Severity::Info),
+            ("a11y/form-label", 4, 10, Severity::Info),
+            ("a11y/click-keyboard", 6, 18, Severity::Info),
+            ("a11y/label-in-name", 8, 26, Severity::Info),
+            ("a11y/autocomplete", 9, 38, Severity::Info),
+            ("a11y/prohibited-name", 10, 18, Severity::Info),
+            ("a11y/hidden-focus", 11, 14, Severity::Info),
+        ]
+    );
+}
+
+#[test]
+fn css_accessibility_hints_only_review_literal_declarations() {
+    let source = r##"fn render() {
+    html_sync! {
+        <button style="width: 18px; height: 24px; background: #fff; COLOR: #CCC">"Buy"</button>
+        <a href="/" style="display:block; width:24px; height:23px">"Home"</a>
+        <button style="width: 24px; height: 24px; color:#111; background-color:#fff">"OK"</button>
+        <button disabled style="width:12px; color:#ccc; background:#fff">"Buy"</button>
+        <button style={css}>"Save"</button>
+        <span style="color:#ccc;background:#fff; background-image:url(x)">"Photo"</span>
+        <span style="background:#fff;color:var(--ink)">"Variable"</span>
+        <span style="color:#ccc;color:#000;background:#fff">"Cascade"</span>
+        <span style="color:#ccc;background:#fff">{child}</span>
+        <button _a11y_ok style="width:12px; color:#ccc; background:#fff">"OK"</button>
+        <div _a11y_ok role="listbox"></div>
+    };
+    xml_sync! { <button style="width:1px; color:#ccc; background:#fff">"OK"</button> };
+}"##;
+    let diagnostics = lint_file(Path::new("sample.rs"), source);
+    let hints = diagnostics
+        .iter()
+        .filter(|d| d.code.starts_with("a11y/"))
+        .map(|d| (d.code, d.line, d.severity))
+        .collect::<Vec<_>>();
+    assert!(hints.contains(&("a11y/text-contrast", 3, Severity::Info)));
+    assert!(hints.contains(&("a11y/target-size", 3, Severity::Info)));
+    assert!(hints.contains(&("a11y/target-size", 4, Severity::Info)));
+    assert_eq!(hints.len(), 3, "{hints:?}");
+}
+
+#[test]
 fn lint_reports_uncontrolled_static_listbox() {
     let source = r#"
 fn render() {
@@ -1867,7 +1999,7 @@ fn lint_allows_listbox_with_static_controller() {
 fn render() {
     html_sync! {
         <div>
-            <input id="search-input" aria-controls="search-results" />
+            <input id="search-input" aria-controls="preview search-results" />
             <div id="search-results" role="listbox"></div>
         </div>
     };

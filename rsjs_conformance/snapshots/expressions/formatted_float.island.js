@@ -7,7 +7,7 @@ const __rsjs_text_plan_3 = [{"align":0,"alternate":false,"arg":0,"domain":null,"
 const __rsjs_text_plan_4 = [{"align":0,"alternate":false,"arg":0,"domain":null,"f32":true,"fill":" ","float":true,"kind":0,"plus":false,"precision":9,"string":false,"width":0,"zero":false}];
 const __rsjs_text_plan_5 = [{"align":0,"alternate":false,"arg":0,"domain":null,"f32":true,"fill":" ","float":true,"kind":0,"plus":true,"precision":null,"string":false,"width":0,"zero":false}];
 
-hydrate("formattedfloatsnapshot_1df0f8da", (root, __rsjs_disposers = []) => {
+hydrate("formattedfloatsnapshot_7832c75d", (root, __rsjs_disposers = []) => {
     const __rsjs_signal_initials = read_signal_initials(root);
     const __sig_0 = signal(signal_initial_float(__rsjs_signal_initials, 0, null, true), Math.fround);
     const __sig_1 = signal(signal_initial_float(__rsjs_signal_initials, 1, null, true), Math.fround);

@@ -118,8 +118,8 @@ impl<L: DataLoader> WebRenderSync<L> for ThemePanel {
 
         proa::html_sync! {
             <section>
-                <input type="color" bind_value={button_bg} />
-                <input type="checkbox" bind_checked={show_grid} />
+                <label>"Button color"<input type="color" bind_value={button_bg} /></label>
+                <label><input type="checkbox" bind_checked={show_grid} />"Show grid"</label>
                 <button type="button" on_click={choose_edit()}>
                     {if is_editing.get() { "Editing" } else { "Edit" }}
                 </button>

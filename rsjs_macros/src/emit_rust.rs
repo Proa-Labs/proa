@@ -47,6 +47,7 @@ pub(crate) struct SharedStateInitializer {
 /// Helper paths are occurrence-specific, just like their argument shapes.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ServerSources<'a> {
+    pub element_spans: Option<&'a HashMap<NodeId, proc_macro2::Span>>,
     pub queries: &'a [QueryInitializer],
     pub helpers: &'a [crate::analyze::DirectHelperSourceEdge],
     pub signals: &'a [rsjs_ir::SignalDecl],
@@ -4172,8 +4173,14 @@ fn emit_view_node(
             // expansion time. Route through `tag_name_tokens` (the
             // same helper the wrapper element uses) which emits the
             // `Ident - Ident` token sequence that `html_sync!` accepts.
-            let tag_open = tag_name_tokens(tag);
-            let tag_close = tag_name_tokens(tag);
+            // Preserve the user's element location when the HTML macro
+            // diagnoses this reconstructed tag, e.g. an unlabeled control.
+            let span = sources
+                .element_spans
+                .and_then(|spans| spans.get(&node_id).copied())
+                .unwrap_or_else(proc_macro2::Span::call_site);
+            let tag_open = name_tokens_at(tag, span);
+            let tag_close = tag_open.clone();
 
             // Hydration marker attribute names are sourced from the
             // shared `rsjs_ir` constants so the JS and Rust emitters
@@ -4210,8 +4217,7 @@ fn emit_view_node(
                 );
                 emit_static_marker_attr(attr_marker_name.clone(), lit, linked_site_ident)
             });
-            let attr_initials =
-                emit_attr_initial_attrs(node_id, island, signal_initializers, sources);
+            let attr_initials = emit_attr_initial_attrs(node_id, island, span, sources);
 
             let ref_marker = island.bindings.node_ref_bindings.get(&node_id).map(|_| {
                 let lit = syn::LitStr::new(
@@ -4361,12 +4367,12 @@ fn emit_view_node(
             let static_attr_tokens: Vec<TokenStream> = static_attrs
                 .iter()
                 .map(|(name, value)| {
-                    let attr_name = attr_name_tokens(name);
+                    let attr_name = name_tokens_at(name, span);
                     if is_static_hydration_marker(name) {
                         let value = syn::LitStr::new(value, proc_macro2::Span::call_site());
                         return emit_static_marker_attr(attr_name, value, linked_site_ident);
                     }
-                    if value.is_empty() {
+                    if value.is_empty() && !proa_dsl::consolidate::attr_requires_value(name) {
                         quote! { #attr_name }
                     } else {
                         let lit = syn::LitStr::new(value, proc_macro2::Span::call_site());
@@ -4377,7 +4383,7 @@ fn emit_view_node(
             let server_attr_tokens: Vec<TokenStream> = server_attrs
                 .iter()
                 .map(|attr| {
-                    let attr_name = attr_name_tokens(&attr.name);
+                    let attr_name = name_tokens_at(&attr.name, span);
                     let value = emit_server_attr_value(&attr.name, &attr.tokens);
                     quote! { #attr_name={#value} }
                 })
@@ -4388,7 +4394,7 @@ fn emit_view_node(
                     payload_attr_is_reachable(reachable_payload_attrs, node_id, &attr.name)
                 })
                 .map(|attr| {
-                    let attr_name = attr_name_tokens(&attr.name);
+                    let attr_name = name_tokens_at(&attr.name, span);
                     let value = emit_payload_attr_value(&attr.tokens);
                     let value = occurrence_marker_value_from_fn(value, linked_site_ident);
                     quote! { #attr_name={#value} }
@@ -4642,7 +4648,7 @@ fn emit_payload_attr_value(tokens: &str) -> TokenStream {
 fn emit_attr_initial_attrs(
     node_id: NodeId,
     island: &Island,
-    _signal_initializers: &[SignalInitializer],
+    span: proc_macro2::Span,
     sources: ServerSources<'_>,
 ) -> Vec<TokenStream> {
     let proa_core = proa_dsl::paths::runtime("proa_core");
@@ -4657,7 +4663,7 @@ fn emit_attr_initial_attrs(
     bindings
         .into_iter()
         .filter_map(|binding| {
-            let attr_name = attr_name_tokens(&binding.name);
+            let attr_name = name_tokens_at(&binding.name, span);
             let expr = island.exprs.client_expr(binding.expr);
             Some(match binding.kind {
                 AttrBindingKind::Boolean => {
@@ -5321,8 +5327,11 @@ pub(crate) fn signal_local_ident(id: SignalId) -> proc_macro2::Ident {
 /// `MARKER_HANDLER`, `ISLAND_MARKER_ATTR`) through `quote!` without
 /// duplicating their string literals at the call sites.
 fn attr_name_tokens(name: &str) -> TokenStream {
+    name_tokens_at(name, proc_macro2::Span::call_site())
+}
+
+fn name_tokens_at(name: &str, span: proc_macro2::Span) -> TokenStream {
     let mut tokens = TokenStream::new();
-    let span = proc_macro2::Span::call_site();
     for (i, part) in name.split('-').enumerate() {
         if i > 0 {
             quote::TokenStreamExt::append(

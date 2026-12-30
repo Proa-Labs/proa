@@ -81,7 +81,7 @@ const ADOPTION_SUPPORT: &[TextCard] = &[
     },
     TextCard {
         title: "Accessibility at compile time",
-        detail: "WCAG and WAI-ARIA checks run during cargo build so common markup defects fail before deploy.",
+        detail: "Catch unnamed buttons, missing form labels, and invalid ARIA roles while you build, before the page reaches a browser.",
     },
 ];
 
@@ -290,12 +290,12 @@ const CTA_PRIMARY: &str = "inline-flex items-center justify-center gap-2 rounded
 const CTA_SECONDARY: &str = "inline-flex items-center gap-2 text-sm font-medium text-zinc-950 transition-colors hover:text-[#dd7627] dark:text-zinc-100 dark:hover:text-[#ffb070]";
 const CTA_VIDEO: &str = "inline-flex min-h-[46px] items-center justify-center gap-2.5 whitespace-nowrap rounded-full border border-black/10 bg-white/80 px-6 py-3 text-sm font-medium text-zinc-950 transition-colors hover:border-[#dd7627]/60 hover:bg-[#dd7627]/[0.07] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#dd7627] dark:border-white/20 dark:bg-white/[0.04] dark:text-zinc-100 dark:hover:border-[#dd7627]/60 dark:hover:bg-[#dd7627]/10";
 const BENCHMARK_CONTAINER: &str = "mx-auto w-full max-w-[1080px] px-4 sm:px-6 lg:px-8";
-const BENCHMARK_TAB: &str = "rounded-[10px] px-2 py-3 text-sm font-medium text-[#777169] transition-colors hover:text-zinc-950 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#dd7627] data-[state=active]:bg-white data-[state=active]:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 dark:data-[state=active]:bg-zinc-950 dark:data-[state=active]:text-zinc-50 sm:px-4";
+const BENCHMARK_TAB: &str = "rounded-[10px] px-2 py-3 text-sm font-medium text-[#69635c] transition-colors hover:text-zinc-950 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#dd7627] data-[state=active]:bg-white data-[state=active]:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 dark:data-[state=active]:bg-zinc-950 dark:data-[state=active]:text-zinc-50 sm:px-4";
 const BENCHMARK_PANEL: &str = "overflow-x-auto rounded-[20px] border border-black/10 bg-[#fcfcfb] p-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#dd7627] dark:border-white/10 sm:p-5";
 
 const COMPOSABLE_SOURCE_HTML: &str = r##"<pre class="overflow-x-auto rounded-[20px] border border-white/10 bg-[#07080a] p-4 font-mono text-[12px] leading-6 text-[#d7dde8] shadow-[0_30px_90px_-60px_rgba(0,0,0,0.9)]"><code class="language-rust block whitespace-pre"><span class="text-[#8ec5ff]">ProductCard</span><span class="text-white/45">::</span><span class="text-[#ffd166]">new</span>(product)</code></pre>"##;
 
-const COMPOSABLE_MD_RENDER_HTML: &str = r##"<pre class="overflow-x-auto rounded-[20px] border border-[#dd7627]/35 bg-[#07080a] p-4 font-mono text-[12px] leading-6 text-[#d7dde8] shadow-[0_30px_90px_-60px_rgba(0,0,0,0.9)]"><code class="language-rust block whitespace-pre"><span class="text-[#ffb070]">impl</span>&lt;L: <span class="text-[#d8b4fe]">DataLoader</span>&gt; <span class="text-[#d8b4fe]">MdRenderSync</span>&lt;L&gt; <span class="text-[#ffb070]">for</span> <span class="text-[#8ec5ff]">ProductCard</span> {
+const COMPOSABLE_MD_RENDER_HTML: &str = r##"<pre tabindex="0" class="overflow-x-auto rounded-[20px] border border-[#dd7627]/35 bg-[#07080a] p-4 font-mono text-[12px] leading-6 text-[#d7dde8] shadow-[0_30px_90px_-60px_rgba(0,0,0,0.9)]"><code class="language-rust block whitespace-pre"><span class="text-[#ffb070]">impl</span>&lt;L: <span class="text-[#d8b4fe]">DataLoader</span>&gt; <span class="text-[#d8b4fe]">MdRenderSync</span>&lt;L&gt; <span class="text-[#ffb070]">for</span> <span class="text-[#8ec5ff]">ProductCard</span> {
     <span class="text-[#ffb070]">fn</span> <span class="text-[#ffd166]">render_md</span>(self, cx: &amp;mut <span class="text-[#8ec5ff]">WebContext</span>&lt;L&gt;) -&gt; <span class="text-[#8ec5ff]">Result</span>&lt;(), <span class="text-[#8ec5ff]">WriteError</span>&gt; {
         <span class="text-[#ff8a8a]">md_sync!</span> { <span class="text-[#a7e3a1]">r###&quot;
             # </span>{self.product.name}<span class="text-[#a7e3a1]">
@@ -307,7 +307,7 @@ const COMPOSABLE_MD_RENDER_HTML: &str = r##"<pre class="overflow-x-auto rounded-
     }
 }</code></pre>"##;
 
-const COMPOSABLE_WEB_RENDER_HTML: &str = r##"<pre class="overflow-x-auto rounded-[20px] border border-[#dd7627]/35 bg-[#07080a] p-4 font-mono text-[12px] leading-6 text-[#d7dde8] shadow-[0_30px_90px_-60px_rgba(0,0,0,0.9)]"><code class="language-rust block whitespace-pre"><span class="text-[#ffb070]">impl</span>&lt;L: <span class="text-[#d8b4fe]">DataLoader</span>&gt; <span class="text-[#d8b4fe]">WebRenderSync</span>&lt;L&gt; <span class="text-[#ffb070]">for</span> <span class="text-[#8ec5ff]">ProductCard</span> {
+const COMPOSABLE_WEB_RENDER_HTML: &str = r##"<pre tabindex="0" class="overflow-x-auto rounded-[20px] border border-[#dd7627]/35 bg-[#07080a] p-4 font-mono text-[12px] leading-6 text-[#d7dde8] shadow-[0_30px_90px_-60px_rgba(0,0,0,0.9)]"><code class="language-rust block whitespace-pre"><span class="text-[#ffb070]">impl</span>&lt;L: <span class="text-[#d8b4fe]">DataLoader</span>&gt; <span class="text-[#d8b4fe]">WebRenderSync</span>&lt;L&gt; <span class="text-[#ffb070]">for</span> <span class="text-[#8ec5ff]">ProductCard</span> {
     <span class="text-[#ffb070]">fn</span> <span class="text-[#ffd166]">render</span>(self, cx: &amp;mut <span class="text-[#8ec5ff]">WebContext</span>&lt;L&gt;) -&gt; <span class="text-[#8ec5ff]">Result</span>&lt;(), <span class="text-[#8ec5ff]">WriteError</span>&gt; {
         <span class="text-[#ff8a8a]">html_sync!</span> {
             &lt;article data-product-card&gt;
@@ -1085,7 +1085,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Direction18HeroPreview 
                     <div
                         role="tablist"
                         aria-label={self.tabs_label}
-                        class="mb-3 flex h-auto w-full gap-1 !rounded-[14px] border border-black/10 bg-[#efedea] p-1 text-[#777169] dark:border-white/10 dark:bg-white/5 dark:text-zinc-400"
+                        class="mb-3 flex h-auto w-full gap-1 !rounded-[14px] border border-black/10 bg-[#efedea] p-1 text-[#69635c] dark:border-white/10 dark:bg-white/5 dark:text-zinc-400"
                     >
                         <button
                             ref={repo_tab}
@@ -1098,7 +1098,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Direction18HeroPreview 
                             aria-controls="hero-panel-repo"
                             aria_selected={if value.get() == "repo" { true } else { false }}
                             tabindex={if value.get() == "repo" { "0" } else { "-1" }}
-                            class="flex-1 !rounded-[12px] px-2 py-2 text-center text-[13px] font-medium text-[#777169] shadow-none transition-colors data-[state=active]:bg-white data-[state=active]:text-zinc-950 data-[state=active]:shadow-none dark:text-zinc-400 dark:data-[state=active]:bg-zinc-950 dark:data-[state=active]:text-zinc-50 sm:px-3"
+                            class="flex-1 !rounded-[12px] px-2 py-2 text-center text-[13px] font-medium text-[#69635c] shadow-none transition-colors data-[state=active]:bg-white data-[state=active]:text-zinc-950 data-[state=active]:shadow-none dark:text-zinc-400 dark:data-[state=active]:bg-zinc-950 dark:data-[state=active]:text-zinc-50 sm:px-3"
                             on_click={|_| value.set("repo")}
                             on_keydown={|event: rsjs::KeyboardEvent| {
                                 if event.key() == "ArrowRight" {
@@ -1136,7 +1136,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Direction18HeroPreview 
                             aria-controls="hero-panel-sentry"
                             aria_selected={if value.get() == "sentry" { true } else { false }}
                             tabindex={if value.get() == "sentry" { "0" } else { "-1" }}
-                            class="flex-1 !rounded-[12px] px-2 py-2 text-center text-[13px] font-medium text-[#777169] shadow-none transition-colors data-[state=active]:bg-white data-[state=active]:text-zinc-950 data-[state=active]:shadow-none dark:text-zinc-400 dark:data-[state=active]:bg-zinc-950 dark:data-[state=active]:text-zinc-50 sm:px-3"
+                            class="flex-1 !rounded-[12px] px-2 py-2 text-center text-[13px] font-medium text-[#69635c] shadow-none transition-colors data-[state=active]:bg-white data-[state=active]:text-zinc-950 data-[state=active]:shadow-none dark:text-zinc-400 dark:data-[state=active]:bg-zinc-950 dark:data-[state=active]:text-zinc-50 sm:px-3"
                             on_click={|_| value.set("sentry")}
                             on_keydown={|event: rsjs::KeyboardEvent| {
                                 if event.key() == "ArrowRight" {
@@ -1174,7 +1174,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Direction18HeroPreview 
                             aria-controls="hero-panel-travel"
                             aria_selected={if value.get() == "travel" { true } else { false }}
                             tabindex={if value.get() == "travel" { "0" } else { "-1" }}
-                            class="flex-1 !rounded-[12px] px-2 py-2 text-center text-[13px] font-medium text-[#777169] shadow-none transition-colors data-[state=active]:bg-white data-[state=active]:text-zinc-950 data-[state=active]:shadow-none dark:text-zinc-400 dark:data-[state=active]:bg-zinc-950 dark:data-[state=active]:text-zinc-50 sm:px-3"
+                            class="flex-1 !rounded-[12px] px-2 py-2 text-center text-[13px] font-medium text-[#69635c] shadow-none transition-colors data-[state=active]:bg-white data-[state=active]:text-zinc-950 data-[state=active]:shadow-none dark:text-zinc-400 dark:data-[state=active]:bg-zinc-950 dark:data-[state=active]:text-zinc-50 sm:px-3"
                             on_click={|_| value.set("travel")}
                             on_keydown={|event: rsjs::KeyboardEvent| {
                                 if event.key() == "ArrowRight" {
@@ -1247,13 +1247,13 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Direction18HeroPreview 
                     <div class="px-5 py-4">
                         <p
                             data-hero-metric-value="proa"
-                            class="font-mono text-[22px] font-medium tracking-[-0.02em] text-[#dd7627]"
+                            class="font-mono text-[22px] font-medium tracking-[-0.02em] text-[#ae5012] dark:text-[#ff9d5a]"
                         >
                             {if value.get() == "travel" { self.proa_travel } else if value.get() == "repo" { self.proa_repo } else { self.proa_sentry }}
                         </p>
                         <p
                             data-hero-metric-label="proa"
-                            class="mt-1 font-mono text-[11px] tracking-[0.02em] text-[#a59f97]"
+                            class="mt-1 font-mono text-[11px] tracking-[0.02em] text-[#69635c] dark:text-[#b5afa6]"
                         >
                             {proa_label}
                         </p>
@@ -1261,13 +1261,13 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Direction18HeroPreview 
                     <div class="border-t border-black/10 px-5 py-4 dark:border-white/10 sm:border-l sm:border-t-0">
                         <p
                             data-hero-metric-value="peer"
-                            class="font-mono text-[22px] font-medium tracking-[-0.02em] text-[#777169] dark:text-zinc-300"
+                            class="font-mono text-[22px] font-medium tracking-[-0.02em] text-[#69635c] dark:text-zinc-300"
                         >
                             {if value.get() == "travel" { self.peer_travel } else if value.get() == "repo" { self.peer_repo } else { self.peer_sentry }}
                         </p>
                         <p
                             data-hero-metric-label="peer"
-                            class="mt-1 font-mono text-[11px] tracking-[0.02em] text-[#a59f97]"
+                            class="mt-1 font-mono text-[11px] tracking-[0.02em] text-[#69635c] dark:text-[#b5afa6]"
                         >
                             {peer_label}
                         </p>
@@ -1282,20 +1282,20 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Direction18HeroPreview 
                             {pen_circle}
                             <p
                                 data-hero-metric-value="mult"
-                                class="relative z-10 font-mono text-[22px] font-medium tracking-[-0.02em] text-[#dd7627] drop-shadow-[0_0_14px_rgba(221,118,39,0.85)]"
+                                class="relative z-10 font-mono text-[22px] font-medium tracking-[-0.02em] text-[#ae5012] dark:text-[#ff9d5a] drop-shadow-[0_0_14px_rgba(221,118,39,0.85)]"
                             >
                                 {if value.get() == "travel" { self.speedup_travel } else if value.get() == "repo" { self.speedup_repo } else { self.speedup_sentry }}
                             </p>
                             <p
                                 data-hero-metric-label="mult"
-                                class="relative z-10 mt-1 font-mono text-[11px] tracking-[0.02em] text-[#a59f97]"
+                                class="relative z-10 mt-1 font-mono text-[11px] tracking-[0.02em] text-[#69635c] dark:text-[#b5afa6]"
                             >
                                 {multiplier_label}
                             </p>
                         </div>
                     </div>
                 </div>
-                <p class="mt-2 font-mono text-[11px] leading-relaxed text-[#8f877e] dark:text-zinc-500">
+                <p class="mt-2 font-mono text-[11px] leading-relaxed text-[#69635c] dark:text-zinc-400">
                     {note}
                     " "
                     <a href={self.methodology_url} target="_blank" rel="noopener noreferrer" class="underline underline-offset-2">
@@ -1345,6 +1345,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for HeroTravelPanel {
             <div class="rounded-[14px] border border-black/10 bg-white p-4 text-zinc-950 dark:border-white/10 dark:bg-zinc-900 dark:text-zinc-50">
                 <div
                     class="grid h-[150px] grid-cols-[2fr_1fr] grid-rows-2 gap-2"
+                    role="group"
                     aria-label="Airbnb listing photos"
                 >
                     <div class="row-span-2 overflow-hidden rounded-[10px] bg-[#f3ede6]">
@@ -1397,70 +1398,67 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for HeroTravelPanel {
                     </div>
                     <p class="whitespace-nowrap text-right">
                         <span class="text-lg font-semibold">"$350"</span>
-                        <span class="ml-1 text-[11px] text-[#8a857d] dark:text-zinc-500">
+                        <span class="ml-1 text-[11px] text-[#69635c] dark:text-zinc-400">
                             "night"
                         </span>
                     </p>
                 </div>
                 <div class="relative mt-3 rounded-xl border border-black/10 bg-[#faf9f7] p-3 outline outline-[1.5px] outline-[#FF385C] outline-offset-[3px] dark:border-white/10 dark:bg-white/5">
-                    <span class="absolute -top-2 left-3 rounded-[5px] bg-[#FF385C] px-2 py-0.5 font-mono text-[9px] text-white">
+                    <span class="absolute -top-2 left-3 rounded-[5px] bg-[#c61f4d] px-2 py-0.5 font-mono text-[9px] text-white">
                         "{DatePicker {}}"
                     </span>
                     <div class="flex gap-1.5">
                         <div class="flex h-10 flex-1 flex-col items-center justify-center rounded-lg bg-black/[0.035]">
                             <span class="font-mono text-[13px] font-medium">"12"</span>
-                            <span class="font-mono text-[8px] uppercase text-black/40 dark:text-white/50">
+                            <span class="font-mono text-[9px] uppercase text-zinc-700 dark:text-zinc-200">
                                 "Mon"
                             </span>
                         </div>
-                        <div class="flex h-10 flex-1 flex-col items-center justify-center rounded-lg bg-[#FF385C] text-white">
+                        <div class="flex h-10 flex-1 flex-col items-center justify-center rounded-lg bg-[#c61f4d] text-white">
                             <span class="font-mono text-[13px] font-medium">"13"</span>
-                            <span class="font-mono text-[8px] uppercase text-white/80">"Tue"</span>
+                            <span class="font-mono text-[9px] uppercase text-white">"Tue"</span>
                         </div>
                         <div class="flex h-10 flex-1 flex-col items-center justify-center rounded-lg bg-[#FF385C]/15">
                             <span class="font-mono text-[13px] font-medium">"14"</span>
-                            <span class="font-mono text-[8px] uppercase text-black/40 dark:text-white/50">
+                            <span class="font-mono text-[9px] uppercase text-zinc-700 dark:text-zinc-200">
                                 "Wed"
                             </span>
                         </div>
                         <div class="flex h-10 flex-1 flex-col items-center justify-center rounded-lg bg-[#FF385C]/15">
                             <span class="font-mono text-[13px] font-medium">"15"</span>
-                            <span class="font-mono text-[8px] uppercase text-black/40 dark:text-white/50">
+                            <span class="font-mono text-[9px] uppercase text-zinc-700 dark:text-zinc-200">
                                 "Thu"
                             </span>
                         </div>
                         <div class="flex h-10 flex-1 flex-col items-center justify-center rounded-lg bg-[#FF385C]/15">
                             <span class="font-mono text-[13px] font-medium">"16"</span>
-                            <span class="font-mono text-[8px] uppercase text-black/40 dark:text-white/50">
+                            <span class="font-mono text-[9px] uppercase text-zinc-700 dark:text-zinc-200">
                                 "Fri"
                             </span>
                         </div>
-                        <div class="flex h-10 flex-1 flex-col items-center justify-center rounded-lg bg-[#FF385C] text-white">
+                        <div class="flex h-10 flex-1 flex-col items-center justify-center rounded-lg bg-[#c61f4d] text-white">
                             <span class="font-mono text-[13px] font-medium">"17"</span>
-                            <span class="font-mono text-[8px] uppercase text-white/80">"Sat"</span>
+                            <span class="font-mono text-[9px] uppercase text-white">"Sat"</span>
                         </div>
                         <div class="flex h-10 flex-1 flex-col items-center justify-center rounded-lg bg-black/[0.035]">
                             <span class="font-mono text-[13px] font-medium">"18"</span>
-                            <span class="font-mono text-[8px] uppercase text-black/40 dark:text-white/50">
+                            <span class="font-mono text-[9px] uppercase text-zinc-700 dark:text-zinc-200">
                                 "Sun"
                             </span>
                         </div>
                     </div>
                 </div>
                 <div class="relative mt-4 flex items-center justify-between rounded-xl border border-black/10 bg-white px-3 py-3 shadow-[0_10px_30px_-22px_rgba(0,0,0,0.4)] outline outline-[1.5px] outline-[#FF385C] outline-offset-[3px] dark:border-white/10 dark:bg-zinc-950">
-                    <span class="absolute -top-2 left-3 rounded-[5px] bg-[#FF385C] px-2 py-0.5 font-mono text-[9px] text-white">
+                    <span class="absolute -top-2 left-3 rounded-[5px] bg-[#c61f4d] px-2 py-0.5 font-mono text-[9px] text-white">
                         "{BookingBar {}}"
                     </span>
                     <p class="text-[13px]">
                         <span class="text-base font-semibold">"$700"</span>
                         " - 2 nights - all fees"
                     </p>
-                    <button
-                        type="button"
-                        class="rounded-[10px] bg-gradient-to-r from-[#E61E4D] via-[#E31C5F] to-[#D70466] px-5 py-2.5 text-[13px] font-semibold text-white"
-                    >
+                    <span class="rounded-[10px] bg-gradient-to-r from-[#c61f4d] via-[#bc1a51] to-[#b00457] px-5 py-2.5 text-[13px] font-semibold text-white">
                         "Reserve"
-                    </button>
+                    </span>
                 </div>
             </div>
         }
@@ -1476,10 +1474,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for HeroRepoPanel {
                 class="overflow-hidden rounded-[14px] border border-[#d0d7de] bg-white text-[#24292f] shadow-sm dark:border-white/10"
             >
                 <div class="flex h-10 items-center gap-2 border-b border-[#d8dee4] bg-white px-3 text-[12px] text-[#57606a]">
-                    <button
-                        type="button"
-                        class="inline-flex size-7 items-center justify-center rounded-md border border-transparent text-[#57606a]"
-                    >
+                    <span class="inline-flex size-7 items-center justify-center rounded-md border border-transparent text-[#57606a]">
                         <svg
                             viewBox="0 0 16 16"
                             class="size-4"
@@ -1488,7 +1483,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for HeroRepoPanel {
                         >
                             <path d="M1 2.75A.75.75 0 0 1 1.75 2h12.5a.75.75 0 0 1 0 1.5H1.75A.75.75 0 0 1 1 2.75Zm0 5A.75.75 0 0 1 1.75 7h12.5a.75.75 0 0 1 0 1.5H1.75A.75.75 0 0 1 1 7.75ZM1.75 12h12.5a.75.75 0 0 1 0 1.5H1.75a.75.75 0 0 1 0-1.5Z" />
                         </svg>
-                    </button>
+                    </span>
                     <svg
                         viewBox="0 0 24 24"
                         class="size-6 shrink-0 text-[#24292f]"
@@ -1502,10 +1497,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for HeroRepoPanel {
                         <span class="px-1 text-[#57606a]">"/"</span>
                         <span class="font-semibold text-[#24292f]">"bun"</span>
                     </div>
-                    <button
-                        type="button"
-                        class="ml-auto hidden h-7 min-w-[150px] items-center gap-2 rounded-md border border-[#d0d7de] bg-[#f6f8fa] px-2 text-left text-[#57606a] sm:flex"
-                    >
+                    <span class="ml-auto hidden h-7 min-w-[150px] items-center gap-2 rounded-md border border-[#d0d7de] bg-[#f6f8fa] px-2 text-left text-[#57606a] sm:flex">
                         <svg
                             viewBox="0 0 16 16"
                             class="size-3.5"
@@ -1515,10 +1507,10 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for HeroRepoPanel {
                             <path d="M10.68 11.74a6 6 0 1 1 1.06-1.06l3.29 3.29a.75.75 0 0 1-1.06 1.06l-3.29-3.29ZM6.5 11a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9Z" />
                         </svg>
                         <span class="truncate">"Type / to search"</span>
-                    </button>
+                    </span>
                     <span class="size-6 shrink-0 rounded-full bg-[linear-gradient(135deg,#8b949e,#d0d7de)]"></span>
                 </div>
-                <div class="flex min-h-9 items-center gap-3 overflow-hidden border-b border-[#d8dee4] bg-white px-3 text-[11px] text-[#57606a]">
+                <div class="flex min-h-9 flex-wrap items-center gap-x-3 border-b border-[#d8dee4] bg-white px-3 text-[11px] text-[#57606a]">
                     <span class="inline-flex h-9 items-center gap-1 border-b-2 border-transparent">
                         "Code"
                     </span>
@@ -1543,7 +1535,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for HeroRepoPanel {
                 <div class="border-b border-[#d8dee4] bg-white px-3 pt-3">
                     <div class="flex items-start justify-between gap-3">
                         <div class="min-w-0">
-                            <h3 class="truncate text-[18px] font-normal leading-6 text-[#24292f]">
+                            <h3 class="[overflow-wrap:anywhere] text-[18px] font-normal leading-6 text-[#24292f]">
                                 "[tracking] Zig/C++ fork: Rust->Zig port progress "
                                 <span class="text-[#57606a]">"#31136"</span>
                             </h3>
@@ -1558,27 +1550,24 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for HeroRepoPanel {
                                 </code>
                             </p>
                         </div>
-                        <button
-                            type="button"
-                            class="hidden rounded-md border border-[#1f883d] bg-[#1f883d] px-2.5 py-1 text-[11px] font-semibold text-white sm:inline-flex"
-                        >
+                        <span class="hidden rounded-md border border-[#1f883d] bg-[#1f883d] px-2.5 py-1 text-[11px] font-semibold text-white sm:inline-flex">
                             "New issue"
-                        </button>
+                        </span>
                     </div>
-                    <div class="mt-3 flex items-end gap-0 overflow-hidden text-[11px] text-[#57606a]">
-                        <span class="inline-flex h-8 items-center gap-1 border border-transparent px-2">
+                    <div class="mt-3 flex flex-wrap items-end gap-0 text-[11px] text-[#57606a]">
+                        <span class="inline-flex min-h-8 items-center gap-1 border border-transparent px-2">
                             "Conversation"
                             <span class="rounded-full bg-[#afb8c133] px-1.5">"9"</span>
                         </span>
-                        <span class="inline-flex h-8 items-center gap-1 border border-transparent px-2">
+                        <span class="inline-flex min-h-8 items-center gap-1 border border-transparent px-2">
                             "Commits"
                             <span class="rounded-full bg-[#afb8c133] px-1.5">"8"</span>
                         </span>
-                        <span class="hidden h-8 items-center gap-1 border border-transparent px-2 sm:inline-flex">
+                        <span class="hidden min-h-8 items-center gap-1 border border-transparent px-2 sm:inline-flex">
                             "Checks"
                             <span class="rounded-full bg-[#afb8c133] px-1.5">"1"</span>
                         </span>
-                        <span class="-mb-px inline-flex h-8 items-center gap-1 rounded-t-md border border-[#d0d7de] border-b-white bg-white px-2 font-medium text-[#24292f]">
+                        <span class="-mb-px inline-flex min-h-8 items-center gap-1 rounded-t-md border border-[#d0d7de] border-b-white bg-white px-2 font-medium text-[#24292f]">
                             "Files changed"
                             <span class="rounded-full bg-[#afb8c133] px-1.5 font-normal">"16"</span>
                         </span>
@@ -1595,17 +1584,13 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for HeroRepoPanel {
                         </span>
                     </div>
                 </div>
-                <div class="grid min-h-[236px] bg-white sm:grid-cols-[150px_minmax(0,1fr)]">
+                <div class="grid min-h-[236px] bg-white sm:grid-cols-[164px_minmax(0,1fr)]">
                     <aside class="hidden border-r border-[#d8dee4] bg-white p-2 text-[10.5px] text-[#57606a] sm:block">
-                        <label class="relative block">
-                            <span class="absolute left-2 top-1.5 text-[#57606a]">"⌕"</span>
-                            <input
-                                type="search"
-                                placeholder="Filter changed files"
-                                class="h-7 w-full rounded-md border border-[#d0d7de] bg-white pl-6 pr-2 text-[11px] outline-none"
-                            />
-                        </label>
-                        <div class="mt-2 space-y-0.5">
+                        <div class="flex min-h-7 items-center gap-1 rounded-md border border-[#d0d7de] bg-white px-2 text-[11px] text-[#57606a]">
+                            <span aria-hidden="true">"⌕"</span>
+                            <span class="min-w-0">"Filter changed files"</span>
+                        </div>
+                        <div class="mt-2 space-y-0.5 [overflow-wrap:anywhere]">
                             <p class="rounded-md px-2 py-1 text-[#24292f]">"src"</p>
                             <p class="rounded-md px-2 py-1 text-[#24292f]">"install"</p>
                             <p class="rounded-md bg-[#f6f8fa] px-2 py-1 text-[#24292f]">
@@ -1619,77 +1604,77 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for HeroRepoPanel {
                     <div class="min-w-0 bg-[#f6f8fa] p-2">
                         <div class="overflow-hidden rounded-md border border-[#d0d7de] bg-white">
                             <div class="flex min-h-9 items-center gap-2 border-b border-[#d0d7de] bg-[#f6f8fa] px-2 text-[11px] text-[#57606a]">
-                                <span class="font-semibold text-[#24292f]">
+                                <span class="font-semibold text-[#24292f] [overflow-wrap:anywhere]">
                                     "src/install/PackageManager/PackageJSONEditor.zig"
                                 </span>
-                                <span class="ml-auto text-[#1a7f37]">"+3"</span>
-                                <span class="text-[#cf222e]">"-1"</span>
+                                <span class="ml-auto shrink-0 text-[#1a7f37]">"+3"</span>
+                                <span class="shrink-0 text-[#cf222e]">"-1"</span>
                             </div>
                             <div class="font-mono text-[10.5px] leading-[18px] text-[#24292f]">
                                 <div class="grid grid-cols-[34px_34px_minmax(0,1fr)] bg-[#ddf4ff]">
-                                    <span class="border-r border-[#b6e3ff] px-2 text-right text-[#57606a]"></span>
-                                    <span class="border-r border-[#b6e3ff] px-2 text-right text-[#57606a]"></span>
-                                    <span class="truncate px-2 text-[#57606a]">
+                                    <span class="border-r border-[#b6e3ff] px-1 text-right text-[#57606a]"></span>
+                                    <span class="border-r border-[#b6e3ff] px-1 text-right text-[#57606a]"></span>
+                                    <span class="px-2 [overflow-wrap:anywhere] text-[#57606a]">
                                         "@@ -459,7 +459,9 @@ pub fn edit("
                                     </span>
                                 </div>
                                 <div class="grid grid-cols-[34px_34px_minmax(0,1fr)]">
-                                    <span class="border-r border-[#d8dee4] px-2 text-right text-[#57606a]">
+                                    <span class="border-r border-[#d8dee4] px-1 text-right text-[#57606a]">
                                         "459"
                                     </span>
-                                    <span class="border-r border-[#d8dee4] px-2 text-right text-[#57606a]">
+                                    <span class="border-r border-[#d8dee4] px-1 text-right text-[#57606a]">
                                         "459"
                                     </span>
-                                    <span class="truncate px-2">
+                                    <span class="px-2 [overflow-wrap:anywhere]">
                                         "                                }"
                                     </span>
                                 </div>
                                 <div class="grid grid-cols-[34px_34px_minmax(0,1fr)]">
-                                    <span class="border-r border-[#d8dee4] px-2 text-right text-[#57606a]">
+                                    <span class="border-r border-[#d8dee4] px-1 text-right text-[#57606a]">
                                         "460"
                                     </span>
-                                    <span class="border-r border-[#d8dee4] px-2 text-right text-[#57606a]">
+                                    <span class="border-r border-[#d8dee4] px-1 text-right text-[#57606a]">
                                         "460"
                                     </span>
-                                    <span class="truncate px-2">
+                                    <span class="px-2 [overflow-wrap:anywhere]">
                                         "                                break;"
                                     </span>
                                 </div>
                                 <div class="grid grid-cols-[34px_34px_minmax(0,1fr)] bg-[#ffebe9]">
-                                    <span class="border-r border-[#ffcecb] bg-[#ffcecb] px-2 text-right">
+                                    <span class="border-r border-[#ffcecb] bg-[#ffcecb] px-1 text-right">
                                         "462"
                                     </span>
-                                    <span class="border-r border-[#ffcecb] px-2 text-right"></span>
-                                    <span class="truncate px-2">
+                                    <span class="border-r border-[#ffcecb] px-1 text-right"></span>
+                                    <span class="px-2 [overflow-wrap:anywhere]">
                                         "-                                if (request.version.tag == .github or request.version.tag == .git) {"
                                     </span>
                                 </div>
                                 <div class="grid grid-cols-[34px_34px_minmax(0,1fr)] bg-[#dafbe1]">
-                                    <span class="border-r border-[#aceebb] px-2 text-right"></span>
-                                    <span class="border-r border-[#aceebb] bg-[#aceebb] px-2 text-right">
+                                    <span class="border-r border-[#aceebb] px-1 text-right"></span>
+                                    <span class="border-r border-[#aceebb] bg-[#aceebb] px-1 text-right">
                                         "462"
                                     </span>
-                                    <span class="truncate px-2">
+                                    <span class="px-2 [overflow-wrap:anywhere]">
                                         "+                                if (request.e_string == null and !request.is_aliased and"
                                     </span>
                                 </div>
                                 <div class="grid grid-cols-[34px_34px_minmax(0,1fr)] bg-[#dafbe1]">
-                                    <span class="border-r border-[#aceebb] px-2 text-right"></span>
-                                    <span class="border-r border-[#aceebb] bg-[#aceebb] px-2 text-right">
+                                    <span class="border-r border-[#aceebb] px-1 text-right"></span>
+                                    <span class="border-r border-[#aceebb] bg-[#aceebb] px-1 text-right">
                                         "463"
                                     </span>
-                                    <span class="truncate px-2">
+                                    <span class="px-2 [overflow-wrap:anywhere]">
                                         "+                                    (request.version.tag == .github or request.version.tag == .git or request.version.tag == .tarball))"
                                     </span>
                                 </div>
                                 <div class="grid grid-cols-[34px_34px_minmax(0,1fr)]">
-                                    <span class="border-r border-[#d8dee4] px-2 text-right text-[#57606a]">
+                                    <span class="border-r border-[#d8dee4] px-1 text-right text-[#57606a]">
                                         "463"
                                     </span>
-                                    <span class="border-r border-[#d8dee4] px-2 text-right text-[#57606a]">
+                                    <span class="border-r border-[#d8dee4] px-1 text-right text-[#57606a]">
                                         "465"
                                     </span>
-                                    <span class="truncate px-2">
+                                    <span class="px-2 [overflow-wrap:anywhere]">
                                         "                                    for (query.expr.data.e_object.properties.slice()) |item| {"
                                     </span>
                                 </div>
@@ -1715,22 +1700,19 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for HeroSentryPanel {
                         "SD"
                     </span>
                     <span>"Traces"</span>
-                    <span class="text-[#aaa0b2]">"/"</span>
+                    <span class="text-[#6b6174]">"/"</span>
                     <span class="size-3 rounded-full bg-[#7b6fd0]"></span>
                     <strong class="min-w-0 truncate text-[#342a3f]">
                         "3a6f53d4f70e4b37b0f14c9b"
                     </strong>
-                    <button
-                        type="button"
-                        class="ml-auto hidden rounded-md border border-[#d9d1e0] bg-[#f8f6fa] px-2.5 py-1 font-medium text-[#554a60] sm:inline-flex"
-                    >
+                    <span class="ml-auto hidden rounded-md border border-[#d9d1e0] bg-[#f8f6fa] px-2.5 py-1 font-medium text-[#554a60] sm:inline-flex">
                         "Ask Seer"
-                    </button>
+                    </span>
                 </header>
                 <div class="grid min-h-[350px] grid-cols-[42px_minmax(0,1fr)]">
                     <aside
                         aria-label="Sentry preview navigation"
-                        class="flex flex-col items-center gap-3 border-r border-[#e5dfea] bg-[#f7f5f9] py-3 text-[11px] text-[#81768b]"
+                        class="flex flex-col items-center gap-3 border-r border-[#e5dfea] bg-[#f7f5f9] py-3 text-[11px] text-[#6b6174]"
                     >
                         <span class="grid size-6 place-items-center rounded-md bg-[#ede9f1]">
                             "!"
@@ -1751,7 +1733,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for HeroSentryPanel {
                                     <p class="truncate text-[14px] font-semibold text-[#2f2936]">
                                         "GET /api/0/organizations/proa/events/"
                                     </p>
-                                    <p class="mt-0.5 text-[10px] text-[#81768b]">
+                                    <p class="mt-0.5 text-[10px] text-[#6b6174]">
                                         "production · React · Chrome"
                                     </p>
                                 </div>
@@ -1759,7 +1741,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for HeroSentryPanel {
                                     "1 replay"
                                 </span>
                             </div>
-                            <dl class="mt-2 grid grid-cols-5 gap-1 text-[9px] text-[#81768b]">
+                            <dl class="mt-2 grid grid-cols-5 gap-1 text-[9px] text-[#6b6174]">
                                 <div>
                                     <dt>"Issues"</dt>
                                     <dd class="mt-0.5 font-semibold text-[#6c5fc7]">"1"</dd>
@@ -1796,45 +1778,45 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for HeroSentryPanel {
                             </div>
                         </div>
                         <div class="flex h-10 items-center gap-2 border-b border-[#e5dfea] bg-[#fbfafc] px-2.5">
-                            <label class="flex h-6 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-[#dcd5e2] bg-white px-2 text-[9px] text-[#918698]">
+                            <div class="flex h-6 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-[#dcd5e2] bg-white px-2 text-[9px] text-[#6b6174]">
                                 <span>"⌕"</span>
                                 <span class="truncate">"Search logs for this event"</span>
-                            </label>
+                            </div>
                             <span class="hidden rounded-md border border-[#dcd5e2] bg-white px-2 py-1 text-[8px] font-medium text-[#574d61] sm:inline-flex">
                                 "Auto-refresh"
                             </span>
                         </div>
                         <div class="divide-y divide-[#eeeaf1] font-mono text-[9px] leading-4">
                             <div class="grid grid-cols-[52px_44px_minmax(0,1fr)] gap-2 px-2.5 py-2">
-                                <span class="text-[#928899]">"09:41:08"</span>
+                                <span class="text-[#6b6174]">"09:41:08"</span>
                                 <span class="text-[#267a5d]">"info"</span>
                                 <span class="truncate text-[#403748]">
                                     "request completed status=200 duration=17ms"
                                 </span>
                             </div>
                             <div class="grid grid-cols-[52px_44px_minmax(0,1fr)] gap-2 bg-[#fcfbfd] px-2.5 py-2">
-                                <span class="text-[#928899]">"09:41:08"</span>
+                                <span class="text-[#6b6174]">"09:41:08"</span>
                                 <span class="text-[#267a5d]">"info"</span>
                                 <span class="truncate text-[#403748]">
                                     "cache hit key=organization:proa"
                                 </span>
                             </div>
                             <div class="grid grid-cols-[52px_44px_minmax(0,1fr)] gap-2 px-2.5 py-2">
-                                <span class="text-[#928899]">"09:41:08"</span>
-                                <span class="text-[#b2671e]">"warn"</span>
+                                <span class="text-[#6b6174]">"09:41:08"</span>
+                                <span class="text-[#934e17]">"warn"</span>
                                 <span class="truncate text-[#403748]">
                                     "slow query detected db.system=postgresql"
                                 </span>
                             </div>
                             <div class="grid grid-cols-[52px_44px_minmax(0,1fr)] gap-2 bg-[#fcfbfd] px-2.5 py-2">
-                                <span class="text-[#928899]">"09:41:08"</span>
+                                <span class="text-[#6b6174]">"09:41:08"</span>
                                 <span class="text-[#267a5d]">"info"</span>
                                 <span class="truncate text-[#403748]">
                                     "span finished op=http.server status=ok"
                                 </span>
                             </div>
                             <div class="grid grid-cols-[52px_44px_minmax(0,1fr)] gap-2 px-2.5 py-2">
-                                <span class="text-[#928899]">"09:41:09"</span>
+                                <span class="text-[#6b6174]">"09:41:09"</span>
                                 <span class="text-[#267a5d]">"info"</span>
                                 <span class="truncate text-[#403748]">
                                     "trace export complete batch.size=64"
@@ -2110,7 +2092,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for CapabilitiesSection {
             <section class={SECTION_SHELL}>
                 <div class={SECTION_CONTAINER}>
                     {CapabilitiesHeading::new()}
-                    <div class="mt-12 grid gap-4 sm:mt-14 lg:grid-cols-3">
+                    <div class="mt-12 grid grid-cols-1 gap-4 [overflow-wrap:anywhere] sm:mt-14 lg:grid-cols-3">
                         {for column in self.columns {
                             CapabilityColumnView { column }
                         }}

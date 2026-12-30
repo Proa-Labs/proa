@@ -4258,16 +4258,12 @@ fn run_project_check(root: &Path, config: &ProjectConfig) -> Result<()> {
             bail!("Proa formatting failed");
         }
 
-        let diagnostics = crate::lint::lint_paths(&paths, crate::lint::LintOptions::default())?;
-        for diagnostic in &diagnostics {
-            if diagnostic.severity.rank() >= Severity::Warning.rank() {
-                eprint!("{diagnostic}");
-            }
-        }
-        if diagnostics
-            .iter()
-            .any(|diag| matches!(diag.severity, Severity::Error | Severity::Warning))
-        {
+        let report =
+            crate::lint::lint_paths_with_source(&paths, crate::lint::LintOptions::default())?;
+        let blocking = crate::output::print_lints(&report, |diag| {
+            diag.severity.rank() >= Severity::Warning.rank()
+        });
+        if blocking > 0 {
             bail!("Proa check failed");
         }
     }

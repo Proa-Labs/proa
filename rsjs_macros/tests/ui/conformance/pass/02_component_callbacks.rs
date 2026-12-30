@@ -23,10 +23,10 @@ impl<L: proa_core::DataLoader, B: WriteBuf> WebRenderSync<L, B> for TextInput {
                 <input
                     value={current.get()}
                     on_input={|event| {
-                    let value = event.value();
-                    console::log(value);
-                    self.on_change.call(value);
-                }}
+                        let value = event.value();
+                        console::log(value);
+                        self.on_change.call(value);
+                    }}
                 />
             </label>
         }
@@ -42,9 +42,12 @@ pub struct OptionalTextInput {
 impl<L: proa_core::DataLoader, B: WriteBuf> WebRenderSync<L, B> for OptionalTextInput {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         proa_macros::html_sync! {
-            <input on_input={|event| {
-                self.on_change.call_if_some(event.value());
-            }} />
+            <input
+                aria-label="Search"
+                on_input={|event| {
+                    self.on_change.call_if_some(event.value());
+                }}
+            />
         }
         .render(cx)
     }

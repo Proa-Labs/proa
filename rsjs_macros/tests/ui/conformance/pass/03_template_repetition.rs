@@ -22,7 +22,7 @@ impl<L: proa_core::DataLoader, B: WriteBuf> WebRenderSync<L, B> for RepeatedButt
                 {for label in labels {
                     proa_macros::html_sync! {
                         <div>
-                            <input bind_value={draft}/>
+                            <input aria-label="Draft" bind_value={draft}/>
                             {if draft.get() == label.to_string() {
                                 proa_macros::html_sync! {
                                     <strong>{rsjs::server_only(label)}</strong>

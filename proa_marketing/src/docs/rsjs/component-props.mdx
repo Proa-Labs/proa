@@ -242,7 +242,7 @@ pub struct FocusInput {
 impl<L: DataLoader> WebRenderSync<L> for FocusInput {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         proa::html_sync! {
-            <input ref={self.input_ref} />
+            <label>"Name"<input ref={self.input_ref} /></label>
         }
         .render(cx)
     }

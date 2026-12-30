@@ -275,6 +275,10 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for MarketingEcosystemBadge
     }
 }
 
+/// The first link bypasses repeated navigation per
+/// [WCAG 2.4.1](https://www.w3.org/TR/WCAG22/#bypass-blocks) and
+/// [Technique G1](https://www.w3.org/WAI/WCAG22/Techniques/general/G1).
+/// Docs puts the sidebar inside `main`, so its target is the article heading.
 pub(crate) struct SiteHeader {
     active: MarketingNavActive,
     pub(crate) class: Option<&'static str>,
@@ -296,6 +300,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for SiteHeader {
         let menu = if docs { DOCS_MENU } else { SITE_MENU };
         html_sync! {
             <header data-site-header data-marketing-header class={classes}>
+                <a href="#main-content" class="site-skip-link">"Skip to main content"</a>
                 <div data-marketing-header-inner class="site-container site-header-inner">
                     <a href={routes::HOME} class="site-header-brand" aria-label="Proa home">
                         {ProaBrand}

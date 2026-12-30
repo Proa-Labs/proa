@@ -69,36 +69,36 @@ pub(crate) fn run(args: LintArgs) -> Result<()> {
     } else {
         None
     };
-    let diagnostics = lint::lint_files(
-        &files,
-        lint::LintOptions {
-            include_tests: args.include_tests,
-            rsjs_strategy_cache,
-            content: lint::content::ContentOptions {
-                root: args.root.clone(),
-                report_status: args.content_summary,
-                ..Default::default()
-            },
+    let options = lint::LintOptions {
+        include_tests: args.include_tests,
+        rsjs_strategy_cache,
+        content: lint::content::ContentOptions {
+            root: args.root.clone(),
+            report_status: args.content_summary,
+            ..Default::default()
         },
-    )?;
-
+    };
     let min_severity = resolve_min_severity(&args)?;
-    let shown: Vec<_> = diagnostics
-        .iter()
-        .filter(|diag| {
-            diag.severity.rank() >= min_severity.rank()
-                || args.deny.iter().any(|code| code == diag.code)
-        })
-        .cloned()
-        .collect();
-    print_diagnostics(&shown, args.json, args.github)?;
-    let hidden = diagnostics.len() - shown.len();
-    if hidden > 0 && !args.json && !args.github {
-        eprintln!(
-            "({hidden} lower-severity diagnostics hidden; pass `--min-severity info` to show them)"
-        );
-    }
-
+    let show = |diag: &Diagnostic| {
+        diag.severity.rank() >= min_severity.rank()
+            || args.deny.iter().any(|code| code == diag.code)
+    };
+    let diagnostics = if args.json || args.github {
+        let diagnostics = lint::lint_files(&files, options)?;
+        let shown: Vec<_> = diagnostics.iter().filter(|d| show(d)).cloned().collect();
+        print_diagnostics(&shown, args.json, args.github)?;
+        diagnostics
+    } else {
+        let report = lint::lint_files_with_source(&files, options)?;
+        let shown = crate::output::print_lints(&report, show);
+        let hidden = report.diagnostics().len() - shown;
+        if hidden > 0 {
+            eprintln!(
+                "({hidden} lower-severity diagnostics hidden; pass `--min-severity info` to show them)"
+            );
+        }
+        report.into_diagnostics()
+    };
     // Exit status considers everything found, not just what was printed.
     if has_errors(&diagnostics) || has_denied_lint(&args, &diagnostics) {
         bail!("Proa lint failed");

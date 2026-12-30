@@ -341,39 +341,6 @@ fn line_in_ranges(line: usize, ranges: &[RangeInclusive<usize>]) -> bool {
     ranges.iter().any(|range| range.contains(&line))
 }
 
-pub(crate) fn html_void_element(tag: &str) -> bool {
-    matches!(
-        tag,
-        "area"
-            | "base"
-            | "br"
-            | "col"
-            | "embed"
-            | "hr"
-            | "img"
-            | "input"
-            | "link"
-            | "meta"
-            | "source"
-            | "track"
-            | "wbr"
-            | "path"
-            | "circle"
-            | "ellipse"
-            | "line"
-            | "polygon"
-            | "polyline"
-            | "rect"
-            | "stop"
-            | "use"
-            | "image"
-            | "animate"
-            | "animateMotion"
-            | "animateTransform"
-            | "set"
-    )
-}
-
 fn nodes_equal(
     a: &[Node],
     b: &[Node],
@@ -479,9 +446,10 @@ fn element_equal(
     if !markup_names_equal(&a.name, &b.name, allow_legacy_names) {
         return Err(format!("tag changed ({} -> {})", tag_a, b.tag_str()));
     }
-    // Self-closing form only matters for non-void elements in the HTML
-    // dialect, where `<div/>` emits an unclosed `<div>`.
-    if !html_void_element(&tag_a)
+    // Preserve the authored empty-element form even when HTML emits the
+    // same bytes. XML and template-tree consumers can observe the difference.
+    if !proa_dsl::parse::is_html_void_element(&tag_a)
+        && !proa_dsl::parse::is_svg_leaf(&tag_a)
         && (a.self_closing != b.self_closing)
         && (a.children.is_empty() || b.children.is_empty())
     {

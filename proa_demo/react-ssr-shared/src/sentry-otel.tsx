@@ -95,7 +95,7 @@ export const DEFAULT_SENTRY_LOGS = buildDefaultSentryLogs();
 function SideRail() {
   return (
     <aside className="side-rail" aria-label="Sentry navigation">
-      <a className="org-mark" href="#" aria-label="Sandbox Demo">SD</a>
+      <a className="org-mark" href="#" aria-label="SD, Sandbox Demo">SD</a>
       <nav className="primary-nav">
         <a href="#"><span className="nav-icon nav-icon-inbox" /><b>Issues</b></a>
         <a className="active" href="#"><span className="nav-icon nav-icon-compass" /><b>Explore</b></a>

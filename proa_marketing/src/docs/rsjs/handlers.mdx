@@ -65,7 +65,7 @@ let query = signal(String::new());
 
 html_sync! {
     <div>
-        <input on_input={rsjs::debounce(|event| query.set(event.value()), 300)} />
+        <input aria-label="Search" on_input={rsjs::debounce(|event| query.set(event.value()), 300)} />
         <output>{query.get()}</output>
     </div>
 }
@@ -127,8 +127,11 @@ let update_enabled = rsjs::event_handler(
 
 html_sync! {
     <div>
-        <input type="search" value={query.get()} on_input={update_query()} />
-        <input type="checkbox" checked={enabled.get()} on_change={update_enabled()} />
+        <input type="search" aria-label="Search" value={query.get()} on_input={update_query()} />
+        <label>
+            <input type="checkbox" checked={enabled.get()} on_change={update_enabled()} />
+            "Enabled"
+        </label>
     </div>
 }
 ```
@@ -196,7 +199,7 @@ impl<L: DataLoader> WebRenderSync<L> for SearchInput {
         );
 
         proa::html_sync! {
-            <input value={self.value} on_input={on_input()} />
+            <input aria-label="Search" value={self.value} on_input={on_input()} />
         }
         .render(cx)
     }

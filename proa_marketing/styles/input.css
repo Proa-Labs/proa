@@ -204,7 +204,10 @@ html.dark .theme-toggle-sun {
 }
 
 @media (max-width: 720px) {
-  .search-trigger-label,
+  .search-trigger-label {
+    @apply sr-only;
+  }
+
   .search-trigger-kbds {
     display: none;
   }
@@ -591,9 +594,31 @@ rsjs-island {
 
 .site-header {
   position: sticky;
+  container: site-header / inline-size;
   top: 0;
   z-index: 50;
   border-bottom: 1px solid var(--docs-line);
+}
+
+.site-skip-link:not(:focus) {
+  @apply sr-only;
+}
+
+.site-skip-link:focus {
+  position: absolute;
+  z-index: 1;
+  inset-block-start: 0.5rem;
+  inset-inline-start: var(--site-inset);
+  max-width: calc(100% - 2 * var(--site-inset));
+  padding: 0.5rem 0.875rem;
+  border-radius: 0.375rem;
+  background: var(--docs-fg);
+  color: var(--docs-bg);
+  line-height: 1.25;
+}
+
+[data-site-main] {
+  scroll-margin-top: var(--site-header-height);
 }
 
 .site-header-inner {
@@ -824,11 +849,21 @@ rsjs-island {
   :root {
     --site-header-height: 3.5rem;
   }
+}
+
+/* Enlarged text can exhaust the header's space even on a desktop.
+   Switch to the menu before links move out of reach.
+   WCAG 1.4.4 https://www.w3.org/TR/WCAG22/#resize-text */
+@container site-header (max-width: max(800px, 50rem)) {
+  /* Keep the visible label as the button name in icon-only layouts.
+     WCAG 2.5.3 https://www.w3.org/TR/WCAG22/#label-in-name */
+  .site-header .search-trigger-label {
+    @apply sr-only;
+  }
 
   .site-header .marketing-nav,
   .site-header .site-header-actions > a,
   .site-header .theme-toggle-button,
-  .site-header .search-trigger-label,
   .site-header .search-trigger-kbds {
     display: none;
   }
@@ -1418,14 +1453,14 @@ rsjs-island {
 .docs-body .prose [data-code-filename] {
   min-width: 0;
   flex: 1;
-  overflow: hidden;
+  /* Preserve the path at larger spacing. WCAG 1.4.12
+     https://www.w3.org/TR/WCAG22/#text-spacing */
+  overflow-wrap: anywhere;
   color: var(--docs-fg-muted);
   font-family: var(--font-mono);
   font-size: 0.76rem;
   font-weight: 550;
   line-height: 1.2;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .docs-body .docs-article.prose [data-code-block] pre {
@@ -2401,7 +2436,8 @@ rsjs-island {
   }
 }
 
-@media (max-width: 800px) {
+/* The header menu can also be opened with enlarged desktop text. */
+@media screen {
   .site-drawer {
     flex-direction: column;
     position: fixed;
@@ -2508,7 +2544,9 @@ rsjs-island {
     padding: 1rem 0.5rem;
     border-top: 1px solid var(--docs-line);
   }
+}
 
+@media (max-width: 800px) {
   .docs-layout {
     --docs-article-gutter: 0px;
     grid-template-areas: "outline" "main";
@@ -3795,8 +3833,12 @@ rsjs-island {
 
 .proa-hero-tabs [data-tabs-trigger] {
   background: transparent !important;
-  color: #777169 !important;
+  color: #69635c !important;
   box-shadow: none !important;
+}
+
+.dark .proa-hero-tabs [data-tabs-trigger] {
+  color: #b5afa6 !important;
 }
 
 .proa-hero-tabs [data-tabs-trigger][data-state="active"] {
@@ -4186,6 +4228,12 @@ rsjs-island {
   height: 420px;
   overflow: hidden;
   border-radius: 14px;
+}
+
+/* The diff is selectable text. Let a wrapped line increase the panel height. */
+[data-page="home"] #performance #hero-panel-repo {
+  height: auto;
+  min-height: 420px;
 }
 
 /* the hand-drawn circle was drawn for the old full-width metric row */

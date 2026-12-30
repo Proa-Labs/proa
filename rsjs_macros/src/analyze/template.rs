@@ -3,6 +3,7 @@
 
 //! View-tree walking: elements, attributes, children, conditionals, loops, keyed lists, and server/island boundaries.
 use super::*;
+use proa_dsl::consolidate::attr_requires_value;
 
 fn reserved_rsjs_attribute_error(raw_name: &str, span: proc_macro2::Span) -> Option<syn::Error> {
     let normalized = raw_name
@@ -102,9 +103,30 @@ impl Analyzer {
         }
 
         let root_element = elements[0];
-        let root_id = self.walk_element(root_element, None)?;
+        let root_id = self.with_keyboard_targets(root, |a| a.walk_element(root_element, None))?;
         self.builder.set_root(root_id);
         Ok(())
+    }
+
+    // An outer input may control a popup rendered inside a branch. Keep
+    // controllers declared inside that branch out of its sibling branches.
+    // A conditional or loop may emit nothing, so visiting its template cannot
+    // consume the disabled fieldset's first legend in an alternative or sibling.
+    fn with_keyboard_targets<T>(
+        &mut self,
+        root: &HtmlRoot,
+        visit: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let parent = self.clicks;
+        let ids = proa_dsl::consolidate::accessibility::keyboard_targets(root, parent);
+        let depth = self.keyboard_targets.len();
+        if !ids.is_empty() {
+            self.keyboard_targets.push(ids);
+        }
+        let result = visit(self);
+        self.keyboard_targets.truncate(depth);
+        self.clicks = parent;
+        result
     }
 
     /// Walk an element: allocate a NodeId, process attributes, recurse
@@ -123,6 +145,7 @@ impl Analyzer {
     ) -> syn::Result<NodeId> {
         let tag = el.tag_str();
         let id = self.builder.element(&tag, parent);
+        self.element_spans.insert(id, el.name.span());
         let mut accumulated: Option<syn::Error> = None;
         if let Err(e) = self.process_attributes(el, id) {
             match &mut accumulated {
@@ -130,7 +153,25 @@ impl Analyzer {
                 None => accumulated = Some(e),
             }
         }
-        if let Err(e) = self.process_children(&el.children, id) {
+        let mut parent_clicks = self.clicks;
+        let (child_clicks, click) = parent_clicks.inspect(el, |id| {
+            self.keyboard_targets.iter().any(|ids| ids.contains(id))
+        });
+        // Only RSJS events disappear before the HTML macro sees this element.
+        // Keyed list bodies reject event handlers altogether.
+        if let Some(finding) = click {
+            if el
+                .attrs
+                .iter()
+                .any(|attr| matches!(attr, Attribute::Dynamic { name, .. } if name == "on_click"))
+            {
+                self.accessibility_warnings.push(finding.warning());
+            }
+        }
+        self.clicks = child_clicks;
+        let children = self.process_children(&el.children, id);
+        self.clicks = parent_clicks;
+        if let Err(e) = children {
             match &mut accumulated {
                 Some(existing) => existing.combine(e),
                 None => accumulated = Some(e),
@@ -140,6 +181,32 @@ impl Analyzer {
             return Err(err);
         }
         Ok(id)
+    }
+
+    // Keep this marker in Rust spelling until the HTML macro strips it.
+    // Passing "-a11y-ok" to the ordinary identifier emitter would panic,
+    // and the keyed list client must never recreate the marker in the DOM.
+    fn compiler_attribute(
+        &mut self,
+        id: NodeId,
+        attr: &Attribute,
+        raw_name: &str,
+    ) -> syn::Result<bool> {
+        if raw_name == "_a11y_ok" {
+            self.builder.static_attr(id, "_a11y_ok", "");
+            return Ok(true);
+        }
+        // Empty string and bare attributes share one representation in the
+        // view tree. Reject missing values before that distinction is lost.
+        if let Attribute::Bool { name } = attr {
+            if attr_requires_value(name.as_markup_str()) {
+                return Err(syn::Error::new(
+                    name.span(),
+                    format!("`{raw_name}` requires a value"),
+                ));
+            }
+        }
+        Ok(false)
     }
 
     /// Process every attribute on an element.
@@ -165,6 +232,14 @@ impl Analyzer {
                 Attribute::Bool { name } => name,
             };
             let raw_name = name_ident.to_string();
+            match self.compiler_attribute(id, attr, &raw_name) {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(error) => {
+                    push_err(&mut accumulated, error);
+                    continue;
+                }
+            }
             if let Some(error) = reserved_rsjs_attribute_error(&raw_name, name_ident.span()) {
                 push_err(&mut accumulated, error);
                 continue;
@@ -2091,7 +2166,8 @@ impl Analyzer {
             locals: loop_locals,
             integer_domains,
         });
-        let process_result = self.process_children(&inner.nodes, loop_node);
+        let process_result =
+            self.with_keyboard_targets(&inner, |a| a.process_children(&inner.nodes, loop_node));
         self.loop_scopes.pop();
         process_result
     }
@@ -2360,6 +2436,7 @@ impl Analyzer {
     ) -> syn::Result<(NodeId, ListTemplateNode)> {
         let tag = el.tag_str();
         let id = self.builder.element(&tag, Some(parent));
+        self.element_spans.insert(id, el.name.span());
         let mut static_attrs: Vec<(String, String)> = Vec::new();
         let mut dynamic_attrs: Vec<(String, ListItemExpr)> = Vec::new();
 
@@ -2370,6 +2447,9 @@ impl Analyzer {
                 Attribute::Bool { name } => name,
             };
             let raw_name = name_ident.to_string();
+            if self.compiler_attribute(id, attr, &raw_name)? {
+                continue;
+            }
             if let Some(error) = reserved_rsjs_attribute_error(&raw_name, name_ident.span()) {
                 return Err(error);
             }
@@ -2671,11 +2751,11 @@ impl Analyzer {
         })?;
 
         self.component_lifecycle_stack.push(lifecycle);
-        let result = (|| {
+        let result = self.with_keyboard_targets(&inner, |a| {
             let mut ids = Vec::new();
-            self.collect_conditional_root_nodes(&inner.nodes, parent, &mut ids)?;
+            a.collect_conditional_root_nodes(&inner.nodes, parent, &mut ids)?;
             Ok(ids)
-        })();
+        });
         let popped = self
             .component_lifecycle_stack
             .pop()

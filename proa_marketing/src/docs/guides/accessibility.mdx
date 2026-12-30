@@ -1,203 +1,214 @@
 ---
 title: Accessibility
-description: How Proa catches common WCAG, WAI-ARIA, and ARIA-in-HTML issues at compile time.
+description: Catch common accessibility problems in Rust templates. See which WCAG 2.2 checks run at compile time, which are lint hints, and what to test in a browser.
+keywords: [accessibility, WCAG, ARIA, keyboard, screen reader, contrast]
 ---
 
-`html_sync!` and `html!` check accessibility rules visible in the authored template at compile time. Invalid roles and required attributes can fail compilation; other findings are warnings. Use `proa check` in CI and browser checks for behavior that static templates cannot prove.
+A sighted visitor can recognize a magnifying glass. A screen reader might announce just “button”. Proa can flag that missing name while you compile the template, before the page reaches a browser.
 
-## What Proa Checks
+`proa` 0.4.6 already checks image alternatives, many ARIA attributes, and some HTML nesting rules. Later compiler changes add warnings for missing names and labels, empty page titles and headings, click targets without an apparent keyboard alternative, invalid autofill tokens, and malformed language tags within a page. The inline style hints were added after `proa-cli` 0.2.6.
 
-Proa checks a subset of rules from three specifications:
+**Upgrading an existing site?** Some templates that used to compile now produce errors. Move buttons outside [links](https://html.spec.whatwg.org/multipage/text-level-semantics.html#the-a-element) and remove `tabindex` from elements inside a link or [button](https://html.spec.whatwg.org/multipage/form-elements.html#the-button-element), even when it’s `-1`. Give a custom [scrollbar](https://www.w3.org/TR/wai-aria-1.2/#scrollbar) an `aria-controls` reference to the region it scrolls. Count columns from 1 when setting [`aria-colindex`](https://www.w3.org/TR/wai-aria-1.2/#aria-colindex). Run `cargo check` during the upgrade. If your crate uses `#![deny(warnings)]`, new accessibility warnings can also stop the build.
 
-- [WCAG 2.2](https://www.w3.org/TR/WCAG22/), Web Content Accessibility Guidelines (Level A and AA)
-- [WAI-ARIA 1.2](https://www.w3.org/TR/wai-aria-1.2/), Accessible Rich Internet Applications
-- [ARIA in HTML](https://www.w3.org/TR/html-aria/), Rules for which ARIA roles and attributes are valid on which HTML elements
+## Start with a native control
 
-### Text Alternatives (WCAG 1.1.1)
-
-Every non-text content element needs a text alternative for screen readers.
+This example uses a clickable `div` and relies on a placeholder to label a field. The `div` has no built-in keyboard activation. The hint in the field disappears as soon as someone types.
 
 ```rust
-// Warning: <img> without alt
-html! {
-    <img src="/photo.jpg" />
-}
-//       ^^^^ missing `alt` attribute — screen readers cannot describe this image.
-//            Use alt="description" or alt="" for decorative images.
-
-// OK: descriptive alt
-html! {
-    <img src="/photo.jpg" alt="Team photo from the company retreat" />
-}
-
-// OK: decorative image (empty alt)
-html! {
-    <img src="/divider.svg" alt="" />
+proa::html_sync! {
+    <input type="email" placeholder="Email address" />
+    <div on_click={|_| subscribed.set(!subscribed.get())}>"Subscribe"</div>
 }
 ```
 
-This also applies to `<input type="image">` (must have `alt`) and `<area>` with `href` (must have `alt`).
+Use a visible label and a button. The browser supplies focus and keyboard activation. Here, pressing Enter or Space toggles a local preference. The button keeps a stable name and exposes its state through `aria-pressed`.
 
-### ARIA Role Validation
+```rust check="accessibility_controls"
+use proa::rsjs::{rsjs, signal};
+use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
 
-The `role` attribute must be one of the 82 roles defined in WAI-ARIA 1.2. Abstract roles (like `widget`, `landmark`, `structure`) cannot be used directly.
+pub struct EmailPreferences;
 
-```rust
-// Error: invalid role
-html! {
-    <div role="buttn">"Click"</div>
-}
-//                 ^^^^^^ "buttn" is not a valid ARIA role. Did you mean "button"?
+#[rsjs(component, client)]
+impl<L: DataLoader> WebRenderSync<L> for EmailPreferences {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let subscribed = signal(false);
 
-// Error: abstract role
-html! {
-    <div role="widget">"Click"</div>
-}
-//                 ^^^^^^^ "widget" is an abstract role and cannot be used in content.
-//                          Use a concrete role like "button", "checkbox", or "slider".
-```
-
-### Required ARIA Attributes
-
-Some roles require specific ARIA attributes to function correctly with assistive technology:
-
-```rust
-// Error: role="checkbox" requires aria-checked
-html! {
-    <div role="checkbox">"Accept terms"</div>
-}
-//       ^^^^ role="checkbox" requires the `aria-checked` attribute.
-//            Add aria-checked="true", aria-checked="false", or aria-checked="mixed".
-
-// OK
-html! {
-    <div role="checkbox" aria_checked="false">"Accept terms"</div>
+        proa::html_sync! {
+            <section>
+                <label for="email">"Email address"</label>
+                <input id="email" type="email" autocomplete="email" />
+                <button
+                    type="button"
+                    aria_pressed={subscribed.get()}
+                    on_click={|_| subscribed.set(!subscribed.get())}
+                >
+                    "Subscribe"
+                </button>
+            </section>
+        }
+        .render(cx)
+    }
 }
 ```
 
-| Role | Required attribute(s) |
-|------|-----------------------|
-| `checkbox` | `aria-checked` |
+For an icon-only button, put the action on the button itself. The magnifying glass can be decorative.
+
+```rust
+proa::html! {
+    <button type="submit" aria-label="Search">
+        <img src="/magnifier.svg" alt="" />
+    </button>
+}
+```
+
+If the button already says “Search”, let that text name it. Replacing it with `aria-label="Find products"` makes it harder to activate by voice. Check that the accessible name includes the visible words ([WCAG 2.5.3](https://www.w3.org/TR/WCAG22/#label-in-name)).
+
+## What Proa checks
+
+Both `html!` and `html_sync!` validate HTML. `html_send!` shares those checks. RSJS checks `on_click` while the original event names are still visible. HTML accessibility checks do not apply to XML templates.
+
+- **Compiler errors** stop the build. Examples include `role="buttn"`, the abstract role `widget`, `aria-hidden="yes"`, and a button inside a link.
+- **Compiler warnings** point to likely problems. A missing image `alt` or an unnamed button can compile. Run `cargo check` on the application to see the warnings. Test builds suppress the advisory macro warnings.
+- **Source hints** appear in `proa lint --min-severity info`. They include template name and keyboard hints, selected inline style checks, and a listbox controller check. Use a specific code to make a hint fail CI.
+
+```bash
+cargo check
+proa lint --min-severity info src
+proa lint --min-severity info --deny a11y/button-name src
+```
+
+`proa lint` inspects source without running the Rust compiler. It complements macro expansion.
+
+### Does using Proa make a site WCAG conformant?
+
+No. Proa helps you work toward WCAG 2.2 AA. For example, it can flag an image missing `alt`, but only someone who understands the image’s purpose can judge the description.
+
+WCAG [conformance requirements](https://www.w3.org/TR/WCAG22/#conformance-reqs) apply to full pages and complete processes. Test the entire checkout, including validation errors, payment and confirmation. A clean build or an [automated scan](https://www.w3.org/WAI/test-evaluate/) cannot establish conformance or legal compliance. If you publish a [conformance claim](https://www.w3.org/TR/WCAG22/#conformance-claims), identify the tested pages, date, WCAG version, level and technologies you relied on.
+
+### WCAG 2.2 coverage
+
+For [WCAG 2.2 Level AA](https://www.w3.org/TR/WCAG22/#cc1), a page must meet 31 Level A criteria and 24 additional Level AA criteria. Including changes made after `proa` 0.4.6 and `proa-cli` 0.2.6, Proa has partial checks related to **15 of those 55 criteria**. The compiler checks parts of 13. Running `proa lint --min-severity info` adds hints for text contrast and target size in simple inline styles.
+
+Warnings normally let the build continue. A passing build gives you no conformance score. The last column shows what to check on the finished page.
+
+| Criterion | What Proa flags | What to verify |
+|---|---|---|
+| [1.1.1 Non-text Content](https://www.w3.org/TR/WCAG22/#non-text-content) · A | Warning for missing `img` alt or unnamed `role="img"`. Error for missing alt on an image input or linked `area`. | Does the alternative convey the purpose? Is an empty alt appropriate? |
+| [1.3.1 Info and Relationships](https://www.w3.org/TR/WCAG22/#info-and-relationships) · A | Warning when an input, select, or textarea has no apparent label. | Are labels, groups, tables, and relationships correct after composition? |
+| [1.3.5 Identify Input Purpose](https://www.w3.org/TR/WCAG22/#identify-input-purpose) · AA | `a11y/autocomplete` flags incorrect token spelling or order on form controls. | Does the field collect the user’s own data? Does the declared purpose match? |
+| [1.4.3 Contrast](https://www.w3.org/TR/WCAG22/#contrast-minimum) · AA | `a11y/text-contrast` reviews simple inline color pairs. | Measure actual colors, sizes, and states in each theme. |
+| [2.1.1 Keyboard](https://www.w3.org/TR/WCAG22/#keyboard) · A | `a11y/click-keyboard` warns on likely custom click targets without a focus and key path. | Can you perform every action without a pointer? |
+| [2.4.2 Page Titled](https://www.w3.org/TR/WCAG22/#page-titled) · A | `a11y/empty-title` warns on a visibly empty title in the template. | Does each final document have a descriptive title, including after navigation? |
+| [2.4.3 Focus Order](https://www.w3.org/TR/WCAG22/#focus-order) · A | Warning for positive `tabindex`. | Does focus follow a meaningful sequence, including on return from a dialog? |
+| [2.4.4 Link Purpose](https://www.w3.org/TR/WCAG22/#link-purpose-in-context) · A | `a11y/link-name` warns on links without an apparent name. | Does the link make sense in context? |
+| [2.4.6 Headings and Labels](https://www.w3.org/TR/WCAG22/#headings-and-labels) · AA | `a11y/empty-heading` warns on headings with no apparent content. | Do the headings describe the right sections? |
+| [2.5.3 Label in Name](https://www.w3.org/TR/WCAG22/#label-in-name) · A | `a11y/label-in-name` compares plain text with a literal `aria-label` on buttons, links, and summaries. | Can a voice user activate the control using the words on screen? |
+| [2.5.8 Target Size](https://www.w3.org/TR/WCAG22/#target-size-minimum) · AA | `a11y/target-size` identifies small inline target dimensions. | Check the actual hit area, spacing and exceptions. |
+| [3.1.1 Language of Page](https://www.w3.org/TR/WCAG22/#language-of-page) · A | Warning for a missing, blank or clearly malformed `html lang` such as `en_US`. | Does the [language tag](https://www.rfc-editor.org/rfc/rfc5646.html#section-2.1) match the page? |
+| [3.1.2 Language of Parts](https://www.w3.org/TR/WCAG22/#language-of-parts) · AA | Warning for an obviously malformed nonempty `lang` on a passage. | Are language changes identified? Test pronunciation with a screen reader. |
+| [3.3.2 Labels or Instructions](https://www.w3.org/TR/WCAG22/#labels-or-instructions) · A | `a11y/form-label` flags missing label sources, including placeholder-only fields. | Are instructions visible before and during input? |
+| [4.1.2 Name, Role, Value](https://www.w3.org/TR/WCAG22/#name-role-value) · A | Role and state errors. Warnings for unnamed buttons and frames or focusable elements hidden from assistive technology. | Check the computed name, role and state, including updates. |
+
+The compiler also checks selected [HTML content models](https://html.spec.whatwg.org/multipage/dom.html#content-models) and advises on redundant roles, native elements, and `accesskey` conflicts. These are useful authoring rules. Invalid HTML by itself is not a WCAG 2.2 failure. [4.1.1 Parsing was removed](https://www.w3.org/TR/WCAG22/#parsing).
+
+### How the name checks work
+
+Proa looks inside **one template**. A `label` can wrap its control or use `for` and a matching `id` in either order. A wrapping label names only its first labelable control. Give each field its own visible label. A title or an ARIA label alone can leave sighted users without instructions.
+
+Text, image alternatives, `aria-label`, `aria-labelledby`, and `title` can supply names. The role matters. A plain `div` or `span` [cannot take an ARIA name](https://www.w3.org/TR/html-aria/#docconformance-naming). If Proa reports `a11y/prohibited-name` on the icon inside a button, put the label on the button. For a collection of related items, `role="group"` can give the collection a name.
+
+Proa treats dynamic text, components and external label references as possible sources. It cannot follow arbitrary Rust expressions, check that every referenced ID exists, or know which content CSS hides. A label supplied by a separate component can produce a warning. Inspect the browser’s [computed accessible name](https://www.w3.org/TR/accname-1.2/#computation-steps) in those cases.
+
+To help a browser fill a form, use [HTML autofill tokens](https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#autofill). For instance, `autocomplete="given-name"` identifies a first name. `autocomplete="first-name"` looks plausible, but browsers do not recognize that token.
+
+If a separate template supplies a label, first verify the association in the rendered page. As a last resort, `<input id="email" _a11y_ok />` suppresses accessibility hints and ARIA checks on that element. Required HTML attributes and nesting rules still apply. The marker is removed from the HTML. Descendants still receive their own checks.
+
+A value alone does not name a progress indicator. For example, `<progress value="3" max="4">"75%"</progress>` needs a label such as “File upload”. The `a11y/range-name` warning covers unnamed custom progress bars, meters, sliders, and spin buttons.
+
+For a chart drawn with SVG, place a descriptive [`title` directly inside the graphic it names](https://www.w3.org/TR/svg-aam-1.0/#mapping_additional_nd). A title inside a nested group names that group.
+
+### ARIA roles and values
+
+Proa recognizes the 82 concrete roles in [WAI-ARIA 1.2](https://www.w3.org/TR/wai-aria-1.2/#role_definitions) and rejects abstract roles. It checks the 48 [ARIA 1.2 property and state names](https://www.w3.org/TR/wai-aria-1.2/#state_prop_def) plus `aria-description`, `aria-braillelabel`, and `aria-brailleroledescription`. It checks selected literal tokens, token lists and numeric constraints.
+
+For example, `aria-relevant="removals additions"` is a valid token list. A switch may be on or off. `aria-checked="mixed"` works on a checkbox but is invalid on a switch.
+
+| Explicit role | State or property Proa expects |
+|---|---|
+| `checkbox`, `menuitemcheckbox`, `menuitemradio`, `radio`, `switch` | `aria-checked` |
 | `combobox` | `aria-controls`, `aria-expanded` |
 | `heading` | `aria-level` |
-| `menuitemcheckbox` | `aria-checked` |
-| `menuitemradio` | `aria-checked` |
-| `meter` | `aria-valuenow` |
+| `meter`, `slider` | `aria-valuenow` |
 | `option` | `aria-selected` |
-| `radio` | `aria-checked` |
-| `scrollbar` | `aria-valuenow` |
-| `separator` (with `tabindex`) | `aria-valuenow` |
-| `slider` | `aria-valuenow` |
-| `spinbutton` | `aria-valuenow` |
-| `switch` | `aria-checked` |
+| `scrollbar` | `aria-controls`, `aria-valuenow` |
+| `separator` with `tabindex` | `aria-valuenow` |
 
-### ARIA Attribute Validation
+[Native HTML](https://www.w3.org/TR/html-aria/) can supply state. An `input type="checkbox"` already exposes its checked state. A [spin button](https://www.w3.org/TR/wai-aria-1.2/#spinbutton) can have no current value. When it has one, expose it with `aria-valuenow`.
 
-ARIA attribute names must be ones the macro recognizes (the 48 defined in WAI-ARIA 1.2, plus the newer braille and description attributes), and enumerated values must be valid:
+In a listbox, the parent can handle arrow keys for its options. Proa looks for a key handler on the parent and a focus target on the parent or item. Check that keys move the active option and that assistive technology announces the change. The ARIA Authoring Practices Guide explains [focus on the container](https://www.w3.org/WAI/ARIA/apg/practices/keyboard-interface/#kbd_focus_activedescendant) and [moving focus between items](https://www.w3.org/WAI/ARIA/apg/practices/keyboard-interface/#kbd_roving_tabindex).
 
-```rust
-// Error: not a real ARIA attribute
-html! {
-    <div aria_labeledby="title">"content"</div>
-}
-//            ^^^^^^^^^^^^^^^ "aria-labeledby" is not a valid ARIA attribute.
-//                             Did you mean "aria-labelledby"?
+An editable [combobox](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/) can keep focus on the input beside the popup. Proa recognizes a key handler there when `aria-controls` names the popup’s literal `id` in the same template and `aria-activedescendant` identifies the active item. Check dynamic IDs and relationships across separate templates in the browser.
 
-// Error: invalid value
-html! {
-    <div aria_hidden="yes">"content"</div>
-}
-//                        ^^^^ "yes" is not a valid value for aria-hidden.
-//                              Use "true" or "false".
-```
+### Contrast and target size
 
-### Redundant Roles
-
-HTML elements have implicit ARIA roles. Adding an explicit role that matches is unnecessary noise:
+The following button prompts two source hints.
 
 ```rust
-// Warning: redundant role
-html! {
-    <button role="button">"Save"</button>
+proa::html_sync! {
+    <button style="color:#777; background:#fff; font-size:16px; height:18px">
+        "Buy"
+    </button>
 }
-//               ^^^^^^^^^^^^^ <button> already has an implicit role of "button".
-//                              Remove the role attribute.
-
-// Warning: prefer native element
-html! {
-    <div role="button" tabindex="0">"Save"</div>
-}
-//            ^^^^^^^^^^^^^ prefer <button> over <div role="button"> —
-//                           native elements provide keyboard support and
-//                           accessibility semantics for free.
 ```
 
-### Tabindex
+The contrast is about 4.48 to 1. The minimum for ordinary text is 4.5 to 1, so rounding would give the wrong answer. Large text needs 3 to 1. Proa uses the lower threshold when it cannot establish that text is small.
 
-Positive `tabindex` values disrupt the natural tab order and are almost always wrong:
+The style check is deliberately narrow. It looks for direct text with opaque three- or six-digit hex colors on the same element and for explicit pixel dimensions on buttons and selected links. It skips classes, variables, gradients and other ambiguous styles. The browser resolves the final cascade and box sizes.
+
+A pointer target should ordinarily be at least 24 by 24 CSS pixels. A smaller target can still pass through [spacing, equivalent controls, inline text, user-agent sizing, or an essential presentation](https://www.w3.org/WAI/WCAG22/Understanding/target-size-minimum.html).
+
+### Empty elements and focus
+
+An [`aria-hidden` subtree](https://www.w3.org/TR/html-aria/#att-hidden) can still receive focus. Proa warns about likely focus targets there, including [editable text](https://html.spec.whatwg.org/multipage/interaction.html#editing-host) without `tabindex`.
+
+A [disabled fieldset](https://html.spec.whatwg.org/multipage/form-elements.html#attr-fieldset-disabled) disables ordinary controls outside its first legend. Links and editable text can still receive focus. Proa defers checks that depend on optional attributes such as `tabindex={maybe_tabindex}`. Test both Tab and Shift+Tab in a browser.
+
+Even a decorative overlay can hide the controls that follow it. In HTML, a trailing slash does not close a `div`. A browser reading `<div aria-hidden="true" />` as raw HTML can place the rest of the dialog inside the hidden element.
+
+Proa accepts the short form in a template and emits a matching end tag for ordinary HTML elements.
 
 ```rust
-// Warning: positive tabindex
-html! {
-    <input tabindex="5" />
+proa::html_sync! {
+    <div class="backdrop" aria-hidden="true" />
+    <button type="button">"Cancel"</button>
 }
-//              ^^^^^^^^^^^^^ tabindex="5" overrides the natural document tab order.
-//                            Use tabindex="0" to add to natural order, or
-//                            tabindex="-1" for programmatic focus only.
 ```
 
-### Language
-
-Screen readers use the `lang` attribute to determine pronunciation rules:
-
-```rust
-// Warning: <html> without lang
-html! {
-    <html>
-        <head>
-            <title>"My Page"</title>
-        </head>
-    </html>
-}
-// ^^^^^ <html> should have a `lang` attribute (e.g., lang="en").
-//       Screen readers use this to select the correct pronunciation rules.
+```html
+<div class="backdrop" aria-hidden="true"></div><button type="button">Cancel</button>
 ```
 
-## What Proa Cannot Check
+The button stays outside the hidden backdrop. For older versions of Proa, write `<div class="backdrop" aria-hidden="true"></div>` explicitly. [HTML void elements](https://html.spec.whatwg.org/multipage/syntax.html#void-elements) such as `img` and `input` never take an end tag.
 
-These accessibility requirements depend on runtime behavior, computed CSS, or cross-component context that the `html!` macro can't see:
+## Test the rendered page
 
-| Concern | Why | What to use |
-|---------|-----|-------------|
-| Color contrast ratios | Requires computed CSS styles | [axe-core](https://github.com/dequelabs/axe-core), [Lighthouse](https://developer.chrome.com/docs/lighthouse/accessibility/) |
-| Keyboard navigation | Requires runtime focus testing | Manual testing, axe-core |
-| Focus order | Requires runtime DOM | axe-core |
-| Focus visibility | Requires CSS + runtime | Browser DevTools |
-| Screen reader announcements | Requires assistive technology | [NVDA](https://www.nvaccess.org/), [VoiceOver](https://support.apple.com/guide/voiceover/welcome/mac) |
-| Dynamic ARIA state changes | Requires runtime JS | axe-core |
-| Cross-component nesting | Fragments composed at different call sites | [Nu HTML Checker](https://validator.w3.org/nu/) |
+Try this on the guide you’re reading. From the top of the page, press Tab to reveal “Skip to main content”. Press Enter to focus the article title, then Tab again to reach the first article action. In Safari on Mac you may need [Option-Tab](https://support.apple.com/guide/safari/keyboard-shortcuts-and-gestures-cpsh003/mac). The link lets you skip the header, sidebar and page outline. This is one way to meet [WCAG 2.4.1 Bypass Blocks](https://www.w3.org/TR/WCAG22/#bypass-blocks), described in [Technique G1](https://www.w3.org/WAI/WCAG22/Techniques/general/G1).
 
-Proa's compile-time checks cover what's visible in the HTML output. For the full picture, pair them with axe-core in your integration tests:
+Run an automated scan in each theme and at narrow widths. Exercise open menus, validation errors and other states that a first-load scan misses. With Playwright and `@axe-core/playwright` installed, this test uses the application’s configured base URL.
 
 ```typescript
-// Example: axe-core in Playwright
-import { test, expect } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 
-test("home page is accessible", async ({ page }) => {
+test("home page has no automated WCAG A or AA violations", async ({ page }) => {
   await page.goto("/");
-  const results = await new AxeBuilder({ page }).analyze();
+  const results = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22a", "wcag22aa"])
+    .analyze();
   expect(results.violations).toEqual([]);
+  // Review results.incomplete separately.
 });
 ```
 
-## Standards Reference
-
-| Standard | What it covers | Link |
-|----------|---------------|------|
-| WCAG 2.2 | Success criteria for accessible web content (A, AA, AAA) | [w3.org/TR/WCAG22](https://www.w3.org/TR/WCAG22/) |
-| WAI-ARIA 1.2 | Roles, states, and properties for rich UI widgets | [w3.org/TR/wai-aria-1.2](https://www.w3.org/TR/wai-aria-1.2/) |
-| ARIA in HTML | Which ARIA is valid on which HTML elements | [w3.org/TR/html-aria](https://www.w3.org/TR/html-aria/) |
-| HTML-AAM | How HTML maps to platform accessibility APIs | [w3.org/TR/html-aam-1.0](https://www.w3.org/TR/html-aam-1.0/) |
-| Section 508 | US federal accessibility law (references WCAG 2.0 AA) | [section508.gov](https://www.section508.gov/) |
-| EN 301 549 | EU accessibility standard (references WCAG 2.1 AA) | [etsi.org](https://www.etsi.org/deliver/etsi_en/301500_301599/301549/) |
+Then put the mouse aside. Tab through the page in both directions, open a dialog, dismiss it and check where focus returns. Verify [no keyboard trap](https://www.w3.org/TR/WCAG22/#no-keyboard-trap), [visible focus](https://www.w3.org/TR/WCAG22/#focus-visible), and [focus that is not fully obscured](https://www.w3.org/TR/WCAG22/#focus-not-obscured-minimum). Use a screen reader to check names, instructions, errors, and [status messages](https://www.w3.org/TR/WCAG22/#status-messages) across a complete task.

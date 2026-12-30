@@ -32,9 +32,10 @@ docker run "${smoke[@]}" --volume "$tools:/tools" \
   node:22.23.4-bookworm-slim@sha256:de170b39439eb0e5a3444ad7d60b015614a381e10fecae2e30ec9e735122f38d \
   bash -ceu '
     node /work/smoke.mjs http://proa-release:5000 "$1"
-    npm install --prefix /tools --ignore-scripts --no-audit --no-fund playwright@1.61.1
+    npm install --prefix /tools --ignore-scripts --no-audit --no-fund playwright@1.61.1 axe-core@4.14.1
   ' smoke "$GITHUB_SHA"
 docker run "${smoke[@]}" --volume "$tools:/tools:ro" --shm-size=1g \
+  --env NODE_PATH=/tools/node_modules \
   --env PLAYWRIGHT_MODULE=file:///tools/node_modules/playwright/index.mjs \
   mcr.microsoft.com/playwright:v1.61.1-noble@sha256:5b8f294aff9041b7191c34a4bab3ac270157a28774d4b0660e9743297b697e48 \
   node /work/browser-smoke.mjs http://proa-release:5000 "$GITHUB_SHA"

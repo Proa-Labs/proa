@@ -117,7 +117,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Archive {
                 </header>
                 {if let Some(post) = visible_posts().next() {
                     html_sync! {
-                        <a class="blog-feature" href={post.page.route_path} aria-label={post.page.title}>
+                        <a class="blog-feature" href={post.page.route_path}>
                             {CoverArt { terminal: post.terminal_cover, class: Some("blog-feature-art") }}
                             <div class="blog-feature-copy">
                                 <div class="blog-post-meta">

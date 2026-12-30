@@ -57,9 +57,8 @@ export function SearchPage({ data }: { data?: Partial<SearchPageData> } = {}) {
                   ? "absolute left-3 top-3 rounded-full bg-white/95 px-3 py-1 text-xs font-semibold text-[#222] shadow-sm"
                   : "hidden";
               return (
-                <a
+                <div
                   key={i}
-                  href="/showcase/airbnb/proa/listing"
                   className="search-result-card group grid grid-cols-1 gap-5 rounded-[20px] py-6 transition-colors md:grid-cols-[315px_minmax(0,1fr)]"
                   data-map-index={String(i)}
                 >
@@ -72,7 +71,7 @@ export function SearchPage({ data }: { data?: Partial<SearchPageData> } = {}) {
                       fetchPriority="low"
                     />
                     <span className={badgeClass}>{badgeText}</span>
-                    <button className="heart-btn absolute right-3 top-3">
+                    <button className="heart-btn absolute right-3 top-3" aria-label="Save to favorites" aria-pressed="false">
                       <span dangerouslySetInnerHTML={{ __html: HEART_SVG }} />
                     </button>
                   </div>
@@ -82,7 +81,7 @@ export function SearchPage({ data }: { data?: Partial<SearchPageData> } = {}) {
                         {listing.propertyType} {"\u00b7"} {bedsStr} {"\u00b7"} {bathsStr}
                       </p>
                       <h3 className="mt-2 text-[22px] font-medium leading-7 tracking-[-0.02em] text-[#222]">
-                        {listing.title}
+                        <a href="/showcase/airbnb/proa/listing" className="air-card-link">{listing.title}</a>
                       </h3>
                       <div className="my-4 h-px w-10 bg-[var(--air-line)]"></div>
                       <p className="text-[15px] leading-5 text-[var(--air-muted)]">
@@ -106,7 +105,7 @@ export function SearchPage({ data }: { data?: Partial<SearchPageData> } = {}) {
                       </p>
                     </div>
                   </div>
-                </a>
+                </div>
               );
             })}
           </div>

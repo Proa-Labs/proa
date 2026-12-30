@@ -378,7 +378,9 @@ function bindGlobalEvents() {
 		if (heartButton) {
 			event.preventDefault();
 			event.stopPropagation();
-			heartButton.classList.toggle("saved");
+			// The same handler owns the favorite toggle in both SSR demos.
+			const saved = heartButton.classList.toggle("saved");
+			heartButton.setAttribute("aria-pressed", String(saved));
 			return;
 		}
 		const filterPill = target.closest(".filter-pill");

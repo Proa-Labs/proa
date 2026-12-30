@@ -117,6 +117,10 @@ use template::*;
 pub(crate) fn analyze(parsed: &ParsedIsland) -> syn::Result<AnalysisOutput> {
     let generic_static_slot = generic_static_slot_field(parsed);
     let mut a = Analyzer {
+        clicks: Default::default(),
+        keyboard_targets: Vec::new(),
+        accessibility_warnings: Vec::new(),
+        element_spans: HashMap::new(),
         builder: IslandBuilder::new(),
         context_ident: parsed.context_ident.clone(),
         shared_stores: HashMap::new(),
@@ -189,6 +193,8 @@ pub(crate) fn analyze(parsed: &ParsedIsland) -> syn::Result<AnalysisOutput> {
         a.builder.set_async(true);
     }
     Ok(AnalysisOutput {
+        accessibility_warnings: a.accessibility_warnings,
+        element_spans: a.element_spans,
         island: a.builder.build(),
         hir_sidecar: a.hir_sidecar,
         signal_initializers: a.signal_initializers,
@@ -581,6 +587,11 @@ pub(crate) fn expand_server_prelude_expr_for_descriptor(expr: &Expr, lets: &[Loc
 
 #[derive(Clone)]
 struct Analyzer {
+    clicks: proa_dsl::consolidate::accessibility::ClickScope,
+    keyboard_targets: Vec<HashSet<String>>,
+    accessibility_warnings: Vec<proa_dsl::consolidate::Warning>,
+    // Keep source coordinates beside the server program, out of the portable IR.
+    element_spans: HashMap<NodeId, Span>,
     builder: IslandBuilder,
     /// User-authored render context binding, which need not be named `cx`.
     context_ident: syn::Ident,
@@ -1356,6 +1367,8 @@ fn merge_range_integer_sources(
 }
 
 pub(crate) struct AnalysisOutput {
+    pub(crate) accessibility_warnings: Vec<proa_dsl::consolidate::Warning>,
+    pub(crate) element_spans: HashMap<NodeId, Span>,
     pub(crate) island: Island,
     pub(crate) hir_sidecar: HirSidecar,
     pub(crate) signal_initializers: Vec<RuntimeSignalInitializer>,

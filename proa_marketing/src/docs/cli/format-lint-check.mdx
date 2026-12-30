@@ -44,6 +44,31 @@ proa lint --github --changed --base origin/main
 
 The linter checks template formatting, accessibility-sensitive markup, render-path performance, component composition, content coverage across render targets, and `rsjs` slot restrictions.
 
+### Reading lint output
+
+Two problems can share a line. In this RSJS component, a button sits directly inside a `<ul>` and the `on_click` attribute contains a direct call to `open.set(true)`. Run `proa lint src` to see which part of the line each check highlights.
+
+```text
+warning[html/invalid-nesting]: statically visible HTML nesting is invalid or suspicious
+  --> src/lib.rs:12:18
+   |
+12 |                 <button type="button" on_click={open.set(true)}>"Show filters"</button>
+   |                  ^^^^^^
+   = help: move the child to a valid parent or split the parent element before rendering this child
+
+error[slot/invalid-expression]: RSJS event-handler attributes require a closure or handler ref call
+  --> src/lib.rs:12:49
+   |
+12 |                 <button type="button" on_click={open.set(true)}>"Show filters"</button>
+   |                                                 ^^^^^^^^^^^^^^
+   = help: use `on_click={|_| ...}` or `on_click={handler(payload)}`
+Error: Proa lint failed
+```
+
+Wrap the button in an `<li>` to fix the warning. Use `on_click={|_| open.set(true)}` to run the action when the button is pressed. The handler error makes this command fail even without `--deny warnings`.
+
+The same lint messages appear during `proa check` and the source checks before a build. Use `proa lint --min-severity info` to include [accessibility hints](/docs/guides/accessibility). For scripts, use `--json` so you can read the diagnostic code and location directly.
+
 ### Managed public assets
 
 Use logical public paths in URL-bearing attributes and component URL fields.

@@ -1012,6 +1012,129 @@ fn lint_never_prints_a_clean_summary_when_warnings_exist() {
 }
 
 #[test]
+fn lint_frames_distinguish_a_warning_and_an_error_on_the_same_line() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = r#"#[rsjs(component, client)]
+impl<L: DataLoader> WebRenderSync<L> for Actions {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let open = rsjs::signal(false);
+
+        html_sync! {
+            <ul>
+                <li>"Menu"</li>
+                <li>"Settings"</li>
+                <button type="button" on_click={open.set(true)}>"Show filters"</button>
+            </ul>
+        }
+        .render(cx)
+    }
+}
+"#;
+    fs::write(temp.path().join("actions.rs"), source).unwrap();
+    let run = |args: &[&str]| proa(args, temp.path());
+    let output = run(&["lint", "actions.rs"]);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let text = stderr(&output);
+    let line = source.lines().nth(9).unwrap();
+    for (heading, column, token) in [
+        ("warning[html/invalid-nesting]", 18, "button"),
+        ("error[slot/invalid-expression]", 49, "open.set(true)"),
+    ] {
+        let block = text
+            .split("\n\n")
+            .find(|b| b.starts_with(heading))
+            .unwrap_or_else(|| panic!("{text}"));
+        assert!(
+            block.contains(&format!(
+                "  --> actions.rs:10:{column}\n   |\n10 | {line}\n   | {}{}\n   = help: ",
+                " ".repeat(column - 1),
+                "^".repeat(token.len())
+            )),
+            "{block}"
+        );
+    }
+    let checked = run(&["check", "actions.rs"]);
+    assert!(!checked.status.success());
+    assert_eq!(
+        stderr(&checked).split("Error: Proa check failed").next(),
+        text.split("Error: Proa lint failed").next()
+    );
+    let filtered = run(&["lint", "actions.rs", "--min-severity", "error"]);
+    assert!(!filtered.status.success());
+    assert_eq!(stderr(&filtered).matches("--> actions.rs:").count(), 1);
+    assert!(!stderr(&filtered).contains("warning["));
+
+    let json = run(&["lint", "actions.rs", "--json"]);
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["column"], 18);
+    assert_eq!(rows[1]["column"], 49);
+    assert!(rows.iter().all(|row| row.get("labels").is_none()));
+    let github = run(&["lint", "actions.rs", "--github"]);
+    assert!(stdout(&github)
+        .contains("::error file=actions.rs,line=10,col=49,title=slot/invalid-expression::"));
+    for machine in [&json, &github] {
+        assert!(!machine.status.success());
+        assert!(!stdout(machine).contains(line.trim()));
+        assert!(!stderr(machine).contains("-->"));
+    }
+
+    let multiline = source.replace(
+        "open.set(true)",
+        "open.set(   \n                    true,\n                )",
+    );
+    fs::write(temp.path().join("actions.rs"), multiline).unwrap();
+    let output = run(&["lint", "actions.rs", "--min-severity", "error"]);
+    assert!(!output.status.success());
+    let text = stderr(&output);
+    assert!(text.contains("--> actions.rs:10:49"));
+    let marker = text.lines().find(|s| s.contains('^')).unwrap();
+    assert_eq!(
+        marker,
+        format!("   | {}{}", " ".repeat(48), "^".repeat("open.set(".len()))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn lint_keeps_a_selected_symlink_name_with_its_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = r#"fn f() { html_sync! { <ul><button>"Run"</button></ul> } }"#;
+    fs::write(temp.path().join("real.rs"), source).unwrap();
+    std::os::unix::fs::symlink("real.rs", temp.path().join("alias.rs")).unwrap();
+    let output = proa(&["lint", "alias.rs"], temp.path());
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stderr(&output);
+    assert!(text.contains(&format!(
+        "--> alias.rs:1:{}",
+        source.find("button").unwrap() + 1
+    )));
+    assert!(text.contains(&format!("1 | {source}")));
+    assert!(!text.contains("real.rs"));
+}
+
+#[test]
+fn lint_bounds_excerpts_without_changing_large_source_columns() {
+    let temp = tempfile::tempdir().unwrap();
+    let line = r#"fn f() { let _ = "PADDING"; html_sync! { <ul><button>"x"</button></ul> } }"#
+        .replace("PADDING", &"a".repeat(70_000));
+    let column = line.find("button").unwrap() + 1;
+    fs::write(temp.path().join("long.rs"), line).unwrap();
+    let output = proa(&["lint", "long.rs"], temp.path());
+    let text = stderr(&output);
+    assert!(output.status.success());
+    assert!(text.contains(&format!("--> long.rs:1:{column}")));
+    assert!(text.len() < 1000);
+    let snippet = text.lines().find(|s| s.starts_with("1 |")).unwrap();
+    let carets = text.lines().find(|s| s.ends_with("^^^^^^")).unwrap();
+    assert_eq!(
+        snippet.split_once("button").unwrap().0.chars().count(),
+        carets.find('^').unwrap()
+    );
+}
+
+#[test]
 fn lint_json_emits_valid_json_array() {
     let temp = tempfile::tempdir().unwrap();
     fs::write(temp.path().join("page.rs"), CANONICAL_SOURCE).unwrap();

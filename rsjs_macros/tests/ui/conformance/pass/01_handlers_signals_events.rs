@@ -40,7 +40,7 @@ impl<L: proa_core::DataLoader, B: WriteBuf> WebRenderSync<L, B> for HandlerSigna
                     count.update(|n| n - 1);
                 }
             }}>
-                <input value={text.get()} />
+                <input aria-label="Text" value={text.get()} />
                 <button
                     type="button"
                     on_touchstart={|event: rsjs::TouchEvent| {
@@ -59,6 +59,7 @@ impl<L: proa_core::DataLoader, B: WriteBuf> WebRenderSync<L, B> for HandlerSigna
                 </button>
                 <input
                     type="file"
+                    aria-label="Choose a file"
                     on_change={|event: rsjs::ChangeEvent| {
                     picked_file.set(event.target_first_file_name());
                     console::log(

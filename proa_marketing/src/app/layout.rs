@@ -75,7 +75,9 @@ impl<C: WebRender> WebRender for Main<C> {
     ) -> RenderOutcome<impl std::future::Future<Output = Result<(), WriteError>>> {
         let class = ClassList::<2>::new().add(self.base).add_opt(self.class);
         html! {
-            <main id="main-content" data-site-main class={class}>{self.children}</main>
+            <main id="main-content" tabindex="-1" data-site-main class={class}>
+                {self.children}
+            </main>
             {to_async(SiteFooter::default())}
         }
         .render(cx)

@@ -409,7 +409,7 @@ pub fn render_content<B: proa_core::WriteBuf, L: proa_core::DataLoader>(
                     </div>
                 </div>
 
-                <div data-booking-popover aria-hidden="true" class="airbnb-booking-popover hidden">
+                <div data-booking-popover class="airbnb-booking-popover hidden">
                     <div class="airbnb-popover-shell">
                         <div class="airbnb-popover-header">
                             <div class="airbnb-popover-summary">
@@ -520,7 +520,7 @@ fn render_listing_body<B: proa_core::WriteBuf, L: proa_core::DataLoader>(
                                 <svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" role="presentation" focusable="false" style="display:block;fill:none;height:16px;width:16px;stroke:currentcolor;stroke-width:2;overflow:visible"><path d="m27 18v9c0 1.1046-.8954 2-2 2h-18c-1.10457 0-2-.8954-2-2v-9m11-15v21m-10-11 9.2929-9.29289c.3905-.39053 1.0237-.39053 1.4142 0l9.2929 9.29289" fill="none"/></svg>
                                 "Share"
                             </button>
-                            <button class="heart-btn flex items-center gap-2 rounded-lg px-3 py-2 underline-offset-2 hover:bg-[var(--air-soft)] hover:underline">
+                            <button class="heart-btn flex items-center gap-2 rounded-lg px-3 py-2 underline-offset-2 hover:bg-[var(--air-soft)] hover:underline" aria-pressed="false">
                                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
                                 "Save"
                             </button>

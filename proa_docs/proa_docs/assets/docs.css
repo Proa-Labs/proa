@@ -382,14 +382,14 @@
 .proa-docs-article [data-code-filename] {
   min-width: 0;
   flex: 1;
-  overflow: hidden;
+  /* Keep the full file path when readers increase text spacing.
+     WCAG 1.4.12 https://www.w3.org/TR/WCAG22/#text-spacing */
+  overflow-wrap: anywhere;
   color: var(--docs-fg-muted);
   font-family: "Geist Mono", "IBM Plex Mono", ui-monospace, monospace;
   font-size: 0.76rem;
   font-weight: 550;
   line-height: 1.2;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .proa-docs-article [data-code-block] pre {

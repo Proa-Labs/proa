@@ -164,6 +164,7 @@ Use handlers instead when the update needs validation or normalization:
 html_sync! {
     <input
         type="search"
+        aria-label="Search"
         value={query.get()}
         on_input={|event| query.set(event.value().trim().to_string())}
     />
@@ -214,6 +215,7 @@ impl<L: DataLoader> WebRenderSync<L> for SearchInput {
         proa::html_sync! {
             <input
                 type="search"
+                aria-label="Search"
                 value={self.value}
                 on_input={|event| self.on_change.call(event.value())}
             />

@@ -34,7 +34,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsArticle {
             {ArticleOutline::new(self.page.toc)}
             <article class={class} data-component="docs-article" data-full="false">
                 <p class="docs-kicker">{self.section}</p>
-                <h1 class="docs-page-title" tabindex="-1">{self.page.title}</h1>
+                <h1 id="main-content" class="docs-page-title" tabindex="-1">{self.page.title}</h1>
                 {DocsPageDescription { description: self.page.description }}
                 {DocsArticleActions { page: self.page }}
                 {DocsArticleContent { page: self.page }}

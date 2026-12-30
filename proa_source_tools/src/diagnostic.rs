@@ -1,6 +1,7 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+use std::borrow::Cow;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -186,9 +187,28 @@ impl Diagnostic {
     }
 }
 
-impl fmt::Display for Diagnostic {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if !self.labels.is_empty() {
+/// A terminal-only window. Offsets here are relative to the excerpt, never
+/// substituted for real file coordinates in a diagnostic or editor label.
+pub(crate) struct Excerpt {
+    pub text: String,
+    pub offset: usize,
+    pub length: usize,
+}
+
+impl Diagnostic {
+    pub(crate) fn display_with<'a>(
+        &'a self,
+        excerpt: Option<&'a Excerpt>,
+    ) -> impl fmt::Display + 'a {
+        std::fmt::from_fn(move |f| self.fmt_with_excerpt(f, excerpt))
+    }
+
+    fn fmt_with_excerpt(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        excerpt: Option<&Excerpt>,
+    ) -> fmt::Result {
+        if excerpt.is_some() || !self.labels.is_empty() {
             writeln!(
                 f,
                 "{}[{}]: {}",
@@ -196,19 +216,37 @@ impl fmt::Display for Diagnostic {
                 self.code,
                 self.message
             )?;
-            for label in &self.labels {
-                render_label(f, label)?;
-            }
+            let pad = if let Some(excerpt) = excerpt {
+                let width = self.line.max(1).ilog10() as usize + 1;
+                writeln!(
+                    f,
+                    "{:width$}--> {}:{}:{}",
+                    "",
+                    self.path.display(),
+                    self.line,
+                    self.column
+                )?;
+                writeln!(f, "{:width$} |", "")?;
+                writeln!(f, "{} | {}", self.line, terminal_source(&excerpt.text))?;
+                let marker = underline(&excerpt.text, excerpt.offset, excerpt.length, "^");
+                writeln!(f, "{:width$} | {marker}", "")?;
+                width + 1
+            } else {
+                for label in &self.labels {
+                    render_label(f, label)?;
+                }
+                3
+            };
             for note in &self.notes {
-                writeln!(f, "   = note: {note}")?;
+                writeln!(f, "{:pad$}= note: {note}", "")?;
             }
             if let Some(help) = &self.help {
-                writeln!(f, "   = help: {help}")?;
+                writeln!(f, "{:pad$}= help: {help}", "")?;
             }
             for suggestion in &self.suggestions {
-                writeln!(f, "   = help: {}", suggestion.message)?;
+                writeln!(f, "{:pad$}= help: {}", "", suggestion.message)?;
                 for line in suggestion.replacement.lines() {
-                    writeln!(f, "           {line}")?;
+                    writeln!(f, "{:pad$}        {line}", "")?;
                 }
             }
             return Ok(());
@@ -240,6 +278,52 @@ impl fmt::Display for Diagnostic {
     }
 }
 
+impl fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.fmt_with_excerpt(f, None)
+    }
+}
+
+/// Rust spans count Unicode scalars. Split before expanding tabs or measuring
+/// display cells, so that wide or combining characters never move the range.
+fn split_at_column(text: &str, offset: usize) -> (&str, &str) {
+    let byte = text
+        .char_indices()
+        .nth(offset)
+        .map_or(text.len(), |(i, _)| i);
+    text.split_at(byte)
+}
+
+/// Match rustc's four spaces per tab. Don't let control sequences in authored
+/// source move the cursor or reverse the displayed order of the code.
+fn terminal_source(text: &str) -> Cow<'_, str> {
+    let control = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    if !text.contains(control) {
+        return Cow::Borrowed(text);
+    }
+    let mut safe = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\t' => safe.push_str("    "),
+            c if control(c) => safe.push('\u{fffd}'),
+            c => safe.push(c),
+        }
+    }
+    Cow::Owned(safe)
+}
+
+fn underline(text: &str, offset: usize, length: usize, mark: &str) -> String {
+    let (prefix, rest) = split_at_column(text, offset);
+    let highlighted = split_at_column(rest, length).0;
+    // Source offsets can exceed the maximum width of a format argument.
+    let mut marker = " ".repeat(terminal_source(prefix).width());
+    marker.push_str(&mark.repeat(terminal_source(highlighted).width().max(1)));
+    marker
+}
+
 fn render_label(f: &mut fmt::Formatter<'_>, label: &SourceLabel) -> fmt::Result {
     let range = &label.range;
     let arrow = if label.primary { "-->" } else { ":::" };
@@ -250,51 +334,33 @@ fn render_label(f: &mut fmt::Formatter<'_>, label: &SourceLabel) -> fmt::Result 
         range.line,
         range.column
     )?;
-    let width = label
-        .source
-        .last()
-        .map_or(range.line, |line| line.number)
-        .to_string()
-        .len();
+    let last = label.source.last().map_or(range.line, |line| line.number);
+    let width = last.max(1).ilog10() as usize + 1;
     writeln!(f, " {:width$} |", "")?;
     let mut previous = None;
     for line in &label.source {
         if previous.is_some_and(|number| line.number > number + 1) {
             writeln!(f, " {:width$} | ...", "")?;
         }
-        writeln!(f, " {:>width$} | {}", line.number, line.text)?;
+        writeln!(
+            f,
+            " {:>width$} | {}",
+            line.number,
+            terminal_source(&line.text)
+        )?;
         if line.number == range.line {
-            let column = range
-                .column
-                .saturating_sub(1)
-                .min(line.text.chars().count());
-            let authored_prefix: String = line.text.chars().take(column).collect();
-            let prefix: String = authored_prefix
-                .split_inclusive('\t')
-                .map(|segment| {
-                    let text = segment.trim_end_matches('\t');
-                    let mut spaces = " ".repeat(text.width());
-                    if segment.ends_with('\t') {
-                        spaces.push('\t');
-                    }
-                    spaces
-                })
-                .collect();
-            let available = line.text.chars().count().saturating_sub(column).max(1);
             let length = if range.end_line == range.line {
-                range
-                    .end_column
-                    .saturating_sub(range.column)
-                    .max(1)
-                    .min(available)
+                range.end_column.saturating_sub(range.column)
             } else {
-                available
+                line.text
+                    .trim_end()
+                    .chars()
+                    .count()
+                    .saturating_sub(range.column.saturating_sub(1))
             };
-            let highlighted: String = line.text.chars().skip(column).take(length).collect();
-            let underline = if label.primary { '^' } else { '-' }
-                .to_string()
-                .repeat(highlighted.width().max(1));
-            writeln!(f, " {:width$} | {prefix}{underline} {}", "", label.message)?;
+            let mark = if label.primary { "^" } else { "-" };
+            let marker = underline(&line.text, range.column.saturating_sub(1), length, mark);
+            writeln!(f, " {:width$} | {marker} {}", "", label.message)?;
         }
         previous = Some(line.number);
     }

@@ -123,7 +123,7 @@ function CaptionBadge({ caption }: { caption: string | null | undefined }) {
     const classes = (CAPTION_CLASSES as Record<string, string>)[caption];
     if (!label) return null;
     return (
-        <span className={classes} aria-label={label}>
+        <span className={classes}>
             {label}
         </span>
     );

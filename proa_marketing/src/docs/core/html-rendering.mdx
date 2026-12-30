@@ -154,7 +154,7 @@ html_sync! {
 let selected: Option<&str> = self.selected.then_some("true");
 
 html_sync! {
-    <button aria-selected={selected}>"Tab"</button>
+    <button role="tab" aria-selected={selected}>"Tab"</button>
 }
 ```
 
@@ -162,7 +162,7 @@ Valueless attributes render as the bare attribute name (`disabled`, `open`), whi
 
 ```rust filename="src/components/form.rs"
 html_sync! {
-    <input type="text" disabled />
+    <label>"Name"<input type="text" disabled /></label>
     <details open>
         <summary>"Click"</summary>
     </details>

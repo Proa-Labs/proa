@@ -31,7 +31,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for SearchTrigger {
                 class={classes}
                 data-component="search-trigger"
                 data-search-open="true"
-                aria-label="Search Proa (Cmd+K)"
+                aria-keyshortcuts="Meta+k Control+k"
                 aria-haspopup="dialog"
             >
                 {SearchIcon {
@@ -39,7 +39,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for SearchTrigger {
                     ..SearchIcon::new(16)
                 }}
                 <span class="search-trigger-label">"Search"</span>
-                <span class="search-trigger-kbds">
+                <span class="search-trigger-kbds" aria-hidden="true">
                     <kbd>"⌘"</kbd>
                     <kbd>"K"</kbd>
                 </span>

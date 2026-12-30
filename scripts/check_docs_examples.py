@@ -213,7 +213,7 @@ def main():
     for group, expected in [
         ("doc-islands", {
             "intro_islands", "islands_inputs", "islands_children", "workbench", "shipping",
-            "search_preview", "results", "pricing_helpers", "subtotal_helper",
+            "search_preview", "results", "pricing_helpers", "subtotal_helper", "accessibility_controls",
         }),
         ("doc-queries", {"islands_stock_price", "components/stock_tile", "cart", "queue", "live_count", "live_receipt"}),
         ("doc-framework", {"live_server", "not_found"} | server_data),

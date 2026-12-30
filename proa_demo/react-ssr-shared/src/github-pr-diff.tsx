@@ -1396,6 +1396,7 @@ function PrHeader({
         </a>
         <div
           className="diff-summary"
+          role="group"
           aria-label={`Lines changed: ${additions} additions and ${deletions} deletions`}
         >
           <span className="add">
@@ -1521,7 +1522,7 @@ function ReviewToolbar({
           </span>
         </div>
         <div className="toolbar-right">
-          <div className="viewed-progress" aria-label={`${p.viewedFileCount} of ${fileCount} files viewed`}>
+          <div className="viewed-progress">
             <svg aria-hidden="true" viewBox="0 0 16 16">
               <circle cx="8" cy="8" fill="transparent" r="6" stroke="#d0d7de" strokeWidth="2"></circle>
               <circle
@@ -1740,7 +1741,7 @@ function HunkRow({ fileIdx, text }: { fileIdx: number; text: string }) {
   return (
     <tr className="diff-line-row hunk-row">
       <td className="hunk-control" colSpan={2}>
-        <button type="button" data-pr-action="expand-hunk" data-file-index={fileIdx}>
+        <button type="button" aria-label="Expand hidden lines" data-pr-action="expand-hunk" data-file-index={fileIdx}>
           <svg aria-hidden="true" viewBox="0 0 16 16">
             <path d={HUNK_EXPAND_PATH} />
           </svg>
@@ -2056,7 +2057,7 @@ function FileSection({ p, fileIdx, lines }: { p: ResolvedProps; fileIdx: number;
             <path d="M7.25 2.5 5.5 4.25l1.06 1.06.44-.44v2.38H4.62l.44-.44L4 5.75 2.25 7.5 4 9.25l1.06-1.06-.44-.44H7v2.38l-.44-.44L5.5 10.75l1.75 1.75L9 10.75 7.94 9.69l-.44.44V7.75h2.38l-.44.44 1.06 1.06 1.75-1.75-1.75-1.75-1.06 1.06.44.44H7.5V4.87l.44.44L9 4.25 7.25 2.5Z" />
           </svg>
         </span>
-        <div className="file-change-map" aria-label={`${changed} changed lines`}>
+        <div className="file-change-map" role="img" aria-label={`${changed} changed lines`}>
           <span className="file-change-count">{changed}</span>
           <span className="file-change-bars" aria-hidden="true">
             {[0, 1, 2, 3, 4].map((idx) => (

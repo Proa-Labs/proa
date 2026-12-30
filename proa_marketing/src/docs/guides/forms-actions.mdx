@@ -176,6 +176,7 @@ Use those accessors to restore values and connect each error to its control:
 let email = contact::field_email(&self.form);
 
 html_sync! {
+    <label for="email">"Email address"</label>
     <input
         id="email"
         name="email"

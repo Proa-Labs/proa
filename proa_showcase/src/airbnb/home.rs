@@ -342,7 +342,10 @@ pub fn render_content<B: proa_core::WriteBuf, L: ::proa_core::DataLoader>(
                         >
                             {StaticRaw(shared::GLOBE_SVG)}
                         </button>
-                        <button class="air-search-pill flex items-center gap-3 rounded-full border border-[var(--air-line)] bg-white pl-3 pr-2.5 py-1.5">
+                        <button
+                            aria-label="Account menu"
+                            class="air-search-pill flex items-center gap-3 rounded-full border border-[var(--air-line)] bg-white pl-3 pr-2.5 py-1.5"
+                        >
                             <svg
                                 xmlns="http://www.w3.org/2000/svg"
                                 width="16"
@@ -522,7 +525,7 @@ pub fn render_content<B: proa_core::WriteBuf, L: ::proa_core::DataLoader>(
                                         let image = listing.image;
                                         let price = listing.price_per_night * 2;
                                         html_sync! {
-                                            <a href="/showcase/airbnb/proa/listing" class="home-rail-card group">
+                                            <div class="home-rail-card group">
                                                 <div class="air-card-image relative aspect-[1.03/1] bg-[var(--air-soft)]">
                                                     {AirImage {
                                                         id: None,
@@ -534,10 +537,10 @@ pub fn render_content<B: proa_core::WriteBuf, L: ::proa_core::DataLoader>(
                                                         fallback_src: None,
                                                     }}
                                                     <span class="absolute left-3 top-3 rounded-full bg-white/95 px-3 py-1 text-xs font-semibold text-[#222] shadow-sm">"Guest favorite"</span>
-                                                    <button class="heart-btn absolute right-3 top-3" aria-label="Save to favorites">{StaticRaw(shared::HEART_SVG)}</button>
+                                                    <button class="heart-btn absolute right-3 top-3" aria-label="Save to favorites" aria-pressed="false">{StaticRaw(shared::HEART_SVG)}</button>
                                                 </div>
                                                 <div class="mt-3">
-                                                    <p class="truncate text-[17px] font-medium leading-5 text-[#222]">{listing.title}</p>
+                                                    <p class="truncate text-[17px] font-medium leading-5 text-[#222]"><a href="/showcase/airbnb/proa/listing" class="air-card-link">{listing.title}</a></p>
                                                     <p class="mt-1 text-[15px] leading-5 text-[var(--air-muted)]">{listing.property_type}</p>
                                                     <p class="flex items-center gap-1 text-[15px] leading-5 text-[var(--air-muted)]">
                                                         <span>"$"{price}" for 2 nights"</span>
@@ -545,7 +548,7 @@ pub fn render_content<B: proa_core::WriteBuf, L: ::proa_core::DataLoader>(
                                                         <span>{listing.rating}</span>
                                                     </p>
                                                 </div>
-                                            </a>
+                                            </div>
                                         }.render(cx);
                                     }}
                                 </div>
@@ -576,7 +579,7 @@ pub fn render_content<B: proa_core::WriteBuf, L: ::proa_core::DataLoader>(
                                         let image = listing.image;
                                         let price = listing.price_per_night / 2 + 42;
                                         html_sync! {
-                                            <a href="/showcase/airbnb/proa/search" class="home-rail-card group">
+                                            <div class="home-rail-card group">
                                                 <div class="air-card-image relative aspect-[1.03/1] bg-[var(--air-soft)]">
                                                     {AirImage {
                                                         id: None,
@@ -588,10 +591,10 @@ pub fn render_content<B: proa_core::WriteBuf, L: ::proa_core::DataLoader>(
                                                         fallback_src: None,
                                                     }}
                                                     <span class="absolute left-3 top-3 rounded-full bg-white/95 px-3 py-1 text-xs font-semibold text-[#222] shadow-sm">"Most loved"</span>
-                                                    <button class="heart-btn absolute right-3 top-3" aria-label="Save to favorites">{StaticRaw(shared::HEART_SVG)}</button>
+                                                    <button class="heart-btn absolute right-3 top-3" aria-label="Save to favorites" aria-pressed="false">{StaticRaw(shared::HEART_SVG)}</button>
                                                 </div>
                                                 <div class="mt-3">
-                                                    <p class="truncate text-[17px] font-medium leading-5 text-[#222]">"Design walk inspired by "{listing.location}</p>
+                                                    <p class="truncate text-[17px] font-medium leading-5 text-[#222]"><a href="/showcase/airbnb/proa/search" class="air-card-link">"Design walk inspired by "{listing.location}</a></p>
                                                     <p class="mt-1 text-[15px] leading-5 text-[var(--air-muted)]">"Hosted experience"</p>
                                                     <p class="flex items-center gap-1 text-[15px] leading-5 text-[var(--air-muted)]">
                                                         <span>"From $"{price}" per guest"</span>
@@ -599,7 +602,7 @@ pub fn render_content<B: proa_core::WriteBuf, L: ::proa_core::DataLoader>(
                                                         <span>"4.95"</span>
                                                     </p>
                                                 </div>
-                                            </a>
+                                            </div>
                                         }.render(cx);
                                     }}
                                 </div>
@@ -630,7 +633,7 @@ pub fn render_content<B: proa_core::WriteBuf, L: ::proa_core::DataLoader>(
                                         let image = listing.image;
                                         let price = listing.price_per_night / 2 + 65;
                                         html_sync! {
-                                            <a href="/showcase/airbnb/proa/search" class="home-rail-card group">
+                                            <div class="home-rail-card group">
                                                 <div class="air-card-image relative aspect-[1.03/1] bg-[var(--air-soft)]">
                                                     {AirImage {
                                                         id: None,
@@ -642,10 +645,10 @@ pub fn render_content<B: proa_core::WriteBuf, L: ::proa_core::DataLoader>(
                                                         fallback_src: None,
                                                     }}
                                                     <span class="absolute left-3 top-3 rounded-full bg-white/95 px-3 py-1 text-xs font-semibold text-[#222] shadow-sm">"Top rated"</span>
-                                                    <button class="heart-btn absolute right-3 top-3" aria-label="Save to favorites">{StaticRaw(shared::HEART_SVG)}</button>
+                                                    <button class="heart-btn absolute right-3 top-3" aria-label="Save to favorites" aria-pressed="false">{StaticRaw(shared::HEART_SVG)}</button>
                                                 </div>
                                                 <div class="mt-3">
-                                                    <p class="truncate text-[17px] font-medium leading-5 text-[#222]">"Private service for "{listing.title}</p>
+                                                    <p class="truncate text-[17px] font-medium leading-5 text-[#222]"><a href="/showcase/airbnb/proa/search" class="air-card-link">"Private service for "{listing.title}</a></p>
                                                     <p class="mt-1 text-[15px] leading-5 text-[var(--air-muted)]">"Professional service"</p>
                                                     <p class="flex items-center gap-1 text-[15px] leading-5 text-[var(--air-muted)]">
                                                         <span>"From $"{price}" per visit"</span>
@@ -653,7 +656,7 @@ pub fn render_content<B: proa_core::WriteBuf, L: ::proa_core::DataLoader>(
                                                         <span>"5.0"</span>
                                                     </p>
                                                 </div>
-                                            </a>
+                                            </div>
                                         }.render(cx);
                                     }}
                                 </div>

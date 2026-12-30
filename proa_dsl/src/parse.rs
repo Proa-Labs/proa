@@ -434,17 +434,46 @@ fn peek_closing_fragment(input: ParseStream) -> bool {
     fork.peek(Token![>])
 }
 
-/// HTML and SVG void elements that never have children or closing tags.
-fn is_void_element(name: &str) -> bool {
+/// [HTML §13.1.2](https://html.spec.whatwg.org/multipage/syntax.html#void-elements).
+/// These are the HTML elements that must never have an end tag.
+pub fn is_html_void_element(name: &str) -> bool {
     matches!(
         name,
-        // HTML void elements
-        "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "input"
-        | "link" | "meta" | "source" | "track" | "wbr"
-        // SVG void elements
-        | "path" | "circle" | "ellipse" | "line" | "polygon" | "polyline"
-        | "rect" | "stop" | "use" | "image"
-        | "animate" | "animateMotion" | "animateTransform" | "set"
+        "area"
+            | "base"
+            | "br"
+            | "col"
+            | "embed"
+            | "hr"
+            | "img"
+            | "input"
+            | "link"
+            | "meta"
+            | "source"
+            | "track"
+            | "wbr"
+    )
+}
+
+/// SVG leaves recognized by the DSL. Foreign content honors the slash in
+/// `<path/>`. Without it a browser nests subsequent paths under the first.
+pub fn is_svg_leaf(name: &str) -> bool {
+    matches!(
+        name,
+        "path"
+            | "circle"
+            | "ellipse"
+            | "line"
+            | "polygon"
+            | "polyline"
+            | "rect"
+            | "stop"
+            | "use"
+            | "image"
+            | "animate"
+            | "set"
+            | "animateMotion"
+            | "animateTransform"
     )
 }
 
@@ -485,7 +514,9 @@ fn parse_element(input: ParseStream, mode: ParseMode) -> Result<Element> {
     } else {
         let gt = input.parse::<Token![>]>()?;
         let opening_end = gt.span();
-        if mode == ParseMode::Html && is_void_element(&tag_display(&name)) {
+        if mode == ParseMode::Html
+            && (is_html_void_element(name.as_markup_str()) || is_svg_leaf(name.as_markup_str()))
+        {
             // Void element: optionally consume an explicit closing tag like `</path>`
             if peek_closing_tag(input, &name, mode) {
                 input.parse::<Token![<]>()?;
