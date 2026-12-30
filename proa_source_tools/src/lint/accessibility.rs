@@ -5,6 +5,7 @@
 //! from a file name or a computed style from a class name.
 
 use super::{attr_name, Attribute, Element, Node};
+use proa_dsl::consolidate::accessibility::{editable, has_roving_option, Fieldset};
 use proc_macro2::Span;
 use std::collections::HashMap;
 
@@ -77,11 +78,11 @@ fn review_captions(el: &Element) -> bool {
             Node::Block(_) => true, // A component can supply tracks.
             Node::Fragment(nodes) => scan(nodes, source),
             Node::Element(child) => match child.name.as_markup_str() {
-                "source" => {
+                tag if tag.eq_ignore_ascii_case("source") => {
                     *source |= has_source(child);
                     false
                 }
-                "track" => {
+                tag if tag.eq_ignore_ascii_case("track") => {
                     let captions = match attribute(child, "kind") {
                         Some(Attribute::Static { value, .. }) => {
                             value.value().eq_ignore_ascii_case("captions")
@@ -105,13 +106,15 @@ fn review_captions(el: &Element) -> bool {
 /// Inert video can remain visible, but an inactive control has no pointer
 /// target and is [exempt from text contrast](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html#inactive-controls).
 #[derive(Default, Clone, Copy)]
-pub(super) struct Visibility {
+pub(super) struct ContentScope {
     hidden: bool,
     inert: bool,
+    form: Fieldset,
+    editable: bool,
 }
 
-impl Visibility {
-    pub(super) fn enter(self, el: &Element) -> Self {
+impl ContentScope {
+    pub(super) fn enter(&mut self, el: &Element) -> Self {
         // A conditional attribute may be removed, for example when a
         // dialog opens. Keep checking the content of those states.
         let present = |key| {
@@ -120,17 +123,48 @@ impl Visibility {
                 Some(Attribute::Static { .. } | Attribute::Bool { .. })
             )
         };
+        let tag = el.name.as_markup_str();
+        let template = tag.eq_ignore_ascii_case("template");
+        // [Template contents](https://html.spec.whatwg.org/multipage/scripting.html#template-contents)
+        // form a separate tree. A disabled fieldset outside a declarative
+        // shadow root cannot disable controls inside it.
+        let form = if template {
+            Default::default()
+        } else {
+            // Preserve the first [legend](https://html.spec.whatwg.org/multipage/form-elements.html#attr-fieldset-disabled)
+            // across siblings, including fragments and hidden legends.
+            self.form.enter(
+                tag,
+                tag.eq_ignore_ascii_case("fieldset") && present("disabled"),
+            )
+        };
         Self {
-            hidden: self.hidden || el.name == "template" || present("hidden"),
+            form,
+            editable: !template && editable(el, self.editable),
+            hidden: self.hidden || template || present("hidden"),
             inert: self.inert || present("inert"),
         }
+    }
+
+    /// A listbox can be the [editing host](https://html.spec.whatwg.org/multipage/interaction.html#editing-host)
+    /// itself. When the host is outside, a link may instead be ordinary text.
+    pub(super) fn listbox_has_focus_target(self, parent: Self, el: &Element) -> bool {
+        // The tabindex can be supplied by a Rust expression.
+        attribute(el, "tabindex").is_some()
+            || (!parent.editable
+                && (self.editable
+                    || matches!(
+                        attribute(el, "contenteditable"),
+                        Some(Attribute::Dynamic { .. })
+                    )))
+            || has_roving_option(el, self.form, self.editable)
     }
 
     pub(super) fn review(self, el: &Element, mut hint: impl FnMut(Span, &'static str, &str, &str)) {
         if self.hidden || attribute(el, "-a11y-ok").is_some() {
             return;
         }
-        if el.name == "video" && review_captions(el) {
+        if el.name.as_markup_str().eq_ignore_ascii_case("video") && review_captions(el) {
             hint(
                 el.name.span(),
                 "a11y/video-captions",
@@ -204,11 +238,10 @@ fn review_spacing(style: &HashMap<&str, &str>, mut hint: impl FnMut(&'static str
 /// [SC 2.5.8](https://www.w3.org/TR/WCAG22/#target-size-minimum) has
 /// spacing, equivalent control, inline, user-agent and essential exceptions.
 fn inline_style(el: &Element, style: &str, mut hint: impl FnMut(&'static str, &str, &str)) {
-    if el
-        .attrs
-        .iter()
-        .any(|attr| matches!(attr_name(attr).as_markup_str(), "disabled" | "class"))
-    {
+    if el.attrs.iter().any(|attr| {
+        let name = attr_name(attr).as_markup_str();
+        name.eq_ignore_ascii_case("disabled") || name.eq_ignore_ascii_case("class")
+    }) {
         return;
     }
     let css = style.to_ascii_lowercase();
@@ -265,8 +298,8 @@ fn inline_style(el: &Element, style: &str, mut hint: impl FnMut(&'static str, &s
     }
 
     let target = match el.name.as_markup_str() {
-        "button" => true,
-        "a" => {
+        tag if tag.eq_ignore_ascii_case("button") => true,
+        tag if tag.eq_ignore_ascii_case("a") => {
             matches!(attribute(el, "href"), Some(Attribute::Static { .. }))
                 && matches!(
                     display,

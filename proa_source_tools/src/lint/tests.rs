@@ -2375,6 +2375,26 @@ fn css_accessibility_hints_only_review_literal_declarations() {
 }
 
 #[test]
+fn target_size_uses_html_case_rules_for_controls_and_exclusions() {
+    let source = r#"fn render() {
+    html_sync! {
+        <BUTTON STYLE="width:20px">"Save"</BUTTON>
+        <A HREF="/" style="display:block; height:18px">"Home"</A>
+        <BuTtOn DISABLED style="width:20px">"Save"</BuTtOn>
+        <button CLASS="wide" style="width:20px">"Go"</button>
+        <A href="/" style="height:18px">"Inline link"</A>
+        <A style="display:block; height:18px">"Placeholder"</A>
+    };
+}"#;
+    let lines = lint_file(Path::new("sample.rs"), source)
+        .into_iter()
+        .filter(|d| d.code == "a11y/target-size")
+        .map(|d| d.line)
+        .collect::<Vec<_>>();
+    assert_eq!(lines, [3, 4]);
+}
+
+#[test]
 fn role_advice_underlines_the_whole_attribute_in_the_cli() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("button.rs");
@@ -9995,6 +10015,9 @@ fn accessibility_caption_review_distinguishes_tracks_from_subtitles_and_opaque_s
         <div hidden><video src="/hidden.mp4" /></div>
         <template><video src="/inert-template.mp4" /></template>
         <video inert src="/visible.mp4" />
+        <VIDEO SRC="/clip.mp4" />
+        <video><SoUrCe src="/clip.mp4" /></video>
+        <video src="/clip.mp4"><TRACK KIND="captions" src="/en.vtt" /></video>
     };
     xml! { <video src="/movie" /> };
 }"#;
@@ -10003,7 +10026,7 @@ fn accessibility_caption_review_distinguishes_tracks_from_subtitles_and_opaque_s
         .filter(|d| d.code == "a11y/video-captions")
         .map(|d| d.line)
         .collect::<Vec<_>>();
-    assert_eq!(lines, [3, 4, 5, 15]);
+    assert_eq!(lines, [3, 4, 5, 15, 16, 17]);
 }
 
 #[test]
