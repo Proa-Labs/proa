@@ -248,6 +248,38 @@ fn a_key_handler_and_a_roving_option_can_control_a_listbox() {
 }
 
 #[test]
+fn a_hidden_list_cannot_supply_its_own_focus_target() {
+    let list = r#"<ul id="cities" role="listbox" aria-label="City" tabindex="0" style="visibility:hidden" on_keydown={keys}>
+        <li role="option" aria-selected="true" style="visibility:visible" on_mouseover={show}>"Paris"</li>
+    </ul>"#;
+    let controller = r#"<input role="combobox" aria-label="City" aria-expanded="true"
+        aria-controls="cities" aria-activedescendant={active} on_keydown={keys} />"#;
+    assert_eq!(codes(list), [HOVER]);
+    let inherited = list.replace(r#" style="visibility:hidden""#, "");
+    assert_eq!(
+        codes(&format!(
+            r#"<div style="visibility:hidden">{inherited}</div>"#
+        )),
+        [HOVER]
+    );
+    assert!(codes(&inherited).is_empty());
+    assert!(codes(&format!("{controller}{list}")).is_empty());
+    assert_eq!(
+        codes(&format!(
+            "{}{list}",
+            controller.replace("<input", r#"<input style="visibility:hidden""#)
+        )),
+        [HOVER]
+    );
+    assert!(codes(&list.replace("<li", r#"<li tabindex="0""#)).is_empty());
+    let wrapped = list.replace(
+        r#"style="visibility:visible" on_mouseover={show}>"Paris""#,
+        r#"tabindex="0"><span style="visibility:visible" on_mouseover={show}>"Paris"</span>"#,
+    );
+    assert_eq!(codes(&wrapped), [HOVER]);
+}
+
+#[test]
 fn a_sibling_can_handle_keys_for_its_own_options() {
     let controller = r#"<input role="combobox" aria-label="City" aria-expanded="true"
         aria-controls="cities" aria-activedescendant={active} on_keydown={keys} />"#;

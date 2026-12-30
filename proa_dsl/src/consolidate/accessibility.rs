@@ -675,7 +675,7 @@ fn contains_control(
             (children.visibility == InlineVisibility::Visible
                 && ((native_control(el) && (el.name != "label" || attr(el, "for").is_some()))
                     || keyboard_path(el)
-                    || scope.keys.handles(el)))
+                    || scope.keys.handles(el, children.visibility)))
                 || (!el.children.is_empty()
                     && contains_control(&el.children, &mut children, controlled))
         }
@@ -821,7 +821,7 @@ impl ClickScope {
         let keys = if el.children.is_empty() {
             CompositeKeys::default()
         } else {
-            self.keys.children(el, controlled)
+            self.keys.children(el, visibility, controlled)
         };
         Self {
             form,
@@ -846,7 +846,15 @@ impl CompositeKeys {
     /// [container with aria-activedescendant](https://www.w3.org/WAI/ARIA/apg/practices/keyboard-interface/#kbd_focus_activedescendant)
     /// or moves between [items with roving tabindex](https://www.w3.org/WAI/ARIA/apg/practices/keyboard-interface/#kbd_roving_tabindex).
     /// A nested composite needs its own handler, even for the same item role.
-    pub fn children(self, el: &Element, controlled: &impl Fn(&str) -> bool) -> Self {
+    /// A [hidden container](https://www.w3.org/TR/css-display-3/#visibility)
+    /// cannot receive focus. A visible item can still bubble keys up to it,
+    /// or a visible external controller can handle those keys.
+    pub fn children(
+        self,
+        el: &Element,
+        visibility: InlineVisibility,
+        controlled: &impl Fn(&str) -> bool,
+    ) -> Self {
         let role = value(el, "role");
         let items: &'static [&'static str] = match role
             .as_deref()
@@ -867,15 +875,19 @@ impl CompositeKeys {
         }
         Self {
             items,
-            container_focus: external || focus_target(el),
+            container_focus: external
+                || (visibility == InlineVisibility::Visible && focus_target(el)),
         }
     }
 
     /// In a native table with a grid role, [cells](https://www.w3.org/TR/html-aam-1.0/#el-td-gridcell),
     /// [headers](https://www.w3.org/TR/html-aam-1.0/#el-th-columnheader) and
     /// [rows](https://www.w3.org/TR/html-aam-1.0/#el-tr) have implicit roles.
-    pub fn handles(self, el: &Element) -> bool {
-        if self.items.is_empty() || !(self.container_focus || focus_target(el)) {
+    pub fn handles(self, el: &Element, visibility: InlineVisibility) -> bool {
+        if self.items.is_empty()
+            || !(self.container_focus
+                || (visibility == InlineVisibility::Visible && focus_target(el)))
+        {
             return false;
         }
         if attr(el, "role").is_none() {
@@ -905,7 +917,7 @@ impl ClickScope {
             || native_control(el)
             || el.name == "dialog"
             || keyboard_path(el)
-            || self.keys.handles(el)
+            || self.keys.handles(el, children.visibility)
             || delegates_click(el, children, controlled)
         {
             return None;

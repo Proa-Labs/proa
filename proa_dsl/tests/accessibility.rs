@@ -361,6 +361,19 @@ fn composite_keyboard_handlers_only_cover_their_own_items() {
 }
 
 #[test]
+fn a_visible_option_needs_a_reachable_keyboard_target() {
+    let list = r#"<ul id="cities" role="listbox" aria-label="City" tabindex="0" style="visibility:hidden" on_keydown={keys}>
+        <li role="option" aria-selected="true" style="visibility:visible" on_click={pick}>"Paris"</li>
+    </ul>"#;
+    assert_eq!(hints(list), ["a11y/click-keyboard"]);
+    // A visible option can pass its keys up to a hidden listener.
+    assert!(hints(&list.replace("<li", r#"<li tabindex="0""#)).is_empty());
+    let input = r#"<input role="combobox" aria-label="City" aria-expanded="true"
+        aria-controls="cities" aria-activedescendant={active} on_keydown={keys} />"#;
+    assert!(hints(&format!("{input}{list}")).is_empty());
+}
+
+#[test]
 fn keyboard_controller_can_be_a_sibling_of_the_popup() {
     let popup = r#"<ul id="cities" role="listbox" aria-label="Cities">
         <li id="nyc" role="option" aria-selected="true" on_click={pick}>"New York"</li>

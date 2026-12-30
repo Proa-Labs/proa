@@ -194,7 +194,7 @@ fn walk(
                 // can use a text wrapper for its hover handler. Keep the
                 // item's keyboard path for that text, but never hand it to
                 // an independently focusable or explicitly named role.
-                events.scope.item_key = ancestor.keys.handles(el)
+                events.scope.item_key = ancestor.keys.handles(el, events.scope.visibility)
                     || (ancestor.item_key
                         && !events.focusable
                         && ["span", "strong", "em", "b", "i", "small", "div"]
@@ -213,7 +213,10 @@ fn walk(
                 if !el.children.is_empty() {
                     // A sibling combobox can still handle keys for a
                     // visible option inside a visibility:hidden listbox.
-                    events.scope.keys = ancestor.keys.children(el, controlled);
+                    events.scope.keys =
+                        ancestor
+                            .keys
+                            .children(el, events.scope.visibility, controlled);
                     walk(&el.children, controlled, &mut events.scope, report);
                 }
             }
