@@ -287,25 +287,7 @@ fn duplicate_ids(nodes: &[Node]) -> HashSet<String> {
                     if let Some(previous) = value(el, "id").and_then(|id| seen.replace(id)) {
                         duplicates.insert(previous);
                     }
-                    // Count the element itself but skip [template contents](https://html.spec.whatwg.org/multipage/scripting.html#template-contents)
-                    // and text-only content in a scripting-enabled document.
-                    if !el.children.is_empty()
-                        && ![
-                            "template",
-                            "script",
-                            "style",
-                            "title",
-                            "textarea",
-                            "iframe",
-                            "noscript",
-                            "noembed",
-                            "noframes",
-                            "xmp",
-                            "plaintext",
-                        ]
-                        .iter()
-                        .any(|name| el.name.as_markup_str().eq_ignore_ascii_case(name))
-                    {
+                    if !el.children.is_empty() && !super::separate_content(el) {
                         pending.push(&el.children);
                     }
                 }

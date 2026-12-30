@@ -314,6 +314,81 @@ pub(super) fn static_input_control(el: &Element) -> bool {
     }
 }
 
+/// [HTML §4.10.5.1.19](https://html.spec.whatwg.org/multipage/input.html#image-button-state-(type=image))
+/// requires an image button's own nonempty `alt` even with an ARIA label.
+/// [H36](https://www.w3.org/WAI/WCAG22/Techniques/html/H36) describes how
+/// action text can meet [WCAG 1.1.1](https://www.w3.org/TR/WCAG22/#non-text-content).
+/// A plain image can be decorative. Prefer the empty string over spaces
+/// ([H67](https://www.w3.org/WAI/WCAG22/Techniques/html/H67)).
+fn alternative(el: &Element, tag: &str) -> Option<Finding> {
+    let image = tag.eq_ignore_ascii_case("img");
+    if !image && !tag.eq_ignore_ascii_case("input") {
+        return None;
+    }
+    // Missing attributes and bare `alt` already have HTML diagnostics.
+    let Attribute::Static { value: alt, .. } = attr(el, "alt")? else {
+        return None;
+    };
+    let text = alt.value();
+    if !text.trim().is_empty() {
+        return None;
+    }
+    let span = alt.span();
+    if image {
+        return (!text.is_empty() && !named(el) && !presentational_image(el)).then_some(Finding {
+            span,
+            code: "a11y/image-alt",
+            message: "the image alternative contains only whitespace",
+            help: "Describe the purpose. Use alt=\"\" only for decoration that does not name a control (WCAG 1.1.1, H67).",
+        });
+    }
+    value(el, "type")?
+        .eq_ignore_ascii_case("image")
+        .then_some(Finding {
+            span,
+            code: "a11y/image-button-alt",
+            message: "an image button needs a nonempty alt label",
+            help: "Name the action, for example alt=\"Search\" (HTML §4.10.5.1.19, H36).",
+        })
+}
+
+/// [Presentational role conflicts](https://www.w3.org/TR/wai-aria-1.2/#conflict_resolution_presentation_none)
+/// can restore an image to the accessibility tree. Treat possible focus,
+/// global ARIA or role fallbacks as uncertain. Only ignore a clearly
+/// presentational image when checking the name of its ancestor.
+pub fn presentational_image(el: &Element) -> bool {
+    el.name.as_markup_str().eq_ignore_ascii_case("img")
+        && value(el, "role").is_some_and(|role| {
+            let role = role.trim_ascii();
+            role.eq_ignore_ascii_case("presentation") || role.eq_ignore_ascii_case("none")
+        })
+        && !el.attrs.iter().any(|a| {
+            let (Attribute::Static { name, .. }
+            | Attribute::Dynamic { name, .. }
+            | Attribute::Bool { name }) = a;
+            let key = name.as_markup_str();
+            key.get(..5)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("aria-"))
+                || ["tabindex", "contenteditable", "usemap"]
+                    .iter()
+                    .any(|k| key.eq_ignore_ascii_case(k))
+        })
+}
+
+fn contains_presentational_image(nodes: &[Node]) -> bool {
+    nodes.iter().any(|node| match node {
+        Node::Fragment(children) => contains_presentational_image(children),
+        Node::Element(el)
+            if !hidden(el)
+                && !aria_hidden(el)
+                && !el.name.as_markup_str().eq_ignore_ascii_case("template") =>
+        {
+            presentational_image(el) || contains_presentational_image(&el.children)
+        }
+        _ => false,
+    })
+}
+
 fn hidden(el: &Element) -> bool {
     // Dynamic hidden/inert can flip at runtime. A toggle whose two labels
     // alternate visibility still has a possible name.
@@ -335,6 +410,7 @@ fn content(nodes: &[Node]) -> bool {
 // https://html.spec.whatwg.org/multipage/forms.html#the-label-element
 fn has_content(nodes: &[Node], in_label: bool) -> bool {
     nodes.iter().any(|node| match node {
+        Node::Element(el) if presentational_image(el) => false,
         Node::Text(s) => !s.value().trim().is_empty(),
         Node::Block(_) => true,
         Node::Fragment(children) => has_content(children, in_label),
@@ -362,6 +438,92 @@ fn svg_title(nodes: &[Node]) -> bool {
     })
 }
 
+/// [Template contents](https://html.spec.whatwg.org/multipage/scripting.html#template-contents)
+/// belong to a separate tree. In a scripting-enabled HTML document,
+/// [text-only elements](https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-inbody)
+/// cannot contribute controls or IDs through apparent child markup.
+fn separate_content(el: &Element) -> bool {
+    [
+        "template",
+        "script",
+        "style",
+        "title",
+        "textarea",
+        "iframe",
+        "noscript",
+        "noembed",
+        "noframes",
+        "xmp",
+        "plaintext",
+    ]
+    .iter()
+    .any(|tag| el.name.as_markup_str().eq_ignore_ascii_case(tag))
+}
+
+/// The [labelable elements](https://html.spec.whatwg.org/multipage/forms.html#category-label)
+/// we can identify statically. A dynamic input type may resolve to
+/// `hidden`, so it cannot rule out a later control as the target.
+pub fn static_labelable(el: &Element) -> bool {
+    let tag = el.name.as_markup_str();
+    [
+        "button", "meter", "output", "progress", "select", "textarea",
+    ]
+    .iter()
+    .any(|name| tag.eq_ignore_ascii_case(name))
+        || (tag.eq_ignore_ascii_case("input") && static_input_control(el))
+}
+
+/// A [label without `for`](https://html.spec.whatwg.org/multipage/forms.html#the-label-element)
+/// belongs to its first labelable descendant in tree order. Determine that
+/// target before skipping hidden or inert subtrees. An `input hidden` still
+/// takes the label, while [`type="hidden"`](https://html.spec.whatwg.org/multipage/input.html#hidden-state-(type=hidden))
+/// cannot. Template contents and text-only markup supply no controls.
+pub fn first_labelable(nodes: &[Node]) -> Option<&Element> {
+    WrappingLabel::find(nodes).ordinary
+}
+
+/// [noscript](https://html.spec.whatwg.org/multipage/scripting.html#the-noscript-element)
+/// can introduce an earlier control only when scripting is disabled. In
+/// one tree walk, keep the first such fallback and the first ordinary
+/// control. Accept a control named in at least one mode. When both render,
+/// the ordinary control may still need its own explicit label.
+#[derive(Clone, Copy, Default)]
+struct WrappingLabel<'a> {
+    ordinary: Option<&'a Element>,
+    fallback: Option<&'a Element>,
+}
+
+impl<'a> WrappingLabel<'a> {
+    fn find(nodes: &'a [Node]) -> Self {
+        let mut label = Self::default();
+        label.ordinary = label.search(nodes);
+        label
+    }
+
+    fn search(&mut self, nodes: &'a [Node]) -> Option<&'a Element> {
+        nodes.iter().find_map(|node| match node {
+            Node::Fragment(children) => self.search(children),
+            Node::Element(el) if static_labelable(el) => Some(el),
+            Node::Element(el) => {
+                let tag = el.name.as_markup_str();
+                if self.fallback.is_none() && tag.eq_ignore_ascii_case("noscript") {
+                    self.fallback = first_labelable(&el.children);
+                }
+                if tag.eq_ignore_ascii_case("label") || separate_content(el) {
+                    return None;
+                }
+                self.search(&el.children)
+            }
+            _ => None,
+        })
+    }
+
+    fn names(self, el: &Element) -> bool {
+        self.ordinary.is_some_and(|target| std::ptr::eq(el, target))
+            || self.fallback.is_some_and(|target| std::ptr::eq(el, target))
+    }
+}
+
 /// [HTML §4.10.4](https://html.spec.whatwg.org/multipage/forms.html#the-label-element)
 /// associates a wrapping label with its first labelable descendant. Explicit
 /// labels can follow the control or appear in sibling fragments, so index
@@ -376,8 +538,8 @@ impl Labels {
     fn collect(&mut self, nodes: &[Node]) {
         for node in nodes {
             match node {
-                Node::Element(el) if el.name.as_markup_str() != "template" => {
-                    if el.name.as_markup_str() == "label"
+                Node::Element(el) if !el.name.as_markup_str().eq_ignore_ascii_case("template") => {
+                    if el.name.as_markup_str().eq_ignore_ascii_case("label")
                         && (has_content(&el.children, true) || named(el))
                     {
                         match attr(el, "for") {
@@ -496,8 +658,7 @@ impl Template<'_> {
                         return None;
                     }
                     match value(el, "type").unwrap_or_default().to_ascii_lowercase().as_str() {
-                        "hidden" | "reset" | "submit" => return None,
-                        "image" if has_text(el, "alt") => return None,
+                        "hidden" | "reset" | "submit" | "image" => return None,
                         "button" if has_text(el, "value") => return None,
                         _ => {}
                     }
@@ -547,6 +708,15 @@ impl Template<'_> {
                 ("a11y/empty-heading", "this heading appears empty",
                  "Give the heading text that describes the section (WCAG 2.4.6)."),
             _ => return None,
+        };
+        let help = if matches!(
+            code,
+            "a11y/link-name" | "a11y/button-name" | "a11y/empty-heading"
+        ) && contains_presentational_image(&el.children)
+        {
+            "An image with role=none or presentation cannot supply the name here. Add text or remove the presentational role and supply meaningful alt text (WCAG 1.1.1)."
+        } else {
+            help
         };
         Some(Finding {
             span: el.name.span(),
@@ -957,7 +1127,7 @@ mod table;
 #[derive(Clone, Copy, Default)]
 struct Scope<'a> {
     clicks: ClickScope,
-    wrapping_label_used: Option<&'a Cell<bool>>,
+    label: WrappingLabel<'a>,
     concealed: bool,
     page: document::Context,
     in_svg: bool,
@@ -972,10 +1142,10 @@ pub fn visit(
     root: &HtmlRoot,
     mut report: impl FnMut(Finding) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
-    fn walk(
+    fn walk<'a>(
         t: &Template<'_>,
-        nodes: &[Node],
-        scope: &mut Scope<'_>,
+        nodes: &'a [Node],
+        scope: &mut Scope<'a>,
         report: &mut impl FnMut(Finding) -> ControlFlow<()>,
     ) -> ControlFlow<()> {
         for node in nodes {
@@ -999,7 +1169,7 @@ pub fn visit(
                             .get_or_init(|| keyboard_targets(t.root, ClickScope::default()))
                             .contains(id)
                     });
-                    if tag == "template" {
+                    if tag.eq_ignore_ascii_case("template") {
                         continue;
                     }
                     let svg = scope.in_svg || tag == "svg";
@@ -1023,16 +1193,7 @@ pub fn visit(
                     }
                     let editable = editable(el, scope.editable);
                     let concealed = scope.concealed || aria_hidden(el);
-                    let wrapped = scope.wrapping_label_used.is_some_and(|used| {
-                        let labelable = match tag {
-                            "button" | "meter" | "output" | "progress" | "select" | "textarea" => {
-                                true
-                            }
-                            "input" => native_control(el),
-                            _ => false,
-                        };
-                        labelable && !used.replace(true)
-                    });
+                    let wrapped = scope.label.names(el);
                     // Table findings belong to cells. Suppressing a table
                     // must not suppress every cell inside it.
                     if tag.eq_ignore_ascii_case("table") && !concealed && !svg {
@@ -1050,6 +1211,7 @@ pub fn visit(
                         } else if !concealed {
                             if let Some(finding) = prohibited_name(el)
                                 .or_else(|| t.name_finding(el, tag, wrapped, svg))
+                                .or_else(|| alternative(el, tag))
                             {
                                 report(finding)?;
                             }
@@ -1068,17 +1230,20 @@ pub fn visit(
                     if el.children.is_empty() {
                         continue;
                     }
-                    let used = Cell::new(false);
-                    let label = if tag == "label" {
-                        (attr(el, "for").is_none()
-                            && (has_content(&el.children, true) || named(el)))
-                        .then_some(&used)
+                    let label = if tag.eq_ignore_ascii_case("label") {
+                        if !statically_present(el, "for")
+                            && (has_content(&el.children, true) || named(el))
+                        {
+                            WrappingLabel::find(&el.children)
+                        } else {
+                            WrappingLabel::default()
+                        }
                     } else {
-                        scope.wrapping_label_used
+                        scope.label
                     };
                     let mut children = Scope {
                         clicks,
-                        wrapping_label_used: label,
+                        label,
                         concealed,
                         page,
                         in_svg: child_svg,

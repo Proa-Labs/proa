@@ -32,6 +32,7 @@ mod async_templates;
 pub mod content;
 use crate::diagnostic::frames;
 mod head_lifecycle;
+mod label_sources;
 pub mod live;
 mod predicates;
 mod relationships;
@@ -4352,6 +4353,7 @@ fn lint_template_accessibility(
         emit(finding.span, finding.code, finding.message, finding.help);
         std::ops::ControlFlow::Continue(())
     });
+    label_sources::check(&root.nodes, &mut emit);
     let mut listboxes = Vec::new();
     let mut controlled_ids = HashSet::new();
     for node in &root.nodes {
