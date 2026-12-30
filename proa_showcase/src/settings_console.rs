@@ -132,6 +132,7 @@ impl<'a, L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for SettingsPanel<'a> {
         let billing_selected = signal(false);
         let security_selected = signal(false);
         let panel_title = signal("Workspace overview");
+        let panel_label_id = signal("settings-tab-overview");
 
         let row_one_class = signal("settings-row settings-row--selected");
         let row_two_class = signal("settings-row");
@@ -186,6 +187,8 @@ impl<'a, L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for SettingsPanel<'a> {
                     <div class="settings-tabs" role="tablist" aria-label="Settings groups">
                         <button
                             type="button"
+                            id="settings-tab-overview"
+                            aria_controls="settings-group-panel"
                             role="tab"
                             class={overview_class.get()}
                             data_state={overview_state.get()}
@@ -201,12 +204,15 @@ impl<'a, L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for SettingsPanel<'a> {
                                     billing_selected.set(false);
                                     security_selected.set(false);
                                     panel_title.set("Workspace overview");
+                                    panel_label_id.set("settings-tab-overview");
                                 }}
                         >
                             "Overview"
                         </button>
                         <button
                             type="button"
+                            id="settings-tab-billing"
+                            aria_controls="settings-group-panel"
                             role="tab"
                             class={billing_class.get()}
                             data_state={billing_state.get()}
@@ -222,12 +228,15 @@ impl<'a, L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for SettingsPanel<'a> {
                                     billing_selected.set(true);
                                     security_selected.set(false);
                                     panel_title.set("Billing controls");
+                                    panel_label_id.set("settings-tab-billing");
                                 }}
                         >
                             "Billing"
                         </button>
                         <button
                             type="button"
+                            id="settings-tab-security"
+                            aria_controls="settings-group-panel"
                             role="tab"
                             class={security_class.get()}
                             data_state={security_state.get()}
@@ -243,12 +252,18 @@ impl<'a, L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for SettingsPanel<'a> {
                                     billing_selected.set(false);
                                     security_selected.set(true);
                                     panel_title.set("Security posture");
+                                    panel_label_id.set("settings-tab-security");
                                 }}
                         >
                             "Security"
                         </button>
                     </div>
-                    <section class="settings-card" role="tabpanel">
+                    <section
+                        id="settings-group-panel"
+                        class="settings-card"
+                        role="tabpanel"
+                        aria_labelledby={panel_label_id.get()}
+                    >
                         <div class="settings-card__head">
                             <div>
                                 <span>"Current group"</span>

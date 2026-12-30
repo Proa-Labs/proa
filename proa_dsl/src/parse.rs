@@ -658,7 +658,7 @@ fn parse_markup_name(
     let mut raw_parts = vec![tag_part_to_storage(&first)];
     let mut storage_parts = raw_parts.clone();
 
-    parse_dash_name_tail(
+    let last_part = parse_dash_name_tail(
         input,
         mode,
         allow_numeric_dash_parts,
@@ -695,6 +695,14 @@ fn parse_markup_name(
     let legacy_ident = if storage_parts.len() == 1 {
         first
     } else {
+        // In source tools, underline all of `aria-pressed`, including the
+        // hyphen. On stable procedural macro spans join can be unavailable,
+        // so preserve the original location in that case.
+        let span = if mode == ParseMode::Html && allow_numeric_dash_parts {
+            last_part.and_then(|last| span.join(last)).unwrap_or(span)
+        } else {
+            span
+        };
         Ident::new(&storage_parts.join("_"), span)
     };
 
@@ -713,7 +721,8 @@ fn parse_dash_name_tail(
     allow_numeric_dash_parts: bool,
     raw_parts: &mut Vec<String>,
     storage_parts: &mut Vec<String>,
-) -> Result<()> {
+) -> Result<Option<proc_macro2::Span>> {
+    let mut last = None;
     while input.peek(Token![-]) && !input.peek2(Token![>]) {
         let fork = input.fork();
         fork.parse::<Token![-]>()?;
@@ -732,11 +741,13 @@ fn parse_dash_name_tail(
         input.parse::<Token![-]>()?;
         if allow_numeric_dash_parts && input.peek(LitInt) {
             let lit = input.parse::<LitInt>()?;
+            last = Some(lit.span());
             let part = lit.to_string();
             raw_parts.push(part.clone());
             storage_parts.push(part);
         } else {
             let ident = input.call(Ident::parse_any)?;
+            last = Some(ident.span());
             let part = tag_part_to_storage(&ident);
             raw_parts.push(part.clone());
             storage_parts.push(part);
@@ -750,5 +761,5 @@ fn parse_dash_name_tail(
         ));
     }
 
-    Ok(())
+    Ok(last)
 }

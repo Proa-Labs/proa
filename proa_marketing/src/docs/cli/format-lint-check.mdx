@@ -3,7 +3,7 @@ title: proa fmt / lint / check
 description: Format macro bodies, run lints, and gate CI.
 ---
 
-`rustfmt` formats Rust syntax, but it does not understand Proa template macro bodies. Use `proa fmt` for the inside of `html!`, `html_sync!`, `xml!`, `xml_sync!`, `md!`, and `md_sync!`.
+Use `rustfmt` for Rust syntax and `proa fmt` for the inside of `html!`, `html_sync!`, `html_send!`, `xml!`, `xml_sync!`, `md!`, and `md_sync!`. Support for `html_send!` in `proa fmt` and `proa lint` was added after `proa-cli` 0.2.6.
 
 ## Format
 
