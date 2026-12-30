@@ -689,6 +689,40 @@ fn custom_field_values_and_wrapping_labels_do_not_name_a_div() {
 }
 
 #[test]
+fn explicit_form_and_table_names_follow_the_published_aria_version() {
+    for source in [
+        r#"<div role="table"></div>"#,
+        r#"<form role="form"></form>"#,
+        r#"<div role="future form"></div>"#,
+    ] {
+        let result = check(source);
+        let names = result
+            .warnings
+            .iter()
+            .filter(|w| w.title == "a11y/widget-name")
+            .collect::<Vec<_>>();
+        assert_eq!(names.len(), 1, "{source}");
+        assert!(
+            names[0].message.contains("1.2") && names[0].message.contains("1.3 draft"),
+            "{source}"
+        );
+    }
+    for source in [
+        r#"<form></form>"#,
+        r#"<table><tr><td>"1"</td></tr></table>"#,
+        r#"<table role="table"><caption>"Orders"</caption></table>"#,
+        r#"<div role="table" aria-label="Orders"></div>"#,
+        r#"<form role="form" aria-labelledby="search"></form>"#,
+        r#"<div role="form" aria-label={label}></div>"#,
+    ] {
+        assert!(
+            !hints(source).iter().any(|h| h == "a11y/widget-name"),
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn static_active_descendant_needs_a_focus_path() {
     assert_eq!(
         hints(r#"<div role="listbox" aria-label="Size" aria-activedescendant="first"/>"#),

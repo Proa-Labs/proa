@@ -145,6 +145,8 @@ For a chart drawn with SVG, place a descriptive [`title` directly inside the gra
 
 After `proa` 0.4.6, the compiler recognizes 82 concrete [WAI-ARIA 1.2 roles](https://www.w3.org/TR/wai-aria-1.2/#role_definitions), 41 [publishing roles](https://www.w3.org/TR/dpub-aria-1.1/#role_definitions), and three [graphics roles](https://www.w3.org/TR/graphics-aria-1.0/#role_definitions). It accepts [`image` as a synonym of `img`](https://www.w3.org/TR/html-aria/#el-img).
 
+The name warning follows WAI-ARIA 1.2 for explicit [form](https://www.w3.org/TR/wai-aria-1.2/#form) and [table](https://www.w3.org/TR/wai-aria-1.2/#table) roles. That version requires a name. The 1.3 draft recommends one for [forms](https://www.w3.org/TR/2026/WD-wai-aria-1.3-20260604/#form) and [tables](https://www.w3.org/TR/2026/WD-wai-aria-1.3-20260604/#table). This check skips native `<table>` elements and `<form>` elements without an explicit role.
+
 A space-separated role list provides [fallbacks](https://www.w3.org/TR/wai-aria-1.2/#introroles). Proa uses the first role it recognizes. For example, a browser that does not recognize `graphics-symbol` can fall back to `img`. Give the symbol its own accessible name.
 
 ```rust

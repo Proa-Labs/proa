@@ -429,6 +429,14 @@ impl Template<'_> {
     ///   [label](https://html.spec.whatwg.org/multipage/forms.html#the-label-element)
     ///   cannot label a plain div. A [graphics symbol](https://www.w3.org/TR/graphics-aria-1.0/#graphics-symbol)
     ///   also requires a name even if it contains drawing instructions.
+    /// - The WAI-ARIA 1.2 Recommendation requires names for explicit
+    ///   [form](https://www.w3.org/TR/wai-aria-1.2/#form) and
+    ///   [table](https://www.w3.org/TR/wai-aria-1.2/#table) roles.
+    ///   The 1.3 draft recommends names for both
+    ///   [forms](https://www.w3.org/TR/2026/WD-wai-aria-1.3-20260604/#form) and
+    ///   [tables](https://www.w3.org/TR/2026/WD-wai-aria-1.3-20260604/#table).
+    ///   Keep this advisory scoped to explicit roles. A native HTML
+    ///   table can also take its name from a caption.
     /// - [Technique H64](https://www.w3.org/WAI/WCAG22/Techniques/html/H64)
     ///   describes using `title` to identify an iframe.
     /// - Empty content warrants review under [SC 2.4.2 Page Titled](https://www.w3.org/TR/WCAG22/#page-titled),
@@ -507,8 +515,12 @@ impl Template<'_> {
                  "Use a native field with a visible <label>, or reference the visible label with aria-labelledby (WCAG 3.3.2, 4.1.2)."),
             _ if matches!(role, Some("application" | "listbox" | "radiogroup" | "region" | "tabpanel" | "dialog" | "alertdialog" | "tree" | "treegrid" | "grid" | "table" | "form"))
                 && matches!(tag, "div" | "span" | "ol" | "ul" | "section" | "nav" | "aside" | "form" | "dialog") =>
-                ("a11y/widget-name", "this role needs a name from the author",
-                 "Point aria-labelledby at a visible heading, tab or label, or provide an aria-label (WAI-ARIA 1.2 §5.4)."),
+                ("a11y/widget-name", "this explicit role has no apparent accessible name",
+                 if matches!(role, Some("form" | "table")) {
+                     "Use aria-labelledby or aria-label. WAI-ARIA 1.2 §5.4 requires a name for this role. The 1.3 draft recommends one."
+                 } else {
+                     "Point aria-labelledby at a visible heading, tab or label, or provide an aria-label (WAI-ARIA 1.2 §5.4)."
+                 }),
             _ if role == Some("img") && tag != "img" => ("a11y/image-name", "role=\"img\" has no apparent name",
                 "Provide an accessible text alternative with aria-label or aria-labelledby (WCAG 1.1.1)."),
             _ if matches!(role, Some("meter" | "progressbar" | "slider" | "spinbutton")) => (
