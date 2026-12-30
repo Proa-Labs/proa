@@ -9579,7 +9579,7 @@ fn accessibility_visibility_preserves_popup_discovery_and_skips_inactive_targets
     };
     html! {
         <div hidden><input aria-label="City" aria-controls="cities" aria-activedescendant={active} /></div>
-        <ul role="listbox" id="cities">{options}</ul>
+        <ul role="listbox" aria-label="City" id="cities">{options}</ul>
         <button inert style="width:20px;height:20px;color:#999;background:#fff;font-size:16px">"Save"</button>
         <div inert><button style="width:12px;height:12px;color:#999;background:#fff">"Send"</button></div>
         <div hidden><button style="width:12px;height:12px">"Buy"</button></div>
