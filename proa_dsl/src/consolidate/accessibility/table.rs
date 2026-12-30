@@ -168,17 +168,39 @@ fn invalid_scope(el: &Element, group_possible: bool) -> Option<Finding> {
     })
 }
 
+/// Respect [WAI-ARIA 1.2 §4.1 role fallbacks](https://www.w3.org/TR/wai-aria-1.2/#introroles).
+/// No recognized token leaves the native semantics in place. A browser
+/// supporting [DPUB](https://www.w3.org/TR/dpub-aria-1.1/) or
+/// [graphics](https://www.w3.org/TR/graphics-aria-1.0/) can ignore a later
+/// table role. On cells, allow a header fallback for browsers without
+/// that extension. In both cases, avoid a warning if support is uncertain.
+fn role_matches(el: &Element, native: &str, expected: &[&str]) -> bool {
+    let roles = value(el, "role").unwrap_or_default();
+    let role = roles
+        .split_ascii_whitespace()
+        .find(|token| {
+            super::super::VALID_ARIA_ROLES
+                .iter()
+                .any(|r| r.eq_ignore_ascii_case(token))
+                || (native == "table"
+                    && (token.eq_ignore_ascii_case("image")
+                        || ["doc-", "graphics-"].iter().any(|prefix| {
+                            token
+                                .get(..prefix.len())
+                                .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+                        })))
+        })
+        .unwrap_or(native);
+    expected.iter().any(|r| r.eq_ignore_ascii_case(role))
+}
+
 /// Use a native `th` for [HTML header IDs](https://html.spec.whatwg.org/multipage/tables.html#attr-tdth-headers).
 /// For accessibility advice, also allow a data cell that may expose an
 /// explicit header role, as in [ACT a25f45](https://www.w3.org/WAI/standards-guidelines/act/rules/a25f45/).
 fn possible_header(el: &Element) -> bool {
     el.name.as_markup_str().eq_ignore_ascii_case("th")
         || matches!(attr(el, "role"), Some(Attribute::Dynamic { .. }))
-        || value(el, "role").is_some_and(|roles| {
-            roles
-                .split_ascii_whitespace()
-                .any(|role| matches!(role, "columnheader" | "rowheader"))
-        })
+        || role_matches(el, "cell", &["columnheader", "rowheader"])
 }
 
 struct Link {
@@ -254,8 +276,8 @@ pub(super) fn check(
     el: &Element,
     report: &mut impl FnMut(Finding) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
-    if attr(el, "role").is_some()
-        && !value(el, "role").is_some_and(|r| matches!(r.as_str(), "table" | "grid" | "treegrid"))
+    if matches!(attr(el, "role"), Some(Attribute::Dynamic { .. }))
+        || !role_matches(el, "table", &["table", "grid", "treegrid"])
     {
         return ControlFlow::Continue(());
     }

@@ -140,7 +140,7 @@ For more complex tables, you can [name headers by ID](https://www.w3.org/WAI/WCA
 - `a11y/table-scope` checks that `scope` belongs to a `<th>` and uses `col`, `row`, `colgroup` or `rowgroup`. Use `scope="colgroup"` only for columns in a `<colgroup>`.
 - `a11y/table-column` flags a heading with no apparent data cell in simple tables with one header row and only data cells below it. Explicit `headers` lists take precedence over column position.
 
-A Rust slot that can add rows or headers makes missing IDs uncertain. Spanning cells, dynamic structure and multiple header levels can also make column positions uncertain. Check the rendered associations with a screen reader, especially after filtering or sorting. These warnings help with [WCAG 1.3.1](https://www.w3.org/TR/WCAG22/#info-and-relationships).
+Proa also checks a `<table>` whose first recognized role is `grid`, `treegrid` or `table`. A Rust slot that can add rows or headers makes missing IDs uncertain. Spanning cells, dynamic structure and multiple header levels can also make column positions uncertain. Check the rendered associations with a screen reader, especially after filtering or sorting. If a warning is a false alarm, put `_a11y_ok` on the reported cell. A marker on the table leaves its cells checked. These warnings help with [WCAG 1.3.1](https://www.w3.org/TR/WCAG22/#info-and-relationships).
 
 ### How the name checks work
 

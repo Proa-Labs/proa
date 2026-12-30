@@ -38,6 +38,62 @@ fn headers_are_case_sensitive_and_local_to_the_table() {
 }
 
 #[test]
+fn use_the_first_role_instead_of_comparing_the_whole_attribute() {
+    for role in [
+        "",
+        "  ",
+        "grid table",
+        "table ",
+        "\ttreegrid  grid",
+        "table presentation",
+    ] {
+        let source = format!(
+            r#"<table role="{role}"><tr><th scope="column">"Fare"</th><td headers="missing">"15"</td></tr></table>"#
+        );
+        assert_eq!(
+            hints(&source),
+            ["a11y/table-scope", "a11y/table-headers"],
+            "{source}"
+        );
+    }
+    for source in [
+        r#"<table role="presentation table"><tr><td headers="missing">"15"</td></tr></table>"#,
+        r#"<table role={mode}><tr><td headers="missing">"15"</td></tr></table>"#,
+        r#"<table><tr><td id="fare" role="rowheader cell">"Fare"</td><td headers="fare">"15"</td></tr></table>"#,
+        r#"<table><tr><td id="fare" _a11y_ok role="doc-example columnheader">"Fare"</td><td headers="fare">"15"</td></tr></table>"#,
+    ] {
+        assert!(hints(source).is_empty(), "{source}");
+    }
+    assert_eq!(
+        hints(
+            r#"<table><tr><td id="fare" role="cell rowheader">"Fare"</td><td headers="fare">"15"</td></tr></table>"#
+        ),
+        ["a11y/table-headers"]
+    );
+}
+
+#[test]
+fn table_hints_follow_the_first_recognized_table_role() {
+    // Exercise the source-hint pass independently of role validation.
+    for (role, expected) in [
+        ("future-role grid", true),
+        ("future-role presentation table", false),
+        ("GRID TABLE", true),
+        ("doc-chapter table", false),
+    ] {
+        let source =
+            format!(r#"<table role="{role}"><tr><td headers="missing">"15"</td></tr></table>"#);
+        let mut found = false;
+        let _ =
+            proa_dsl::consolidate::accessibility::visit(&parse_str(&source).unwrap(), |finding| {
+                found |= finding.code == "a11y/table-headers";
+                std::ops::ControlFlow::Continue(())
+            });
+        assert_eq!(found, expected, "{role}");
+    }
+}
+
+#[test]
 fn valid_relationships_can_span_groups_and_refer_forward_or_across_fragments() {
     for source in [
         r#"<table><tr><td headers="row col">"15"</td><th id="row" scope="ROW">"June"</th><th id="col">"Price"</th></tr></table>"#,
