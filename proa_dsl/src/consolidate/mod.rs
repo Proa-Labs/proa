@@ -2153,7 +2153,7 @@ fn aria_constraint(attr: &str, value: &str, attrs: &ElementAttrs) -> Option<&'st
                 && matches!(
                     attrs
                         .static_value("role")
-                        .and_then(|s| s.split_ascii_whitespace().next()),
+                        .and_then(accessibility::first_recognized_role),
                     Some("radio" | "menuitemradio" | "switch")
                 ) =>
         {
@@ -2161,20 +2161,6 @@ fn aria_constraint(attr: &str, value: &str, attrs: &ElementAttrs) -> Option<&'st
         }
         _ => None,
     }
-}
-
-/// Use the [BCP 47 grammar (RFC 5646 §2.1)](https://www.rfc-editor.org/rfc/rfc5646.html#section-2.1)
-/// to rule out impossible subtag shapes such as `en_US`. The [HTML `lang` attribute](https://html.spec.whatwg.org/multipage/dom.html#attr-lang)
-/// supports [WCAG 3.1.1 Language of Page](https://www.w3.org/TR/WCAG22/#language-of-page)
-/// and [SC 3.1.2 Language of Parts](https://www.w3.org/TR/WCAG22/#language-of-parts).
-/// Registry membership and language detection require separate checks.
-fn plausible_language_tag(tag: &str) -> bool {
-    let mut parts = tag.split('-');
-    let first = parts.next().unwrap_or_default();
-    ((2..=8).contains(&first.len())
-        || (matches!(first, "i" | "I" | "x" | "X") && tag.contains('-')))
-        && first.bytes().all(|b| b.is_ascii_alphabetic())
-        && parts.all(|p| (1..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
 /// Subset of the [HTML-AAM §3.5 role mappings](https://www.w3.org/TR/html-aam-1.0/#html-element-role-mappings)
@@ -2222,19 +2208,31 @@ fn implicit_role(tag: &str, attrs: &ElementAttrs) -> Option<&'static str> {
             Some(_) => Some("img"),
             None => None,
         },
-        "input" => {
-            match attrs.static_value("type") {
-                Some("button") | Some("image") | Some("reset") | Some("submit") => Some("button"),
-                Some("checkbox") => Some("checkbox"),
-                Some("radio") => Some("radio"),
-                Some("range") => Some("slider"),
-                Some("number") => Some("spinbutton"),
-                Some("search") => Some("searchbox"),
-                Some("email") | Some("tel") | Some("text") | Some("url") | None => Some("textbox"),
-                Some("hidden") => None, // not exposed to accessibility tree
-                _ => None,
-            }
+        "input" => input_role(attrs.static_value("type")),
+        _ => None,
+    }
+}
+
+/// Known input roles without a list. HTML type keywords are ASCII case-insensitive.
+/// See [ARIA in HTML §4](https://www.w3.org/TR/html-aria/#el-input-text).
+fn input_role(kind: Option<&str>) -> Option<&'static str> {
+    let lower;
+    let kind = match kind {
+        Some(v) if v.bytes().any(|b| b.is_ascii_uppercase()) => {
+            lower = v.to_ascii_lowercase();
+            Some(lower.as_str())
         }
+        other => other,
+    };
+    match kind {
+        Some("button") | Some("image") | Some("reset") | Some("submit") => Some("button"),
+        Some("checkbox") => Some("checkbox"),
+        Some("radio") => Some("radio"),
+        Some("range") => Some("slider"),
+        Some("number") => Some("spinbutton"),
+        Some("search") => Some("searchbox"),
+        Some("email") | Some("tel") | Some("text") | Some("url") | None => Some("textbox"),
+        Some("hidden") => None, // not exposed to accessibility tree
         _ => None,
     }
 }
@@ -2305,12 +2303,17 @@ fn validate_a11y(
     // P0: ARIA role validation
     // -------------------------------------------------------------------
     if let Some((role_value, span)) = attrs.static_value_and_span("role") {
-        // Check each role in the value (space-separated token list)
-        for role in role_value.split_whitespace() {
+        // A later concrete fallback can serve browsers that do not know
+        // the first token. Authors still must not use abstract roles.
+        let recognized = accessibility::first_recognized_role(role_value);
+        for role in role_value.split_ascii_whitespace() {
             if errors.exhausted() {
                 return;
             }
-            if ABSTRACT_ARIA_ROLES.contains(&role) {
+            if ABSTRACT_ARIA_ROLES
+                .iter()
+                .any(|r| r.eq_ignore_ascii_case(role))
+            {
                 errors.push(syn::Error::new(
                     span,
                     diagnostic(
@@ -2320,11 +2323,18 @@ fn validate_a11y(
                         "WAI-ARIA 1.2 §5.4",
                     ),
                 ));
-            } else if !VALID_ARIA_ROLES.contains(&role) {
-                // Try to suggest a close match
+            } else if recognized.is_none() {
+                // Match beyond a shared namespace prefix. Otherwise the
+                // first suggestion for a mistyped doc-chapter is document.
+                let role_lower = role.to_ascii_lowercase();
+                let width = ["doc-", "graphics-"]
+                    .iter()
+                    .find(|prefix| role_lower.starts_with(**prefix))
+                    .map_or(3, |prefix| prefix.len() + 3);
                 let suggestion = VALID_ARIA_ROLES
                     .iter()
-                    .filter(|r| similar_prefix(role, r, 3))
+                    .chain(EXTENDED_ARIA_ROLES)
+                    .filter(|r| similar_prefix(&role_lower, r, width))
                     .take(3)
                     .map(|r| format!("\"{r}\""))
                     .collect::<Vec<_>>();
@@ -2338,7 +2348,7 @@ fn validate_a11y(
                     diagnostic(
                         &format!("a11y: \"{role}\" is not a valid ARIA role"),
                         "screen readers rely on valid roles to convey element semantics — an unrecognized role is ignored",
-                        &format!("use one of the 82 roles defined in WAI-ARIA 1.2.{hint}"),
+                        &format!("use a concrete ARIA role or supply a recognized fallback.{hint}"),
                         "WAI-ARIA 1.2 §5.4",
                     ),
                 ));
@@ -2346,7 +2356,7 @@ fn validate_a11y(
         }
 
         // P1: Required ARIA attributes per role
-        let first_role = role_value.split_whitespace().next().unwrap_or("");
+        let first_role = recognized.unwrap_or("");
         if let Some(required) = required_aria_attrs_for_role(first_role) {
             for req_attr in required {
                 if errors.exhausted() {
@@ -2576,46 +2586,11 @@ fn validate_a11y(
         }
     }
 
-    // -------------------------------------------------------------------
-    // WCAG 3.1.1 https://www.w3.org/TR/WCAG22/#language-of-page
-    // HTML defines the empty string as an unknown language.
-    // https://html.spec.whatwg.org/multipage/dom.html#attr-lang
-    // -------------------------------------------------------------------
-    if tag == "html"
-        && (!attrs.has("lang")
-            || attrs
-                .static_value("lang")
-                .is_some_and(|v| !plausible_language_tag(v)))
-    {
-        warnings.push(emit_warning(
-            attrs
-                .static_value_and_span("lang")
-                .map_or(span, |(_, value)| value),
-            "a11y: missing or malformed html language",
-            &warning_message(
-                "a11y: <html> needs a valid language tag in `lang`",
-                "add lang=\"en\" (or the appropriate BCP 47 language tag)",
-                "WCAG 3.1.1",
-            ),
-        ));
-        if errors.exhausted() {
-            return;
-        }
-    } else if tag != "html" {
-        // HTML permits lang="" to mark an unknown language. A declared
-        // language change still needs a usable BCP 47 tag for pronunciation.
-        // https://www.w3.org/TR/WCAG22/#language-of-parts
-        if let Some((lang, span)) = attrs.static_value_and_span("lang") {
-            if !lang.is_empty() && !plausible_language_tag(lang) {
-                warnings.push(emit_warning(
-                    span,
-                    "a11y: malformed language of a passage",
-                    &warning_message(
-                        "a11y: malformed `lang` on this passage",
-                        "use a BCP 47 language tag such as lang=\"pt-BR\"",
-                        "WCAG 3.1.2, RFC 5646 §2.1",
-                    ),
-                ));
+    if !warnings.exhausted() {
+        if let Some(finding) = accessibility::language(el) {
+            warnings.push(finding.warning());
+            if warnings.exhausted() {
+                return;
             }
         }
     }

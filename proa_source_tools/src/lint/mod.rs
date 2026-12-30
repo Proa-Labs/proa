@@ -35,6 +35,7 @@ mod head_lifecycle;
 mod label_sources;
 pub mod live;
 mod predicates;
+mod relationships;
 mod route_paths;
 mod rsjs_strategy;
 mod scope;
@@ -2719,11 +2720,7 @@ impl RsjsNamedClientLocalUsageCollector<'_> {
 }
 
 fn parse_rsjs_template_macro(mac: &syn::Macro) -> Option<HtmlRoot> {
-    let dialect = match mac.path.segments.last()?.ident.to_string().as_str() {
-        "html" | "html_sync" => MacroDialect::Html,
-        "xml" | "xml_sync" => MacroDialect::Xml,
-        _ => return None,
-    };
+    let dialect = markup_macro_dialect(&mac.path)?;
     parse_markup_tokens(dialect, mac.tokens.clone()).ok()
 }
 
@@ -4360,8 +4357,28 @@ fn lint_template_accessibility(
     let mut listboxes = Vec::new();
     let mut controlled_ids = HashSet::new();
     for node in &root.nodes {
-        collect_listbox_accessibility(node, &mut listboxes, &mut controlled_ids);
+        collect_accessibility(
+            node,
+            &mut listboxes,
+            &mut controlled_ids,
+            accessibility::Visibility::default(),
+            &mut emit,
+        );
     }
+
+    relationships::check(&root.nodes, |span, code, message, help| {
+        push_expr_diag_with_severity(
+            path,
+            SpanOrigin::Macro(inv),
+            diagnostics,
+            suppressions,
+            span,
+            Severity::Info,
+            code,
+            message,
+            help,
+        );
+    });
 
     for listbox in listboxes {
         if listbox.focusable
@@ -4386,6 +4403,20 @@ fn lint_template_accessibility(
             "add `aria-controls` on the input/button that controls this listbox, or make the listbox itself focusable with keyboard handling",
         );
     }
+
+    if let Some(span) = accessibility::missing_title(&root.nodes) {
+        push_expr_diag_with_severity(
+            path,
+            SpanOrigin::Macro(inv),
+            diagnostics,
+            suppressions,
+            span,
+            Severity::Info,
+            "a11y/missing-title",
+            "this document appears to be missing a <title>",
+            "For a standalone page, add a descriptive <title> in <head> to identify the browser tab (WCAG 2.4.2).",
+        );
+    }
 }
 
 struct ListboxAccessibility {
@@ -4395,18 +4426,27 @@ struct ListboxAccessibility {
     has_active_descendant: bool,
 }
 
-fn collect_listbox_accessibility(
+fn collect_accessibility(
     node: &Node,
     listboxes: &mut Vec<ListboxAccessibility>,
     controlled_ids: &mut HashSet<String>,
+    visibility: accessibility::Visibility,
+    emit: &mut impl FnMut(proc_macro2::Span, &'static str, &str, &str),
 ) {
     match node {
         Node::Element(el) => {
+            // A listbox or its controller may start hidden and open on demand.
+            // Visibility affects content hints, not controller discovery.
+            let visibility = visibility.enter(el);
+            visibility.review(el, &mut *emit);
             if let Some(id) = static_attr_value(el, "aria-controls") {
                 controlled_ids.extend(id.split_ascii_whitespace().map(str::to_owned));
             }
 
-            if static_attr_value(el, "role").as_deref() == Some("listbox")
+            if static_attr_value(el, "role")
+                .as_deref()
+                .and_then(proa_dsl::consolidate::accessibility::first_recognized_role)
+                == Some("listbox")
                 && !bool_attr_present(el, "_a11y_ok")
             {
                 listboxes.push(ListboxAccessibility {
@@ -4419,12 +4459,12 @@ fn collect_listbox_accessibility(
             }
 
             for child in &el.children {
-                collect_listbox_accessibility(child, listboxes, controlled_ids);
+                collect_accessibility(child, listboxes, controlled_ids, visibility, emit);
             }
         }
         Node::Fragment(children) => {
             for child in children {
-                collect_listbox_accessibility(child, listboxes, controlled_ids);
+                collect_accessibility(child, listboxes, controlled_ids, visibility, emit);
             }
         }
         Node::Text(_) | Node::Block(_) | Node::Doctype(_) | Node::XmlDeclaration(_) => {}
@@ -4440,21 +4480,6 @@ fn lint_element_correctness(
     suppressions: &SuppressionComments,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    if inv.dialect == MacroDialect::Html {
-        accessibility::inline_style(el, |code, message, help| {
-            push_expr_diag_with_severity(
-                path,
-                SpanOrigin::Macro(inv),
-                diagnostics,
-                suppressions,
-                el.name.span(),
-                Severity::Info,
-                code,
-                message,
-                help,
-            );
-        });
-    }
     if parent_tag.is_some_and(|parent| invalid_parent_child_pair(parent, &el.tag_str())) {
         push_expr_diag(
             path,
@@ -4468,6 +4493,21 @@ fn lint_element_correctness(
         );
     }
 
+    if inv.dialect == MacroDialect::Html {
+        if let Some(finding) = proa_dsl::consolidate::accessibility::language(el) {
+            push_expr_diag_with_severity(
+                path,
+                SpanOrigin::Macro(inv),
+                diagnostics,
+                suppressions,
+                finding.span,
+                Severity::Info,
+                finding.code,
+                finding.message,
+                finding.help,
+            );
+        }
+    }
     let mut seen = HashSet::new();
     for attr in &el.attrs {
         let name = attr_name(attr);

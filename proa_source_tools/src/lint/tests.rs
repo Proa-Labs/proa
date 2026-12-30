@@ -482,6 +482,47 @@ impl OtherTrait for NotRender {
 }
 
 #[test]
+fn send_template_head_writes_are_detected_in_slots_and_attributes() {
+    let source = r#"
+impl WebRenderSend for SendCard {
+    fn render_send(self, cx: &mut SendWebContext) -> RenderOutcome<impl Future<Output = Result<(), WriteError>> + Send> {
+        html_send! { <section>{cx.head_mut().title("Late")?}</section> };
+        proa::html_send! { <span title={cx.head_mut().description("Late")?} /> };
+        foreign::html_send! { {cx.head_mut().title("Foreign")?} };
+        crate::html_sync! { {cx.head_mut().title("Local")?} };
+        crate::templates::html! { {cx.head_mut().title("Nested")?} };
+        ::proa_macros::html_send! { {cx.head_mut().canonical("/also-late")?} }.render_send(cx)
+    }
+}
+"#;
+    let diagnostics = lint_file(Path::new("card.rs"), source);
+    assert_eq!(
+        codes_at(&diagnostics, "render/head-mutation-in-body"),
+        [4, 5, 7, 8, 9],
+        "{diagnostics:#?}"
+    );
+}
+
+#[test]
+fn send_body_does_not_suggest_switching_to_a_local_sync_template() {
+    let source = r#"
+impl WebRenderSend for SendCard {
+    fn render_send(self, cx: &mut SendWebContext) -> RenderOutcome<impl Future<Output = Result<(), WriteError>> + Send> {
+        html_send! { <p>"Done"</p> }.render_send(cx)
+    }
+}
+"#;
+    let diagnostics = lint_file(Path::new("card.rs"), source);
+    assert!(
+        diagnostics.iter().all(|d| !matches!(
+            d.code,
+            "render/async-unneeded" | "perf/async-html-static-subtree"
+        )),
+        "{diagnostics:#?}"
+    );
+}
+
+#[test]
 fn head_roles_in_suspense_and_inside_a_page_are_errors() {
     let source = r#"
 use crate::components::Card;
@@ -1887,6 +1928,366 @@ impl<B: WriteBuf> WebRenderSync<::proa_core::NoLoader, B> for Page {
 }
 
 #[test]
+fn page_checks_point_to_language_values_and_complete_documents_only() {
+    let source = r#"fn render() {
+    html_sync! {
+        <html lang="English">
+            <head><meta charset="utf-8" /></head>
+            <body><p lang="zz">"Hello"</p></body>
+        </html>
+    };
+    html! { <html lang="en"><h1>"No title"</h1></html> };
+    xml_sync! { <html lang="English"><p lang="zz" /></html> };
+}"#;
+    let diagnostics = lint_file(Path::new("sample.rs"), source);
+    let mut hints = diagnostics
+        .iter()
+        .filter(|d| d.code.starts_with("a11y/"))
+        .map(|d| (d.line, d.column, d.code, d.severity))
+        .collect::<Vec<_>>();
+    hints.sort_by_key(|d| (d.0, d.1));
+    assert_eq!(
+        hints,
+        [
+            (3, 10, "a11y/missing-title", Severity::Info),
+            (3, 20, "a11y/page-language", Severity::Info),
+            (5, 27, "a11y/passage-language", Severity::Info),
+            (8, 14, "a11y/missing-title", Severity::Info),
+        ]
+    );
+}
+
+#[test]
+fn text_only_fallback_content_cannot_supply_a_document_title() {
+    // Check the HTML parser's scripting-enabled mode. In a template where
+    // a real head slot can supply a title, it still takes precedence.
+    for element in [
+        "noscript",
+        "xmp",
+        "noframes",
+        "noembed",
+        "plaintext",
+        "NOSCRIPT",
+    ] {
+        for fallback in ["{fallback}", r#"<title>"Fallback"</title>"#] {
+            let body = format!("<body><{element}>{fallback}</{element}></body>");
+            for (head, missing) in [("<head/>", true), ("<head>{cx.head()}</head>", false)] {
+                let source = format!(
+                    r#"fn render() {{ html_sync! {{ <html lang="en">{head}{body}</html> }}; }}"#
+                );
+                let diagnostics = lint_file(Path::new("sample.rs"), &source);
+                assert_eq!(
+                    diagnostics.iter().any(|d| d.code == "a11y/missing-title"),
+                    missing,
+                    "{source}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn plaintext_consumes_the_rest_of_the_document_even_across_elements() {
+    for (content, missing) in [
+        (
+            r#"<plaintext>"Notes"</plaintext><title>"Ignored"</title>"#,
+            true,
+        ),
+        (
+            r#"<section><><article><PLAINTEXT /></article></></section>{later}"#,
+            true,
+        ),
+        (
+            r#"<template><title>"Hidden"</title><plaintext /></template><title>"Later"</title>"#,
+            true,
+        ),
+        (
+            r#"<svg><foreignObject><plaintext /></foreignObject></svg><title>"Later"</title>"#,
+            true,
+        ),
+        (
+            r#"<math><mtext><plaintext /></mtext></math><title>"Later"</title>"#,
+            true,
+        ),
+        (r#"<title>"Earlier"</title><plaintext />"#, false),
+        (r#"{cx.head()}<plaintext />"#, false),
+        (
+            r#"<textarea><plaintext /></textarea><title>"Page"</title>"#,
+            false,
+        ),
+        (
+            r#"<template><title><plaintext /></title></template><title>"Page"</title>"#,
+            false,
+        ),
+        (r#"<svg><plaintext /></svg><title>"Page"</title>"#, false),
+        (
+            r#"<math><mrow><plaintext /></mrow></math><title>"Page"</title>"#,
+            false,
+        ),
+        (
+            r#"<math><annotation-xml encoding={kind}><plaintext /></annotation-xml></math><title>"Page"</title>"#,
+            false,
+        ),
+    ] {
+        let source = format!(
+            r#"fn render() {{ html_sync! {{ <html lang="en"><body>{content}</body></html> }}; }}"#
+        );
+        assert_eq!(
+            lint_file(Path::new("sample.rs"), &source)
+                .iter()
+                .any(|d| d.code == "a11y/missing-title"),
+            missing,
+            "{content}"
+        );
+    }
+}
+
+#[test]
+fn dynamic_math_annotations_can_use_either_parsing_mode() {
+    for (inside, after, missing) in [
+        // In MathML the first element does not consume the following SVG.
+        (
+            r#"<plaintext /><svg><foreignObject><title>"Page"</title></foreignObject></svg>"#,
+            "",
+            false,
+        ),
+        // The HTML path has no title, even without plaintext.
+        (
+            r#"<textarea><mtext><title>"Page"</title></mtext></textarea>"#,
+            "",
+            false,
+        ),
+        (r#"<title>"Page"</title><plaintext />"#, "", false),
+        (r#"<plaintext /><title>"Page"</title>"#, "", true),
+        (r#"<svg><title>"Graphic"</title></svg>"#, "", true),
+        // Both modes return to HTML here, so no later title can be parsed.
+        (
+            r#"<svg><foreignObject><plaintext /></foreignObject></svg>"#,
+            r#"<title>"Later"</title>"#,
+            true,
+        ),
+        // Only the MathML path enters plaintext. HTML can still supply the title.
+        (
+            r#"<textarea><mtext><plaintext /></mtext></textarea>"#,
+            r#"<title>"Later"</title>"#,
+            false,
+        ),
+        // The same inner annotation can appear in a template in just one mode.
+        (
+            r#"<template><mtext><math><annotation-xml encoding={inner}><title>"Page"</title></annotation-xml></math></mtext></template>"#,
+            "",
+            false,
+        ),
+    ] {
+        let source = format!(
+            r#"fn render() {{ html_sync! {{
+                <html lang="en"><body><math><annotation-xml encoding={{kind}}>
+                    {inside}
+                </annotation-xml></math>{after}</body></html>
+            }}; }}"#
+        );
+        assert_eq!(
+            lint_file(Path::new("sample.rs"), &source)
+                .iter()
+                .any(|d| d.code == "a11y/missing-title"),
+            missing,
+            "{inside} then {after}"
+        );
+    }
+}
+
+#[test]
+fn nested_dynamic_encodings_still_find_the_innermost_title() {
+    // Both modes reach each inner annotation. Rechecking both paths from
+    // scratch would visit the innermost element over 16 million times.
+    let open = "<math><annotation-xml encoding={kind}>".repeat(24);
+    let close = "</annotation-xml></math>".repeat(24);
+    for (inside, expected) in [(r#"<title>"Page"</title>"#, 0), ("", 1)] {
+        let source = format!(
+            r#"fn render() {{ html_sync! {{ <html lang="en">{open}{inside}{close}</html> }}; }}"#
+        );
+        assert_eq!(
+            lint_file(Path::new("sample.rs"), &source)
+                .iter()
+                .filter(|d| d.code == "a11y/missing-title")
+                .count(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn foreign_titles_are_distinct_from_titles_in_embedded_html() {
+    for (inside, missing) in [
+        (r#"<svg><g><title>"Graphic"</title></g></svg>"#, true),
+        (
+            r#"<svg><foreignObject><title>"Page"</title></foreignObject></svg>"#,
+            false,
+        ),
+        (
+            r#"<SVG><FOREIGNOBJECT>{panel}</FOREIGNOBJECT></SVG>"#,
+            false,
+        ),
+        (r#"<svg><desc><title>"Page"</title></desc></svg>"#, false),
+        (r#"<svg><title><title>"Page"</title></title></svg>"#, false),
+        (
+            r#"<svg><foreignObject><svg><title>"Graphic"</title></svg></foreignObject></svg>"#,
+            true,
+        ),
+        (
+            r#"<math><mrow><title>"Formula"</title></mrow></math>"#,
+            true,
+        ),
+        (
+            r#"<math><mtext><title>"Page"</title></mtext></math>"#,
+            false,
+        ),
+        (r#"<math><mi>{panel}</mi></math>"#, false),
+        (
+            r#"<math><mtext><mglyph><title>"Formula"</title></mglyph></mtext></math>"#,
+            true,
+        ),
+        (
+            r#"<math><ms><MALIGNMARK><title>"Formula"</title></MALIGNMARK></ms></math>"#,
+            true,
+        ),
+        (
+            r#"<math><mn><mglyph><mi><title>"Page"</title></mi></mglyph></mn></math>"#,
+            false,
+        ),
+        (
+            r#"<math><mo><span><mglyph><title>"Page"</title></mglyph></span></mo></math>"#,
+            false,
+        ),
+        (
+            r#"<math><annotation-xml encoding="text/html"><title>"Page"</title></annotation-xml></math>"#,
+            false,
+        ),
+        (
+            r#"<math><annotation-xml encoding="application/xml"><title>"Formula"</title></annotation-xml></math>"#,
+            true,
+        ),
+        (
+            r#"<math><semantics><mi>"x"</mi><annotation-xml encoding="SVG1.1"><svg><foreignObject><title>"Page"</title></foreignObject></svg></annotation-xml></semantics></math>"#,
+            false,
+        ),
+        (
+            r#"<math><annotation-xml encoding="MathML-Presentation"><mtext><title>"Page"</title></mtext></annotation-xml></math>"#,
+            false,
+        ),
+        (
+            r#"<math><annotation-xml encoding="MathML-Presentation"><annotation-xml encoding="text/html"><title>"Page"</title></annotation-xml></annotation-xml></math>"#,
+            false,
+        ),
+        (r#"<svg><title>{label}</title></svg>"#, false),
+    ] {
+        let source = format!(
+            r#"fn render() {{ html_sync! {{ <html lang="en"><body>{inside}</body></html> }}; }}"#
+        );
+        assert_eq!(
+            lint_file(Path::new("sample.rs"), &source)
+                .iter()
+                .any(|d| d.code == "a11y/missing-title"),
+            missing,
+            "{inside}"
+        );
+    }
+}
+
+#[test]
+fn an_empty_uppercase_title_gets_one_empty_title_hint() {
+    let source =
+        r#"fn render() { html_sync! { <HTML lang="en"><HEAD><TITLE>" "</TITLE></HEAD></HTML> }; }"#;
+    let diagnostics = lint_file(Path::new("sample.rs"), source);
+    let titles: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.code.ends_with("-title"))
+        .map(|d| d.code)
+        .collect();
+    assert_eq!(titles, ["a11y/empty-title"]);
+}
+
+#[test]
+fn hidden_panels_are_checked_for_language_even_before_they_are_revealed() {
+    let source = r#"fn render() {
+        html! {
+            <div hidden><p lang="en_US">"Hello"</p></div>
+            <template><p lang="zz">"Other"</p></template>
+            <p lang="en_US" _a11y_ok>"Suppressed"</p>
+        };
+    }"#;
+    let diagnostics = lint_file(Path::new("sample.rs"), source);
+    let lines: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.code == "a11y/passage-language")
+        .map(|d| d.line)
+        .collect();
+    assert_eq!(lines, [3, 4]);
+}
+
+#[test]
+fn document_titles_skip_composition_and_do_not_mistake_graphics_for_pages() {
+    for (markup, missing) in [
+        (r#"<head><meta charset="utf-8" /></head>"#, false),
+        (r#"<body><p>"Fragment"</p></body>"#, false),
+        (
+            r#"<html lang="en"><head>{cx.head()}</head><body>{page}</body></html>"#,
+            false,
+        ),
+        (r#"<html lang="en">{document}</html>"#, false),
+        (r#"<html lang="en"><title></title></html>"#, false),
+        (
+            r#"<HTML lang="en"><head><TITLE>"Trains"</TITLE></head></HTML>"#,
+            false,
+        ),
+        (
+            r#"<html lang="en"><head><TITLE>"Trains"</TITLE></head></html>"#,
+            false,
+        ),
+        (
+            r#"<HTML lang="en"><SVG><title>"Map"</title></SVG></HTML>"#,
+            true,
+        ),
+        (
+            r#"<html lang="en"><head><><title>{title}</title></></head></html>"#,
+            false,
+        ),
+        (
+            r#"<html lang="en"><body><title>"Page"</title></body></html>"#,
+            false,
+        ),
+        (
+            r#"<html lang="en" _a11y_ok><body>"Email"</body></html>"#,
+            false,
+        ),
+        (
+            r#"<html lang="en"><body><svg><title>"Map"</title></svg></body></html>"#,
+            true,
+        ),
+        (
+            r#"<html lang="en"><template><title>"Later"</title></template></html>"#,
+            true,
+        ),
+        (
+            r#"<html lang="en"><template>{panel}</template></html>"#,
+            true,
+        ),
+        (
+            r#"<!DOCTYPE html><><html lang="en"><iframe title="News" src="/" /></html></>"#,
+            true,
+        ),
+    ] {
+        let source = format!("fn render() {{ html_sync! {{ {markup} }}; }}");
+        let diagnostics = lint_file(Path::new("sample.rs"), &source);
+        assert_eq!(
+            diagnostics.iter().any(|d| d.code == "a11y/missing-title"),
+            missing,
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn lint_scans_root_template_blocks_for_unsafe_raw() {
     let source = r#"
 impl<B: WriteBuf> WebRenderSync<::proa_core::NoLoader, B> for Page {
@@ -1974,6 +2375,56 @@ fn css_accessibility_hints_only_review_literal_declarations() {
 }
 
 #[test]
+fn role_advice_underlines_the_whole_attribute_in_the_cli() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("button.rs");
+    let source =
+        r#"fn render() { html_sync! { <a href="/help" aria-pressed="true">"Help"</a> }; }"#;
+    std::fs::write(&file, source).unwrap();
+    let diagnostics = lint_files_with_source(&[file], Default::default()).unwrap();
+    let (_, frame) = diagnostics
+        .iter()
+        .find(|(d, _)| d.code == "a11y/role-property")
+        .unwrap();
+    let prefix = source.split_once("aria-pressed").unwrap().0;
+    let expected = format!(
+        "\n  | {}{}\n",
+        " ".repeat(prefix.len()),
+        "^".repeat("aria-pressed".len())
+    );
+    assert!(frame.to_string().contains(&expected), "{frame}");
+}
+
+#[test]
+fn role_advice_pins_the_authored_attribute_and_skips_xml() {
+    let source = r#"fn controls() {
+    html! { <a href="/" aria-pressed="true">"Home"</a> };
+    html_sync! { <div role="future textbox">"Jane"</div> };
+    html_sync! { <button role="heading" aria-level="2">"Save"</button> };
+    html! { <div role="future listbox" aria-label="Size" aria-activedescendant="s" /> };
+    xml! { <a href="/" aria-pressed="true">"Home"</a> };
+    html! { <div role="future listbox" aria-label="Size"/> };
+    html! { <div role="note listbox">"Only a note"</div> };
+}"#;
+    let diagnostics = lint_file(Path::new("sample.rs"), source);
+    let hints = diagnostics
+        .iter()
+        .filter(|d| d.code.starts_with("a11y/"))
+        .map(|d| (d.code, d.line, d.column, d.severity))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        hints,
+        [
+            ("a11y/role-property", 2, 25, Severity::Info),
+            ("a11y/form-label", 3, 19, Severity::Info),
+            ("a11y/role-override", 4, 31, Severity::Info),
+            ("a11y/active-descendant-focus", 5, 58, Severity::Info),
+            ("a11y/listbox-control", 7, 14, Severity::Info),
+        ]
+    );
+}
+
+#[test]
 fn lint_reports_uncontrolled_static_listbox() {
     let source = r#"
 fn render() {
@@ -2011,6 +2462,77 @@ fn render() {
             .iter()
             .any(|diag| diag.code == "a11y/listbox-control"),
         "aria-controls should associate the listbox with its controller: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn duplicate_ids_and_cycles_point_to_the_referencing_headers() {
+    for name in ["html", "html_sync", "html_send"] {
+        let source = format!(
+            r#"fn render() {{
+    {name}! {{
+        <table><tr>
+            <th scope="column">"Zone"</th>
+            <th id="a" headers="b">"Group"</th>
+            <th id="b" headers="a">"Fare"</th>
+        </tr></table>
+        <table><tr>
+            <td><span id="fare">"Other"</span></td>
+            <th id="fare">"Fare"</th>
+            <td headers="fare">"15"</td>
+        </tr></table>
+    }};
+}}"#
+        );
+        let diagnostics = lint_file(Path::new("table.rs"), &source);
+        assert!(diagnostics.iter().any(|d| d.line == 11
+            && d.code == "a11y/table-headers"
+            && d.message.contains("more than one element")));
+        let positions: Vec<_> = diagnostics
+            .iter()
+            .filter(|d| d.code.starts_with("a11y/table-"))
+            .map(|d| (d.line, d.column, d.code))
+            .collect();
+        assert_eq!(
+            positions,
+            [
+                (4, 23, "a11y/table-scope"),
+                (6, 32, "a11y/table-headers"),
+                (11, 25, "a11y/table-headers"),
+            ],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn table_references_and_scopes_point_to_the_values_in_html_only() {
+    let source = r#"fn render() {
+    html_sync! {
+        <table>
+            <tr><th scope="column" id="price">"Price"</th></tr>
+            <tr><td headers="cost">"15"</td></tr>
+        </table>
+    };
+    html! { <table><tr><th>"A"</th><th>"B"</th></tr><tr><td>"1"</td></tr></table> };
+    xml_sync! { <table><tr><td headers="not-html">"0"</td></tr></table> };
+}"#;
+    let diagnostics = lint_file(Path::new("table.rs"), source);
+    assert!(diagnostics.iter().any(|d| d.line == 5
+        && d.code == "a11y/table-headers"
+        && d.message.contains("does not match a header")));
+    let hints: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.code.starts_with("a11y/table-"))
+        .map(|d| (d.line, d.column, d.code, d.severity))
+        .collect();
+    assert_eq!(
+        hints,
+        [
+            (4, 27, "a11y/table-scope", Severity::Info),
+            (5, 29, "a11y/table-headers", Severity::Info),
+            (8, 37, "a11y/table-column", Severity::Info),
+        ]
     );
 }
 
@@ -9419,4 +9941,159 @@ impl MdRenderSync for Page {
             "{valid}"
         );
     }
+}
+
+#[test]
+fn accessibility_document_hints_point_at_the_limits_in_html_only() {
+    let source = r#"fn render() {
+    html! { <meta name="viewport" content="maximum-scale=1" /> };
+    html_sync! { <meta http-equiv="refresh" content="15; /cart" /> };
+    html_send! { <audio autoplay src="/audio" /> };
+    html! { <video autoplay muted loop src="/clip" /> };
+    xml_sync! { <meta name="viewport" content="maximum-scale=1" /> };
+    xml! { <audio autoplay="autoplay" src="/audio" /> };
+    foreign::html_send! { <audio autoplay src="/skipped" /> };
+    proa::html_send! { <button /> };
+}"#;
+    let diagnostics = lint_file(Path::new("sample.rs"), source);
+    let positions = diagnostics
+        .iter()
+        .filter(|d| d.code.starts_with("a11y/"))
+        .map(|d| {
+            assert_eq!(d.severity, Severity::Info);
+            let line = source.lines().nth(d.line - 1).unwrap();
+            (d.code, d.line, &line[d.column - 1..d.column + 3])
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        positions,
+        [
+            ("a11y/viewport-zoom", 2, r#""max"#),
+            ("a11y/timed-refresh", 3, r#""15;"#),
+            ("a11y/audio-autoplay", 4, "auto"),
+            ("a11y/auto-motion", 5, "auto"),
+            ("a11y/video-captions", 5, "vide"),
+            ("a11y/button-name", 9, "butt"),
+        ]
+    );
+}
+
+#[test]
+fn accessibility_caption_review_distinguishes_tracks_from_subtitles_and_opaque_slots() {
+    let source = r#"fn render() {
+    html_sync! {
+        <video controls src="/clip.mp4" />
+        <video muted><source src="/clip.mp4" /><track kind="subtitles" src="/en.vtt" /></video>
+        <video src="/clip.mp4"><track kind="captions" src="" /></video>
+        <video src="/clip.mp4"><track kind="CAPTIONS" src="/en.vtt" /></video>
+        <video><source src="/clip.mp4" /><track kind={kind} src="/en.vtt" /></video>
+        <video src="/clip.mp4"><track kind="captions" src={url} /></video>
+        <video src="/clip.mp4">{tracks}</video>
+        <video src={stream} />
+        <video _a11y_ok src="/silent.mp4" />
+        <video hidden src="/sample.mp4" />
+        <div hidden><video src="/hidden.mp4" /></div>
+        <template><video src="/inert-template.mp4" /></template>
+        <video inert src="/visible.mp4" />
+    };
+    xml! { <video src="/movie" /> };
+}"#;
+    let lines = lint_file(Path::new("sample.rs"), source)
+        .into_iter()
+        .filter(|d| d.code == "a11y/video-captions")
+        .map(|d| d.line)
+        .collect::<Vec<_>>();
+    assert_eq!(lines, [3, 4, 5, 15]);
+}
+
+#[test]
+fn accessibility_spacing_reviews_only_resolvable_priority_overrides() {
+    let source = r#"fn render() {
+    html_sync! {
+        <p style="letter-spacing: .1em !Important">"Limited"</p>
+        <p style="word-spacing: normal ! important">"Tight text"</p>
+        <p style="line-height: 140% !important; max-width: 30em">"Limited"</p>
+        <p style="line-height: 1.2 !important">"Limited"</p>
+        <p style="line-height: 20px !important; font-size:16px">"Limited"</p>
+        <p style="word-spacing:0 !important;letter-spacing:-.01em !important">"Tight text"</p>
+        <p style="line-height: 1.5 !important; word-spacing:.16em!important;letter-spacing:.12em!important">"At thresholds"</p>
+        <p style="line-height:1!important;line-height:2!important">"Override"</p>
+        <p style="word-spacing:.1em">"Default text"</p>
+        <p style="line-height: 20px !important">"Unknown scale"</p>
+        <p style="line-height: calc(1em + 2px) !important">"Expression"</p>
+        <p style="display:none; line-height: .8em !important">"Hidden"</p>
+        <p style="line-height:1 !important">{slot}</p>
+        <p _a11y_ok style="line-height:1 !important">"Reviewed"</p>
+    };
+    xml! { <p style="line-height:1 !important">"XML"</p> };
+}"#;
+    let diagnostics = lint_file(Path::new("sample.rs"), source);
+    let mut rows = diagnostics
+        .iter()
+        .filter(|d| d.code == "a11y/text-spacing")
+        .map(|d| {
+            assert_eq!(d.severity, Severity::Info);
+            assert_eq!(d.column, 18);
+            (d.line, d.message.split_whitespace().nth(1).unwrap())
+        })
+        .collect::<Vec<_>>();
+    rows.sort_unstable();
+    assert_eq!(
+        rows,
+        [
+            (3, "letter-spacing"),
+            (4, "word-spacing"),
+            (5, "line-height"),
+            (6, "line-height"),
+            (7, "line-height"),
+            (8, "letter-spacing"),
+            (8, "word-spacing")
+        ]
+    );
+}
+
+#[test]
+fn accessibility_visibility_preserves_popup_discovery_and_skips_inactive_targets() {
+    let source = r##"fn render() {
+    html! {
+        <ul role="listbox" hidden id="cities"><li role="option" aria-selected="false">"Oslo"</li></ul>
+    };
+    html! {
+        <div hidden><input aria-label="City" aria-controls="cities" aria-activedescendant={active} /></div>
+        <ul role="listbox" aria-label="City" id="cities">{options}</ul>
+        <button inert style="width:20px;height:20px;color:#999;background:#fff;font-size:16px">"Save"</button>
+        <div inert><button style="width:12px;height:12px;color:#999;background:#fff">"Send"</button></div>
+        <div hidden><button style="width:12px;height:12px">"Buy"</button></div>
+    };
+}"##;
+    let hints = lint_file(Path::new("sample.rs"), source)
+        .into_iter()
+        .filter(|d| d.code.starts_with("a11y/"))
+        .map(|d| (d.line, d.code))
+        .collect::<Vec<_>>();
+    assert_eq!(hints, [(3, "a11y/listbox-control")]);
+}
+
+#[test]
+fn accessibility_reviews_content_that_can_become_visible() {
+    let source = r#"fn render() {
+    html_sync! {
+        <div hidden={!open}><button style="width:12px;height:12px">"Buy"</button></div>
+        <section inert={inactive}><p style="word-spacing:0!important">"More text"</p></section>
+        <video hidden={loading} src="/movie.mp4" />
+    };
+}"#;
+    let hints = lint_file(Path::new("sample.rs"), source)
+        .into_iter()
+        .filter(|d| d.code.starts_with("a11y/"))
+        .map(|d| (d.line, d.code))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        hints,
+        [
+            (3, "a11y/target-size"),
+            (4, "a11y/text-spacing"),
+            (5, "a11y/video-captions")
+        ]
+    );
 }

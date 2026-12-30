@@ -43,6 +43,22 @@ fn deletion_catches_child_even_when_inputs_are_equal() {
 }
 
 #[test]
+fn send_templates_preserve_html_content_checks() {
+    let source = fixture(
+        "proa::html_send! {{self.title}}.render_send(cx)",
+        r#"md_sync! {"{self.title}"}.render_md(cx)"#,
+    )
+    .replace(
+        "impl WebRenderSync for Product",
+        "impl WebRenderSend for Product",
+    )
+    .replace("fn render(self", "fn render_send(self");
+    assert!(lint(&source).is_empty());
+    let missing_title = source.replace(r#"md_sync! {"{self.title}"}"#, r#"md_sync! {""}"#);
+    assert_eq!(missing(&missing_title).len(), 1);
+}
+
+#[test]
 fn markdown_scopes_do_not_hide_missing_content() {
     let src = fixture(
         "html_sync! {{self.title}}.render(cx)",
