@@ -1887,6 +1887,125 @@ impl<B: WriteBuf> WebRenderSync<::proa_core::NoLoader, B> for Page {
 }
 
 #[test]
+fn page_checks_point_to_language_values_and_complete_documents_only() {
+    let source = r#"fn render() {
+    html_sync! {
+        <html lang="English">
+            <head><meta charset="utf-8" /></head>
+            <body><p lang="zz">"Hello"</p></body>
+        </html>
+    };
+    html! { <html lang="en"><h1>"No title"</h1></html> };
+    xml_sync! { <html lang="English"><p lang="zz" /></html> };
+}"#;
+    let diagnostics = lint_file(Path::new("sample.rs"), source);
+    let mut hints = diagnostics
+        .iter()
+        .filter(|d| d.code.starts_with("a11y/"))
+        .map(|d| (d.line, d.column, d.code, d.severity))
+        .collect::<Vec<_>>();
+    hints.sort_by_key(|d| (d.0, d.1));
+    assert_eq!(
+        hints,
+        [
+            (3, 10, "a11y/missing-title", Severity::Info),
+            (3, 20, "a11y/page-language", Severity::Info),
+            (5, 27, "a11y/passage-language", Severity::Info),
+            (8, 14, "a11y/missing-title", Severity::Info),
+        ]
+    );
+}
+
+#[test]
+fn an_empty_uppercase_title_gets_one_empty_title_hint() {
+    let source =
+        r#"fn render() { html_sync! { <HTML lang="en"><HEAD><TITLE>" "</TITLE></HEAD></HTML> }; }"#;
+    let diagnostics = lint_file(Path::new("sample.rs"), source);
+    let titles: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.code.ends_with("-title"))
+        .map(|d| d.code)
+        .collect();
+    assert_eq!(titles, ["a11y/empty-title"]);
+}
+
+#[test]
+fn hidden_panels_are_checked_for_language_even_before_they_are_revealed() {
+    let source = r#"fn render() {
+        html! {
+            <div hidden><p lang="en_US">"Hello"</p></div>
+            <template><p lang="zz">"Other"</p></template>
+            <p lang="en_US" _a11y_ok>"Suppressed"</p>
+        };
+    }"#;
+    let diagnostics = lint_file(Path::new("sample.rs"), source);
+    let lines: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.code == "a11y/passage-language")
+        .map(|d| d.line)
+        .collect();
+    assert_eq!(lines, [3, 4]);
+}
+
+#[test]
+fn document_titles_skip_composition_and_do_not_mistake_graphics_for_pages() {
+    for (markup, missing) in [
+        (r#"<head><meta charset="utf-8" /></head>"#, false),
+        (r#"<body><p>"Fragment"</p></body>"#, false),
+        (
+            r#"<html lang="en"><head>{cx.head()}</head><body>{page}</body></html>"#,
+            false,
+        ),
+        (r#"<html lang="en">{document}</html>"#, false),
+        (r#"<html lang="en"><title></title></html>"#, false),
+        (
+            r#"<HTML lang="en"><head><TITLE>"Trains"</TITLE></head></HTML>"#,
+            false,
+        ),
+        (
+            r#"<html lang="en"><head><TITLE>"Trains"</TITLE></head></html>"#,
+            false,
+        ),
+        (
+            r#"<HTML lang="en"><SVG><title>"Map"</title></SVG></HTML>"#,
+            true,
+        ),
+        (
+            r#"<html lang="en"><head><><title>{title}</title></></head></html>"#,
+            false,
+        ),
+        (
+            r#"<html lang="en"><body><title>"Page"</title></body></html>"#,
+            false,
+        ),
+        (
+            r#"<html lang="en" _a11y_ok><body>"Email"</body></html>"#,
+            false,
+        ),
+        (
+            r#"<html lang="en"><body><svg><title>"Map"</title></svg></body></html>"#,
+            true,
+        ),
+        (
+            r#"<html lang="en"><template><title>"Later"</title></template></html>"#,
+            true,
+        ),
+        (
+            r#"<!DOCTYPE html><><html lang="en"><iframe title="News" src="/" /></html></>"#,
+            true,
+        ),
+    ] {
+        let source = format!("fn render() {{ html_sync! {{ {markup} }}; }}");
+        let diagnostics = lint_file(Path::new("sample.rs"), &source);
+        assert_eq!(
+            diagnostics.iter().any(|d| d.code == "a11y/missing-title"),
+            missing,
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn lint_scans_root_template_blocks_for_unsafe_raw() {
     let source = r#"
 impl<B: WriteBuf> WebRenderSync<::proa_core::NoLoader, B> for Page {

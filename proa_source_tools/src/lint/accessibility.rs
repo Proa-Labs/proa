@@ -138,6 +138,49 @@ pub(super) fn inline_style(el: &Element, mut hint: impl FnMut(&'static str, &str
     }
 }
 
+/// A standalone [HTML document](https://html.spec.whatwg.org/multipage/semantics.html#the-title-element)
+/// needs a descriptive title for [WCAG 2.4.2](https://www.w3.org/TR/WCAG22/#page-titled).
+/// [ACT 2779a5](https://www.w3.org/WAI/standards-guidelines/act/rules/2779a5/)
+/// looks for an HTML title in the document, even when the head is implicit.
+/// Only hint in source tooling. An email subject or embedding context can
+/// supply the title, and `{cx.head()}` can supply it at render time.
+pub(super) fn missing_title(nodes: &[Node]) -> Option<proc_macro2::Span> {
+    fn possible_title(nodes: &[Node]) -> bool {
+        nodes.iter().any(|node| match node {
+            Node::Block(_) => true,
+            Node::Fragment(children) => possible_title(children),
+            Node::Element(el) => {
+                let tag = el.name.as_markup_str();
+                // Empty titles have a separate diagnostic.
+                tag.eq_ignore_ascii_case("title")
+                    || (![
+                        "svg", "math", "template", "iframe", "textarea", "style", "script",
+                    ]
+                    .iter()
+                    .any(|excluded| tag.eq_ignore_ascii_case(excluded))
+                        && possible_title(&el.children))
+            }
+            _ => false,
+        })
+    }
+
+    nodes.iter().find_map(|node| match node {
+        Node::Fragment(children) => missing_title(children),
+        Node::Element(el)
+            if el.name.as_markup_str().eq_ignore_ascii_case("html")
+                && !el.attrs.iter().any(|a| {
+                    super::attr_name(a)
+                        .as_markup_str()
+                        .eq_ignore_ascii_case("-a11y-ok")
+                })
+                && !possible_title(&el.children) =>
+        {
+            Some(el.name.span())
+        }
+        _ => None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

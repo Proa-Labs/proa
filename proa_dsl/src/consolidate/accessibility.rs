@@ -39,6 +39,9 @@ impl Finding {
     }
 }
 
+mod page;
+pub use page::language;
+
 fn attr<'a>(el: &'a Element, key: &str) -> Option<&'a Attribute> {
     el.attrs.iter().find(|a| {
         let (Attribute::Static { name, .. }
@@ -898,6 +901,13 @@ pub fn visit(
                 Node::Fragment(children) => walk(t, children, scope, report)?,
                 Node::Element(el) => {
                     let tag = el.name.as_markup_str();
+                    // Match the source linter's document-title check. An empty
+                    // <TITLE> still needs the dedicated empty-title warning.
+                    let tag = if tag.eq_ignore_ascii_case("title") {
+                        "title"
+                    } else {
+                        tag
+                    };
                     // For a hidden-focus warning, require a definitely enabled control.
                     // For delegated events, a possibly enabled one can provide the path.
                     let form = scope
