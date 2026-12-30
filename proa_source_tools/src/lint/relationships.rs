@@ -70,6 +70,29 @@ enum Semantics {
     Known(Cow<'static, str>),
 }
 
+/// [Template contents](https://html.spec.whatwg.org/multipage/scripting.html#the-template-element)
+/// are a separate fragment. Keep them and [hidden subtrees](https://www.w3.org/TR/wai-aria-1.2/#tree_exclusion)
+/// out of both the ownership index and the live relationship walk.
+fn inactive(el: &Element) -> bool {
+    let tag = el.name.as_markup_str();
+    ["template", "script", "style", "noscript", "head"]
+        .iter()
+        .any(|name| tag.eq_ignore_ascii_case(name))
+        || (tag.eq_ignore_ascii_case("input")
+            && attr(el, "type")
+                .and_then(literal)
+                .is_some_and(|v| v.eq_ignore_ascii_case("hidden")))
+        || ["hidden", "inert"].iter().any(|key| {
+            matches!(
+                attr(el, key),
+                Some(Attribute::Bool { .. } | Attribute::Static { .. })
+            )
+        })
+        || attr(el, "aria-hidden")
+            .and_then(literal)
+            .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+}
+
 /// Native [HTML semantics](https://www.w3.org/TR/html-aria/#docconformance)
 /// can supply either half of a relationship. Only infer the cases needed
 /// here. A native `li` [needs a list parent](https://www.w3.org/TR/html-aria/#el-li).
@@ -83,30 +106,20 @@ fn semantics(el: &Element, parent: Option<&str>) -> Semantics {
     } else {
         tag
     };
-    if matches!(tag, "template" | "script" | "style" | "noscript" | "head")
-        || (tag == "input"
-            && attr(el, "type")
-                .and_then(literal)
-                .is_some_and(|v| v.eq_ignore_ascii_case("hidden")))
-    {
+    if inactive(el) {
         return Hidden;
     }
-    for key in ["aria-busy", "aria-hidden", "hidden", "inert"] {
-        if let Some(a) = attr(el, key) {
-            if matches!(a, Attribute::Dynamic { .. }) {
-                return if key == "aria-busy" {
-                    Deferred
-                } else {
-                    Unknown
-                };
-            }
-            if matches!(key, "hidden" | "inert") {
-                return Hidden;
-            }
-            if literal(a).is_some_and(|v| v.eq_ignore_ascii_case("true")) {
-                return if key == "aria-busy" { Deferred } else { Hidden };
-            }
-        }
+    if attr(el, "aria-busy").is_some_and(|a| {
+        matches!(a, Attribute::Dynamic { .. })
+            || literal(a).is_some_and(|v| v.eq_ignore_ascii_case("true"))
+    }) {
+        return Deferred;
+    }
+    if ["aria-hidden", "hidden", "inert"]
+        .iter()
+        .any(|key| matches!(attr(el, key), Some(Attribute::Dynamic { .. })))
+    {
+        return Unknown;
     }
     if tag.contains('-') || matches!(tag, "slot" | "svg" | "math") {
         return Deferred;
@@ -254,6 +267,9 @@ impl<'a> Ownership<'a> {
             match node {
                 Node::Fragment(children) => self.collect(children),
                 Node::Element(el) => {
+                    if inactive(el) {
+                        continue;
+                    }
                     if let Some(id) = attr(el, "id").and_then(literal) {
                         self.targets
                             .entry(id)

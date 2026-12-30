@@ -193,6 +193,33 @@ fn uncertain_inputs_and_composed_fragment_parents_are_deferred() {
 }
 
 #[test]
+fn inactive_owners_and_targets_do_not_mask_relationships_in_the_live_tree() {
+    for before in [
+        r#"<template><div aria-owns="times" /></template>"#,
+        r#"<TEMPLATE><div aria-owns={ids} /></TEMPLATE>"#,
+        r#"<template><><div aria-owns="times" /></></template>"#,
+        r#"<div hidden><div aria-owns="times" /></div>"#,
+        r#"<div aria-hidden="true" aria-owns="times" />"#,
+        r#"<div inert><div aria-owns={ids} /></div>"#,
+    ] {
+        assert_eq!(
+            codes(&format!(
+                r#"{before}<main><button id="times" role="tab">"Times"</button></main>"#
+            )),
+            [PARENT],
+            "{before}"
+        );
+    }
+    // A duplicate ID inside template content does not make the live ID ambiguous.
+    assert_eq!(
+        codes(
+            r#"<div role="list" aria-owns="one" /><template><span id="one" role="listitem" /></template><span id="one" role="tab" />"#
+        ),
+        [CHILDREN]
+    );
+}
+
+#[test]
 fn ownership_is_local_order_independent_and_never_recursive() {
     for source in [
         r#"<div role="list" aria-owns="a b"/><main><div id="a" role="listitem"/><div id="b" role="listitem"/></main>"#,
