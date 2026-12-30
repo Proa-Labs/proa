@@ -852,9 +852,24 @@ pub struct CompositeKeys {
 /// an ARIA label or a focus target of its own. `ClickScope` keeps separate
 /// click actions distinct. Hover can still share the item's key handler.
 fn wraps_item_label(el: &Element) -> bool {
-    let [Node::Element(child)] = el.children.as_slice() else {
-        return false;
-    };
+    // Fragments add no DOM node. Count across fragment boundaries so a
+    // second label or action in a different group still needs its own check.
+    fn visit(nodes: &[Node], seen: &mut bool) -> bool {
+        nodes.iter().all(|node| match node {
+            Node::Fragment(children) => visit(children, seen),
+            Node::Element(child) if !*seen => {
+                *seen = true;
+                is_label_wrapper(child)
+            }
+            _ => false,
+        })
+    }
+
+    let mut seen = false;
+    visit(&el.children, &mut seen) && seen
+}
+
+fn is_label_wrapper(child: &Element) -> bool {
     ["span", "strong", "em", "b", "i", "small", "div"]
         .iter()
         .any(|tag| child.name.as_markup_str().eq_ignore_ascii_case(tag))

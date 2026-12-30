@@ -334,6 +334,12 @@ fn a_sibling_can_handle_keys_for_its_own_options() {
         r#"><strong><span on_mouseover={activate}>"Paris"</span></strong>"#,
     );
     assert!(codes(&format!("{controller}{wrapped}")).is_empty());
+    let grouped = wrapped
+        .replace("<strong>", "<>")
+        .replace("</strong>", "</>");
+    assert!(codes(&format!("{controller}{grouped}")).is_empty());
+    let siblings = grouped.replace("</span>", r#"</span><><span>"Remove"</span></>"#);
+    assert_eq!(codes(&format!("{controller}{siblings}")), [HOVER]);
     let clickable = wrapped.replace("<li", "<li on_click={pick}");
     assert!(codes(&format!("{controller}{clickable}")).is_empty());
     assert_eq!(codes(&wrapped), [HOVER]);

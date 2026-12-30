@@ -368,6 +368,11 @@ fn only_the_item_label_can_share_the_items_keyboard_path() {
         </li>
     </ul>"#;
     assert!(hints(list).is_empty());
+    let grouped = list
+        .replace("<strong>", "<><strong><>")
+        .replace("</strong>", "</></strong></>");
+    assert!(hints(&grouped).is_empty());
+    assert!(hints(&grouped.replace("<span", "<></><span")).is_empty());
     assert_eq!(
         hints(&list.replace("<span", r#"<span tabindex="0""#)),
         ["a11y/nested-focus", "a11y/click-keyboard"]
@@ -379,6 +384,8 @@ fn only_the_item_label_can_share_the_items_keyboard_path() {
         list.replace("<span", r#""Remove "<span"#),
         list.replace("<strong", r#""Destination "<strong"#),
         list.replace("<strong", "<strong on_click={another}"),
+        grouped.replace("</span>", r#"</span><span>"Remove"</span>"#),
+        grouped.replace("<strong", "<strong on_click={another}"),
     ] {
         assert_eq!(hints(&markup), ["a11y/click-keyboard"], "{markup}");
     }
