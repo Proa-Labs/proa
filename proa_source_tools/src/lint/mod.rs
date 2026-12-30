@@ -30,6 +30,7 @@ mod accessibility;
 mod asset_urls;
 mod async_templates;
 pub mod content;
+mod frames;
 mod head_lifecycle;
 pub mod live;
 mod predicates;
@@ -41,6 +42,7 @@ mod suppression;
 #[cfg(test)]
 mod tests;
 
+pub use frames::LintReport;
 pub(crate) use predicates::*;
 pub use rsjs_strategy::*;
 pub(crate) use scope::*;
@@ -93,6 +95,7 @@ pub fn lint_file_with_options(path: &Path, source: &str, options: LintOptions) -
     ));
     dedupe_diagnostics(&mut diagnostics);
     link_docs(&mut diagnostics);
+    frames::discard(&mut diagnostics);
     diagnostics
 }
 
@@ -306,6 +309,11 @@ pub fn lint_paths(paths: &[std::path::PathBuf], options: LintOptions) -> Result<
     lint_files(&crate::source::find_rust_files(paths)?, options)
 }
 
+/// Discover and lint paths with source excerpts for terminal output.
+pub fn lint_paths_with_source(paths: &[PathBuf], options: LintOptions) -> Result<LintReport> {
+    lint_files_with_source(&crate::source::find_rust_files(paths)?, options)
+}
+
 /// How many of `files` lint checks. Test code counts only with `include_tests`.
 pub fn checked_file_count(files: &[std::path::PathBuf], include_tests: bool) -> usize {
     files
@@ -316,10 +324,24 @@ pub fn checked_file_count(files: &[std::path::PathBuf], include_tests: bool) -> 
 
 /// Lint an already discovered file list. An empty list checks no files.
 pub fn lint_files(files: &[std::path::PathBuf], options: LintOptions) -> Result<Vec<Diagnostic>> {
+    Ok(lint_files_impl(files, options, false)?.into_diagnostics())
+}
+
+/// Lint selected files and retain the authored source for terminal diagnostics.
+/// Use [`lint_files`] for the original structured diagnostic format.
+pub fn lint_files_with_source(files: &[PathBuf], options: LintOptions) -> Result<LintReport> {
+    lint_files_impl(files, options, true)
+}
+
+fn lint_files_impl(
+    files: &[PathBuf],
+    options: LintOptions,
+    show_source: bool,
+) -> Result<LintReport> {
     use rayon::prelude::*;
 
     if files.is_empty() {
-        return Ok(Vec::new());
+        return Ok(LintReport::default());
     }
     // The sidecar cache is loaded once and shared read-only across workers;
     // loading it per file would re-read and re-parse every sidecar JSON for
@@ -329,16 +351,25 @@ pub fn lint_files(files: &[std::path::PathBuf], options: LintOptions) -> Result<
         .as_ref()
         .map(RsjsStrategyCache::load);
 
-    // Files lint independently; par_iter + collect preserves input order, so
-    // output stays deterministic regardless of worker scheduling.
+    // The parallel and cross-file passes must see the same bytes as the
+    // terminal. Discovery includes the selected files and their counterparts.
+    let sources = content::snapshot_sources(files, &options.content)?;
+    let indexed: HashMap<_, _> = sources
+        .iter()
+        .map(|(p, s)| (p.as_path(), s.as_str()))
+        .collect();
+    let paths: Vec<_> = files.iter().map(|p| content::absolute(p)).collect();
+    // Parallel collection preserves selection order.
     let per_file: Vec<Result<Vec<Diagnostic>>> = files
         .par_iter()
-        .map(|path| {
-            let source = std::fs::read_to_string(path)
+        .zip(&paths)
+        .map(|(path, absolute)| {
+            let source = indexed
+                .get(absolute.as_path())
                 .with_context(|| format!("failed to read {}", path.display()))?;
             Ok(lint_file_with_cache(
                 path,
-                &source,
+                source,
                 options.include_tests,
                 rsjs_strategy_cache.as_ref(),
             ))
@@ -349,9 +380,7 @@ pub fn lint_files(files: &[std::path::PathBuf], options: LintOptions) -> Result<
     for result in per_file {
         diagnostics.extend(result?);
     }
-    let sources = content::snapshot_sources(files, &options.content)?;
-    let reporting: std::collections::BTreeSet<_> =
-        files.iter().map(|p| content::absolute(p)).collect();
+    let reporting = paths.iter().cloned().collect();
     let parsed = parse_sources(&sources);
     let parsed: Vec<_> = parsed.iter().map(Option::as_ref).collect();
     diagnostics.extend(content::lint_parsed(
@@ -375,7 +404,21 @@ pub fn lint_files(files: &[std::path::PathBuf], options: LintOptions) -> Result<
     ));
     dedupe_diagnostics(&mut diagnostics);
     link_docs(&mut diagnostics);
-    Ok(diagnostics)
+    if show_source && !diagnostics.is_empty() {
+        // Resolve displayed aliases against the original selection. Reopening
+        // or recanonicalizing a symlink here could show a different file.
+        let mut displayed = HashMap::new();
+        for (path, absolute) in files.iter().zip(&paths) {
+            let source = indexed[absolute.as_path()];
+            displayed.insert(display_path(path), source);
+            displayed.insert(display_path(absolute), source);
+        }
+        Ok(LintReport::with_source(diagnostics, |path| {
+            displayed.get(path).copied()
+        }))
+    } else {
+        Ok(LintReport::plain(diagnostics))
+    }
 }
 
 /// Parse cross-file lint sources once, on the calling thread. `syn` trees are
@@ -4048,6 +4091,7 @@ fn parse_error_diag(path: &Path, inv: &MacroInvocation, err: syn::Error) -> Diag
         "parse/template",
         format!("failed to parse {}! macro body: {err}", inv.name),
     )
+    .with_lint_span(err.span())
 }
 
 fn lint_indentation(
@@ -4140,6 +4184,7 @@ fn validate_child_indentation(
                             child = child_el.tag_str()
                         ),
                     )
+                    .with_lint_span(child_el.name.span())
                     .with_help(
                         "run `cargo proa fmt` or indent nested markup deeper than its parent",
                     ),
@@ -6049,7 +6094,9 @@ fn push_expr_diag_with_severity(
         return;
     }
     diagnostics.push(
-        Diagnostic::new(path, pos.line, pos.column + 1, severity, code, message).with_help(help),
+        Diagnostic::new(path, pos.line, pos.column + 1, severity, code, message)
+            .with_lint_span(span)
+            .with_help(help),
     );
 }
 

@@ -4,6 +4,73 @@
 use super::*;
 
 #[test]
+fn source_frames_keep_scalar_locations_and_align_display_cells() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("names.rs");
+    let line = "\tlet _ = html_sync! { <p>\"界🦀e\u{301}\x1b[33m\"</p><button></button> };";
+    let prefix = line.split_once("button").unwrap().0;
+    let source = format!("fn main() {{\r\n{line}\r\n}}\r\n");
+    std::fs::write(&file, &source).unwrap();
+    let diagnostics =
+        lint_files_with_source(std::slice::from_ref(&file), Default::default()).unwrap();
+    std::fs::write(&file, "// changed after lint").unwrap();
+    let (hint, presentation) = diagnostics
+        .iter()
+        .find(|(d, _)| d.code == "a11y/button-name")
+        .unwrap();
+    assert_eq!((hint.line, hint.column), (2, prefix.chars().count() + 1));
+    let rendered = presentation.to_string();
+    assert!(!rendered.contains(['\r', '\t', '\x1b']));
+    assert!(rendered.contains("2 |     let _ = html_sync! { <p>\"界🦀e\u{301}�[33m\"</p><button>"));
+    // Tab adds three cells, the two wide characters add one each and
+    // the combining accent shares the preceding cell.
+    let spaces = " ".repeat(prefix.chars().count() + 4);
+    assert!(
+        rendered.contains(&format!("\n  | {spaces}^^^^^^\n  = help: ")),
+        "{rendered}"
+    );
+
+    let (_, point) = diagnostics
+        .iter()
+        .find(|(d, _)| d.code == "format/macro-body")
+        .unwrap();
+    assert!(point.to_string().contains("\n  |             ^\n"));
+    assert!(lint_file(&file, &source)
+        .iter()
+        .all(|d| d.labels.is_empty()));
+}
+
+#[test]
+fn long_unicode_lines_preserve_absolute_columns_and_exact_snippet_offsets() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("unicode.rs");
+    let prefix = format!("fn f() {{ let _ = \"{}\"; }} // ", "🦀".repeat(200));
+    let source = format!("{prefix}proa-perf-ok {}", "界".repeat(150));
+    std::fs::write(&file, &source).unwrap();
+    let report = lint_files_with_source(std::slice::from_ref(&file), Default::default()).unwrap();
+    let (diagnostic, display) = report.iter().next().unwrap();
+    assert_eq!(diagnostic.code, "perf/invalid-suppression");
+    assert_eq!(diagnostic.column, prefix.chars().count() + 1);
+    assert!(diagnostic.labels.is_empty());
+    let rendered = display.to_string();
+    let line = rendered
+        .lines()
+        .find_map(|s| s.strip_prefix("1 | "))
+        .unwrap();
+    let underline = rendered
+        .lines()
+        .find_map(|s| s.strip_prefix("  | "))
+        .unwrap();
+    assert!(line.starts_with("… ") && line.ends_with(" …"));
+    assert_eq!(underline.trim(), "^".repeat("proa-perf-ok".len()));
+    let before = line.split_once("proa-perf-ok").unwrap().0;
+    assert_eq!(
+        underline.find('^'),
+        Some(unicode_width::UnicodeWidthStr::width(before))
+    );
+}
+
+#[test]
 fn public_asset_lints_follow_html_and_typed_component_url_fields() {
     let source = r#"
 impl WebRenderSync for Product {

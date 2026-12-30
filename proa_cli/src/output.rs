@@ -33,6 +33,23 @@ pub(crate) fn print_diagnostics(
     Ok(())
 }
 
+pub(crate) fn print_lints(
+    report: &crate::lint::LintReport,
+    show: impl Fn(&Diagnostic) -> bool,
+) -> usize {
+    let mut count = 0;
+    for (diagnostic, presentation) in report.iter() {
+        if show(diagnostic) {
+            if count > 0 {
+                eprintln!();
+            }
+            eprint!("{presentation}");
+            count += 1;
+        }
+    }
+    count
+}
+
 pub(crate) fn has_errors(diagnostics: &[Diagnostic]) -> bool {
     diagnostics
         .iter()

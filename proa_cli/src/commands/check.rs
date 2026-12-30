@@ -127,10 +127,10 @@ pub(crate) fn run(args: CheckArgs) -> Result<()> {
     } else {
         fmt::format_paths_with_options(&paths, true, true)?
     };
-    let diagnostics = if args.files.uses_git_selection() && paths.is_empty() {
-        Vec::new()
+    let report = if args.files.uses_git_selection() && paths.is_empty() {
+        lint::LintReport::default()
     } else {
-        lint::lint_paths(
+        lint::lint_paths_with_source(
             &paths,
             lint::LintOptions {
                 include_tests: args.include_tests,
@@ -143,8 +143,12 @@ pub(crate) fn run(args: CheckArgs) -> Result<()> {
         )?
     };
 
+    let diagnostics = report.diagnostics();
     print_diagnostics(&format_summary.diagnostics, false, false)?;
-    print_diagnostics(&diagnostics, false, false)?;
+    if !format_summary.diagnostics.is_empty() && !diagnostics.is_empty() {
+        eprintln!();
+    }
+    crate::output::print_lints(&report, |_| true);
 
     if !format_summary.changed.is_empty() {
         for path in &format_summary.changed {
@@ -154,8 +158,8 @@ pub(crate) fn run(args: CheckArgs) -> Result<()> {
 
     if !format_summary.changed.is_empty()
         || has_errors(&format_summary.diagnostics)
-        || has_errors(&diagnostics)
-        || (!args.allow_warnings && has_warnings(&diagnostics))
+        || has_errors(diagnostics)
+        || (!args.allow_warnings && has_warnings(diagnostics))
     {
         bail!("Proa check failed");
     }
