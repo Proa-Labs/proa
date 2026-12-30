@@ -22,7 +22,9 @@ mkdirSync(join(app, 'src'));
 for (const file of ['rust-toolchain.toml', 'Cargo.lock']) {
     copyFileSync(join(repo, file), join(app, file));
 }
-const dependencies = ['rsjs', 'proa_core', 'proa_macros'].map(
+// Test the real settings panel without linking every showcase into each fixture.
+copyFileSync(join(repo, 'proa_showcase/src/settings_console.rs'), join(app, 'src/settings_console.rs'));
+const dependencies = ['rsjs', 'rsjs_macros', 'proa_core', 'proa_macros'].map(
     crate => `${crate} = { path = ${JSON.stringify(join(repo, crate))} }`,
 );
 // The navigation fixture exports real out-of-order stream frames.
