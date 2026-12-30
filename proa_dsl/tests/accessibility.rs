@@ -45,6 +45,30 @@ fn empty_or_decorative_children_do_not_name_controls() {
 }
 
 #[test]
+fn control_names_recognize_mixed_case_html_without_folding_ids() {
+    for source in [
+        r#"<button><IMG src="/save.svg" alt="Save" /></button>"#,
+        r#"<a href="/"><ImG src="/home.svg" ALT="Home" /></a>"#,
+        r#"<h2><IMG src="/news.svg" alt="News" /></h2>"#,
+        r#"<LABEL for="City">"City"</LABEL><INPUT id="City" />"#,
+    ] {
+        assert!(hints(source).is_empty(), "{source}");
+    }
+    assert_eq!(
+        hints(r#"<BUTTON><IMG src="/save.svg" alt="" /></BUTTON>"#),
+        ["a11y/button-name"]
+    );
+    assert_eq!(
+        hints(r#"<button><TEMPLATE>"Save"</TEMPLATE></button>"#),
+        ["a11y/button-name"]
+    );
+    assert_eq!(
+        hints(r#"<label for="City">"City"</label><InPuT id="city" />"#),
+        ["a11y/form-label"]
+    );
+}
+
+#[test]
 fn static_dynamic_and_external_name_sources_are_respected() {
     for source in [
         r#"<button aria_label="Save"><svg aria-hidden="true" /></button>"#,
@@ -249,6 +273,8 @@ fn aria_naming_depends_on_the_effective_role() {
         r#"<code aria-label={snippet} />"#,
         r#"<time datetime="2026-01-02" aria-label="Jan 2">"1/2"</time>"#,
         r#"<time role="time" datetime="2026-01-02" aria-label="Jan 2">"1/2"</time>"#,
+        r#"<TIME role="time" datetime="2026-01-02" aria-label="Jan 2">"1/2"</TIME>"#,
+        r#"<SPAN aria-label="Info">"More"</SPAN>"#,
         r#"<p role="generic" aria-label="Explanation">"Available"</p>"#,
         r#"<div role="presentation" aria-label="Separator"/>"#,
     ] {
@@ -389,6 +415,8 @@ fn click_only_controls_need_a_keyboard_path() {
         r#"<a on_click={save}>"Save"</a>"#,
         r#"<div on_click={save}>{label}</div>"#,
         r#"<div on_click={save}>{LABEL}</div>"#,
+        r#"<div on_click={save}><LABEL>"Save"</LABEL></div>"#,
+        r#"<div on_click={save}><audio><button>"Save"</button></audio></div>"#,
         r#"<div on_click={save}>{strings::LABEL}</div>"#,
         r#"<div on_click={save}>{Some(label)}</div>"#,
         r#"<div on_click={save}>{Option::Some(label)}</div>"#,
@@ -406,6 +434,10 @@ fn click_only_controls_need_a_keyboard_path() {
     }
     for source in [
         r#"<button on_click={save}>"Save"</button>"#,
+        r#"<BUTTON on_click={save}>"Save"</BUTTON>"#,
+        r#"<div on_click={delegate}><BuTtOn>"Save"</BuTtOn></div>"#,
+        r#"<DIALOG on_click={close}>"Details"</DIALOG>"#,
+        r#"<audio controls><span on_click={save}>"Save"</span></audio>"#,
         r#"<a href="/" onclick="log()">"Home"</a>"#,
         r#"<span tabindex="0" role="button" on_click={save} on_keyup={activate}>"Save"</span>"#,
         r#"<div tabindex="0" onclick="save()" onkeydown="activate()">"Save"</div>"#,
@@ -563,6 +595,7 @@ fn keyboard_controller_can_be_a_sibling_of_the_popup() {
         aria-controls="cities" aria-activedescendant={active} on_keydown={keys} />"#;
     for source in [
         format!("<div>{input}{popup}</div>"),
+        format!("<div>{}{popup}</div>", input.replace("<input", "<INPUT")),
         format!("<div><fieldset disabled><legend>{input}</legend></fieldset>{popup}</div>"),
         format!(
             "<div>{}{popup}</div>",
@@ -584,6 +617,7 @@ fn keyboard_controller_can_be_a_sibling_of_the_popup() {
     }
     for other in [
         input.replace("cities", "other-cities"),
+        input.replace("<input", r#"<INPUT type="hidden" tabindex="0""#),
         input.replace("on_keydown={keys}", ""),
         input.replace("on_keydown", "on_click"),
         input.replace("<input", "<input disabled"),
@@ -592,6 +626,8 @@ fn keyboard_controller_can_be_a_sibling_of_the_popup() {
         format!(r#"<div style="display:none">{input}</div>"#),
         format!(r#"<div style="visibility:hidden">{input}</div>"#),
         format!("<template>{input}</template>"),
+        format!("<TEMPLATE>{input}</TEMPLATE>"),
+        format!("<AUDIO>{input}</AUDIO>"),
     ] {
         assert_eq!(
             hints(&format!("<div>{other}{popup}</div>")),
@@ -615,6 +651,13 @@ fn native_grid_cells_can_delegate_keys_to_the_grid() {
         </tr></tbody>
     </table>"#;
     assert!(hints(grid).is_empty());
+    let upper = grid.replace("th", "TH").replace("td", "TD");
+    assert!(hints(&upper).is_empty());
+    let nested = r#"<td><TABLE><tbody><tr><td tabindex="0" on_click={pick}>"12"</td></tr></tbody></TABLE></td>"#;
+    assert_eq!(
+        hints(&grid.replace(r#"<td tabindex="0" on_click={pick}>"13"</td>"#, nested)),
+        ["a11y/click-keyboard"]
+    );
     let delegated = grid
         .replace(" on_click={pick}", "")
         .replace("<table", "<table on_click={pick}");
@@ -1242,6 +1285,7 @@ fn page_language_requires_a_nonempty_tag() {
 fn plain_label_must_survive_an_accessible_name_override() {
     for source in [
         r#"<button aria-label="Send message">"Save"</button>"#,
+        r#"<BuTtOn aria-label="Send message">"Save"</BuTtOn>"#,
         r#"<button role="future button" aria-label="Submit">"Save"</button>"#,
         r#"<a href="/basket" aria_label="Checkout">"View cart"</a>"#,
         r#"<details><summary aria-label="More">"Shipping"</summary></details>"#,
@@ -1263,6 +1307,31 @@ fn plain_label_must_survive_an_accessible_name_override() {
     ] {
         assert!(hints(source).is_empty(), "{source}");
     }
+}
+
+#[test]
+fn mixed_case_tags_reach_the_same_accessibility_checks() {
+    for (source, code) in [
+        (
+            r#"<INPUT aria-label="Name" autocomplete="given name" />"#,
+            "a11y/autocomplete",
+        ),
+        (
+            r#"<A href="/saved" aria-pressed="true">"Saved"</A>"#,
+            "a11y/role-property",
+        ),
+        (
+            r#"<MeTa name="viewport" content="user-scalable=no" />"#,
+            "a11y/viewport-zoom",
+        ),
+        (
+            r#"<AuDiO autoplay src="/clip.wav"></AuDiO>"#,
+            "a11y/audio-autoplay",
+        ),
+    ] {
+        assert_eq!(hints(source), [code], "{source}");
+    }
+    assert!(hints(r#"<InPuT aria-label="Name" autocomplete="given-name" />"#).is_empty());
 }
 
 #[test]

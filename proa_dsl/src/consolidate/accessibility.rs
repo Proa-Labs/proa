@@ -18,6 +18,7 @@ mod document;
 use super::{is_heading, Attribute, Element, HtmlRoot, Node, Warning};
 use proc_macro2::Span;
 use std::{
+    borrow::Cow,
     cell::{Cell, OnceCell},
     collections::HashSet,
     ops::ControlFlow,
@@ -91,6 +92,16 @@ fn value(el: &Element, name: &str) -> Option<String> {
     }
 }
 
+/// [HTML §13.1.2](https://html.spec.whatwg.org/multipage/syntax.html#syntax-tag-name)
+/// treats ASCII case as insignificant in tag names. Keep IDs case-sensitive.
+fn html_tag(tag: &str) -> Cow<'_, str> {
+    if tag.bytes().any(|c| c.is_ascii_uppercase()) {
+        Cow::Owned(tag.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(tag)
+    }
+}
+
 fn named(el: &Element) -> bool {
     ((has_text(el, "aria-label") || has_text(el, "aria-labelledby")) && !prohibits_name(el))
         || has_text(el, "title")
@@ -114,7 +125,7 @@ fn prohibits_name(el: &Element) -> bool {
         };
         let value = value.value();
         let first = first_recognized_role(&value);
-        return (first == Some("time") && el.name.as_markup_str() == "time")
+        return (first == Some("time") && el.name.as_markup_str().eq_ignore_ascii_case("time"))
             || matches!(
                 first,
                 Some(
@@ -162,8 +173,9 @@ fn prohibits_name(el: &Element) -> bool {
         "time",
         "var",
     ];
-    let tag = el.name.as_markup_str();
-    UNNAMED.contains(&tag) || (GENERIC.contains(&tag) && attr(el, "popover").is_none())
+    let tag = html_tag(el.name.as_markup_str());
+    UNNAMED.contains(&tag.as_ref())
+        || (GENERIC.contains(&tag.as_ref()) && attr(el, "popover").is_none())
 }
 
 fn prohibited_name(el: &Element) -> Option<Finding> {
@@ -414,12 +426,14 @@ fn has_content(nodes: &[Node], in_label: bool) -> bool {
         Node::Text(s) => !s.value().trim().is_empty(),
         Node::Block(_) => true,
         Node::Fragment(children) => has_content(children, in_label),
-        Node::Element(el) if !hidden(el) && !aria_hidden(el) => match el.name.as_markup_str() {
-            "style" | "script" | "template" | "input" | "textarea" | "select" => false,
-            "button" | "meter" | "output" | "progress" if in_label => false,
-            "img" => has_text(el, "alt") || named(el),
-            tag => tag.contains('-') || named(el) || has_content(&el.children, in_label),
-        },
+        Node::Element(el) if !hidden(el) && !aria_hidden(el) => {
+            match html_tag(el.name.as_markup_str()).as_ref() {
+                "style" | "script" | "template" | "input" | "textarea" | "select" => false,
+                "button" | "meter" | "output" | "progress" if in_label => false,
+                "img" => has_text(el, "alt") || named(el),
+                tag => tag.contains('-') || named(el) || has_content(&el.children, in_label),
+            }
+        }
         _ => false,
     })
 }
@@ -727,12 +741,19 @@ impl Template<'_> {
     }
 }
 
-fn skips_click_checks(el: &Element) -> bool {
-    hidden(el) || aria_hidden(el) || el.name == "template"
+/// A supported [audio](https://html.spec.whatwg.org/multipage/media.html#the-audio-element)
+/// or [video](https://html.spec.whatwg.org/multipage/media.html#the-video-element)
+/// player does not display its fallback markup. Do not rely on those
+/// descendants to provide a keyboard path. The player can supply one itself.
+/// [Canvas descendants](https://html.spec.whatwg.org/multipage/canvas.html#the-canvas-element)
+/// can receive keyboard input even while the bitmap is displayed.
+fn media_fallback(el: &Element) -> bool {
+    let tag = el.name.as_markup_str();
+    tag.eq_ignore_ascii_case("audio") || tag.eq_ignore_ascii_case("video")
 }
 
 fn native_control(el: &Element) -> bool {
-    match el.name.as_markup_str() {
+    match html_tag(el.name.as_markup_str()).as_ref() {
         "button" | "select" | "textarea" | "label" | "summary" | "option" => true,
         "input" => !value(el, "type").is_some_and(|ty| ty.eq_ignore_ascii_case("hidden")),
         "a" | "area" => attr(el, "href").is_some(),
@@ -883,10 +904,14 @@ impl Fieldset {
     /// A [disabled control](https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#concept-fe-disabled)
     /// cannot supply a keyboard path. An optional disabled attribute can disappear.
     fn keyboard_child(&mut self, el: &Element) -> Option<Self> {
-        let normalized = keyboard::html_tag(el.name.as_markup_str());
+        let normalized = html_tag(el.name.as_markup_str());
         let tag = normalized.as_ref();
         let form = self.enter(tag, tag == "fieldset" && statically_present(el, "disabled"));
-        if skips_click_checks(el)
+        // [Template contents](https://html.spec.whatwg.org/multipage/scripting.html#template-contents)
+        // cannot supply a keyboard controller to the surrounding tree.
+        if tag == "template"
+            || hidden(el)
+            || aria_hidden(el)
             || (matches!(tag, "input" | "button" | "select" | "textarea" | "option")
                 && (form.disabled || statically_present(el, "disabled")))
         {
@@ -909,10 +934,13 @@ fn contains_control(
             }
             // A wrapping label needs a usable control of its own.
             (children.visibility == InlineVisibility::Visible
-                && ((native_control(el) && (el.name != "label" || attr(el, "for").is_some()))
+                && ((native_control(el)
+                    && (!el.name.as_markup_str().eq_ignore_ascii_case("label")
+                        || attr(el, "for").is_some()))
                     || keyboard_path(el)
                     || scope.keys.handles(el, children.visibility)))
                 || (!el.children.is_empty()
+                    && !media_fallback(el)
                     && contains_control(&el.children, &mut children, controlled))
         }
         Node::Fragment(children) => contains_control(children, scope, controlled),
@@ -929,7 +957,7 @@ fn delegates_click(
     mut children: ClickScope,
     controlled: &impl Fn(&str) -> bool,
 ) -> bool {
-    if !contains_control(&el.children, &mut children, controlled) {
+    if media_fallback(el) || !contains_control(&el.children, &mut children, controlled) {
         return false;
     }
     if attr(el, "tabindex").is_some()
@@ -987,7 +1015,7 @@ pub fn keyboard_targets(root: &HtmlRoot, mut scope: ClickScope) -> HashSet<Strin
                     if let Some(controls) = value(el, "aria-controls")
                         .filter(|_| visibility == InlineVisibility::Visible)
                     {
-                        let focus = match el.name.as_markup_str() {
+                        let focus = match html_tag(el.name.as_markup_str()).as_ref() {
                             "input" => static_input_control(el),
                             "textarea" | "button" => true,
                             _ => focus_target(el),
@@ -996,7 +1024,9 @@ pub fn keyboard_targets(root: &HtmlRoot, mut scope: ClickScope) -> HashSet<Strin
                             ids.extend(controls.split_ascii_whitespace().map(str::to_owned));
                         }
                     }
-                    collect(&el.children, ids, &mut children, visibility);
+                    if !el.children.is_empty() && !media_fallback(el) {
+                        collect(&el.children, ids, &mut children, visibility);
+                    }
                 }
                 Node::Fragment(children) => collect(children, ids, form, parent),
                 _ => {}
@@ -1030,12 +1060,13 @@ impl ClickScope {
     ) -> (Self, Option<Finding>) {
         // RSJS consumes the original handler before HTML expansion. Apply
         // the same visibility check here so both paths agree.
-        let children = self.child_scope(el, &controlled);
+        let mut children = self.child_scope(el, &controlled);
         let finding = if children.hidden || children.visibility != InlineVisibility::Visible {
             None
         } else {
             self.finding(el, children, &controlled)
         };
+        children.hidden |= !el.children.is_empty() && media_fallback(el);
         (children, finding)
     }
 
@@ -1137,7 +1168,7 @@ impl CompositeKeys {
             Some("tablist") => &["tab"],
             Some("radiogroup") => &["radio"],
             Some("grid" | "treegrid") => &["row", "gridcell", "columnheader", "rowheader"],
-            _ if el.name == "table" => return Self::default(),
+            _ if el.name.as_markup_str().eq_ignore_ascii_case("table") => return Self::default(),
             _ => {
                 return Self {
                     item_label: self.handles(el, visibility) && wraps_item_label(el),
@@ -1171,8 +1202,11 @@ impl CompositeKeys {
             return false;
         }
         if attr(el, "role").is_none() {
-            return matches!(el.name.as_markup_str(), "td" | "th" | "tr")
-                && self.items.contains(&"gridcell");
+            return self.items.contains(&"gridcell")
+                && matches!(
+                    html_tag(el.name.as_markup_str()).as_ref(),
+                    "td" | "th" | "tr"
+                );
         }
         value(el, "role").is_some_and(|role| {
             first_recognized_role(&role).is_some_and(|item| self.items.contains(&item))
@@ -1197,7 +1231,7 @@ impl ClickScope {
         let event = click_handler(el)?;
         if attr(el, "-a11y-ok").is_some()
             || native_control(el)
-            || el.name == "dialog"
+            || el.name.as_markup_str().eq_ignore_ascii_case("dialog")
             || keyboard_path(el)
             || self.keys.handles(el, children.visibility)
             || delegates_click(el, children, controlled)
@@ -1295,34 +1329,28 @@ pub fn visit(
             match node {
                 Node::Fragment(children) => walk(t, children, scope, report)?,
                 Node::Element(el) => {
-                    let tag = el.name.as_markup_str();
-                    // Match the source linter's document-title check. An empty
-                    // <TITLE> still needs the dedicated empty-title warning.
-                    let tag = ["title", "svg", "foreignobject", "desc"]
-                        .into_iter()
-                        .find(|name| tag.eq_ignore_ascii_case(name))
-                        .unwrap_or(tag);
+                    // Use the same case-insensitive HTML name for every check.
+                    // Keep the original spelling and spans for diagnostics.
+                    let normalized = html_tag(el.name.as_markup_str());
+                    let tag = normalized.as_ref();
                     // For a hidden-focus warning, require a definitely enabled control.
                     // For delegated events, a possibly enabled one can provide the path.
-                    let form = scope.form.enter(
-                        tag,
-                        tag.eq_ignore_ascii_case("fieldset") && attr(el, "disabled").is_some(),
-                    );
+                    let form = scope
+                        .form
+                        .enter(tag, tag == "fieldset" && attr(el, "disabled").is_some());
                     // Only the [first summary child](https://html.spec.whatwg.org/multipage/interactive-elements.html#the-summary-element)
                     // toggles its parent details. A hidden summary still counts.
-                    let disclosure = tag.eq_ignore_ascii_case("summary")
-                        && std::mem::take(&mut scope.first_summary);
+                    let disclosure = tag == "summary" && std::mem::take(&mut scope.first_summary);
                     let (clicks, click) = scope.clicks.inspect(el, |id| {
                         t.controlled
                             .get_or_init(|| keyboard_targets(t.root, ClickScope::default()))
                             .contains(id)
                     });
-                    if tag.eq_ignore_ascii_case("template") {
+                    if tag == "template" {
                         continue;
                     }
                     let svg = scope.in_svg || tag == "svg";
-                    let child_svg =
-                        svg && !matches!(tag, "foreignObject" | "foreignobject" | "desc" | "title");
+                    let child_svg = svg && !matches!(tag, "foreignobject" | "desc" | "title");
                     let page = scope.page.enter(el, tag);
                     if !scope.in_svg {
                         page.check(el, tag, &t.refresh, report)?;
@@ -1345,25 +1373,19 @@ pub fn visit(
                         host: disclosure || (editable && !scope.editable),
                         editable,
                     };
-                    let keyboard_tag = keyboard::html_tag(tag);
                     let visible = clicks.visibility == InlineVisibility::Visible;
                     let keyboard = scope.keyboard.contextualize(el);
                     let concealed = scope.concealed || aria_hidden(el);
                     let wrapped = scope.label.names(el);
                     // Table findings belong to cells. Suppressing a table
                     // must not suppress every cell inside it.
-                    if tag.eq_ignore_ascii_case("table") && !concealed && !svg {
+                    if tag == "table" && !concealed && !svg {
                         table::check(t, el, report)?;
                     }
                     if attr(el, "-a11y-ok").is_none() {
                         if concealed
                             && visible
-                            && focusable(
-                                el,
-                                &keyboard_tag,
-                                focus,
-                                statically_present(el, "tabindex"),
-                            )
+                            && focusable(el, tag, focus, statically_present(el, "tabindex"))
                         {
                             report(Finding {
                                 span: el.name.span(), code: "a11y/hidden-focus",
@@ -1372,7 +1394,7 @@ pub fn visit(
                             })?;
                         } else if !concealed {
                             if visible {
-                                if let Some(finding) = keyboard.nested(el, &keyboard_tag, focus) {
+                                if let Some(finding) = keyboard.nested(el, tag, focus) {
                                     report(finding)?;
                                 }
                             }
@@ -1397,7 +1419,7 @@ pub fn visit(
                     if el.children.is_empty() {
                         continue;
                     }
-                    let label = if tag.eq_ignore_ascii_case("label") {
+                    let label = if tag == "label" {
                         if !statically_present(el, "for")
                             && (has_content(&el.children, true) || named(el))
                         {
@@ -1416,12 +1438,8 @@ pub fn visit(
                         in_svg: child_svg,
                         editable,
                         form,
-                        keyboard: if visible {
-                            keyboard.children(el, &keyboard_tag)
-                        } else {
-                            keyboard
-                        },
-                        first_summary: keyboard_tag == "details",
+                        keyboard: keyboard.children(el, tag, visible),
+                        first_summary: tag == "details",
                     };
                     walk(t, &el.children, &mut children, report)?;
                 }

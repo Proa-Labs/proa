@@ -331,6 +331,27 @@ fn only_the_first_summary_in_details_is_a_native_tab_stop() {
 }
 
 #[test]
+fn count_the_player_once_and_preserve_real_fallback_tab_stops() {
+    for (tag, attrs, expected) in [
+        ("audio", "", 0),
+        ("AUDIO", "controls", 1),
+        ("video", "controls", 1),
+        ("VIDEO", r#"CONTROLS="false" tabindex="-1""#, 0),
+        ("video", r#"controls style="visibility:hidden""#, 0),
+        // WebKit can still activate this invisible link using Tab and Enter.
+        ("video", "", 1),
+        ("canvas", "", 1),
+    ] {
+        let source = format!(
+            r#"<div role="img" aria-label="Train"><{tag} {attrs}>
+                <a style="visibility:visible" href="/clip">"Download"</a>
+            </{tag}></div>"#
+        );
+        assert_eq!(count(&source), expected, "{source}");
+    }
+}
+
+#[test]
 fn skip_unavailable_and_nonsequential_targets() {
     for source in [
         r#"<div role="button"><a href="/terms" tabindex="-1">"Terms"</a></div>"#,
@@ -372,6 +393,7 @@ fn invalid_native_nesting_keeps_its_error_and_advisories_respect_the_budget() {
     assert!(!tab.errors.is_empty());
     assert!(!tab.warnings.iter().any(|w| w.title == CODE));
     for invalid in [
+        r#"<BUTTON><A href="/">"Home"</A></BUTTON>"#,
         r#"<a href="/"><span role="img" aria-label="Logo"><button>"X"</button></span></a>"#,
         r#"<button><details><summary>"Help"</summary></details></button>"#,
     ] {

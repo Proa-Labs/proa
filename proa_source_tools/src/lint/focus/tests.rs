@@ -304,6 +304,172 @@ fn native_options_can_provide_a_tab_stop() {
     }
 }
 
+fn listbox(child: &str) -> String {
+    format!(r#"<div role="listbox" aria-label="Fruit" on_keydown={{keys}}>{child}</div>"#)
+}
+
+fn assert_listbox_path(markup: &str, reachable: bool) {
+    proa_dsl::parse_str(markup).unwrap();
+    let source = format!("fn demo() {{ html_sync! {{ {markup} }}; }}");
+    let findings = lint_file(Path::new("sample.rs"), &source);
+    let count = findings
+        .iter()
+        .filter(|d| d.code == "a11y/listbox-control")
+        .count();
+    assert_eq!(count, usize::from(!reachable), "{markup}");
+}
+
+#[test]
+fn input_options_need_an_available_tab_stop() {
+    for (attrs, reachable) in [
+        (r#"type="checkbox""#, true),
+        (r#"type="button""#, true),
+        (r#"TYPE="CHECKBOX" tabindex="bad""#, true),
+        ("type={kind} disabled={pending}", true),
+        (r#"type="checkbox" tabindex="-1""#, false),
+        (r#"type="hidden""#, false),
+        (r#"type="HiDdEn" tabindex="0""#, false),
+        (r#"type="hidden" tabindex={index}"#, false),
+        ("disabled", false),
+        ("hidden", false),
+        ("inert", false),
+    ] {
+        let option =
+            format!(r#"<input {attrs} role="option" aria-selected="true" aria-label="Apple" />"#);
+        assert_listbox_path(&listbox(&option), reachable);
+    }
+}
+
+#[test]
+fn option_controls_inherit_fieldsets_in_the_same_tree() {
+    let option =
+        r#"<input type="checkbox" role="option" aria-selected="true" aria-label="Apple" />"#;
+    let list = listbox(option);
+    let fieldset = |body: &str| format!("<fieldset disabled>{body}</fieldset>");
+    let legend = |body: &str| format!("<legend>{body}</legend>");
+    for (markup, reachable) in [
+        (list.replace("on_keydown={keys}", ""), false),
+        (listbox(&fieldset(option)), false),
+        (listbox(&fieldset(&legend(option))), true),
+        (fieldset(&list), false),
+        (fieldset(&legend(&list)), true),
+        (
+            fieldset(&format!(
+                r#"<><legend hidden>"First"</legend></>{}"#,
+                legend(&list)
+            )),
+            false,
+        ),
+        (
+            format!(r#"<FIELDSET DISABLED="false"><fieldset>{list}</fieldset></FIELDSET>"#),
+            false,
+        ),
+        (
+            format!("<fieldset disabled={{pending}}>{list}</fieldset>"),
+            true,
+        ),
+        (listbox(&format!("<datalist>{option}</datalist>")), false),
+        (listbox(&format!("<audio>{option}</audio>")), false),
+        (listbox(&format!("<VIDEO controls>{option}</VIDEO>")), false),
+        (listbox(&format!("<canvas>{option}</canvas>")), true),
+        (listbox(&format!("<noscript>{option}</noscript>")), false),
+        (listbox(&format!("<template>{option}</template>")), false),
+        (
+            fieldset(&format!(
+                r#"<fruit-list><template shadowrootmode="open">{list}</template></fruit-list>"#
+            )),
+            true,
+        ),
+        (fieldset(&format!("<TEMPLATE>{list}</TEMPLATE>")), true),
+        (format!("<template>{}</template>", fieldset(&list)), false),
+    ] {
+        assert_listbox_path(&markup, reachable);
+    }
+}
+
+#[test]
+fn option_roles_can_be_dynamic_and_links_inherit_editability() {
+    let link = r#"<a href="/apple" role="option" aria-selected="true">"Apple"</a>"#;
+    let option = r#"<div role={item_role} tabindex="0">"Apple"</div>"#;
+    let editable = r#"<span role="option" aria-selected="true" contenteditable>"Apple"</span>"#;
+    let editor = |content: &str| format!("<div contenteditable>{content}</div>");
+    for (markup, reachable) in [
+        (listbox(option), true),
+        (listbox(&option.replace('0', "-1")), false),
+        (listbox(&option.replace("<div", "<div hidden")), false),
+        (
+            listbox(&format!("<div role={{wrapper}}>{option}</div>")),
+            true,
+        ),
+        (
+            listbox(&option.replace("{item_role}", r#""button""#)),
+            false,
+        ),
+        (editor(&listbox(link)), false),
+        (
+            editor(&listbox(&link.replace("<a ", r#"<a tabindex="0" "#))),
+            true,
+        ),
+        (
+            editor(&listbox(
+                &link.replace("<a ", r#"<a contenteditable="false" "#),
+            )),
+            true,
+        ),
+        (
+            editor(&listbox(link).replace("<div ", r#"<div contenteditable="false" "#)),
+            true,
+        ),
+        (
+            editor(&format!("<template>{}</template>", listbox(link))),
+            true,
+        ),
+        (
+            listbox(link).replace("<div ", "<div contenteditable "),
+            true,
+        ),
+        (listbox(&link.replace("<a ", "<a contenteditable ")), true),
+        (listbox(editable), true),
+        (editor(&listbox(editable)), false),
+    ] {
+        assert_listbox_path(&markup, reachable);
+    }
+}
+
+#[test]
+fn media_controls_can_receive_focus_for_hover_actions() {
+    for source in [
+        r#"<video controls on_mouseover={show} on_mouseout={hide}></video>"#,
+        r#"<audio controls="" on_pointerleave={hide}></audio>"#,
+        r#"<VIDEO CONTROLS="false" on_pointerenter={show}></VIDEO>"#,
+        r#"<video controls on_mouseover={show} on_focus={show} on_mouseout={hide}></video>"#,
+        r#"<div tabindex="0" on_focus={show}><audio controls on_mouseover={show}></audio></div>"#,
+        r#"<fieldset disabled><audio controls on_mouseover={show}></audio></fieldset>"#,
+        r#"<video tabindex="0" on_mouseover={show}></video>"#,
+        r#"<video controls on_mouseover={show}><a href="/a" on_mouseover={show}>"Save"</a></video>"#,
+        r#"<canvas><a href="/a" on_mouseover={show}>"Save"</a></canvas>"#,
+    ] {
+        assert_eq!(codes(source), [HOVER], "{source}");
+    }
+    for source in [
+        r#"<audio controls on_mouseover={show} on_mouseout={hide} on_focus={show} on_blur={hide}></audio>"#,
+        r#"<div on_focusin={show} on_focusout={hide}><video controls on_mouseover={show} on_mouseout={hide}></video></div>"#,
+        r#"<video controls on_mouseover={show} on_keydown={toggle}></video>"#,
+        // A negative index can still receive programmatic focus.
+        r#"<video controls tabindex="-1" on_mouseover={show} on_focus={show}></video>"#,
+        r#"<audio on_mouseover={show}></audio>"#,
+        r#"<video controls={enabled} on_mouseover={show}></video>"#,
+        r#"<audio hidden controls on_mouseover={show}></audio>"#,
+        r#"<video controls inert on_pointerover={show}></video>"#,
+        r#"<audio controls _a11y_ok on_mouseover={show}></audio>"#,
+        r#"<canvas controls on_mouseover={show}></canvas>"#,
+        r#"<audio controls><a href="/a" on_mouseover={show}>"Save"</a></audio>"#,
+        r#"<VIDEO><a href="/a" on_mouseover={show}>"Save"</a></VIDEO>"#,
+    ] {
+        assert!(codes(source).is_empty(), "{source}");
+    }
+}
+
 #[test]
 fn a_loop_can_supply_the_roving_options() {
     let list = r#"<ul role="listbox" aria-label="Cities" on_keydown={move_focus}>
@@ -366,6 +532,7 @@ fn a_sibling_can_handle_keys_for_its_own_options() {
     </ul>"#;
     for markup in [
         format!("<>{controller}{list}</>"),
+        format!("<>{}{list}</>", controller.replace("<input", "<InPuT")),
         format!("<>{list}<>{controller}</></>"),
         format!(
             "{controller}{}",
@@ -378,6 +545,9 @@ fn a_sibling_can_handle_keys_for_its_own_options() {
     }
     for other in [
         controller.replace("cities", "countries"),
+        format!("<TeMpLaTe>{controller}</TeMpLaTe>"),
+        format!("<video controls>{controller}</video>"),
+        controller.replace("<input", "<INPUT disabled"),
         controller.replace("on_keydown={keys}", ""),
         controller.replace("<input", "<input disabled"),
         format!(r#"<div style="display:none">{controller}</div>"#),

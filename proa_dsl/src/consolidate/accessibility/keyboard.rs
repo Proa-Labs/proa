@@ -11,10 +11,41 @@
 //! so warn about the risk instead of predicting a particular announcement.
 
 use super::{attr, focusable, value, Attribute, Element, Finding, Focus, Node};
-use std::borrow::Cow;
 
 mod visibility;
 pub use visibility::InlineVisibility;
+
+/// A [checkbox](https://www.w3.org/TR/html-aria/#el-input-checkbox)
+/// can be an option. An enabled input may take focus unless its type is
+/// [hidden](https://html.spec.whatwg.org/multipage/input.html#hidden-state-(type=hidden)),
+/// which even an explicit tabindex cannot override. A dynamic type might
+/// render as a visible control. The caller already checked disabled state.
+fn option_can_tab(el: &Element, inherited_editable: bool) -> bool {
+    let tag = el.name.as_markup_str();
+    let input = tag.eq_ignore_ascii_case("input");
+    if input && value(el, "type").is_some_and(|kind| kind.eq_ignore_ascii_case("hidden")) {
+        return false;
+    }
+    // An [invalid tabindex](https://html.spec.whatwg.org/multipage/interaction.html#attr-tabindex)
+    // falls back to the native behavior.
+    match attr(el, "tabindex") {
+        Some(Attribute::Dynamic { .. }) => return true,
+        Some(Attribute::Static { value, .. }) => {
+            if let Some(index) = super::parse_tabindex(&value.value()) {
+                return index >= 0;
+            }
+        }
+        _ => {}
+    }
+    // An [editing host](https://html.spec.whatwg.org/multipage/interaction.html#editing-host)
+    // is a focus target. Its editable descendants normally are not.
+    let editable = super::editable(el, inherited_editable);
+    input
+        || tag.eq_ignore_ascii_case("button")
+        || (editable && !inherited_editable)
+        || matches!(attr(el, "contenteditable"), Some(Attribute::Dynamic { .. }))
+        || (super::href_can_focus(tag, editable) && attr(el, "href").is_some())
+}
 
 /// A [listbox](https://www.w3.org/WAI/ARIA/apg/patterns/listbox/)
 /// can receive bubbled key events while focus moves between its options.
@@ -23,8 +54,10 @@ pub use visibility::InlineVisibility;
 /// Check the options as if the listbox were open. A popup may start
 /// hidden, so hiding the listbox itself should not trigger a hint about
 /// its keyboard support. A hidden option inside it still cannot take focus.
+/// Pass the [fieldset state](super::Fieldset) and [editability](super::editable)
+/// inherited by the listbox's children.
 /// Test the open popup in a browser to establish that the handler moves focus.
-pub fn has_roving_option(listbox: &Element) -> bool {
+pub fn has_roving_option(listbox: &Element, mut form: super::Fieldset, editable: bool) -> bool {
     fn find(
         nodes: &[Node],
         parent: InlineVisibility,
@@ -40,37 +73,38 @@ pub fn has_roving_option(listbox: &Element) -> bool {
                 let Some(mut form) = form.keyboard_child(el) else {
                     return false;
                 };
-                let editable = super::editable(el, editable);
                 let visibility = parent.resolve(el);
-                if visibility == InlineVisibility::DisplayNone
-                    || el.name.as_markup_str().eq_ignore_ascii_case("template")
-                {
+                let tag = el.name.as_markup_str();
+                if visibility == InlineVisibility::DisplayNone {
                     return false;
                 }
-                match value(el, "role")
-                    .as_deref()
-                    .and_then(super::first_recognized_role)
-                {
-                    Some("option") if visibility == InlineVisibility::Visible => {
-                        // An [invalid tabindex](https://html.spec.whatwg.org/multipage/interaction.html#attr-tabindex)
-                        // falls back to the native button or link behavior.
-                        let tag = el.name.as_markup_str();
-                        let native = tag.eq_ignore_ascii_case("button")
-                            || (super::href_can_focus(tag, editable) && attr(el, "href").is_some());
-                        match attr(el, "tabindex") {
-                            Some(Attribute::Dynamic { .. }) => true,
-                            Some(Attribute::Static { value, .. }) => {
-                                super::parse_tabindex(&value.value())
-                                    .map_or(native, |index| index >= 0)
-                            }
-                            _ => native,
+                let can_tab =
+                    || visibility == InlineVisibility::Visible && option_can_tab(el, editable);
+                match attr(el, "role") {
+                    Some(Attribute::Static { value, .. }) => {
+                        match super::first_recognized_role(&value.value()) {
+                            Some("option") => return can_tab(),
+                            None | Some("group" | "presentation" | "none") => {}
+                            _ => return false,
                         }
                     }
-                    None | Some("group" | "presentation" | "none") => {
-                        find(&el.children, visibility, &mut form, editable)
-                    }
-                    _ => false,
+                    // A dynamic role could be an option or a wrapper around options.
+                    Some(Attribute::Dynamic { .. }) if can_tab() => return true,
+                    _ => {}
                 }
+                // Text and fallback markup do not supply live controls.
+                !el.children.is_empty()
+                    && !super::separate_content(el)
+                    && !matches!(
+                        super::html_tag(tag).as_ref(),
+                        "datalist" | "meter" | "progress" | "audio" | "video"
+                    )
+                    && find(
+                        &el.children,
+                        visibility,
+                        &mut form,
+                        super::editable(el, editable),
+                    )
             }
             _ => false,
         })
@@ -79,17 +113,9 @@ pub fn has_roving_option(listbox: &Element) -> bool {
         && find(
             &listbox.children,
             InlineVisibility::Visible,
-            &mut super::Fieldset::default(),
-            super::editable(listbox, false),
+            &mut form,
+            editable,
         )
-}
-
-pub(super) fn html_tag(tag: &str) -> Cow<'_, str> {
-    if tag.bytes().any(|c| c.is_ascii_uppercase()) {
-        Cow::Owned(tag.to_ascii_lowercase())
-    } else {
-        Cow::Borrowed(tag)
-    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -126,15 +152,24 @@ impl Context {
         self
     }
 
-    pub(super) fn children(self, el: &Element, tag: &str) -> Self {
+    pub(super) fn children(self, el: &Element, tag: &str, visible: bool) -> Self {
         // Native [meter](https://html.spec.whatwg.org/multipage/rendering.html#the-meter-element-2)
         // and [progress](https://html.spec.whatwg.org/multipage/rendering.html#the-progress-element-2)
         // widgets do not normally render fallback children. The same does
         // not hold for a div with a meter or progressbar role.
+        // [Media fallback](super::media_fallback) cannot normally be tabbed to.
+        // WebKit can still activate an invisible link with Tab and Enter
+        // inside a video without controls. Keep that nested-focus warning.
         if matches!(self, Self::Uncertain)
-            || matches!(tag, "meter" | "progress" | "datalist")
-            || (matches!(self, Self::Native | Self::InsideLink)
-                && super::super::is_interactive(tag, el))
+            || matches!(tag, "meter" | "progress" | "datalist" | "audio")
+            || (tag == "video" && attr(el, "controls").is_some())
+        {
+            return Self::Uncertain;
+        }
+        if !visible {
+            return self;
+        }
+        if matches!(self, Self::Native | Self::InsideLink) && super::super::is_interactive(tag, el)
         {
             return Self::Uncertain;
         }

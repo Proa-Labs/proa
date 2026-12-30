@@ -4358,12 +4358,13 @@ fn lint_template_accessibility(
     label_sources::check(&root.nodes, &mut emit);
     let mut listboxes = Vec::new();
     let mut controlled_ids = HashSet::new();
+    let mut scope = accessibility::ContentScope::default();
     for node in &root.nodes {
         collect_accessibility(
             node,
             &mut listboxes,
             &mut controlled_ids,
-            accessibility::Visibility::default(),
+            &mut scope,
             &mut emit,
         );
     }
@@ -4432,15 +4433,15 @@ fn collect_accessibility(
     node: &Node,
     listboxes: &mut Vec<ListboxAccessibility>,
     controlled_ids: &mut HashSet<String>,
-    visibility: accessibility::Visibility,
+    scope: &mut accessibility::ContentScope,
     emit: &mut impl FnMut(proc_macro2::Span, &'static str, &str, &str),
 ) {
     match node {
         Node::Element(el) => {
             // A listbox or its controller may start hidden and open on demand.
             // Visibility affects content hints, not controller discovery.
-            let visibility = visibility.enter(el);
-            visibility.review(el, &mut *emit);
+            let mut children = scope.enter(el);
+            children.review(el, &mut *emit);
             if let Some(id) = static_attr_value(el, "aria-controls") {
                 controlled_ids.extend(id.split_ascii_whitespace().map(str::to_owned));
             }
@@ -4454,24 +4455,18 @@ fn collect_accessibility(
                 listboxes.push(ListboxAccessibility {
                     span: el.name.span(),
                     id: static_attr_value(el, "id"),
-                    // An expression can supply the list's own Tab stop, just
-                    // as it can for an option with roving focus.
-                    focusable: el.attrs.iter().any(|a| {
-                        attr_name(a)
-                            .as_markup_str()
-                            .eq_ignore_ascii_case("tabindex")
-                    }) || proa_dsl::consolidate::accessibility::has_roving_option(el),
+                    focusable: children.listbox_has_focus_target(*scope, el),
                     has_active_descendant: static_attr_value(el, "aria-activedescendant").is_some(),
                 });
             }
 
             for child in &el.children {
-                collect_accessibility(child, listboxes, controlled_ids, visibility, emit);
+                collect_accessibility(child, listboxes, controlled_ids, &mut children, emit);
             }
         }
         Node::Fragment(children) => {
             for child in children {
-                collect_accessibility(child, listboxes, controlled_ids, visibility, emit);
+                collect_accessibility(child, listboxes, controlled_ids, scope, emit);
             }
         }
         Node::Text(_) | Node::Block(_) | Node::Doctype(_) | Node::XmlDeclaration(_) => {}

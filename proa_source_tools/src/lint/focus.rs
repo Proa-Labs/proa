@@ -132,6 +132,16 @@ fn walk(
                         {
                             skip = true
                         }
+                        // Native [media controls](https://html.spec.whatwg.org/multipage/media.html#attr-media-controls)
+                        // can receive focus. A dynamic boolean might be
+                        // omitted, so require another focus path in that case.
+                        "controls"
+                            if !matches!(a, Attribute::Dynamic { .. })
+                                && (tag.eq_ignore_ascii_case("audio")
+                                    || tag.eq_ignore_ascii_case("video")) =>
+                        {
+                            events.focusable = true
+                        }
                         "href" if href_can_focus(tag, events.scope.editable) => {
                             events.focusable = true
                         }
@@ -195,7 +205,12 @@ fn walk(
                 {
                     events.review(el, &tag.to_ascii_lowercase(), ancestor.keys, report);
                 }
-                if !el.children.is_empty() {
+                // The player can take focus, but [media fallback](https://html.spec.whatwg.org/multipage/media.html#the-video-element)
+                // is not displayed. Check handlers on the player itself only.
+                if !el.children.is_empty()
+                    && !tag.eq_ignore_ascii_case("video")
+                    && !tag.eq_ignore_ascii_case("audio")
+                {
                     // A sibling combobox can still handle keys for a
                     // visible option inside a visibility:hidden listbox.
                     events.scope.keys =
