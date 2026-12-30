@@ -154,6 +154,142 @@ fn only_the_first_summary_can_rely_on_native_focus() {
 }
 
 #[test]
+fn inline_hiding_respects_the_subtree_and_visibility_overrides() {
+    for markup in [
+        r#"<button style="display:none" on_mouseover={show}>"Preview"</button>"#,
+        r#"<button style="display:none; display:hidden" on_mouseover={show}>"Preview"</button>"#,
+        r#"<button style="display:none; color:var(--ink)" on_mouseover={show}>"Preview"</button>"#,
+        r#"<button style="font-family:'Demo; Serif'; visibility:hidden" on_mouseover={show}>"Preview"</button>"#,
+        r#"<button style="visibility:hidden; visibility:none" on_mouseover={show}>"Preview"</button>"#,
+        r#"<div style="visibility:collapse" on_keydown={save}>"Save"</div>"#,
+        r#"<div STYLE="color:red; DISPLAY: None ! important; display:block"><><button style="visibility:visible" onmouseover={show}>"Preview"</button></></div>"#,
+        r#"<div style="visibility:hidden"><p on_keydown={save}>"Save"</p></div>"#,
+        r#"<div style="visibility:hidden"><div style="visibility:inherit" on_keydown={save}>"Save"</div></div>"#,
+    ] {
+        assert!(codes(markup).is_empty(), "{markup}");
+    }
+    for markup in [
+        r#"<div style="visibility:hidden"><button style="visibility:visible" onmouseover={show}>"Preview"</button></div>"#,
+        r#"<div style="display:none; display:block"><button onmouseover={show}>"Preview"</button></div>"#,
+        r#"<button style="display:block!important; display:none" onmouseover={show}>"Preview"</button>"#,
+        r#"<button style="display:hidden; visibility:none" onmouseover={show}>"Preview"</button>"#,
+        r#"<button style="display:noneish" onmouseover={show}>"Preview"</button>"#,
+        r#"<button style="font-family:'Demo;display:none; Serif'" onmouseover={show}>"Preview"</button>"#,
+        r#"<button style="--x:var(--fallback, foo;display:none;bar)" onmouseover={show}>"Preview"</button>"#,
+        r#"<button style={theme} onmouseover={show}>"Preview"</button>"#,
+    ] {
+        assert_eq!(codes(markup), [HOVER], "{markup}");
+    }
+}
+
+#[test]
+fn key_events_reach_an_editing_host_not_every_editable_descendant() {
+    for markup in [
+        r#"<div contenteditable="yes" on_keydown={save}>"Save"</div>"#,
+        r#"<div contenteditable><a href="/x" on_keydown={save}>"X"</a></div>"#,
+        r#"<div contenteditable=" true " on_keydown={save}>"Save"</div>"#,
+        r#"<div contenteditable><span contenteditable="yes" on_keydown={save}>"Text"</span></div>"#,
+        r#"<div contenteditable><><span contenteditable="true" on_keydown={save}>"Text"</span></></div>"#,
+        r#"<div contenteditable><div contenteditable="false"><span contenteditable="yes" on_keydown={save}>"Text"</span></div></div>"#,
+    ] {
+        assert_eq!(codes(markup), [KEY], "{markup}");
+    }
+    for markup in [
+        r#"<div contenteditable="" on_keydown={save}>"Save"</div>"#,
+        r#"<div contenteditable><a href="/x" on_keydown={save} tabindex="0">"X"</a></div>"#,
+        r#"<div contenteditable><a href="/x" on_keydown={save} contenteditable="false">"X"</a></div>"#,
+        r#"<div contenteditable><a href="/x" on_keydown={save} contenteditable={mode}>"X"</a></div>"#,
+        r#"<div CONTENTEDITABLE="TrUe" on_keydown={save}>"Save"</div>"#,
+        r#"<div contenteditable="PLAINTEXT-ONLY" on_keydown={save}>"Save"</div>"#,
+        r#"<div contenteditable={enabled} on_keydown={save}>"Save"</div>"#,
+        r#"<div contenteditable><div contenteditable="false"><span contenteditable on_keydown={save}>"Text"</span></div></div>"#,
+        r#"<div contenteditable><span tabindex="0" on_keydown={save}>"Text"</span></div>"#,
+    ] {
+        assert!(codes(markup).is_empty(), "{markup}");
+    }
+}
+
+#[test]
+fn a_key_handler_and_a_roving_option_can_control_a_listbox() {
+    fn uncontrolled(markup: &str) -> bool {
+        let source = format!("fn example() {{ html_sync! {{ {markup} }}; }}");
+        lint_file(Path::new("sample.rs"), &source)
+            .iter()
+            .any(|d| d.code == "a11y/listbox-control")
+    }
+    let menu = r#"<ul role="listbox" aria-label="Fruit" on_keydown={keys}>
+        <li role="option" aria-selected="true" tabindex="0" on_click={pick}>"Apple"</li>
+        <li role="option" aria-selected="false" tabindex="-1" on_click={pick}>"Pear"</li>
+    </ul>"#;
+    for markup in [
+        menu.to_owned(),
+        menu.replace(r#"tabindex="0""#, "tabindex={index}"),
+        menu.replace("on_keydown", "onkeyup"),
+        r#"<div role="listbox" aria-label="Fruit" tabindex={index} aria-activedescendant={active} on_keydown={keys}>
+            <div id="apple" role="option" aria-selected="true">"Apple"</div>
+        </div>"#.to_owned(),
+        r#"<div role="listbox" on_keydown={keys} aria-label="Fruit"><><div role="group" aria-label="Local">
+            <span role="option" tabindex="0" aria-selected="true">"Pear"</span>
+        </div></></div>"#.to_owned(),
+    ] {
+        assert!(!uncontrolled(&markup), "{markup}");
+    }
+    for markup in [
+        menu.replace("on_keydown={keys}", ""),
+        menu.replace(r#"tabindex="0""#, r#"tabindex="-1""#),
+        menu.replace(r#"tabindex="0""#, r#"tabindex="bad""#),
+        menu.replace(r#"tabindex="0""#, r#"tabindex="0" hidden"#),
+        menu.replace(r#"tabindex="0""#, r#"tabindex="0" style="display:none""#),
+        menu.replace(r#"role="option""#, r#"role="button""#),
+        format!(r#"<div role="listbox" aria-label="Outside" on_keydown={{keys}}>{menu}</div>"#),
+    ] {
+        assert!(uncontrolled(&markup), "{markup}");
+    }
+}
+
+#[test]
+fn a_sibling_can_handle_keys_for_its_own_options() {
+    let controller = r#"<input role="combobox" aria-label="City" aria-expanded="true"
+        aria-controls="cities" aria-activedescendant={active} on_keydown={keys} />"#;
+    let list = r#"<ul id="cities" role="listbox" aria-label="Cities">
+        <li role="option" aria-selected="true" on_mouseover={activate}>"Paris"</li>
+    </ul>"#;
+    for markup in [
+        format!("<>{controller}{list}</>"),
+        format!("<>{list}<>{controller}</></>"),
+        format!(
+            "{controller}{}",
+            list.replace("<ul", r#"<ul style="visibility:hidden""#)
+                .replace("<li", r#"<li style="visibility:visible""#)
+        ),
+        format!("<fieldset disabled><legend>{controller}</legend>{list}</fieldset>"),
+    ] {
+        assert!(codes(&markup).is_empty(), "{markup}");
+    }
+    for other in [
+        controller.replace("cities", "countries"),
+        controller.replace("on_keydown={keys}", ""),
+        controller.replace("<input", "<input disabled"),
+        format!(r#"<div style="display:none">{controller}</div>"#),
+        format!("<fieldset disabled>{controller}</fieldset>"),
+    ] {
+        assert_eq!(codes(&format!("{other}{list}")), [HOVER], "{other}");
+    }
+    let wrapped = list.replace(
+        r#" on_mouseover={activate}>"Paris""#,
+        r#"><strong><span on_mouseover={activate}>"Paris"</span></strong>"#,
+    );
+    assert!(codes(&format!("{controller}{wrapped}")).is_empty());
+    assert_eq!(codes(&wrapped), [HOVER]);
+    for extra in [r#"tabindex="0""#, r#"role="button""#] {
+        let independent = wrapped.replace("<span", &format!("<span {extra}"));
+        assert_eq!(codes(&format!("{controller}{independent}")), [HOVER]);
+    }
+    let unrelated = list.replace(r#"role="option""#, r#"role="button""#);
+    assert_eq!(codes(&format!("{controller}{unrelated}")), [HOVER]);
+}
+
+#[test]
 fn skip_hidden_controls_and_template_content() {
     for source in [
         r#"<template><button onmouseover={show}>"Buy"</button></template>"#,

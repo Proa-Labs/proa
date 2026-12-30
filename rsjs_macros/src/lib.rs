@@ -5074,6 +5074,37 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_checks_use_inline_visibility_before_replacing_handlers() {
+        let out = expand_rsjs(
+            quote! { component, client },
+            quote! {
+                impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Plans {
+                    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+                        let editing = rsjs::signal(false);
+                        html_sync! {
+                            <section>
+                                <div style="display:none; color:var(--ink)">
+                                    <span on_click={|_| editing.set(true)}>"Edit"</span>
+                                </div>
+                                <div style="visibility:hidden">
+                                    <span on_click={|_| editing.set(false)}>"Cancel"</span>
+                                    <span style="visibility:visible" on_click={|_| editing.set(true)}>
+                                        "Start editing"
+                                    </span>
+                                </div>
+                            </section>
+                        }
+                        .render(cx)
+                    }
+                }
+            },
+        )
+        .unwrap()
+        .to_string();
+        assert_eq!(out.matches("a11y/click-keyboard").count(), 1, "{out}");
+    }
+
+    #[test]
     fn keyboard_checks_preserve_the_first_legend_in_each_alternative() {
         let out = expand_rsjs(
             quote! { component, client },

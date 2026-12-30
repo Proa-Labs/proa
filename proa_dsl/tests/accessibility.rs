@@ -216,6 +216,15 @@ fn labels_match_only_their_controls_in_either_direction_across_fragments() {
 
 #[test]
 fn click_only_controls_need_a_keyboard_path() {
+    assert!(
+        hints(r#"<div style="display:none"><div on_click={save}>"Save"</div></div>"#).is_empty()
+    );
+    assert_eq!(
+        hints(
+            r#"<div style="visibility:hidden"><div style="visibility:visible" on_click={save}>"Save"</div></div>"#
+        ),
+        ["a11y/click-keyboard"]
+    );
     // The outer action lacks a keyboard path, and its role flattens
     // the separate Cancel button. Report both issues in document order.
     assert_eq!(
@@ -386,6 +395,8 @@ fn keyboard_controller_can_be_a_sibling_of_the_popup() {
         input.replace("<input", "<input disabled"),
         format!("<fieldset disabled>{input}</fieldset>"),
         format!("<div inert>{input}</div>"),
+        format!(r#"<div style="display:none">{input}</div>"#),
+        format!(r#"<div style="visibility:hidden">{input}</div>"#),
         format!("<template>{input}</template>"),
     ] {
         assert_eq!(
@@ -450,6 +461,8 @@ fn hidden_editors_and_media_controls_can_receive_focus_without_tabindex() {
         r#"<div aria-hidden="true" contenteditable><div contenteditable="true" /></div>"#,
         r#"<div contenteditable><div contenteditable="false"><span contenteditable aria-hidden="true" /></div></div>"#,
         r#"<div contenteditable><span contenteditable aria-hidden="true" tabindex="-1" /></div>"#,
+        r#"<div contenteditable><a href="/x" aria-hidden="true" tabindex="-1">"X"</a></div>"#,
+        r#"<div contenteditable><a href="/x" aria-hidden="true" contenteditable="false">"X"</a></div>"#,
         r#"<audio controls aria-hidden="true" />"#,
         r#"<video controls aria-hidden="true" />"#,
     ] {
@@ -460,6 +473,7 @@ fn hidden_editors_and_media_controls_can_receive_focus_without_tabindex() {
         r#"<div aria-hidden="true" contenteditable="invalid" />"#,
         r#"<div aria-hidden="true" contenteditable={mode} />"#,
         r#"<div contenteditable><span aria-hidden="true" contenteditable /></div>"#,
+        r#"<div contenteditable><a href="/x" aria-hidden="true">"X"</a></div>"#,
         r#"<div inert aria-hidden="true"><div contenteditable /></div>"#,
         r#"<audio aria-hidden="true" /><video aria-hidden="true" />"#,
     ] {

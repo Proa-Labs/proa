@@ -13,6 +13,27 @@ fn count(source: &str) -> usize {
 }
 
 #[test]
+fn links_inside_an_editor_are_normally_text() {
+    for (attrs, expected) in [
+        ("", 0),
+        (r#"contenteditable="bogus""#, 0),
+        (r#"contenteditable="false""#, 1),
+        (r#"tabindex="0""#, 1),
+    ] {
+        let source = format!(
+            r#"<div contenteditable><span role="img" aria-label="Chip"><a href="/x" {attrs}>"X"</a></span></div>"#
+        );
+        assert_eq!(count(&source), expected, "{source}");
+    }
+    assert_eq!(
+        count(
+            r##"<div contenteditable><span role="img" aria-label="Map"><img src="/map.png" alt="Map" usemap="#m" /><map name="m"><area shape="default" href="/x" alt="X" /></map></span></div>"##
+        ),
+        1
+    );
+}
+
+#[test]
 fn a_checkbox_cannot_reliably_expose_a_separate_link() {
     let source = r#"<p role="checkbox" aria-checked="false" tabindex="0">"Accept "<a href="/terms">"terms"</a></p>"#;
     let result = validate(&parse_str(source).unwrap());
@@ -105,6 +126,101 @@ fn a_dynamic_wrapper_does_not_disable_the_check_for_a_whole_page() {
 }
 
 #[test]
+fn inline_visibility_can_be_restored_but_display_none_cannot() {
+    for (source, expected) in [
+        (
+            r#"<div role="button"><div style="display:none"><button style="display:block">"Pay"</button></div></div>"#,
+            0,
+        ),
+        (
+            r#"<div role="button"><div style="visibility:hidden"><button style="visibility:visible">"Pay"</button></div></div>"#,
+            1,
+        ),
+        (
+            r#"<div role="button"><button style="visibility:hidden;visibility:visible !important">"Pay"</button></div>"#,
+            1,
+        ),
+        (
+            r#"<div role="button"><button style="display:none!important; display:inline-block">"Pay"</button></div>"#,
+            0,
+        ),
+        (
+            r#"<div role="button"><button style="display: none; display: block">"Pay"</button></div>"#,
+            1,
+        ),
+        (
+            r#"<div role="button"><button style="display: none-ish">"Pay"</button></div>"#,
+            1,
+        ),
+    ] {
+        assert_eq!(count(source), expected, "{source}");
+    }
+}
+
+#[test]
+fn aria_hidden_needs_an_actual_focus_target_in_this_template() {
+    for (source, expected) in [
+        (
+            r#"<div aria-hidden="true" style="display:none"><button>"Pay"</button></div>"#,
+            0,
+        ),
+        (
+            r#"<div aria-hidden="true" style="visibility:hidden"><button style="visibility:visible">"Pay"</button></div>"#,
+            1,
+        ),
+        // A standalone summary may or may not be inserted as the first
+        // summary of a details element. The parent is unknown here.
+        (r#"<summary aria-hidden="true">"More"</summary>"#, 0),
+        (
+            r#"<details><summary aria-hidden="true">"More"</summary></details>"#,
+            1,
+        ),
+    ] {
+        let result = validate(&parse_str(source).unwrap());
+        assert!(result.errors.is_empty(), "{source}: {:?}", result.errors);
+        assert_eq!(
+            result
+                .warnings
+                .iter()
+                .filter(|w| w.title == "a11y/hidden-focus")
+                .count(),
+            expected,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn use_the_first_recognized_role_including_the_image_alias() {
+    use proa_dsl::consolidate::accessibility::visit;
+    use std::ops::ControlFlow;
+
+    // Exercise the advisory independently of the validator's diagnostics
+    // for unknown or unsupported role tokens.
+    for (role, expected) in [
+        ("img", 1),
+        ("image", 1),
+        ("future-role checkbox", 1),
+        ("future-role ImAgE", 1),
+        ("group img", 0),
+        ("graphics-object img", 0),
+        ("graphics-symbol img", 1),
+        ("doc-pagebreak separator", 1),
+        ("future-role", 0),
+    ] {
+        let source = format!(
+            r#"<div role="{role}" aria-label="Station map"><a href="/map">"Map"</a></div>"#
+        );
+        let mut found = 0;
+        let _ = visit(&parse_str(&source).unwrap(), |finding| {
+            found += usize::from(finding.code == CODE);
+            ControlFlow::Continue(())
+        });
+        assert_eq!(found, expected, "{role}");
+    }
+}
+
+#[test]
 fn only_the_first_summary_in_details_is_a_native_tab_stop() {
     for (source, expected) in [
         (
@@ -148,6 +264,7 @@ fn skip_unavailable_and_nonsequential_targets() {
         r#"<div role="button"><span hidden><button>"Cancel"</button></span></div>"#,
         r#"<div role="button"><div inert><button>"Cancel"</button></div></div>"#,
         r#"<div role="button"><div style="display:none"><button>"Cancel"</button></div></div>"#,
+        r#"<div role="button"><button style="display:none; color:var(--ink)">"Cancel"</button></div>"#,
         r#"<div role="button"><fieldset disabled><button>"Cancel"</button></fieldset></div>"#,
         r#"<div role="button"><template><button>"Cancel"</button></template></div>"#,
         r#"<div role="button"><TEMPLATE><button>"Cancel"</button></TEMPLATE></div>"#,

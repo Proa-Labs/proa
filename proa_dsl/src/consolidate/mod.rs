@@ -1883,6 +1883,56 @@ const VALID_ARIA_ROLES: &[&str] = &[
     "search",
 ];
 
+/// Roles defined outside the core vocabulary, including deprecated but
+/// still recognized publishing roles. See [DPUB-ARIA 1.1 §3.1](https://www.w3.org/TR/dpub-aria-1.1/#role_definitions)
+/// and [Graphics-ARIA 1.0 §4.1](https://www.w3.org/TR/graphics-aria-1.0/#role_definitions).
+const EXTENDED_ARIA_ROLES: &[&str] = &[
+    "doc-abstract",
+    "doc-acknowledgments",
+    "doc-afterword",
+    "doc-appendix",
+    "doc-backlink",
+    "doc-biblioentry",
+    "doc-bibliography",
+    "doc-biblioref",
+    "doc-chapter",
+    "doc-colophon",
+    "doc-conclusion",
+    "doc-cover",
+    "doc-credit",
+    "doc-credits",
+    "doc-dedication",
+    "doc-endnote",
+    "doc-endnotes",
+    "doc-epigraph",
+    "doc-epilogue",
+    "doc-errata",
+    "doc-example",
+    "doc-footnote",
+    "doc-foreword",
+    "doc-glossary",
+    "doc-glossref",
+    "doc-index",
+    "doc-introduction",
+    "doc-noteref",
+    "doc-notice",
+    "doc-pagebreak",
+    "doc-pagefooter",
+    "doc-pageheader",
+    "doc-pagelist",
+    "doc-part",
+    "doc-preface",
+    "doc-prologue",
+    "doc-pullquote",
+    "doc-qna",
+    "doc-subtitle",
+    "doc-tip",
+    "doc-toc",
+    "graphics-document",
+    "graphics-object",
+    "graphics-symbol",
+];
+
 /// [WAI-ARIA 1.2 §5.2.1](https://www.w3.org/TR/wai-aria-1.2/#isAbstract)
 /// prohibits using [abstract roles](https://www.w3.org/TR/wai-aria-1.2/#abstract_roles)
 /// directly in content.

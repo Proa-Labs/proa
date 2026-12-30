@@ -9,8 +9,12 @@ use super::{
     attr_name, push_expr_diag_with_severity, Attribute, Diagnostic, Element, HtmlRoot,
     MacroDialect, MacroInvocation, Node, Path, Severity, SpanOrigin, SuppressionComments,
 };
-use proa_dsl::consolidate::accessibility::{parse_tabindex, Fieldset};
+use proa_dsl::consolidate::accessibility::{
+    editable, href_can_focus, keyboard_targets, parse_tabindex, ClickScope, CompositeKeys,
+    Fieldset, InlineVisibility,
+};
 use proc_macro2::Span;
+use std::cell::OnceCell;
 
 pub(super) fn check(
     path: &Path,
@@ -22,8 +26,14 @@ pub(super) fn check(
     if inv.dialect != MacroDialect::Html {
         return;
     }
+    let targets = OnceCell::new();
     walk(
         &root.nodes,
+        &|id| {
+            targets
+                .get_or_init(|| keyboard_targets(root, ClickScope::default()))
+                .contains(id)
+        },
         // A component can supply the first summary to a parent details.
         &mut FocusScope {
             first_summary: true,
@@ -64,12 +74,21 @@ struct FocusScope {
     delegated: FocusHandlers,
     form: Fieldset,
     first_summary: bool,
+    editable: bool,
+    visibility: InlineVisibility,
+    keys: CompositeKeys,
+    item_key: bool,
 }
 
-fn walk(nodes: &[Node], ancestor: &mut FocusScope, report: &mut Report<'_>) {
+fn walk(
+    nodes: &[Node],
+    controlled: &impl Fn(&str) -> bool,
+    ancestor: &mut FocusScope,
+    report: &mut Report<'_>,
+) {
     for node in nodes {
         match node {
-            Node::Fragment(children) => walk(children, ancestor, report),
+            Node::Fragment(children) => walk(children, controlled, ancestor, report),
             Node::Element(el) => {
                 let tag = el.name.as_markup_str();
                 if [
@@ -83,6 +102,7 @@ fn walk(nodes: &[Node], ancestor: &mut FocusScope, report: &mut Report<'_>) {
                 }
                 let mut events = Events::default();
                 events.scope.delegated = ancestor.delegated;
+                events.scope.editable = editable(el, ancestor.editable);
                 let mut skip = false;
                 let mut disabled = false;
                 for a in &el.attrs {
@@ -113,10 +133,7 @@ fn walk(nodes: &[Node], ancestor: &mut FocusScope, report: &mut Report<'_>) {
                         {
                             skip = true
                         }
-                        "href"
-                            if tag.eq_ignore_ascii_case("a")
-                                || tag.eq_ignore_ascii_case("area") =>
-                        {
+                        "href" if href_can_focus(tag, events.scope.editable) => {
                             events.focusable = true
                         }
                         "tabindex" => {
@@ -128,7 +145,8 @@ fn walk(nodes: &[Node], ancestor: &mut FocusScope, report: &mut Report<'_>) {
                                 _ => false,
                             };
                         }
-                        "contenteditable" if !matches!(a, Attribute::Static { value, .. } if value.value().eq_ignore_ascii_case("false")) => {
+                        // A dynamic expression may create a focusable editor.
+                        "contenteditable" if matches!(a, Attribute::Dynamic { .. }) => {
                             events.focusable = true
                         }
                         _ => {
@@ -148,9 +166,14 @@ fn walk(nodes: &[Node], ancestor: &mut FocusScope, report: &mut Report<'_>) {
                 events.scope.first_summary = tag.eq_ignore_ascii_case("details");
                 let disclosure = tag.eq_ignore_ascii_case("summary")
                     && std::mem::take(&mut ancestor.first_summary);
-                if events.hidden {
+                events.scope.visibility = ancestor.visibility.resolve(el);
+                if events.hidden || events.scope.visibility == InlineVisibility::DisplayNone {
                     continue;
                 }
+                let visible = events.scope.visibility == InlineVisibility::Visible;
+                // Within editable content the editing host receives the keys.
+                // A nested editor inside a non-editable region can be a new host.
+                events.focusable |= events.scope.editable && !ancestor.editable;
                 let control = ["button", "input", "textarea", "select"]
                     .iter()
                     .any(|t| tag.eq_ignore_ascii_case(t));
@@ -160,19 +183,39 @@ fn walk(nodes: &[Node], ancestor: &mut FocusScope, report: &mut Report<'_>) {
                 events.focusable |= control || disclosure;
                 // A button can handle focus while a span inside it handles
                 // hover. A separate focus target needs its own keyboard path.
-                if events.focusable {
+                if visible && events.focusable {
                     events.scope.target.focus |= events.scope.delegated.focus;
                     events.scope.target.blur |= events.scope.delegated.blur;
                     events.scope.target.key = events.scope.delegated.key;
                 } else {
                     events.scope.target = ancestor.target;
                 }
-                if !skip
+                // A [listbox option](https://www.w3.org/WAI/ARIA/apg/patterns/listbox/)
+                // can use a text wrapper for its hover handler. Keep the
+                // item's keyboard path for that text, but never hand it to
+                // an independently focusable or explicitly named role.
+                events.scope.item_key = ancestor.keys.handles(el)
+                    || (ancestor.item_key
+                        && !events.focusable
+                        && ["span", "strong", "em", "b", "i", "small", "div"]
+                            .iter()
+                            .any(|name| tag.eq_ignore_ascii_case(name))
+                        && !el
+                            .attrs
+                            .iter()
+                            .any(|a| attr_name(a).as_markup_str().eq_ignore_ascii_case("role")));
+                if visible
+                    && !skip
                     && (events.key.is_some() || events.enter.is_some() || events.leave.is_some())
                 {
                     events.review(el, &tag.to_ascii_lowercase(), report);
                 }
-                walk(&el.children, &mut events.scope, report);
+                if !el.children.is_empty() {
+                    // A sibling combobox can still handle keys for a
+                    // visible option inside a visibility:hidden listbox.
+                    events.scope.keys = ancestor.keys.children(el, controlled);
+                    walk(&el.children, controlled, &mut events.scope, report);
+                }
             }
             _ => {}
         }
@@ -265,6 +308,7 @@ impl Events {
         // A lone exit handler can cancel a press without changing anything on hover.
         if self.key.is_some()
             || self.scope.target.key
+            || self.scope.item_key
             || (self.press && self.enter.is_none())
             || !(self.focusable || plain && plain_text(&el.children))
         {

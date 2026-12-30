@@ -4380,7 +4380,7 @@ fn lint_template_accessibility(
             Severity::Info,
             "a11y/listbox-control",
             "`role=\"listbox\"` is not statically associated with a keyboard controller",
-            "add `aria-controls` on the input/button that controls this listbox, or make the listbox itself focusable with keyboard handling",
+            "Use aria-controls on the controlling input or button, or handle keys on the listbox with focus on the listbox or an option (WCAG 2.1.1).",
         );
     }
 }
@@ -4409,8 +4409,13 @@ fn collect_listbox_accessibility(
                 listboxes.push(ListboxAccessibility {
                     span: el.name.span(),
                     id: static_attr_value(el, "id"),
-                    focusable: static_attr_value(el, "tabindex").is_some()
-                        || bool_attr_present(el, "tabindex"),
+                    // An expression can supply the list's own Tab stop, just
+                    // as it can for an option with roving focus.
+                    focusable: el.attrs.iter().any(|a| {
+                        attr_name(a)
+                            .as_markup_str()
+                            .eq_ignore_ascii_case("tabindex")
+                    }) || proa_dsl::consolidate::accessibility::has_roving_option(el),
                     has_active_descendant: static_attr_value(el, "aria-activedescendant").is_some(),
                 });
             }

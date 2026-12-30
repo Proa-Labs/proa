@@ -3,12 +3,60 @@
 
 //! [WAI-ARIA 1.2 §5.2.9](https://www.w3.org/TR/wai-aria-1.2/#childrenArePresentational)
 //! allows a widget to present its descendants as a single control.
+//! [Graphics-ARIA `graphics-symbol`](https://www.w3.org/TR/graphics-aria-1.0/#graphics-symbol)
+//! and [DPUB-ARIA `doc-pagebreak`](https://www.w3.org/TR/dpub-aria-1.1/#doc-pagebreak)
+//! also mark their children as presentational.
 //! [ACT 307n5z](https://www.w3.org/WAI/standards-guidelines/act/rules/307n5z/)
 //! checks for descendants in sequential focus navigation. Browsers vary,
 //! so warn about the risk instead of predicting a particular announcement.
 
-use super::{attr, focusable, value, Attribute, Element, Finding};
+use super::{attr, focusable, value, Attribute, Element, Finding, Focus, Node};
 use std::borrow::Cow;
+
+mod visibility;
+pub use visibility::InlineVisibility;
+
+/// A [listbox](https://www.w3.org/WAI/ARIA/apg/patterns/listbox/)
+/// can receive bubbled key events while focus moves between its options.
+/// With [roving tabindex](https://www.w3.org/WAI/ARIA/apg/practices/keyboard-interface/#kbd_roving_tabindex),
+/// look for a possible Tab stop in this listbox, including grouped options.
+/// Only a browser test can establish that the handler moves focus.
+pub fn has_roving_option(listbox: &Element) -> bool {
+    fn find(nodes: &[Node], parent: InlineVisibility) -> bool {
+        nodes.iter().any(|node| match node {
+            Node::Fragment(children) => find(children, parent),
+            Node::Element(el) if !super::hidden(el) && !super::aria_hidden(el) => {
+                let visibility = parent.resolve(el);
+                if visibility == InlineVisibility::DisplayNone
+                    || el.name.as_markup_str().eq_ignore_ascii_case("template")
+                {
+                    return false;
+                }
+                match value(el, "role")
+                    .as_deref()
+                    .and_then(super::first_recognized_role)
+                {
+                    Some("option") if visibility == InlineVisibility::Visible => {
+                        match attr(el, "tabindex") {
+                            Some(Attribute::Dynamic { .. }) => true,
+                            Some(Attribute::Static { value, .. }) => {
+                                super::parse_tabindex(&value.value())
+                                    .is_some_and(|index| index >= 0)
+                            }
+                            _ => false,
+                        }
+                    }
+                    None | Some("group" | "presentation" | "none") => {
+                        find(&el.children, visibility)
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        })
+    }
+    super::key_handler(listbox) && find(&listbox.children, InlineVisibility::Visible)
+}
 
 pub(super) fn html_tag(tag: &str) -> Cow<'_, str> {
     if tag.bytes().any(|c| c.is_ascii_uppercase()) {
@@ -33,7 +81,7 @@ pub(super) enum Context {
 }
 
 impl Context {
-    pub(super) fn visible(self, el: &Element) -> Self {
+    pub(super) fn contextualize(self, el: &Element) -> Self {
         if el.name.as_markup_str().eq_ignore_ascii_case("template") {
             return Self::Uncertain;
         }
@@ -48,19 +96,6 @@ impl Context {
                 .any(|key| matches!(attr(el, key), Some(Attribute::Dynamic { .. })))
         {
             return Self::Uncertain;
-        }
-        if let Some(css) = value(el, "style") {
-            for declaration in css.to_ascii_lowercase().split(';') {
-                if let Some((property, value)) = declaration.split_once(':') {
-                    if matches!(property.trim(), "display" | "visibility")
-                        && ["none", "hidden", "collapse"]
-                            .iter()
-                            .any(|s| value.trim_start().starts_with(s))
-                    {
-                        return Self::Uncertain;
-                    }
-                }
-            }
         }
         self
     }
@@ -83,27 +118,27 @@ impl Context {
         let flat = matches!(self, Self::Presentational)
             || match attr(el, "role") {
                 Some(Attribute::Static { value, .. }) => {
-                    let role = value.value();
-                    role.split_ascii_whitespace().next().is_some_and(|first| {
-                        [
-                            "button",
-                            "checkbox",
-                            "img",
-                            "meter",
-                            "menuitemcheckbox",
-                            "menuitemradio",
-                            "option",
-                            "progressbar",
-                            "radio",
-                            "scrollbar",
-                            "separator",
-                            "slider",
-                            "switch",
-                            "tab",
-                        ]
-                        .iter()
-                        .any(|r| first.eq_ignore_ascii_case(r))
-                    })
+                    matches!(
+                        super::first_recognized_role(&value.value()),
+                        Some(
+                            "button"
+                                | "checkbox"
+                                | "doc-pagebreak"
+                                | "graphics-symbol"
+                                | "img"
+                                | "meter"
+                                | "menuitemcheckbox"
+                                | "menuitemradio"
+                                | "option"
+                                | "progressbar"
+                                | "radio"
+                                | "scrollbar"
+                                | "separator"
+                                | "slider"
+                                | "switch"
+                                | "tab"
+                        )
+                    )
                 }
                 None => tag == "option",
                 _ => false,
@@ -119,13 +154,7 @@ impl Context {
     /// Unlike `aria-hidden`, this check concerns
     /// [sequential focus](https://html.spec.whatwg.org/multipage/interaction.html#sequential-focus-navigation)
     /// only. A negative `tabindex` can still accept programmatic focus.
-    pub(super) fn nested(
-        self,
-        el: &Element,
-        tag: &str,
-        disabled: bool,
-        focus_host: bool,
-    ) -> Option<Finding> {
+    pub(super) fn nested(self, el: &Element, tag: &str, focus: Focus) -> Option<Finding> {
         match self {
             Self::Ordinary | Self::InsideLink | Self::Uncertain => return None,
             // An editing host, for example, can receive focus without
@@ -150,7 +179,7 @@ impl Context {
             }
             _ => false,
         };
-        if !focusable(el, tag, disabled, focus_host, tabindex) {
+        if !focusable(el, tag, focus, tabindex) {
             return None;
         }
         Some(Finding {
