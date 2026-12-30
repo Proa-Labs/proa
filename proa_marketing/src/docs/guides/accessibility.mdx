@@ -64,6 +64,30 @@ proa::html! {
 
 If the button already says “Search”, let that text name it. Replacing it with `aria-label="Find products"` makes it harder to activate by voice. Check that the accessible name includes the visible words ([WCAG 2.5.3](https://www.w3.org/TR/WCAG22/#label-in-name)).
 
+### Name the action on an image button
+
+An icon inside a named button can have `alt=""`. If the image **is** the submit button, give it the words you would put on a text button. For example, “Find trains” tells a passenger what the magnifying glass does.
+
+```rust
+html_sync! {
+    <form action="/trains">
+        <label for="station">"Departure station"</label>
+        <select id="station" name="from">
+            <option>"Brussels"</option>
+        </select>
+        <input type="image" src="/search.svg" alt="Find trains" />
+    </form>
+    <img src="/divider.svg" alt="" />
+    <object data="/map.svg" aria-label="Station entrances">"Station map unavailable"</object>
+    <a href="/directions">"Step-by-step directions to the platforms"</a>
+}
+```
+
+- `a11y/image-button-alt` points to an empty [image button label](https://www.w3.org/WAI/WCAG22/Techniques/html/H36), even if you also supplied an ARIA label. Run `cargo check` to catch a missing `alt` on an image button. The compiler reports it as an error.
+- `a11y/image-alt` warns about spaces in place of an alternative. Use an [empty string for decoration](https://www.w3.org/WAI/WCAG22/Techniques/html/H67). A presentational image alone can leave its link, button or heading unnamed.
+- With `proa lint --min-severity info src`, `a11y/empty-label-reference` spots an `aria-labelledby` that points only to empty text elements in the same template. In a [combobox](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/), a selected value like “Apple” still needs a field name like “Fruit”. [Hidden text can still name a control](https://www.w3.org/TR/accname-1.2/#computation-steps). Check references to other components in the browser.
+- The optional `a11y/object-name` hint uses a literal media type or filename to flag a [potentially unnamed media object](https://www.w3.org/WAI/standards-guidelines/act/rules/8fc3b6/). Fallback text appears only when the map cannot load. Keep equivalent directions available even when the map loads.
+
 ## What Proa checks
 
 Both `html!` and `html_sync!` validate HTML. `html_send!` shares those checks. RSJS checks `on_click` while the original event names are still visible. HTML accessibility checks do not apply to XML templates.
@@ -150,7 +174,9 @@ Proa also checks a `<table>` whose first recognized role is `grid`, `treegrid` o
 
 ### How the name checks work
 
-Proa looks inside **one template**. A `label` can wrap its control or use `for` and a matching `id` in either order. A wrapping label names only its first labelable control. Give each field its own visible label. A title or an ARIA label alone can leave sighted users without instructions.
+Proa looks inside **one template**. A `label` can wrap its control or use `for` and a matching `id` in either order. A [wrapping label](https://html.spec.whatwg.org/multipage/forms.html#the-label-element) names only its first labelable control. Even a control inside a hidden wrapper can take that label. An [`<input type="hidden">`](https://html.spec.whatwg.org/multipage/input.html#hidden-state-(type=hidden)) cannot. Give each field its own visible label. A title or an ARIA label alone can leave sighted users without instructions.
+
+A [`noscript` fallback](https://html.spec.whatwg.org/multipage/scripting.html#the-noscript-element) can change which field comes first. Proa accepts a label that works in either mode. If both fields appear with scripts off, use a separate `for` and `id` pair for each.
 
 Text, image alternatives, `aria-label`, `aria-labelledby`, and `title` can supply names. The role matters. A plain `div` or `span` [cannot take an ARIA name](https://www.w3.org/TR/html-aria/#docconformance-naming). If Proa reports `a11y/prohibited-name` on the icon inside a button, put the label on the button. For a collection of related items, `role="group"` can give the collection a name.
 
@@ -220,7 +246,7 @@ For example, `aria-relevant="removals additions"` is a valid token list. A switc
 
 [Native HTML](https://www.w3.org/TR/html-aria/) can supply state. An `input type="checkbox"` already exposes its checked state. A [spin button](https://www.w3.org/TR/wai-aria-1.2/#spinbutton) can have no current value. When it has one, expose it with `aria-valuenow`.
 
-In a listbox, the parent can handle arrow keys for its options. Proa looks for a key handler on the parent and a focus target on the parent or item. Check that keys move the active option and that assistive technology announces the change. The ARIA Authoring Practices Guide explains [focus on the container](https://www.w3.org/WAI/ARIA/apg/practices/keyboard-interface/#kbd_focus_activedescendant) and [moving focus between items](https://www.w3.org/WAI/ARIA/apg/practices/keyboard-interface/#kbd_roving_tabindex).
+In a listbox, the parent can handle arrow keys while focus moves between its options. For example, give the active option `tabindex="0"` and the others `tabindex="-1"`. The `a11y/listbox-control` hint recognizes the parent’s key handler and the reachable option. An enabled [checkbox used as an option](https://www.w3.org/TR/html-aria/#el-input-checkbox) can receive focus without an explicit `tabindex`. A disabled checkbox or an `input type="hidden"` cannot. A link inside an editor may count as text, so test its focus behavior. If a Rust expression supplies a role or an entire option, Proa checks for a possible keyboard path. Verify that Tab enters the rendered list once, the arrow keys move focus and assistive technology announces the change. The ARIA Authoring Practices Guide explains [focus on the container](https://www.w3.org/WAI/ARIA/apg/practices/keyboard-interface/#kbd_focus_activedescendant) and [moving focus between items](https://www.w3.org/WAI/ARIA/apg/practices/keyboard-interface/#kbd_roving_tabindex).
 
 An editable [combobox](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/) can keep focus on the input beside the popup. Proa recognizes a key handler there when `aria-controls` names the popup’s literal `id` in the same template and `aria-activedescendant` identifies the active item. Check dynamic IDs and relationships across separate templates in the browser.
 
@@ -294,6 +320,44 @@ Test line height at 1.5 times the font size, paragraph spacing at twice the font
 An [`aria-hidden` subtree](https://www.w3.org/TR/html-aria/#att-hidden) can still receive focus. Proa warns about likely focus targets there, including [editable text](https://html.spec.whatwg.org/multipage/interaction.html#editing-host) without `tabindex`.
 
 A [disabled fieldset](https://html.spec.whatwg.org/multipage/form-elements.html#attr-fieldset-disabled) disables ordinary controls outside its first legend. Links and editable text can still receive focus. Proa defers checks that depend on optional attributes such as `tabindex={maybe_tabindex}`. Test both Tab and Shift+Tab in a browser.
+
+### Give each action its own control
+
+A passenger needs to read the ticket conditions before agreeing to them. If you put the link inside an element with `role="checkbox"`, the Tab key may reach a link that assistive technology cannot identify separately. The compiler points to the nested target with `a11y/nested-focus`. The warning covers [roles with presentational children](https://www.w3.org/TR/wai-aria-1.2/#childrenArePresentational) and likely [Tab stops](https://www.w3.org/WAI/standards-guidelines/act/rules/307n5z/).
+
+```rust
+html_sync! {
+    <p>
+        <a href="/conditions">"Read the ticket conditions"</a>
+        " "
+        <label>
+            <input type="checkbox" name="terms" />
+            "I accept the ticket conditions"
+        </label>
+    </p>
+}
+```
+
+Tab to the link and press Enter to read the conditions. If Tab skips links in Safari on a Mac, use [Option-Tab](https://support.apple.com/guide/safari/keyboard-shortcuts-and-gestures-cpsh003/mac). On return, move to the checkbox and press Space. Check that it changes state without following the link.
+
+For [keyboard access](https://www.w3.org/TR/WCAG22/#keyboard), run `proa lint --min-severity info src` and review two more hints.
+
+- `a11y/hover-keyboard` flags pointer entry or exit without a matching keyboard path. Use a control that can take focus, such as a link with an `href`. Adding `on_focus` to a plain `span` won’t let a keyboard user reach it. If hovering shows a preview, [show it on focus too](https://www.w3.org/WAI/WCAG22/Techniques/client-side-script/SCR20). In RSJS, pair `on_mouseover` with `on_focus` and `on_mouseout` with `on_blur`. Test what happens when the pointer moves away while focus remains.
+- `a11y/key-target` flags a key handler on plain text that cannot normally receive focus. Put the action on a button. A container can also listen for events from a focusable child.
+
+An editable paragraph can receive keys. A span inside it usually sends keystrokes to the [editing host](https://html.spec.whatwg.org/multipage/interaction.html#editing-host). Put the handler on the editor itself. Writing `contenteditable="yes"` inherits the parent’s setting, so it won’t turn an ordinary paragraph into an editor.
+
+These hints recognize simple inline styles. A wrapper with [`display: none`](https://www.w3.org/TR/css-display-3/#valdef-display-none) hides every child. A later `display: block` on the wrapper can undo that. An invalid value such as `display: bogus` cannot. Under [`visibility: hidden`](https://www.w3.org/TR/css-display-3/#visibility), a child can become visible again. These keyboard checks skip content that starts with inline `display: none`. If a script opens a menu, test its controls with the menu open. Check the final styles in the browser.
+
+On a player with native [media controls](https://html.spec.whatwg.org/multipage/media.html#attr-media-controls), Tab can reach the player. If hovering reveals a transcript, make it available to keyboard users too. The hover hint recognizes a literal `controls` attribute. If your app adds or removes controls at runtime, test both states in the browser.
+
+Put a download link **beside the player**. Browsers that support [video](https://html.spec.whatwg.org/multipage/media.html#the-video-element) or [audio](https://html.spec.whatwg.org/multipage/media.html#the-audio-element) normally hide links placed inside the player. In WebKit, Tab can still reach an invisible link inside a video without controls. Proa warns about that link when the video sits inside a widget that presents its children as one item, such as a `div` with `role="img"`. Test both the player and the link using Tab and Enter.
+
+If a preview appears, check that people can move the pointer onto it and keep it open while reading. If it covers or replaces other content, provide a way to dismiss it without moving the pointer or focus. See [WCAG 1.4.13](https://www.w3.org/TR/WCAG22/#content-on-hover-or-focus) for the conditions and exceptions.
+
+These hints cannot tell whether two handlers do the same thing. Proa can also skip a control or fieldset with a dynamic `disabled` attribute. Test it in the enabled state. Try the entire task with the keyboard and listen for each control’s name, role and state ([WCAG 4.1.2](https://www.w3.org/TR/WCAG22/#name-role-value)).
+
+### Keep a hidden overlay separate
 
 Even a decorative overlay can hide the controls that follow it. In HTML, a trailing slash does not close a `div`. A browser reading `<div aria-hidden="true" />` as raw HTML can place the rest of the dialog inside the hidden element.
 

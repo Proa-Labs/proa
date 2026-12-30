@@ -45,6 +45,30 @@ fn empty_or_decorative_children_do_not_name_controls() {
 }
 
 #[test]
+fn control_names_recognize_mixed_case_html_without_folding_ids() {
+    for source in [
+        r#"<button><IMG src="/save.svg" alt="Save" /></button>"#,
+        r#"<a href="/"><ImG src="/home.svg" ALT="Home" /></a>"#,
+        r#"<h2><IMG src="/news.svg" alt="News" /></h2>"#,
+        r#"<LABEL for="City">"City"</LABEL><INPUT id="City" />"#,
+    ] {
+        assert!(hints(source).is_empty(), "{source}");
+    }
+    assert_eq!(
+        hints(r#"<BUTTON><IMG src="/save.svg" alt="" /></BUTTON>"#),
+        ["a11y/button-name"]
+    );
+    assert_eq!(
+        hints(r#"<button><TEMPLATE>"Save"</TEMPLATE></button>"#),
+        ["a11y/button-name"]
+    );
+    assert_eq!(
+        hints(r#"<label for="City">"City"</label><InPuT id="city" />"#),
+        ["a11y/form-label"]
+    );
+}
+
+#[test]
 fn static_dynamic_and_external_name_sources_are_respected() {
     for source in [
         r#"<button aria_label="Save"><svg aria-hidden="true" /></button>"#,
@@ -59,6 +83,105 @@ fn static_dynamic_and_external_name_sources_are_respected() {
         r#"<label for="close">"Close"</label><button id="close" />"#,
         r#"<iframe src="/map" title="Store locator"/><a id="section"></a>"#,
         r#"<template><button /></template><div inert><button /></div>"#,
+    ] {
+        assert!(hints(source).is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn an_image_submit_button_needs_action_text_even_if_it_has_an_aria_name() {
+    for source in [
+        r#"<input type="image" src="s" alt="" />"#,
+        r#"<input type="ImAgE" src="s" alt="  " aria-label="Search" />"#,
+        r#"<label>"Search"<input type="image" src="s" alt="\t" /></label>"#,
+        r#"<INPUT TYPE="IMAGE" SRC="s" ALT="" />"#,
+    ] {
+        assert_eq!(hints(source), ["a11y/image-button-alt"], "{source}");
+    }
+    let literal = r#"<input type="image" src="s" alt="" />"#;
+    let warning = check(literal)
+        .warnings
+        .into_iter()
+        .find(|w| w.title == "a11y/image-button-alt")
+        .unwrap();
+    assert_eq!(warning.span.start().column, literal.find("\"\"").unwrap());
+    assert_eq!(
+        hints(r#"<img src="s" role="button" tabindex="0" alt=" " />"#),
+        ["a11y/button-name"]
+    );
+    let bare = check(r#"<input type="image" src="s" alt />"#);
+    assert!(bare.errors.iter().any(|e| e.to_string().contains("alt")));
+    assert!(!bare
+        .warnings
+        .iter()
+        .any(|w| w.title == "a11y/image-button-alt"));
+    let absent = check(r#"<input type="image" src="s" />"#);
+    assert!(absent.errors.iter().any(|e| e.to_string().contains("alt")));
+    assert!(!absent.warnings.iter().any(|w| w.title == "a11y/form-label"));
+}
+
+#[test]
+fn distinguish_decorative_images_from_spaces_and_preserve_dynamic_alternatives() {
+    for source in [
+        r#"<img src="flower" alt=" " />"#,
+        r#"<img src="flower" alt=" \t\n" />"#,
+        r#"<IMG SRC="flower" ALT=" " />"#,
+    ] {
+        assert_eq!(hints(source), ["a11y/image-alt"], "{source}");
+    }
+    for source in [
+        r#"<img src="flower" alt="" />"#,
+        r#"<img src="flower" alt="" aria-labelledby="name"/>"#,
+        r#"<img src="flower" alt=" Red rose " />"#,
+        r#"<img src="flower" alt={description} />"#,
+        r#"<img src="flower" alt=" " _a11y_ok />"#,
+        r#"<img src="flower" alt=" " aria-label="Rose" />"#,
+        r#"<img src="flower" alt=" " role="none" />"#,
+        r#"<input type="image" src="s" alt="Search" />"#,
+        r#"<input type="image" src="s" alt={action} />"#,
+        r#"<input type={kind} src="s" alt="" />"#,
+        r#"<input type="image" src="s" alt="" _a11y_ok />"#,
+        r#"<template><input type="image" src="s" alt="" /></template>"#,
+        r#"<div hidden><img src="flower" alt=" " /></div>"#,
+    ] {
+        assert!(hints(source).is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn an_explicitly_decorative_image_does_not_name_its_parent() {
+    let wrapped =
+        check(r#"<a href="/"><><span><img src="s" role="none" alt="Home" /></span></></a>"#);
+    assert!(wrapped
+        .warnings
+        .iter()
+        .any(|warning| warning.title == "a11y/link-name"
+            && warning.message.contains("presentational role")));
+    for (source, expected) in [
+        (
+            r#"<h1><img src="s" role="presentation" alt="Routes" /></h1>"#,
+            "a11y/empty-heading",
+        ),
+        (
+            r#"<a href="/"><img src="s" role="none" alt="Home" /></a>"#,
+            "a11y/link-name",
+        ),
+        (
+            // Both none and presentation left the parent unnamed in
+            // Chromium and triggered axe button-name in all three engines.
+            r#"<button><img src="s" role="none" title="Search" alt="Find" /></button>"#,
+            "a11y/button-name",
+        ),
+    ] {
+        assert_eq!(hints(source), [expected], "{source}");
+    }
+    for source in [
+        r#"<a href="/"><img src="s" role="none" alt="Home" aria-describedby="hint" /></a>"#,
+        r#"<h1><img src="s" role="presentation" tabindex="-1" alt="Start" /></h1>"#,
+        r##"<h1><img src="s" role="presentation" usemap="#map" alt="Routes" /></h1>"##,
+        r#"<h1><img src="s" role={role} alt="Routes" /></h1>"#,
+        r#"<button>"Find"<img src="s" role="none" alt="Search" /></button>"#,
+        r#"<a href="/" aria-label="Home"><img src="s" role="none" alt="Home" /></a>"#,
     ] {
         assert!(hints(source).is_empty(), "{source}");
     }
@@ -150,6 +273,8 @@ fn aria_naming_depends_on_the_effective_role() {
         r#"<code aria-label={snippet} />"#,
         r#"<time datetime="2026-01-02" aria-label="Jan 2">"1/2"</time>"#,
         r#"<time role="time" datetime="2026-01-02" aria-label="Jan 2">"1/2"</time>"#,
+        r#"<TIME role="time" datetime="2026-01-02" aria-label="Jan 2">"1/2"</TIME>"#,
+        r#"<SPAN aria-label="Info">"More"</SPAN>"#,
         r#"<p role="generic" aria-label="Explanation">"Available"</p>"#,
         r#"<div role="presentation" aria-label="Separator"/>"#,
     ] {
@@ -172,6 +297,54 @@ fn aria_naming_depends_on_the_effective_role() {
         r#"<header aria-label="Site"/><footer aria-label="Legal"/>"#,
     ] {
         assert!(hints(source).is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn hidden_controls_can_still_take_the_wrapping_label() {
+    for first in [
+        r#"<span hidden><input /></span>"#,
+        r#"<button hidden>"Choose"</button>"#,
+        r#"<><span inert><select></select></span></>"#,
+        r#"<input disabled hidden />"#,
+        r#"<span aria-hidden="true"><input disabled /></span>"#,
+        r#"<span hidden><INPUT /></span>"#,
+    ] {
+        let source = format!(r#"<label>"City"{first}<input name="city" /></label>"#);
+        assert_eq!(hints(&source), ["a11y/form-label"], "{first}");
+    }
+    for first in [
+        r#"<input type="hidden"/>"#,
+        r#"<span hidden><input type="HIDDEN" /></span>"#,
+        r#"<template><input /></template>"#,
+        r#"<span inert>"Help"</span>"#,
+        r#"<span hidden><input type={kind} /></span>"#,
+    ] {
+        let source = format!(r#"<label>"City"{first}<input name="city" /></label>"#);
+        assert!(hints(&source).is_empty(), "{first}");
+    }
+    let explicit = r#"<label for="city">"City"<input hidden /><input id="city" /></label>"#;
+    assert!(hints(explicit).is_empty());
+}
+
+#[test]
+fn wrapping_labels_can_name_a_different_control_without_scripting() {
+    for source in [
+        r#"<label>"City"<noscript><input name="city" /></noscript></label>"#,
+        r#"<label>"City"<><span><noscript><input /></noscript></span></><input /></label>"#,
+        r#"<label>"City"<NOSCRIPT><input /></NOSCRIPT><input /></label>"#,
+        r#"<LABEL for="city">"City"</LABEL><input id="city" />"#,
+    ] {
+        assert!(hints(source).is_empty(), "{source}");
+    }
+    for source in [
+        r#"<label>"City"<input /><noscript><input /></noscript></label>"#,
+        r#"<label>"City"<noscript><input hidden /><input /></noscript></label>"#,
+        r#"<label>"City"<noscript><input /></noscript><noscript><input /></noscript></label>"#,
+        r#"<label>"City"<noscript><input /></noscript><input /><input /></label>"#,
+        r#"<TEMPLATE><label for="city">"City"</label></TEMPLATE><input id="city" />"#,
+    ] {
+        assert_eq!(hints(source), ["a11y/form-label"], "{source}");
     }
 }
 
@@ -219,6 +392,21 @@ fn labels_match_only_their_controls_in_either_direction_across_fragments() {
 
 #[test]
 fn click_only_controls_need_a_keyboard_path() {
+    assert!(
+        hints(r#"<div style="display:none"><div on_click={save}>"Save"</div></div>"#).is_empty()
+    );
+    assert_eq!(
+        hints(
+            r#"<div style="visibility:hidden"><div style="visibility:visible" on_click={save}>"Save"</div></div>"#
+        ),
+        ["a11y/click-keyboard"]
+    );
+    // The outer action lacks a keyboard path, and its role flattens
+    // the separate Cancel button. Report both issues in document order.
+    assert_eq!(
+        hints(r#"<div role="button" on_click={save}><button>"Cancel"</button></div>"#),
+        ["a11y/click-keyboard", "a11y/nested-focus"]
+    );
     for source in [
         r#"<div on_click={save}>"Save"</div>"#,
         r#"<span onclick="save()" tabindex="0">"Save"</span>"#,
@@ -227,6 +415,8 @@ fn click_only_controls_need_a_keyboard_path() {
         r#"<a on_click={save}>"Save"</a>"#,
         r#"<div on_click={save}>{label}</div>"#,
         r#"<div on_click={save}>{LABEL}</div>"#,
+        r#"<div on_click={save}><LABEL>"Save"</LABEL></div>"#,
+        r#"<div on_click={save}><audio><button>"Save"</button></audio></div>"#,
         r#"<div on_click={save}>{strings::LABEL}</div>"#,
         r#"<div on_click={save}>{Some(label)}</div>"#,
         r#"<div on_click={save}>{Option::Some(label)}</div>"#,
@@ -237,7 +427,6 @@ fn click_only_controls_need_a_keyboard_path() {
         r#"<div on_click={save}>{label.trim()}</div>"#,
         r#"<div on_click={save}>{show.then_some(label)}</div>"#,
         r#"<div on_click={save}>{show.then(|| label.trim())}</div>"#,
-        r#"<div role="button" on_click={save}><button>"Cancel"</button></div>"#,
         r#"<div tabindex="0" on_click={save}><button>"Cancel"</button></div>"#,
         r#"<div on_click={save}>{if done { "Done" } else { "Save" }}</div>"#,
     ] {
@@ -245,6 +434,10 @@ fn click_only_controls_need_a_keyboard_path() {
     }
     for source in [
         r#"<button on_click={save}>"Save"</button>"#,
+        r#"<BUTTON on_click={save}>"Save"</BUTTON>"#,
+        r#"<div on_click={delegate}><BuTtOn>"Save"</BuTtOn></div>"#,
+        r#"<DIALOG on_click={close}>"Details"</DIALOG>"#,
+        r#"<audio controls><span on_click={save}>"Save"</span></audio>"#,
         r#"<a href="/" onclick="log()">"Home"</a>"#,
         r#"<span tabindex="0" role="button" on_click={save} on_keyup={activate}>"Save"</span>"#,
         r#"<div tabindex="0" onclick="save()" onkeydown="activate()">"Save"</div>"#,
@@ -350,6 +543,50 @@ fn composite_keyboard_handlers_only_cover_their_own_items() {
 }
 
 #[test]
+fn only_the_item_label_can_share_the_items_keyboard_path() {
+    let list = r#"<ul role="listbox" tabindex="0" aria-label="Cities" on_keydown={keys}>
+        <li role="option" aria-selected="true">
+            <strong><span on_click={pick}>"Paris"</span></strong>
+        </li>
+    </ul>"#;
+    assert!(hints(list).is_empty());
+    let grouped = list
+        .replace("<strong>", "<><strong><>")
+        .replace("</strong>", "</></strong></>");
+    assert!(hints(&grouped).is_empty());
+    assert!(hints(&grouped.replace("<span", "<></><span")).is_empty());
+    assert_eq!(
+        hints(&list.replace("<span", r#"<span tabindex="0""#)),
+        ["a11y/nested-focus", "a11y/click-keyboard"]
+    );
+    for markup in [
+        list.replace("on_keydown={keys}", ""),
+        list.replace(r#"tabindex="0""#, ""),
+        list.replace("<span", r#"<span role="button""#),
+        list.replace("<span", r#""Remove "<span"#),
+        list.replace("<strong", r#""Destination "<strong"#),
+        list.replace("<strong", "<strong on_click={another}"),
+        grouped.replace("</span>", r#"</span><span>"Remove"</span>"#),
+        grouped.replace("<strong", "<strong on_click={another}"),
+    ] {
+        assert_eq!(hints(&markup), ["a11y/click-keyboard"], "{markup}");
+    }
+}
+
+#[test]
+fn a_visible_option_needs_a_reachable_keyboard_target() {
+    let list = r#"<ul id="cities" role="listbox" aria-label="City" tabindex="0" style="visibility:hidden" on_keydown={keys}>
+        <li role="option" aria-selected="true" style="visibility:visible" on_click={pick}>"Paris"</li>
+    </ul>"#;
+    assert_eq!(hints(list), ["a11y/click-keyboard"]);
+    // A visible option can pass its keys up to a hidden listener.
+    assert!(hints(&list.replace("<li", r#"<li tabindex="0""#)).is_empty());
+    let input = r#"<input role="combobox" aria-label="City" aria-expanded="true"
+        aria-controls="cities" aria-activedescendant={active} on_keydown={keys} />"#;
+    assert!(hints(&format!("{input}{list}")).is_empty());
+}
+
+#[test]
 fn keyboard_controller_can_be_a_sibling_of_the_popup() {
     let popup = r#"<ul id="cities" role="listbox" aria-label="Cities">
         <li id="nyc" role="option" aria-selected="true" on_click={pick}>"New York"</li>
@@ -358,6 +595,7 @@ fn keyboard_controller_can_be_a_sibling_of_the_popup() {
         aria-controls="cities" aria-activedescendant={active} on_keydown={keys} />"#;
     for source in [
         format!("<div>{input}{popup}</div>"),
+        format!("<div>{}{popup}</div>", input.replace("<input", "<INPUT")),
         format!("<div><fieldset disabled><legend>{input}</legend></fieldset>{popup}</div>"),
         format!(
             "<div>{}{popup}</div>",
@@ -379,12 +617,17 @@ fn keyboard_controller_can_be_a_sibling_of_the_popup() {
     }
     for other in [
         input.replace("cities", "other-cities"),
+        input.replace("<input", r#"<INPUT type="hidden" tabindex="0""#),
         input.replace("on_keydown={keys}", ""),
         input.replace("on_keydown", "on_click"),
         input.replace("<input", "<input disabled"),
         format!("<fieldset disabled>{input}</fieldset>"),
         format!("<div inert>{input}</div>"),
+        format!(r#"<div style="display:none">{input}</div>"#),
+        format!(r#"<div style="visibility:hidden">{input}</div>"#),
         format!("<template>{input}</template>"),
+        format!("<TEMPLATE>{input}</TEMPLATE>"),
+        format!("<AUDIO>{input}</AUDIO>"),
     ] {
         assert_eq!(
             hints(&format!("<div>{other}{popup}</div>")),
@@ -408,6 +651,13 @@ fn native_grid_cells_can_delegate_keys_to_the_grid() {
         </tr></tbody>
     </table>"#;
     assert!(hints(grid).is_empty());
+    let upper = grid.replace("th", "TH").replace("td", "TD");
+    assert!(hints(&upper).is_empty());
+    let nested = r#"<td><TABLE><tbody><tr><td tabindex="0" on_click={pick}>"12"</td></tr></tbody></TABLE></td>"#;
+    assert_eq!(
+        hints(&grid.replace(r#"<td tabindex="0" on_click={pick}>"13"</td>"#, nested)),
+        ["a11y/click-keyboard"]
+    );
     let delegated = grid
         .replace(" on_click={pick}", "")
         .replace("<table", "<table on_click={pick}");
@@ -448,6 +698,8 @@ fn hidden_editors_and_media_controls_can_receive_focus_without_tabindex() {
         r#"<div aria-hidden="true" contenteditable><div contenteditable="true" /></div>"#,
         r#"<div contenteditable><div contenteditable="false"><span contenteditable aria-hidden="true" /></div></div>"#,
         r#"<div contenteditable><span contenteditable aria-hidden="true" tabindex="-1" /></div>"#,
+        r#"<div contenteditable><a href="/x" aria-hidden="true" tabindex="-1">"X"</a></div>"#,
+        r#"<div contenteditable><a href="/x" aria-hidden="true" contenteditable="false">"X"</a></div>"#,
         r#"<audio controls aria-hidden="true" />"#,
         r#"<video controls aria-hidden="true" />"#,
     ] {
@@ -458,6 +710,7 @@ fn hidden_editors_and_media_controls_can_receive_focus_without_tabindex() {
         r#"<div aria-hidden="true" contenteditable="invalid" />"#,
         r#"<div aria-hidden="true" contenteditable={mode} />"#,
         r#"<div contenteditable><span aria-hidden="true" contenteditable /></div>"#,
+        r#"<div contenteditable><a href="/x" aria-hidden="true">"X"</a></div>"#,
         r#"<div inert aria-hidden="true"><div contenteditable /></div>"#,
         r#"<audio aria-hidden="true" /><video aria-hidden="true" />"#,
     ] {
@@ -1032,6 +1285,7 @@ fn page_language_requires_a_nonempty_tag() {
 fn plain_label_must_survive_an_accessible_name_override() {
     for source in [
         r#"<button aria-label="Send message">"Save"</button>"#,
+        r#"<BuTtOn aria-label="Send message">"Save"</BuTtOn>"#,
         r#"<button role="future button" aria-label="Submit">"Save"</button>"#,
         r#"<a href="/basket" aria_label="Checkout">"View cart"</a>"#,
         r#"<details><summary aria-label="More">"Shipping"</summary></details>"#,
@@ -1053,6 +1307,31 @@ fn plain_label_must_survive_an_accessible_name_override() {
     ] {
         assert!(hints(source).is_empty(), "{source}");
     }
+}
+
+#[test]
+fn mixed_case_tags_reach_the_same_accessibility_checks() {
+    for (source, code) in [
+        (
+            r#"<INPUT aria-label="Name" autocomplete="given name" />"#,
+            "a11y/autocomplete",
+        ),
+        (
+            r#"<A href="/saved" aria-pressed="true">"Saved"</A>"#,
+            "a11y/role-property",
+        ),
+        (
+            r#"<MeTa name="viewport" content="user-scalable=no" />"#,
+            "a11y/viewport-zoom",
+        ),
+        (
+            r#"<AuDiO autoplay src="/clip.wav"></AuDiO>"#,
+            "a11y/audio-autoplay",
+        ),
+    ] {
+        assert_eq!(hints(source), [code], "{source}");
+    }
+    assert!(hints(r#"<InPuT aria-label="Name" autocomplete="given-name" />"#).is_empty());
 }
 
 #[test]

@@ -31,7 +31,9 @@ mod asset_urls;
 mod async_templates;
 pub mod content;
 use crate::diagnostic::frames;
+mod focus;
 mod head_lifecycle;
+mod label_sources;
 pub mod live;
 mod predicates;
 mod relationships;
@@ -193,6 +195,7 @@ fn lint_file_with_cache(
                     lint_indentation(&display, inv, root, &mut diagnostics);
                 }
                 lint_template_accessibility(&display, inv, root, &suppressions, &mut diagnostics);
+                focus::check(&display, inv, root, &suppressions, &mut diagnostics);
                 lint_perf(
                     &display,
                     inv,
@@ -4352,14 +4355,16 @@ fn lint_template_accessibility(
         emit(finding.span, finding.code, finding.message, finding.help);
         std::ops::ControlFlow::Continue(())
     });
+    label_sources::check(&root.nodes, &mut emit);
     let mut listboxes = Vec::new();
     let mut controlled_ids = HashSet::new();
+    let mut scope = accessibility::ContentScope::default();
     for node in &root.nodes {
         collect_accessibility(
             node,
             &mut listboxes,
             &mut controlled_ids,
-            accessibility::Visibility::default(),
+            &mut scope,
             &mut emit,
         );
     }
@@ -4398,7 +4403,7 @@ fn lint_template_accessibility(
             Severity::Info,
             "a11y/listbox-control",
             "`role=\"listbox\"` is not statically associated with a keyboard controller",
-            "add `aria-controls` on the input/button that controls this listbox, or make the listbox itself focusable with keyboard handling",
+            "Use aria-controls on the controlling input or button, or handle keys on the listbox with focus on the listbox or an option (WCAG 2.1.1).",
         );
     }
 
@@ -4428,15 +4433,15 @@ fn collect_accessibility(
     node: &Node,
     listboxes: &mut Vec<ListboxAccessibility>,
     controlled_ids: &mut HashSet<String>,
-    visibility: accessibility::Visibility,
+    scope: &mut accessibility::ContentScope,
     emit: &mut impl FnMut(proc_macro2::Span, &'static str, &str, &str),
 ) {
     match node {
         Node::Element(el) => {
             // A listbox or its controller may start hidden and open on demand.
             // Visibility affects content hints, not controller discovery.
-            let visibility = visibility.enter(el);
-            visibility.review(el, &mut *emit);
+            let mut children = scope.enter(el);
+            children.review(el, &mut *emit);
             if let Some(id) = static_attr_value(el, "aria-controls") {
                 controlled_ids.extend(id.split_ascii_whitespace().map(str::to_owned));
             }
@@ -4450,19 +4455,18 @@ fn collect_accessibility(
                 listboxes.push(ListboxAccessibility {
                     span: el.name.span(),
                     id: static_attr_value(el, "id"),
-                    focusable: static_attr_value(el, "tabindex").is_some()
-                        || bool_attr_present(el, "tabindex"),
+                    focusable: children.listbox_has_focus_target(*scope, el),
                     has_active_descendant: static_attr_value(el, "aria-activedescendant").is_some(),
                 });
             }
 
             for child in &el.children {
-                collect_accessibility(child, listboxes, controlled_ids, visibility, emit);
+                collect_accessibility(child, listboxes, controlled_ids, &mut children, emit);
             }
         }
         Node::Fragment(children) => {
             for child in children {
-                collect_accessibility(child, listboxes, controlled_ids, visibility, emit);
+                collect_accessibility(child, listboxes, controlled_ids, scope, emit);
             }
         }
         Node::Text(_) | Node::Block(_) | Node::Doctype(_) | Node::XmlDeclaration(_) => {}
