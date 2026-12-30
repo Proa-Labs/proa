@@ -6,7 +6,9 @@
 //! type of an embedded resource and the final accessible name.
 
 use super::{attr_name, Attribute, Element, Node};
-use proa_dsl::consolidate::accessibility::{first_recognized_role, presentational_image};
+use proa_dsl::consolidate::accessibility::{
+    first_labelable, first_recognized_role, presentational_image, static_labelable,
+};
 use proc_macro2::Span;
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
@@ -56,9 +58,20 @@ fn decorative_icon(el: &Element) -> bool {
 // ID reference, stop at the first child element because even hidden
 // descendants can contribute to the referenced name.
 fn empty_source(el: &Element, visible_only: bool) -> bool {
-    ["span", "div", "label", "p", "strong", "em", "small", "svg"]
+    let tag = el.name.as_markup_str();
+    let wrapper = ["span", "div", "label", "p", "strong", "em", "small", "svg"]
         .iter()
-        .any(|tag| el.name.as_markup_str().eq_ignore_ascii_case(tag))
+        .any(|name| tag.eq_ignore_ascii_case(name));
+    // A bare path or [basic shape](https://www.w3.org/TR/SVG2/shapes.html)
+    // carries geometry. Preserve possible [SVG names](https://www.w3.org/TR/svg-aam-1.0/#mapping_additional_nd)
+    // from child markup or attributes and keep ID references conservative.
+    let shape = visible_only
+        && el.children.is_empty()
+        && matches!(
+            tag,
+            "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon"
+        );
+    (wrapper || shape)
         && [
             "aria-label",
             "aria-labelledby",
@@ -71,32 +84,6 @@ fn empty_source(el: &Element, visible_only: bool) -> bool {
         .iter()
         .all(|key| attr(el, key).is_none())
         && blank(&el.children, visible_only)
-}
-
-/// [HTML §4.10.4](https://html.spec.whatwg.org/multipage/forms.html#the-label-element)
-/// assigns a label without `for` to its first labelable descendant.
-/// A hidden subtree can still contain that descendant. Only
-/// [type=hidden](https://html.spec.whatwg.org/multipage/forms.html#category-label)
-/// excludes an input from this category.
-fn labelable(el: &Element) -> bool {
-    let tag = el.name.as_markup_str();
-    [
-        "button", "meter", "output", "progress", "select", "textarea",
-    ]
-    .iter()
-    .any(|n| tag.eq_ignore_ascii_case(n))
-        || (tag.eq_ignore_ascii_case("input")
-            && !is(el, "type", "hidden")
-            && !matches!(attr(el, "type"), Some(Attribute::Dynamic { .. })))
-}
-
-fn first_labelable(nodes: &[Node]) -> Option<&Element> {
-    nodes.iter().find_map(|node| match node {
-        Node::Fragment(children) => first_labelable(children),
-        Node::Element(el) if labelable(el) => Some(el),
-        Node::Element(el) if !inert_content(el) => first_labelable(&el.children),
-        _ => None,
-    })
 }
 
 fn inert_content(el: &Element) -> bool {
@@ -116,7 +103,8 @@ fn possible_label(el: &Element) -> bool {
             Node::Fragment(children) => possible_text(children),
             Node::Element(el) => {
                 let tag = el.name.as_markup_str();
-                if labelable(el)
+                if static_labelable(el)
+                    || presentational_image(el)
                     || tag.eq_ignore_ascii_case("input")
                     || inert_content(el)
                     || is(el, "aria-hidden", "true")

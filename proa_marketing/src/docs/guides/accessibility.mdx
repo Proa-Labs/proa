@@ -83,7 +83,7 @@ html_sync! {
 }
 ```
 
-- `a11y/image-button-alt` points to an empty [image button label](https://www.w3.org/WAI/WCAG22/Techniques/html/H36), even if you also supplied an ARIA label. A missing `alt` on an image button is an error.
+- `a11y/image-button-alt` points to an empty [image button label](https://www.w3.org/WAI/WCAG22/Techniques/html/H36), even if you also supplied an ARIA label. Run `cargo check` to catch a missing `alt` on an image button. The compiler reports it as an error.
 - `a11y/image-alt` warns about spaces in place of an alternative. Use an [empty string for decoration](https://www.w3.org/WAI/WCAG22/Techniques/html/H67). A presentational image alone can leave its link, button or heading unnamed.
 - With `proa lint --min-severity info src`, `a11y/empty-label-reference` spots an `aria-labelledby` that points only to empty text elements in the same template. In a [combobox](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/), a selected value like “Apple” still needs a field name like “Fruit”. [Hidden text can still name a control](https://www.w3.org/TR/accname-1.2/#computation-steps). Check references to other components in the browser.
 - The optional `a11y/object-name` hint uses a literal media type or filename to flag a [potentially unnamed media object](https://www.w3.org/WAI/standards-guidelines/act/rules/8fc3b6/). Fallback text appears only when the map cannot load. Keep equivalent directions available even when the map loads.
@@ -174,7 +174,9 @@ Proa also checks a `<table>` whose first recognized role is `grid`, `treegrid` o
 
 ### How the name checks work
 
-Proa looks inside **one template**. A `label` can wrap its control or use `for` and a matching `id` in either order. A wrapping label names only its first labelable control. Give each field its own visible label. A title or an ARIA label alone can leave sighted users without instructions.
+Proa looks inside **one template**. A `label` can wrap its control or use `for` and a matching `id` in either order. A [wrapping label](https://html.spec.whatwg.org/multipage/forms.html#the-label-element) names only its first labelable control. Even a control inside a hidden wrapper can take that label. An [`<input type="hidden">`](https://html.spec.whatwg.org/multipage/input.html#hidden-state-(type=hidden)) cannot. Give each field its own visible label. A title or an ARIA label alone can leave sighted users without instructions.
+
+A [`noscript` fallback](https://html.spec.whatwg.org/multipage/scripting.html#the-noscript-element) can change which field comes first. Proa accepts a label that works in either mode. If both fields appear with scripts off, use a separate `for` and `id` pair for each.
 
 Text, image alternatives, `aria-label`, `aria-labelledby`, and `title` can supply names. The role matters. A plain `div` or `span` [cannot take an ARIA name](https://www.w3.org/TR/html-aria/#docconformance-naming). If Proa reports `a11y/prohibited-name` on the icon inside a button, put the label on the button. For a collection of related items, `role="group"` can give the collection a name.
 

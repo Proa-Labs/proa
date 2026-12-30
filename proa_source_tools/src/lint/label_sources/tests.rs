@@ -127,6 +127,10 @@ fn defer_to_the_final_tree_if_any_label_might_supply_text() {
         r#"<span id="x"></span><button aria-labelledby="x">"Save"</button>"#,
         r#"<span id="x"></span><button aria-labelledby="x"><svg><title>"Home"</title></svg></button>"#,
         r#"<span id="x"></span><button aria-labelledby="x"><svg aria-label="Find"></svg></button>"#,
+        r#"<span id="x"></span><button aria-labelledby="x"><svg><path aria-label={description} /></svg></button>"#,
+        r#"<span id="x"></span><button aria-labelledby="x"><svg><title>"City"</title><path d="M0 0" /></svg></button>"#,
+        r#"<span id="x"></span><button aria-labelledby="x"><svg>{icon}</svg></button>"#,
+        r#"<span id="x"></span><button aria-labelledby="x"><svg><text>"Town"</text></svg></button>"#,
         r#"<label><span id="x"></span><span>{text}</span><input aria-labelledby="x" /></label>"#,
         r#"<span id="x"></span><a href="/" aria-labelledby="x">"Home"</a>"#,
         r#"<span id="x"></span><h1 aria-labelledby="x">"Routes"</h1>"#,
@@ -150,6 +154,8 @@ fn report_once_when_every_local_text_label_is_empty() {
         r#"<span id="x"></span><label><input aria-labelledby="x" /></label>"#,
         r#"<label><span id="x"></span><input aria-labelledby="x" /></label>"#,
         r#"<span id="y"></span><button aria-labelledby="y"><svg></svg></button>"#,
+        r#"<span id="x"></span><button aria-labelledby="x"><svg><path d="M0 0" /></svg></button>"#,
+        r#"<span id="x"></span><button aria-labelledby="x"><svg><circle r="1"/><rect width="4"/></svg></button>"#,
         // Placeholder text can disappear. It does not repair the empty reference.
         r#"<span id="x"></span><input placeholder="City" aria-labelledby="x" />"#,
         r#"<span id="x"></span><h1 aria-labelledby="x"><span aria-hidden="true">"Routes"</span></h1>"#,
@@ -172,6 +178,8 @@ fn a_wrapper_around_the_control_cannot_supply_its_own_label() {
         r#"<label for="here"><span><input id="here" aria-labelledby="x"/></span></label>"#,
         r#"<label><span aria-hidden="true">"Name"</span><input aria-labelledby="x"/></label>"#,
         r#"<label><img alt="" src="/divider.svg"/><input aria-labelledby="x"/></label>"#,
+        r#"<label><img alt="City" src="/city.svg" role="none"/><input aria-labelledby="x"/></label>"#,
+        r#"<label for="city"><img alt="City" src="/city.svg" role="presentation"/></label><input id="city" aria-labelledby="x"/>"#,
     ] {
         let found = hints(&format!(r#"<span id="x"/>{label}"#));
         assert_eq!(found.len(), 1, "{label}");
@@ -200,6 +208,7 @@ fn only_the_associated_control_gets_a_label() {
         r#"<label><img alt="Name" src="/name.svg"/><input aria-labelledby="x"/></label>"#,
         r#"<label>"Name"<input type="hidden"/><input aria-labelledby="x"/></label>"#,
         r#"<label>"Name"<template><input/></template><input aria-labelledby="x"/></label>"#,
+        r#"<label>"City"<noscript><input/></noscript><input aria-labelledby="x"/></label>"#,
         r#"<label for={target}>"Name"<input id="f" aria-labelledby="x"/></label>"#,
         // Native HTML validation already rejects nested labels. Do not
         // guess which label names the field in this malformed subtree.

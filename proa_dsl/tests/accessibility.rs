@@ -275,6 +275,54 @@ fn aria_naming_depends_on_the_effective_role() {
 }
 
 #[test]
+fn hidden_controls_can_still_take_the_wrapping_label() {
+    for first in [
+        r#"<span hidden><input /></span>"#,
+        r#"<button hidden>"Choose"</button>"#,
+        r#"<><span inert><select></select></span></>"#,
+        r#"<input disabled hidden />"#,
+        r#"<span aria-hidden="true"><input disabled /></span>"#,
+        r#"<span hidden><INPUT /></span>"#,
+    ] {
+        let source = format!(r#"<label>"City"{first}<input name="city" /></label>"#);
+        assert_eq!(hints(&source), ["a11y/form-label"], "{first}");
+    }
+    for first in [
+        r#"<input type="hidden"/>"#,
+        r#"<span hidden><input type="HIDDEN" /></span>"#,
+        r#"<template><input /></template>"#,
+        r#"<span inert>"Help"</span>"#,
+        r#"<span hidden><input type={kind} /></span>"#,
+    ] {
+        let source = format!(r#"<label>"City"{first}<input name="city" /></label>"#);
+        assert!(hints(&source).is_empty(), "{first}");
+    }
+    let explicit = r#"<label for="city">"City"<input hidden /><input id="city" /></label>"#;
+    assert!(hints(explicit).is_empty());
+}
+
+#[test]
+fn wrapping_labels_can_name_a_different_control_without_scripting() {
+    for source in [
+        r#"<label>"City"<noscript><input name="city" /></noscript></label>"#,
+        r#"<label>"City"<><span><noscript><input /></noscript></span></><input /></label>"#,
+        r#"<label>"City"<NOSCRIPT><input /></NOSCRIPT><input /></label>"#,
+        r#"<LABEL for="city">"City"</LABEL><input id="city" />"#,
+    ] {
+        assert!(hints(source).is_empty(), "{source}");
+    }
+    for source in [
+        r#"<label>"City"<input /><noscript><input /></noscript></label>"#,
+        r#"<label>"City"<noscript><input hidden /><input /></noscript></label>"#,
+        r#"<label>"City"<noscript><input /></noscript><noscript><input /></noscript></label>"#,
+        r#"<label>"City"<noscript><input /></noscript><input /><input /></label>"#,
+        r#"<TEMPLATE><label for="city">"City"</label></TEMPLATE><input id="city" />"#,
+    ] {
+        assert_eq!(hints(source), ["a11y/form-label"], "{source}");
+    }
+}
+
+#[test]
 fn labels_match_only_their_controls_in_either_direction_across_fragments() {
     let input = r#"
         <>
