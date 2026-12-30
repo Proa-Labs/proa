@@ -13,6 +13,8 @@
 //! [keyboard operation (SC 2.1.1)](https://www.w3.org/TR/WCAG22/#keyboard)
 //! in the composed document.
 
+mod document;
+
 use super::{is_heading, Attribute, Element, HtmlRoot, Node, Warning};
 use proc_macro2::Span;
 use std::{
@@ -20,6 +22,8 @@ use std::{
     collections::HashSet,
     ops::ControlFlow,
 };
+
+mod aria;
 
 /// One advisory, with the same code and remediation in both consumers.
 pub struct Finding {
@@ -38,6 +42,9 @@ impl Finding {
         )
     }
 }
+
+mod page;
+pub use page::language;
 
 fn attr<'a>(el: &'a Element, key: &str) -> Option<&'a Attribute> {
     el.attrs.iter().find(|a| {
@@ -106,7 +113,7 @@ fn prohibits_name(el: &Element) -> bool {
             return false;
         };
         let value = value.value();
-        let first = value.split_ascii_whitespace().next();
+        let first = first_recognized_role(&value);
         return (first == Some("time") && el.name.as_markup_str() == "time")
             || matches!(
                 first,
@@ -185,14 +192,28 @@ fn label_in_name(el: &Element, tag: &str) -> Option<Finding> {
     if !(matches!(tag, "button" | "summary") || (tag == "a" && attr(el, "href").is_some())) {
         return None;
     }
-    let Attribute::Static { name, value } = attr(el, "aria-label")? else {
+    let Attribute::Static {
+        name,
+        value: label_attr,
+    } = attr(el, "aria-label")?
+    else {
         return None;
     };
+    // In a [select-only combobox](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/)
+    // the text can be a changing value, just as it can on a slider.
+    if matches!(attr(el, "role"), Some(Attribute::Dynamic { .. }))
+        || matches!(
+            value(el, "role").as_deref().and_then(first_recognized_role),
+            Some("combobox" | "slider")
+        )
+    {
+        return None;
+    }
     let [Node::Text(label)] = el.children.as_slice() else {
         return None;
     };
     let label = label.value();
-    let accessible = value.value();
+    let accessible = label_attr.value();
     if attr(el, "aria-labelledby").is_some()
         || label.chars().filter(|c| c.is_alphabetic()).nth(1).is_none()
         || accessible.trim().is_empty()
@@ -293,6 +314,81 @@ pub(super) fn static_input_control(el: &Element) -> bool {
     }
 }
 
+/// [HTML §4.10.5.1.19](https://html.spec.whatwg.org/multipage/input.html#image-button-state-(type=image))
+/// requires an image button's own nonempty `alt` even with an ARIA label.
+/// [H36](https://www.w3.org/WAI/WCAG22/Techniques/html/H36) describes how
+/// action text can meet [WCAG 1.1.1](https://www.w3.org/TR/WCAG22/#non-text-content).
+/// A plain image can be decorative. Prefer the empty string over spaces
+/// ([H67](https://www.w3.org/WAI/WCAG22/Techniques/html/H67)).
+fn alternative(el: &Element, tag: &str) -> Option<Finding> {
+    let image = tag.eq_ignore_ascii_case("img");
+    if !image && !tag.eq_ignore_ascii_case("input") {
+        return None;
+    }
+    // Missing attributes and bare `alt` already have HTML diagnostics.
+    let Attribute::Static { value: alt, .. } = attr(el, "alt")? else {
+        return None;
+    };
+    let text = alt.value();
+    if !text.trim().is_empty() {
+        return None;
+    }
+    let span = alt.span();
+    if image {
+        return (!text.is_empty() && !named(el) && !presentational_image(el)).then_some(Finding {
+            span,
+            code: "a11y/image-alt",
+            message: "the image alternative contains only whitespace",
+            help: "Describe the purpose. Use alt=\"\" only for decoration that does not name a control (WCAG 1.1.1, H67).",
+        });
+    }
+    value(el, "type")?
+        .eq_ignore_ascii_case("image")
+        .then_some(Finding {
+            span,
+            code: "a11y/image-button-alt",
+            message: "an image button needs a nonempty alt label",
+            help: "Name the action, for example alt=\"Search\" (HTML §4.10.5.1.19, H36).",
+        })
+}
+
+/// [Presentational role conflicts](https://www.w3.org/TR/wai-aria-1.2/#conflict_resolution_presentation_none)
+/// can restore an image to the accessibility tree. Treat possible focus,
+/// global ARIA or role fallbacks as uncertain. Only ignore a clearly
+/// presentational image when checking the name of its ancestor.
+pub fn presentational_image(el: &Element) -> bool {
+    el.name.as_markup_str().eq_ignore_ascii_case("img")
+        && value(el, "role").is_some_and(|role| {
+            let role = role.trim_ascii();
+            role.eq_ignore_ascii_case("presentation") || role.eq_ignore_ascii_case("none")
+        })
+        && !el.attrs.iter().any(|a| {
+            let (Attribute::Static { name, .. }
+            | Attribute::Dynamic { name, .. }
+            | Attribute::Bool { name }) = a;
+            let key = name.as_markup_str();
+            key.get(..5)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("aria-"))
+                || ["tabindex", "contenteditable", "usemap"]
+                    .iter()
+                    .any(|k| key.eq_ignore_ascii_case(k))
+        })
+}
+
+fn contains_presentational_image(nodes: &[Node]) -> bool {
+    nodes.iter().any(|node| match node {
+        Node::Fragment(children) => contains_presentational_image(children),
+        Node::Element(el)
+            if !hidden(el)
+                && !aria_hidden(el)
+                && !el.name.as_markup_str().eq_ignore_ascii_case("template") =>
+        {
+            presentational_image(el) || contains_presentational_image(&el.children)
+        }
+        _ => false,
+    })
+}
+
 fn hidden(el: &Element) -> bool {
     // Dynamic hidden/inert can flip at runtime. A toggle whose two labels
     // alternate visibility still has a possible name.
@@ -303,17 +399,26 @@ fn aria_hidden(el: &Element) -> bool {
     value(el, "aria-hidden").is_some_and(|s| s.eq_ignore_ascii_case("true"))
 }
 
-// Treat opaque Rust slots and custom elements conservatively. A label around
-// a select must supply its own text, independently of the selected option.
 fn content(nodes: &[Node]) -> bool {
+    has_content(nodes, false)
+}
+
+// Count opaque Rust slots and custom elements conservatively. A label must
+// contribute text independently of the control's own value. Otherwise even
+// an empty label around a combobox would look like a name. HTML permits
+// only the labelled control itself as a labelable descendant, even with for.
+// https://html.spec.whatwg.org/multipage/forms.html#the-label-element
+fn has_content(nodes: &[Node], in_label: bool) -> bool {
     nodes.iter().any(|node| match node {
+        Node::Element(el) if presentational_image(el) => false,
         Node::Text(s) => !s.value().trim().is_empty(),
         Node::Block(_) => true,
-        Node::Fragment(children) => content(children),
+        Node::Fragment(children) => has_content(children, in_label),
         Node::Element(el) if !hidden(el) && !aria_hidden(el) => match el.name.as_markup_str() {
             "style" | "script" | "template" | "input" | "textarea" | "select" => false,
+            "button" | "meter" | "output" | "progress" if in_label => false,
             "img" => has_text(el, "alt") || named(el),
-            tag => tag.contains('-') || named(el) || content(&el.children),
+            tag => tag.contains('-') || named(el) || has_content(&el.children, in_label),
         },
         _ => false,
     })
@@ -324,11 +429,99 @@ fn content(nodes: &[Node]) -> bool {
 /// A Rust slot may supply a title, just as it may supply a control label.
 fn svg_title(nodes: &[Node]) -> bool {
     nodes.iter().any(|node| match node {
-        Node::Element(el) => el.name == "title" && content(&el.children),
+        Node::Element(el) => {
+            el.name.as_markup_str().eq_ignore_ascii_case("title") && content(&el.children)
+        }
         Node::Fragment(children) => svg_title(children),
         Node::Block(_) => true,
         _ => false,
     })
+}
+
+/// [Template contents](https://html.spec.whatwg.org/multipage/scripting.html#template-contents)
+/// belong to a separate tree. In a scripting-enabled HTML document,
+/// [text-only elements](https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-inbody)
+/// cannot contribute controls or IDs through apparent child markup.
+fn separate_content(el: &Element) -> bool {
+    [
+        "template",
+        "script",
+        "style",
+        "title",
+        "textarea",
+        "iframe",
+        "noscript",
+        "noembed",
+        "noframes",
+        "xmp",
+        "plaintext",
+    ]
+    .iter()
+    .any(|tag| el.name.as_markup_str().eq_ignore_ascii_case(tag))
+}
+
+/// The [labelable elements](https://html.spec.whatwg.org/multipage/forms.html#category-label)
+/// we can identify statically. A dynamic input type may resolve to
+/// `hidden`, so it cannot rule out a later control as the target.
+pub fn static_labelable(el: &Element) -> bool {
+    let tag = el.name.as_markup_str();
+    [
+        "button", "meter", "output", "progress", "select", "textarea",
+    ]
+    .iter()
+    .any(|name| tag.eq_ignore_ascii_case(name))
+        || (tag.eq_ignore_ascii_case("input") && static_input_control(el))
+}
+
+/// A [label without `for`](https://html.spec.whatwg.org/multipage/forms.html#the-label-element)
+/// belongs to its first labelable descendant in tree order. Determine that
+/// target before skipping hidden or inert subtrees. An `input hidden` still
+/// takes the label, while [`type="hidden"`](https://html.spec.whatwg.org/multipage/input.html#hidden-state-(type=hidden))
+/// cannot. Template contents and text-only markup supply no controls.
+pub fn first_labelable(nodes: &[Node]) -> Option<&Element> {
+    WrappingLabel::find(nodes).ordinary
+}
+
+/// [noscript](https://html.spec.whatwg.org/multipage/scripting.html#the-noscript-element)
+/// can introduce an earlier control only when scripting is disabled. In
+/// one tree walk, keep the first such fallback and the first ordinary
+/// control. Accept a control named in at least one mode. When both render,
+/// the ordinary control may still need its own explicit label.
+#[derive(Clone, Copy, Default)]
+struct WrappingLabel<'a> {
+    ordinary: Option<&'a Element>,
+    fallback: Option<&'a Element>,
+}
+
+impl<'a> WrappingLabel<'a> {
+    fn find(nodes: &'a [Node]) -> Self {
+        let mut label = Self::default();
+        label.ordinary = label.search(nodes);
+        label
+    }
+
+    fn search(&mut self, nodes: &'a [Node]) -> Option<&'a Element> {
+        nodes.iter().find_map(|node| match node {
+            Node::Fragment(children) => self.search(children),
+            Node::Element(el) if static_labelable(el) => Some(el),
+            Node::Element(el) => {
+                let tag = el.name.as_markup_str();
+                if self.fallback.is_none() && tag.eq_ignore_ascii_case("noscript") {
+                    self.fallback = first_labelable(&el.children);
+                }
+                if tag.eq_ignore_ascii_case("label") || separate_content(el) {
+                    return None;
+                }
+                self.search(&el.children)
+            }
+            _ => None,
+        })
+    }
+
+    fn names(self, el: &Element) -> bool {
+        self.ordinary.is_some_and(|target| std::ptr::eq(el, target))
+            || self.fallback.is_some_and(|target| std::ptr::eq(el, target))
+    }
 }
 
 /// [HTML §4.10.4](https://html.spec.whatwg.org/multipage/forms.html#the-label-element)
@@ -345,8 +538,10 @@ impl Labels {
     fn collect(&mut self, nodes: &[Node]) {
         for node in nodes {
             match node {
-                Node::Element(el) if el.name.as_markup_str() != "template" => {
-                    if el.name.as_markup_str() == "label" && (content(&el.children) || named(el)) {
+                Node::Element(el) if !el.name.as_markup_str().eq_ignore_ascii_case("template") => {
+                    if el.name.as_markup_str().eq_ignore_ascii_case("label")
+                        && (has_content(&el.children, true) || named(el))
+                    {
                         match attr(el, "for") {
                             Some(Attribute::Static { value, .. }) => {
                                 self.ids.insert(value.value());
@@ -366,8 +561,10 @@ impl Labels {
 
 struct Template<'a> {
     root: &'a HtmlRoot,
+    table_duplicate_ids: OnceCell<HashSet<String>>,
     labels: OnceCell<Labels>,
     controlled: OnceCell<HashSet<String>>,
+    refresh: document::Refresh,
 }
 
 impl Template<'_> {
@@ -398,6 +595,19 @@ impl Template<'_> {
     ///   See [SC 1.1.1 Non-text Content](https://www.w3.org/TR/WCAG22/#non-text-content).
     /// - [HTML-AAM §4.1.7](https://www.w3.org/TR/html-aam-1.0/#other-form-elements-accessible-name-computation)
     ///   distinguishes a meter or progress indicator's label from its value.
+    /// - A [textbox](https://www.w3.org/TR/wai-aria-1.2/#textbox) takes its
+    ///   name from the author. Its text is the current value, and an HTML
+    ///   [label](https://html.spec.whatwg.org/multipage/forms.html#the-label-element)
+    ///   cannot label a plain div. A [graphics symbol](https://www.w3.org/TR/graphics-aria-1.0/#graphics-symbol)
+    ///   also requires a name even if it contains drawing instructions.
+    /// - The WAI-ARIA 1.2 Recommendation requires names for explicit
+    ///   [form](https://www.w3.org/TR/wai-aria-1.2/#form) and
+    ///   [table](https://www.w3.org/TR/wai-aria-1.2/#table) roles.
+    ///   The 1.3 draft recommends names for both
+    ///   [forms](https://www.w3.org/TR/2026/WD-wai-aria-1.3-20260604/#form) and
+    ///   [tables](https://www.w3.org/TR/2026/WD-wai-aria-1.3-20260604/#table).
+    ///   Keep this advisory scoped to explicit roles. A native HTML
+    ///   table can also take its name from a caption.
     /// - [Technique H64](https://www.w3.org/WAI/WCAG22/Techniques/html/H64)
     ///   describes using `title` to identify an iframe.
     /// - Empty content warrants review under [SC 2.4.2 Page Titled](https://www.w3.org/TR/WCAG22/#page-titled),
@@ -405,34 +615,33 @@ impl Template<'_> {
     ///   and [SC 2.4.6 Headings and Labels](https://www.w3.org/TR/WCAG22/#headings-and-labels).
     fn name_finding(&self, el: &Element, tag: &str, wrapped: bool, svg: bool) -> Option<Finding> {
         let role = value(el, "role");
-        let role = role
-            .as_deref()
-            .and_then(|r| r.split_ascii_whitespace().next());
-        if !matches!(
-            tag,
-            "input"
-                | "select"
-                | "textarea"
-                | "meter"
-                | "progress"
-                | "iframe"
-                | "title"
-                | "button"
-                | "a"
-        ) && !is_heading(tag)
-            && !matches!(
-                role,
-                Some(
-                    "button"
-                        | "link"
-                        | "heading"
-                        | "img"
-                        | "meter"
-                        | "progressbar"
-                        | "slider"
-                        | "spinbutton"
-                )
+        let role = role.as_deref().and_then(first_recognized_role);
+        // Only examine descendants for elements whose name can come from
+        // their contents. A group or status can contain an entire subtree.
+        let widget = matches!(
+            role,
+            Some(
+                "checkbox"
+                    | "radio"
+                    | "switch"
+                    | "option"
+                    | "treeitem"
+                    | "menuitem"
+                    | "menuitemcheckbox"
+                    | "menuitemradio"
+                    | "tab"
             )
+        );
+        let name_from_content = widget
+            || matches!(tag, "button" | "a")
+            || is_heading(tag)
+            || matches!(role, Some("button" | "link" | "heading"));
+        if !name_from_content
+            && !matches!(
+                tag,
+                "input" | "select" | "textarea" | "meter" | "progress" | "iframe" | "title"
+            )
+            && role.is_none()
         {
             return None;
         }
@@ -449,8 +658,7 @@ impl Template<'_> {
                         return None;
                     }
                     match value(el, "type").unwrap_or_default().to_ascii_lowercase().as_str() {
-                        "hidden" | "reset" | "submit" => return None,
-                        "image" if has_text(el, "alt") => return None,
+                        "hidden" | "reset" | "submit" | "image" => return None,
                         "button" if has_text(el, "value") => return None,
                         _ => {}
                     }
@@ -466,21 +674,49 @@ impl Template<'_> {
             "title" if !content(&el.children) => ("a11y/empty-title", "empty title",
                 "Describe the page or graphic in the title (WCAG 2.4.2 for pages)."),
             _ if svg && svg_title(&el.children) => return None,
+            // A button remains labelable when it serves as a select-only
+            // combobox. Its text may be the chosen value, not the label.
+            "button" if self.labeled(el, wrapped) => return None,
+            _ if matches!(role, Some("graphics-document" | "graphics-symbol")) =>
+                ("a11y/image-name", "this graphic has no apparent name",
+                 "Provide a descriptive SVG title, aria-label or aria-labelledby (WCAG 1.1.1)."),
+            _ if matches!(role, Some("textbox" | "searchbox" | "combobox")) && !tag.contains('-') =>
+                ("a11y/form-label", "this field has no apparent label. Its value is separate from its name",
+                 "Use a native field with a visible <label>, or reference the visible label with aria-labelledby (WCAG 3.3.2, 4.1.2)."),
+            _ if matches!(role, Some("application" | "listbox" | "radiogroup" | "region" | "tabpanel" | "dialog" | "alertdialog" | "tree" | "treegrid" | "grid" | "table" | "form"))
+                && matches!(tag, "div" | "span" | "ol" | "ul" | "section" | "nav" | "aside" | "form" | "dialog") =>
+                ("a11y/widget-name", "this explicit role has no apparent accessible name",
+                 if matches!(role, Some("form" | "table")) {
+                     "Use aria-labelledby or aria-label. WAI-ARIA 1.2 §5.4 requires a name for this role. The 1.3 draft recommends one."
+                 } else {
+                     "Point aria-labelledby at a visible heading, tab or label, or provide an aria-label (WAI-ARIA 1.2 §5.4)."
+                 }),
             _ if role == Some("img") && tag != "img" => ("a11y/image-name", "role=\"img\" has no apparent name",
                 "Provide an accessible text alternative with aria-label or aria-labelledby (WCAG 1.1.1)."),
             _ if matches!(role, Some("meter" | "progressbar" | "slider" | "spinbutton")) => (
                 "a11y/range-name", "this range has no apparent name",
                 "Use aria-labelledby or aria-label to describe what is being measured or adjusted (WCAG 4.1.2)."),
-            _ if content(&el.children) => return None,
-            "button" if self.labeled(el, wrapped) => return None,
+            _ if !name_from_content || content(&el.children) => return None,
             _ if tag == "button" || role == Some("button") => ("a11y/button-name", "this button has no apparent name",
                 "Add visible text or name an icon button with aria-label or aria-labelledby (WCAG 4.1.2)."),
             _ if (tag == "a" && attr(el, "href").is_some()) || role == Some("link") => ("a11y/link-name", "this link has no apparent name",
                 "Describe the destination with link text or an image alternative (WCAG 2.4.4, 4.1.2)."),
+            _ if widget && !tag.contains('-') && !(tag == "option" && has_text(el, "label")) =>
+                ("a11y/widget-name", "this element has no apparent name",
+                 "Add a visible label or reference one with aria-labelledby (WCAG 4.1.2)."),
             _ if (is_heading(tag) && !matches!(role,Some("presentation" | "none"))) || role == Some("heading") =>
                 ("a11y/empty-heading", "this heading appears empty",
                  "Give the heading text that describes the section (WCAG 2.4.6)."),
             _ => return None,
+        };
+        let help = if matches!(
+            code,
+            "a11y/link-name" | "a11y/button-name" | "a11y/empty-heading"
+        ) && contains_presentational_image(&el.children)
+        {
+            "An image with role=none or presentation cannot supply the name here. Add text or remove the presentational role and supply meaningful alt text (WCAG 1.1.1)."
+        } else {
+            help
         };
         Some(Finding {
             span: el.name.span(),
@@ -703,7 +939,7 @@ fn delegates_click(
     }
     !value(el, "role").is_some_and(|r| {
         matches!(
-            r.split_ascii_whitespace().next(),
+            first_recognized_role(&r),
             Some(
                 "button"
                     | "checkbox"
@@ -894,10 +1130,7 @@ impl CompositeKeys {
         controlled: &impl Fn(&str) -> bool,
     ) -> Self {
         let role = value(el, "role");
-        let items: &'static [&'static str] = match role
-            .as_deref()
-            .and_then(|r| r.split_ascii_whitespace().next())
-        {
+        let items: &'static [&'static str] = match role.as_deref().and_then(first_recognized_role) {
             Some("listbox") => &["option"],
             Some("tree") => &["treeitem"],
             Some("menu" | "menubar") => &["menuitem", "menuitemcheckbox", "menuitemradio"],
@@ -942,9 +1175,7 @@ impl CompositeKeys {
                 && self.items.contains(&"gridcell");
         }
         value(el, "role").is_some_and(|role| {
-            role.split_ascii_whitespace()
-                .next()
-                .is_some_and(|item| self.items.contains(&item))
+            first_recognized_role(&role).is_some_and(|item| self.items.contains(&item))
         })
     }
 }
@@ -1031,12 +1262,15 @@ fn focusable(el: &Element, tag: &str, focus: Focus, tabindex: bool) -> bool {
         || (href_can_focus(tag, focus.editable) && statically_present(el, "href"))
 }
 
+mod table;
+
 /// Fragments share the parent's context because they emit no wrapping element.
 #[derive(Clone, Copy, Default)]
 struct Scope<'a> {
     clicks: ClickScope,
-    wrapping_label_used: Option<&'a Cell<bool>>,
+    label: WrappingLabel<'a>,
     concealed: bool,
+    page: document::Context,
     in_svg: bool,
     editable: bool,
     form: Fieldset,
@@ -1044,16 +1278,17 @@ struct Scope<'a> {
     first_summary: bool,
 }
 
-/// Report source-level hints in document order. Returning `Break` stops
-/// traversal immediately, including when a bounded validator spends its budget.
+/// Report hints in document order, grouping table relationships at the
+/// table start. Returning `Break` stops traversal immediately, including
+/// when a bounded validator spends its budget.
 pub fn visit(
     root: &HtmlRoot,
     mut report: impl FnMut(Finding) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
-    fn walk(
+    fn walk<'a>(
         t: &Template<'_>,
-        nodes: &[Node],
-        scope: &mut Scope<'_>,
+        nodes: &'a [Node],
+        scope: &mut Scope<'a>,
         report: &mut impl FnMut(Finding) -> ControlFlow<()>,
     ) -> ControlFlow<()> {
         for node in nodes {
@@ -1061,6 +1296,12 @@ pub fn visit(
                 Node::Fragment(children) => walk(t, children, scope, report)?,
                 Node::Element(el) => {
                     let tag = el.name.as_markup_str();
+                    // Match the source linter's document-title check. An empty
+                    // <TITLE> still needs the dedicated empty-title warning.
+                    let tag = ["title", "svg", "foreignobject", "desc"]
+                        .into_iter()
+                        .find(|name| tag.eq_ignore_ascii_case(name))
+                        .unwrap_or(tag);
                     // For a hidden-focus warning, require a definitely enabled control.
                     // For delegated events, a possibly enabled one can provide the path.
                     let form = scope.form.enter(
@@ -1076,7 +1317,26 @@ pub fn visit(
                             .get_or_init(|| keyboard_targets(t.root, ClickScope::default()))
                             .contains(id)
                     });
-                    if tag == "template" || hidden(el) {
+                    if tag.eq_ignore_ascii_case("template") {
+                        continue;
+                    }
+                    let svg = scope.in_svg || tag == "svg";
+                    let child_svg =
+                        svg && !matches!(tag, "foreignObject" | "foreignobject" | "desc" | "title");
+                    let page = scope.page.enter(el, tag);
+                    if !scope.in_svg {
+                        page.check(el, tag, &t.refresh, report)?;
+                    }
+                    if page.inactive() {
+                        // Hidden or inert descendants still affect the page.
+                        // Leave them out of name, keyboard and focus checks.
+                        let mut children = Scope {
+                            page,
+                            clicks,
+                            in_svg: child_svg,
+                            ..Scope::default()
+                        };
+                        walk(t, &el.children, &mut children, report)?;
                         continue;
                     }
                     let editable = editable(el, scope.editable);
@@ -1089,17 +1349,12 @@ pub fn visit(
                     let visible = clicks.visibility == InlineVisibility::Visible;
                     let keyboard = scope.keyboard.contextualize(el);
                     let concealed = scope.concealed || aria_hidden(el);
-                    let svg = scope.in_svg || tag == "svg";
-                    let wrapped = scope.wrapping_label_used.is_some_and(|used| {
-                        let labelable = match tag {
-                            "button" | "meter" | "output" | "progress" | "select" | "textarea" => {
-                                true
-                            }
-                            "input" => native_control(el),
-                            _ => false,
-                        };
-                        labelable && !used.replace(true)
-                    });
+                    let wrapped = scope.label.names(el);
+                    // Table findings belong to cells. Suppressing a table
+                    // must not suppress every cell inside it.
+                    if tag.eq_ignore_ascii_case("table") && !concealed && !svg {
+                        table::check(t, el, report)?;
+                    }
                     if attr(el, "-a11y-ok").is_none() {
                         if concealed
                             && visible
@@ -1123,6 +1378,7 @@ pub fn visit(
                             }
                             if let Some(finding) = prohibited_name(el)
                                 .or_else(|| t.name_finding(el, tag, wrapped, svg))
+                                .or_else(|| alternative(el, tag))
                             {
                                 report(finding)?;
                             }
@@ -1132,6 +1388,7 @@ pub fn visit(
                             if let Some(finding) = input_purpose(el, tag) {
                                 report(finding)?;
                             }
+                            aria::properties(el, tag, editable, report)?;
                             if let Some(finding) = click {
                                 report(finding)?;
                             }
@@ -1140,19 +1397,22 @@ pub fn visit(
                     if el.children.is_empty() {
                         continue;
                     }
-                    let used = Cell::new(false);
-                    let label = if tag == "label" {
-                        (attr(el, "for").is_none() && (content(&el.children) || named(el)))
-                            .then_some(&used)
+                    let label = if tag.eq_ignore_ascii_case("label") {
+                        if !statically_present(el, "for")
+                            && (has_content(&el.children, true) || named(el))
+                        {
+                            WrappingLabel::find(&el.children)
+                        } else {
+                            WrappingLabel::default()
+                        }
                     } else {
-                        scope.wrapping_label_used
+                        scope.label
                     };
-                    let child_svg =
-                        svg && !matches!(tag, "foreignObject" | "foreignobject" | "desc" | "title");
                     let mut children = Scope {
                         clicks,
-                        wrapping_label_used: label,
+                        label,
                         concealed,
+                        page,
                         in_svg: child_svg,
                         editable,
                         form,
@@ -1172,8 +1432,10 @@ pub fn visit(
     }
     let t = Template {
         root,
+        table_duplicate_ids: OnceCell::new(),
         labels: OnceCell::new(),
         controlled: OnceCell::new(),
+        refresh: document::Refresh::default(),
     };
     walk(&t, &root.nodes, &mut Scope::default(), &mut report)
 }

@@ -9,3 +9,12 @@ error: a11y: role="combobox" requires the `aria-expanded` attribute. add aria-ex
   |
 5 |     html_sync! { <div role="combobox">"Search"</div> };
   |                            ^^^^^^^^^^
+
+warning: use of deprecated macro `proa_warning`: a11y/form-label: this field has no apparent label. Its value is separate from its name
+         help: Use a native field with a visible <label>, or reference the visible label with aria-labelledby (WCAG 3.3.2, 4.1.2).
+ --> tests/ui/fail/a11y_combobox_missing_attrs.rs:5:19
+  |
+5 |     html_sync! { <div role="combobox">"Search"</div> };
+  |                   ^^^
+  |
+  = note: `#[warn(deprecated)]` on by default

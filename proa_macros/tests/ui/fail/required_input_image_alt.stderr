@@ -3,12 +3,3 @@ error: <input type="image"> is missing the `alt` attribute. add alt="Submit" or 
   |
 5 |     html_sync! { <input type="image" src="/btn.png" /> };
   |                   ^^^^^
-
-warning: use of deprecated macro `proa_warning`: a11y/form-label: no label found for this control in this template
-         help: Associate a visible <label> by nesting or matching for and id. A placeholder disappears on input (WCAG 1.3.1, 3.3.2, 4.1.2).
- --> tests/ui/fail/required_input_image_alt.rs:5:19
-  |
-5 |     html_sync! { <input type="image" src="/btn.png" /> };
-  |                   ^^^^^
-  |
-  = note: `#[warn(deprecated)]` on by default

@@ -6,7 +6,7 @@ keywords: [accessibility, WCAG, ARIA, keyboard, screen reader, contrast]
 
 A sighted visitor can recognize a magnifying glass. A screen reader might announce just “button”. Proa can flag that missing name while you compile the template, before the page reaches a browser.
 
-`proa` 0.4.6 already checks image alternatives, many ARIA attributes, and some HTML nesting rules. Later compiler changes add warnings for missing names and labels, empty page titles and headings, click targets without an apparent keyboard alternative, invalid autofill tokens, and malformed language tags within a page. The inline style hints were added after `proa-cli` 0.2.6.
+`proa` 0.4.6 already checks image alternatives, many ARIA attributes, and some HTML nesting rules. Later compiler changes add warnings for missing names and labels, empty page titles and headings, click targets without an apparent keyboard alternative, invalid autofill tokens, and malformed language tags within a page. The checks for zoom limits, timed refreshes and autoplay also came after that release. The inline style and caption hints were added after `proa-cli` 0.2.6.
 
 **Upgrading an existing site?** Some templates that used to compile now produce errors. Move buttons outside [links](https://html.spec.whatwg.org/multipage/text-level-semantics.html#the-a-element) and remove `tabindex` from elements inside a link or [button](https://html.spec.whatwg.org/multipage/form-elements.html#the-button-element), even when it’s `-1`. Give a custom [scrollbar](https://www.w3.org/TR/wai-aria-1.2/#scrollbar) an `aria-controls` reference to the region it scrolls. Count columns from 1 when setting [`aria-colindex`](https://www.w3.org/TR/wai-aria-1.2/#aria-colindex). Run `cargo check` during the upgrade. If your crate uses `#![deny(warnings)]`, new accessibility warnings can also stop the build.
 
@@ -64,13 +64,37 @@ proa::html! {
 
 If the button already says “Search”, let that text name it. Replacing it with `aria-label="Find products"` makes it harder to activate by voice. Check that the accessible name includes the visible words ([WCAG 2.5.3](https://www.w3.org/TR/WCAG22/#label-in-name)).
 
+### Name the action on an image button
+
+An icon inside a named button can have `alt=""`. If the image **is** the submit button, give it the words you would put on a text button. For example, “Find trains” tells a passenger what the magnifying glass does.
+
+```rust
+html_sync! {
+    <form action="/trains">
+        <label for="station">"Departure station"</label>
+        <select id="station" name="from">
+            <option>"Brussels"</option>
+        </select>
+        <input type="image" src="/search.svg" alt="Find trains" />
+    </form>
+    <img src="/divider.svg" alt="" />
+    <object data="/map.svg" aria-label="Station entrances">"Station map unavailable"</object>
+    <a href="/directions">"Step-by-step directions to the platforms"</a>
+}
+```
+
+- `a11y/image-button-alt` points to an empty [image button label](https://www.w3.org/WAI/WCAG22/Techniques/html/H36), even if you also supplied an ARIA label. Run `cargo check` to catch a missing `alt` on an image button. The compiler reports it as an error.
+- `a11y/image-alt` warns about spaces in place of an alternative. Use an [empty string for decoration](https://www.w3.org/WAI/WCAG22/Techniques/html/H67). A presentational image alone can leave its link, button or heading unnamed.
+- With `proa lint --min-severity info src`, `a11y/empty-label-reference` spots an `aria-labelledby` that points only to empty text elements in the same template. In a [combobox](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/), a selected value like “Apple” still needs a field name like “Fruit”. [Hidden text can still name a control](https://www.w3.org/TR/accname-1.2/#computation-steps). Check references to other components in the browser.
+- The optional `a11y/object-name` hint uses a literal media type or filename to flag a [potentially unnamed media object](https://www.w3.org/WAI/standards-guidelines/act/rules/8fc3b6/). Fallback text appears only when the map cannot load. Keep equivalent directions available even when the map loads.
+
 ## What Proa checks
 
 Both `html!` and `html_sync!` validate HTML. `html_send!` shares those checks. RSJS checks `on_click` while the original event names are still visible. HTML accessibility checks do not apply to XML templates.
 
 - **Compiler errors** stop the build. Examples include `role="buttn"`, the abstract role `widget`, `aria-hidden="yes"`, and a button inside a link.
 - **Compiler warnings** point to likely problems. A missing image `alt` or an unnamed button can compile. Run `cargo check` on the application to see the warnings. The compiler omits these hints in targets built with `cfg(test)`.
-- **Source hints** appear in `proa lint --min-severity info`. They include template name and keyboard hints, selected inline style checks, and a listbox controller check. Use a specific code to make a hint fail CI.
+- **Source hints** appear in `proa lint --min-severity info`. They include template name and keyboard hints, selected inline style checks, a caption track review, and a listbox controller check. Use a specific code to make a hint fail CI.
 
 ```bash
 cargo check
@@ -90,23 +114,29 @@ WCAG [conformance requirements](https://www.w3.org/TR/WCAG22/#conformance-reqs) 
 
 ### WCAG 2.2 coverage
 
-For [WCAG 2.2 Level AA](https://www.w3.org/TR/WCAG22/#cc1), a page must meet 31 Level A criteria and 24 additional Level AA criteria. Including changes made after `proa` 0.4.6 and `proa-cli` 0.2.6, Proa has partial checks related to **15 of those 55 criteria**. The compiler checks parts of 13. Running `proa lint --min-severity info` adds hints for text contrast and target size in simple inline styles.
+For [WCAG 2.2 Level AA](https://www.w3.org/TR/WCAG22/#cc1), a page must meet 31 Level A criteria and 24 additional Level AA criteria. Including changes made after `proa` 0.4.6 and `proa-cli` 0.2.6, Proa has partial checks related to **21 of those 55 criteria**. The compiler checks parts of 17. Running `proa lint --min-severity info` adds four more areas for review. Look for the rows marked **Lint only**.
 
 Warnings normally let the build continue. A passing build gives you no conformance score. The last column shows what to check on the finished page.
 
 | Criterion | What Proa flags | What to verify |
 |---|---|---|
 | [1.1.1 Non-text Content](https://www.w3.org/TR/WCAG22/#non-text-content) · A | Warning for missing `img` alt or unnamed `role="img"`. Error for missing alt on an image input or linked `area`. | Does the alternative convey the purpose? Is an empty alt appropriate? |
+| [1.2.2 Captions (Prerecorded)](https://www.w3.org/TR/WCAG22/#captions-prerecorded) · A | **Lint only**. `a11y/video-captions` finds a literal video source with no apparent caption track. | Does it contain audio? Check open or closed captions for accuracy, timing and meaningful sounds. |
 | [1.3.1 Info and Relationships](https://www.w3.org/TR/WCAG22/#info-and-relationships) · A | Warning when an input, select, or textarea has no apparent label. | Are labels, groups, tables, and relationships correct after composition? |
 | [1.3.5 Identify Input Purpose](https://www.w3.org/TR/WCAG22/#identify-input-purpose) · AA | `a11y/autocomplete` flags incorrect token spelling or order on form controls. | Does the field collect the user’s own data? Does the declared purpose match? |
-| [1.4.3 Contrast](https://www.w3.org/TR/WCAG22/#contrast-minimum) · AA | `a11y/text-contrast` reviews simple inline color pairs. | Measure actual colors, sizes, and states in each theme. |
+| [1.4.2 Audio Control](https://www.w3.org/TR/WCAG22/#audio-control) · A | `a11y/audio-autoplay` flags potentially audible autoplay without usable native controls. | If sound starts on its own for over three seconds, can visitors pause, stop or adjust volume independently? |
+| [1.4.3 Contrast](https://www.w3.org/TR/WCAG22/#contrast-minimum) · AA | **Lint only**. `a11y/text-contrast` reviews simple inline color pairs. | Measure actual colors, sizes, and states in each theme. |
+| [1.4.4 Resize Text](https://www.w3.org/TR/WCAG22/#resize-text) · AA | `a11y/viewport-zoom` flags literal viewport settings that can prevent 200% zoom. | Can users double text size without losing content or functionality? |
+| [1.4.12 Text Spacing](https://www.w3.org/TR/WCAG22/#text-spacing) · AA | **Lint only**. `a11y/text-spacing` reviews inline `!important` limits on line, word and letter spacing. | Apply all four spacing overrides together. Check clipped text and controls at narrow widths. |
 | [2.1.1 Keyboard](https://www.w3.org/TR/WCAG22/#keyboard) · A | `a11y/click-keyboard` warns on likely custom click targets without a focus and key path. | Can you perform every action without a pointer? |
+| [2.2.1 Timing Adjustable](https://www.w3.org/TR/WCAG22/#timing-adjustable) · A | `a11y/timed-refresh` warns on a literal delay from 1 through 72,000 seconds. | Check whether visitors can turn off, adjust or extend time limits, including those set by scripts and servers. |
+| [2.2.2 Pause, Stop, Hide](https://www.w3.org/TR/WCAG22/#pause-stop-hide) · A | `a11y/auto-motion` flags scrolling marquees and automatically looping videos without usable native controls. | Check nonessential motion that starts automatically alongside other content and lasts over five seconds. Auto-updating information has no five-second exception. |
 | [2.4.2 Page Titled](https://www.w3.org/TR/WCAG22/#page-titled) · A | `a11y/empty-title` warns on a visibly empty title in the template. | Does each final document have a descriptive title, including after navigation? |
 | [2.4.3 Focus Order](https://www.w3.org/TR/WCAG22/#focus-order) · A | Warning for positive `tabindex`. | Does focus follow a meaningful sequence, including on return from a dialog? |
 | [2.4.4 Link Purpose](https://www.w3.org/TR/WCAG22/#link-purpose-in-context) · A | `a11y/link-name` warns on links without an apparent name. | Does the link make sense in context? |
 | [2.4.6 Headings and Labels](https://www.w3.org/TR/WCAG22/#headings-and-labels) · AA | `a11y/empty-heading` warns on headings with no apparent content. | Do the headings describe the right sections? |
 | [2.5.3 Label in Name](https://www.w3.org/TR/WCAG22/#label-in-name) · A | `a11y/label-in-name` compares plain text with a literal `aria-label` on buttons, links, and summaries. | Can a voice user activate the control using the words on screen? |
-| [2.5.8 Target Size](https://www.w3.org/TR/WCAG22/#target-size-minimum) · AA | `a11y/target-size` identifies small inline target dimensions. | Check the actual hit area, spacing and exceptions. |
+| [2.5.8 Target Size](https://www.w3.org/TR/WCAG22/#target-size-minimum) · AA | **Lint only**. `a11y/target-size` identifies small inline target dimensions. | Check the actual hit area, spacing and exceptions. |
 | [3.1.1 Language of Page](https://www.w3.org/TR/WCAG22/#language-of-page) · A | Warning for a missing, blank or clearly malformed `html lang` such as `en_US`. | Does the [language tag](https://www.rfc-editor.org/rfc/rfc5646.html#section-2.1) match the page? |
 | [3.1.2 Language of Parts](https://www.w3.org/TR/WCAG22/#language-of-parts) · AA | Warning for an obviously malformed nonempty `lang` on a passage. | Are language changes identified? Test pronunciation with a screen reader. |
 | [3.3.2 Labels or Instructions](https://www.w3.org/TR/WCAG22/#labels-or-instructions) · A | `a11y/form-label` flags missing label sources, including placeholder-only fields. | Are instructions visible before and during input? |
@@ -114,9 +144,39 @@ Warnings normally let the build continue. A passing build gives you no conforman
 
 The compiler also checks selected [HTML content models](https://html.spec.whatwg.org/multipage/dom.html#content-models) and advises on redundant roles, native elements, and `accesskey` conflicts. These are useful authoring rules. Invalid HTML by itself is not a WCAG 2.2 failure. [4.1.1 Parsing was removed](https://www.w3.org/TR/WCAG22/#parsing).
 
+### Connect table cells to their headers
+
+Hearing “$15” in a table is easier to understand when a screen reader can also announce “Adult” and “Fare”. Use [column and row headers](https://www.w3.org/WAI/WCAG22/Techniques/html/H63) to identify what a price belongs to.
+
+```rust
+html_sync! {
+    <table>
+        <caption>"Train tickets"</caption>
+        <tr>
+            <th scope="col">"Ticket"</th>
+            <th scope="col">"Fare"</th>
+        </tr>
+        <tr>
+            <th scope="row">"Adult"</th>
+            <td>"$15"</td>
+        </tr>
+    </table>
+}
+```
+
+For more complex tables, you can [name headers by ID](https://www.w3.org/WAI/WCAG22/Techniques/html/H43). If the two headers have `id="adult"` and `id="fare"`, write `<td headers="adult fare">"$15"</td>`. A typo in either ID can break that association. Run `proa lint --min-severity info src` to see these checks in addition to compiler warnings.
+
+- `a11y/table-headers` checks that literal IDs lead to a header in the same table. IDs are case-sensitive. List each ID once and avoid direct or indirect references back to the same header. The [browser looks up the first matching ID](https://html.spec.whatwg.org/multipage/tables.html#algorithm-for-assigning-header-cells) on the page. If an earlier `<span>` also uses `id="fare"`, the price can lose its heading. Proa checks for repeated literal IDs within one template. Check the finished page for duplicates across components.
+- `a11y/table-scope` checks that `scope` belongs to a `<th>` and uses `col`, `row`, `colgroup` or `rowgroup`. Use `scope="colgroup"` only for columns in a `<colgroup>`.
+- `a11y/table-column` flags a heading with no apparent data cell in simple tables with one header row and only data cells below it. Explicit `headers` lists take precedence over column position.
+
+Proa also checks a `<table>` whose first recognized role is `grid`, `treegrid` or `table`. A Rust slot that can add rows or headers makes missing IDs uncertain. Spanning cells, dynamic structure and multiple header levels can also make column positions uncertain. Check the rendered associations with a screen reader, especially after filtering or sorting. If a warning is a false alarm, put `_a11y_ok` on the reported cell. A marker on the table leaves its cells checked. These warnings help with [WCAG 1.3.1](https://www.w3.org/TR/WCAG22/#info-and-relationships).
+
 ### How the name checks work
 
-Proa looks inside **one template**. A `label` can wrap its control or use `for` and a matching `id` in either order. A wrapping label names only its first labelable control. Give each field its own visible label. A title or an ARIA label alone can leave sighted users without instructions.
+Proa looks inside **one template**. A `label` can wrap its control or use `for` and a matching `id` in either order. A [wrapping label](https://html.spec.whatwg.org/multipage/forms.html#the-label-element) names only its first labelable control. Even a control inside a hidden wrapper can take that label. An [`<input type="hidden">`](https://html.spec.whatwg.org/multipage/input.html#hidden-state-(type=hidden)) cannot. Give each field its own visible label. A title or an ARIA label alone can leave sighted users without instructions.
+
+A [`noscript` fallback](https://html.spec.whatwg.org/multipage/scripting.html#the-noscript-element) can change which field comes first. Proa accepts a label that works in either mode. If both fields appear with scripts off, use a separate `for` and `id` pair for each.
 
 Text, image alternatives, `aria-label`, `aria-labelledby`, and `title` can supply names. The role matters. A plain `div` or `span` [cannot take an ARIA name](https://www.w3.org/TR/html-aria/#docconformance-naming). If Proa reports `a11y/prohibited-name` on the icon inside a button, put the label on the button. For a collection of related items, `role="group"` can give the collection a name.
 
@@ -126,13 +186,51 @@ To help a browser fill a form, use [HTML autofill tokens](https://html.spec.what
 
 If a separate template supplies a label, first verify the association in the rendered page. As a last resort, `<input id="email" _a11y_ok />` suppresses accessibility hints and ARIA checks on that element. Required HTML attributes and nesting rules still apply. The marker is removed from the HTML. Descendants still receive their own checks.
 
+The text inside a custom [textbox](https://www.w3.org/TR/wai-aria-1.2/#textbox) is its value. If a screen reader announces “Ada”, the visitor still needs to know which field they are editing. A native field lets you associate a visible label with the input.
+
+```rust
+html_sync! {
+    <label for="given-name">"First name"</label>
+    <input id="given-name" autocomplete="given-name" value="Ada" />
+}
+```
+
+A `label` cannot name an ordinary `div` by wrapping it. If you need a custom text field, put `aria-labelledby` on the field and point it at its visible label. Check the name separately from the value as the user types. `a11y/form-label` covers these text fields. `a11y/widget-name` checks other cases, including custom switches and listboxes.
+
 A value alone does not name a progress indicator. For example, `<progress value="3" max="4">"75%"</progress>` needs a label such as “File upload”. The `a11y/range-name` warning covers unnamed custom progress bars, meters, sliders, and spin buttons.
 
 For a chart drawn with SVG, place a descriptive [`title` directly inside the graphic it names](https://www.w3.org/TR/svg-aam-1.0/#mapping_additional_nd). A title inside a nested group names that group.
 
 ### ARIA roles and values
 
-Proa recognizes the 82 concrete roles in [WAI-ARIA 1.2](https://www.w3.org/TR/wai-aria-1.2/#role_definitions) and rejects abstract roles. It checks the 48 [ARIA 1.2 property and state names](https://www.w3.org/TR/wai-aria-1.2/#state_prop_def) plus `aria-description`, `aria-braillelabel`, and `aria-brailleroledescription`. It checks selected literal tokens, token lists and numeric constraints.
+After `proa` 0.4.6, the compiler recognizes 82 concrete [WAI-ARIA 1.2 roles](https://www.w3.org/TR/wai-aria-1.2/#role_definitions), 41 [publishing roles](https://www.w3.org/TR/dpub-aria-1.1/#role_definitions), and three [graphics roles](https://www.w3.org/TR/graphics-aria-1.0/#role_definitions). It accepts [`image` as a synonym of `img`](https://www.w3.org/TR/html-aria/#el-img).
+
+The name warning follows WAI-ARIA 1.2 for explicit [form](https://www.w3.org/TR/wai-aria-1.2/#form) and [table](https://www.w3.org/TR/wai-aria-1.2/#table) roles. That version requires a name. The 1.3 draft recommends one for [forms](https://www.w3.org/TR/2026/WD-wai-aria-1.3-20260604/#form) and [tables](https://www.w3.org/TR/2026/WD-wai-aria-1.3-20260604/#table). This check skips native `<table>` elements and `<form>` elements without an explicit role.
+
+A space-separated role list provides [fallbacks](https://www.w3.org/TR/wai-aria-1.2/#introroles). Proa uses the first role it recognizes. For example, a browser that does not recognize `graphics-symbol` can fall back to `img`. Give the symbol its own accessible name.
+
+```rust
+html_sync! {
+    <svg viewBox="0 0 24 24">
+        <circle role="graphics-symbol img" aria-label="Online" cx="12" cy="12" r="8" />
+    </svg>
+}
+```
+
+An abstract role or a list containing only unknown roles is an error. `a11y/role-override` warns about roles that [HTML disallows](https://www.w3.org/TR/html-aria/#docconformance) on buttons, headings and textareas. For a clickable heading, put a button inside the heading.
+
+Proa checks the 48 [ARIA 1.2 property and state names](https://www.w3.org/TR/wai-aria-1.2/#state_prop_def) plus `aria-description`, `aria-braillelabel`, and `aria-brailleroledescription`. It checks selected literal tokens, token lists and numeric constraints.
+
+A valid value can still belong to the wrong control. `a11y/role-property` checks literal role-specific properties on explicit core roles and selected native elements. For example, a link to saved items should navigate. A toggle changes whether an item is saved.
+
+```rust
+html_sync! {
+    <a href="/saved">"Saved items"</a>
+    <button type="button" aria-pressed="true">"Save"</button>
+}
+```
+
+Keep [`aria-pressed`](https://www.w3.org/TR/wai-aria-1.2/#aria-pressed) on the toggle button and update it when the state changes. Check dynamic roles, extension roles and state changes in a browser. `a11y/active-descendant-focus` also warns when a composite points to an active item but has no apparent way to receive focus.
 
 For example, `aria-relevant="removals additions"` is a valid token list. A switch may be on or off. `aria-checked="mixed"` works on a checkbox but is invalid on a switch.
 
@@ -152,6 +250,47 @@ In a listbox, the parent can handle arrow keys while focus moves between its opt
 
 An editable [combobox](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/) can keep focus on the input beside the popup. Proa recognizes a key handler there when `aria-controls` names the popup’s literal `id` in the same template and `aria-activedescendant` identifies the active item. Check dynamic IDs and relationships across separate templates in the browser.
 
+### Give readers time and control
+
+A shopper enlarges the page to read a delivery estimate. A viewport restriction can block zoom on some devices. A timed redirect can then take the shopper back to the cart before they finish reading.
+
+```rust
+proa::html_sync! {
+    <meta name="viewport" content="width=device-width, user-scalable=no" />
+    <meta http-equiv="refresh" content="30; url=/cart" />
+}
+```
+
+Keep zoom available in the document head. Put the return link in the body so the shopper chooses when to leave.
+
+```rust
+proa::html_sync! {
+    <head>
+        <title>"Delivery estimate"</title>
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+    </head>
+    <body>
+        <a href="/cart">"Return to cart"</a>
+    </body>
+}
+```
+
+Proa checks literal settings within one template. An immediate redirect creates no reading deadline. A time limit of **more than** 20 hours falls under a [WCAG exception](https://www.w3.org/TR/WCAG22/#timing-adjustable). Proa checks the first recognizable refresh directive and leaves dynamic values and the final destination to runtime testing.
+
+### Check video and audio
+
+Let the visitor start playback. Supply synchronized captions for prerecorded video with sound, including relevant sounds other than speech.
+
+```rust
+proa::html_sync! {
+    <video controls src="/delivery.mp4">
+        <track kind="captions" src="/delivery.en.vtt" srclang="en" label="English" />
+    </video>
+}
+```
+
+A [caption track](https://www.w3.org/WAI/WCAG22/Techniques/html/H95) is one option. Proa cannot hear the audio, inspect captions embedded in the picture or verify that the file loads. Muting playback leaves the soundtrack available. A hidden player can still produce sound, and visitors cannot operate controls inside an [inert subtree](https://html.spec.whatwg.org/multipage/interaction.html#the-inert-attribute). Check silent clips and [clearly labeled media alternatives for text](https://www.w3.org/WAI/WCAG22/Understanding/captions-prerecorded.html) separately. Test any custom playback controls with a keyboard.
+
 ### Contrast and target size
 
 The following button prompts two source hints.
@@ -169,6 +308,12 @@ The contrast is about 4.48 to 1. The minimum for ordinary text is 4.5 to 1, so r
 The style check is deliberately narrow. It looks for direct text with opaque three- or six-digit hex colors on the same element and for explicit pixel dimensions on buttons and selected links. It skips classes, variables, gradients and other ambiguous styles. The browser resolves the final cascade and box sizes.
 
 A pointer target should ordinarily be at least 24 by 24 CSS pixels. A smaller target can still pass through [spacing, equivalent controls, inline text, user-agent sizing, or an essential presentation](https://www.w3.org/WAI/WCAG22/Understanding/target-size-minimum.html).
+
+### Let readers adjust text spacing
+
+`style="line-height:1.1"` sets a default. Adding `!important` can prevent readers from overriding it where text wraps. `a11y/text-spacing` reviews simple literal declarations on an element with text. It skips pixel values that need an unknown font size. The [WCAG spacing settings](https://www.w3.org/WAI/WCAG22/Understanding/text-spacing.html) are a test of adaptability. You can keep your own defaults.
+
+Test line height at 1.5 times the font size, paragraph spacing at twice the font size, letter spacing at 0.12 times and word spacing at 0.16 times. Check them together for overlap, clipping and lost controls. The source check cannot measure wrapping or the gap between paragraphs.
 
 ### Empty elements and focus
 
@@ -227,6 +372,38 @@ proa::html_sync! {
 
 The button stays outside the hidden backdrop. For older versions of Proa, write `<div class="backdrop" aria-hidden="true"></div>` explicitly. [HTML void elements](https://html.spec.whatwg.org/multipage/syntax.html#void-elements) such as `img` and `input` never take an end tag.
 
+### Page titles and languages
+
+A title helps someone find a tab again. A screen reader can use the page language to choose a voice, then switch pronunciation for a passage in another language.
+
+```rust
+html_sync! {
+    <html lang="en">
+        <head>
+            <title>"Train times to Brussels"</title>
+        </head>
+        <body>
+            <h1>"Train times to Brussels"</h1>
+            <p>
+                "Look for "
+                <span lang="nl">"Brussel-Zuid"</span>
+                " on the departure board."
+            </p>
+        </body>
+    </html>
+}
+```
+
+Use `lang="en"` for English and `lang="nl"` for Dutch. Writing `lang="English"` on `<html>` triggers `a11y/page-language`. Writing `lang="dutch"` on the span triggers `a11y/passage-language`. A regional code uses a hyphen, as in `en-GB`. A passage can inherit the page language by leaving out `lang`. An empty `lang=""` explicitly marks its language as unknown.
+
+Proa checks literal tags against [BCP 47](https://www.rfc-editor.org/rfc/rfc5646.html#section-2.2.9) and a bundled [IANA registry](https://www.iana.org/assignments/language-subtag-registry/language-subtag-registry). Builds work offline. If the registry added your code recently, check it against the latest file. Proa accepts grandfathered and private-use tags. It skips dynamic values, recommended variant prefixes and the meaning of extensions. Check that the language matches the text and listen to the result.
+
+A language warning can flag invalid HTML even when pronunciation is unaffected. For example, `en-US-GB` specifies two regions. A screen reader may still recognize English. Proa also checks tags on empty elements and panels that can appear later.
+
+Run `proa lint --min-severity info src` for `a11y/missing-title`. It looks for a complete `<html>` document without an HTML `<title>`. A title in an SVG names the graphic. With scripting enabled, a browser treats `<noscript>` content as text, so a slot there cannot supply the title. Titles inside inert templates and ordinary SVG or MathML content do not name the page. A browser reads everything after an HTML [`<plaintext>` start tag](https://html.spec.whatwg.org/multipage/parsing.html#plaintext-state) as text, even an apparent closing tag. A later `<title>` cannot name the tab.
+
+Proa skips the hint when a Rust slot could supply an HTML title. Examples include `{cx.head()}` and even `<p>{name}</p>`. This rule also applies where HTML resumes inside SVG `foreignObject`, `desc` or `title` elements. Slots inside an inert `<template>` or after an HTML `<plaintext>` start tag cannot supply the title. Check the tab name after rendering and navigation. [HTML also allows a title supplied by another protocol](https://html.spec.whatwg.org/multipage/semantics.html#the-title-element), such as the subject of an email.
+
 ## Test the rendered page
 
 Try this on the guide you’re reading. From the top of the page, press Tab to reveal “Skip to main content”. Press Enter to focus the article title, then Tab again to reach the first article action. In Safari on Mac you may need [Option-Tab](https://support.apple.com/guide/safari/keyboard-shortcuts-and-gestures-cpsh003/mac). The link lets you skip the header, sidebar and page outline. This is one way to meet [WCAG 2.4.1 Bypass Blocks](https://www.w3.org/TR/WCAG22/#bypass-blocks), described in [Technique G1](https://www.w3.org/WAI/WCAG22/Techniques/general/G1).
@@ -248,3 +425,27 @@ test("home page has no automated WCAG A or AA violations", async ({ page }) => {
 ```
 
 Then put the mouse aside. Tab through the page in both directions, open a dialog, dismiss it and check where focus returns. Verify [no keyboard trap](https://www.w3.org/TR/WCAG22/#no-keyboard-trap), [visible focus](https://www.w3.org/TR/WCAG22/#focus-visible), and [focus that is not fully obscured](https://www.w3.org/TR/WCAG22/#focus-not-obscured-minimum). Use a screen reader to check names, instructions, errors, and [status messages](https://www.w3.org/TR/WCAG22/#status-messages) across a complete task.
+
+### Check how items are grouped
+
+Two links can look like tabs. If each opens a different page, use a navigation landmark with ordinary links. Mark the current page so someone listening to the links can tell where they are.
+
+```rust
+html_sync! {
+    <nav aria-label="Trip details">
+        <a href="/route" aria-current="page">"Route"</a>
+        <a href="/times">"Times"</a>
+    </nav>
+}
+```
+
+A [tab list](https://www.w3.org/WAI/ARIA/apg/patterns/tabs/) switches panels within a page. Check that each tab belongs to the list, names its panel and exposes its selection. Verify that the arrow keys move between tabs.
+
+Run `proa lint --min-severity info src` to review two kinds of relationships in a single HTML template.
+
+- `a11y/role-children` looks for [items a container needs](https://www.w3.org/TR/wai-aria-1.2/#mustContain). For example, a `tablist` containing only ordinary links has no `tab`.
+- `a11y/role-parent` flags an item with an unexpected [parent role](https://www.w3.org/TR/wai-aria-1.2/#scope). A closing tag one line too early can put the last tab outside its list.
+
+Check the browser’s accessibility tree after the items load. These hints also flag some intervening wrappers or mixed list contents for review. The proposed [parent](https://www.w3.org/WAI/standards-guidelines/act/rules/ff89c9/proposed/) and [child](https://www.w3.org/WAI/standards-guidelines/act/rules/bc4a75/proposed/) tests are stricter than the minimum relationships in ARIA 1.2.
+
+Proa checks single literal roles and can follow a direct [`aria-owns`](https://www.w3.org/TR/wai-aria-1.2/#aria-owns) reference to an item in the same template. It leaves empty or busy widgets, fallback role lists, dynamic roles, styles or visibility, component boundaries and ambiguous references for you to verify. A standalone item can get its parent from the caller. These optional hints help with [WCAG 1.3.1](https://www.w3.org/TR/WCAG22/#info-and-relationships) and [4.1.2](https://www.w3.org/TR/WCAG22/#name-role-value).
