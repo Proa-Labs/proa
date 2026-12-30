@@ -38,6 +38,66 @@ fn headers_are_case_sensitive_and_local_to_the_table() {
 }
 
 #[test]
+fn explicit_headers_need_unique_ids_across_the_authored_tree() {
+    for duplicate in [
+        r#"<td id="x">"Other"</td>"#,
+        r#"<td><><span id="x">"Other"</span></></td>"#,
+        r#"<td><span hidden ID="x">"Other"</span></td>"#,
+        r#"<td><table><tr><th id="x">"Nested"</th></tr></table></td>"#,
+    ] {
+        let table = format!(
+            r#"<table><tr>{duplicate}<th id="x">"Fare"</th><td headers="x">"15"</td></tr></table>"#
+        );
+        assert_eq!(hints(&table), ["a11y/table-headers"], "{duplicate}");
+    }
+    let table = r#"<table><tr><th id="x">"Fare"</th><td headers="x">"15"</td></tr></table>"#;
+    for extra in [
+        r#"<div id="x"></div>"#,
+        r#"<table><tr><td id="x">"Other"</td></tr></table>"#,
+        r#"<template id="x"></template>"#,
+    ] {
+        assert_eq!(hints(&format!("{extra}{table}")), ["a11y/table-headers"]);
+        assert_eq!(hints(&format!("{table}{extra}")), ["a11y/table-headers"]);
+    }
+    for other in [
+        r#"<div id="X"></div>"#,
+        r#"<div id={name}></div>"#,
+        r#"<template><div id="x"></div></template>"#,
+        r#"<TEMPLATE><div id="x"></div></TEMPLATE>"#,
+        r#"<textarea aria-label="Example"><span id="x"></span></textarea>"#,
+        r#"<noscript><div id="x"></div></noscript>"#,
+    ] {
+        assert!(hints(&format!("{other}{table}")).is_empty(), "{other}");
+    }
+    let suppressed = r#"<table><tr><td id="x">"Other"</td><th id="x">"Fare"</th><td _a11y_ok headers="x">"15"</td></tr></table>"#;
+    assert!(hints(suppressed).is_empty());
+}
+
+#[test]
+fn an_unrelated_table_warning_cannot_hide_a_header_cycle() {
+    let cycle = r#"<th id="a" headers="b">"Group"</th><th id="b" headers="a">"Fare"</th>"#;
+    for extra in [
+        r#"<th scope="column">"Zone"</th>"#,
+        r#"<td scope>"15"</td>"#,
+    ] {
+        for row in [format!("{cycle}{extra}"), format!("{extra}{cycle}")] {
+            let table = format!("<table><tr>{row}</tr></table>");
+            assert_eq!(hints(&table), ["a11y/table-scope", "a11y/table-headers"]);
+        }
+    }
+    let bad = r#"<td headers="missing">"15"</td>"#;
+    for row in [format!("{cycle}{bad}"), format!("{bad}{cycle}")] {
+        let table = format!("<table><tr>{row}</tr></table>");
+        assert_eq!(hints(&table), ["a11y/table-headers"; 2]);
+    }
+    let opaque = format!("<table>{{other_rows}}<tr>{cycle}</tr></table>");
+    assert_eq!(hints(&opaque), ["a11y/table-headers"]);
+
+    let suppressed = r#"<table><tr><th id="a" _a11y_ok headers="b">"A"</th><th id="b" headers="a">"B"</th></tr></table>"#;
+    assert!(hints(suppressed).is_empty());
+}
+
+#[test]
 fn use_the_first_role_instead_of_comparing_the_whole_attribute() {
     for role in [
         "",

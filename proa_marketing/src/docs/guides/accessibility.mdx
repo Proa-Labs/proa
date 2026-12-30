@@ -142,7 +142,7 @@ html_sync! {
 
 For more complex tables, you can [name headers by ID](https://www.w3.org/WAI/WCAG22/Techniques/html/H43). If the two headers have `id="adult"` and `id="fare"`, write `<td headers="adult fare">"$15"</td>`. A typo in either ID can break that association. Run `proa lint --min-severity info src` to see these checks in addition to compiler warnings.
 
-- `a11y/table-headers` checks that literal IDs lead to a header in the same table. IDs are case-sensitive. List each ID once and avoid direct or indirect references back to the same header.
+- `a11y/table-headers` checks that literal IDs lead to a header in the same table. IDs are case-sensitive. List each ID once and avoid direct or indirect references back to the same header. The [browser looks up the first matching ID](https://html.spec.whatwg.org/multipage/tables.html#algorithm-for-assigning-header-cells) on the page. If an earlier `<span>` also uses `id="fare"`, the price can lose its heading. Proa checks for repeated literal IDs within one template. Check the finished page for duplicates across components.
 - `a11y/table-scope` checks that `scope` belongs to a `<th>` and uses `col`, `row`, `colgroup` or `rowgroup`. Use `scope="colgroup"` only for columns in a `<colgroup>`.
 - `a11y/table-column` flags a heading with no apparent data cell in simple tables with one header row and only data cells below it. Explicit `headers` lists take precedence over column position.
 

@@ -399,6 +399,7 @@ impl Labels {
 
 struct Template<'a> {
     root: &'a HtmlRoot,
+    table_duplicate_ids: OnceCell<HashSet<String>>,
     labels: OnceCell<Labels>,
     controlled: OnceCell<HashSet<String>>,
     refresh: document::Refresh,
@@ -1035,7 +1036,7 @@ pub fn visit(
                     // Table findings belong to cells. Suppressing a table
                     // must not suppress every cell inside it.
                     if tag.eq_ignore_ascii_case("table") && !concealed && !svg {
-                        table::check(el, report)?;
+                        table::check(t, el, report)?;
                     }
                     if attr(el, "-a11y-ok").is_none() {
                         if concealed
@@ -1093,6 +1094,7 @@ pub fn visit(
     }
     let t = Template {
         root,
+        table_duplicate_ids: OnceCell::new(),
         labels: OnceCell::new(),
         controlled: OnceCell::new(),
         refresh: document::Refresh::default(),

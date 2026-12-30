@@ -20,8 +20,8 @@ struct Table<'a> {
 impl<'a> Table<'a> {
     /// Walk only the structural layers of the [table model](https://html.spec.whatwg.org/multipage/tables.html#table-model).
     /// A component at row level can supply a header. A component inside
-    /// a cell can supply its contents, but not a sibling header. Stopping
-    /// at cells also keeps the ID spaces of nested tables separate.
+    /// a cell can supply its contents, but not a sibling header. Headers in
+    /// nested tables cannot supply a target in their containing table.
     fn collect(&mut self, nodes: &'a [Node], row: Option<usize>) {
         for node in nodes {
             match node {
@@ -270,9 +270,56 @@ fn cycles(links: &[Link], report: &mut impl FnMut(Finding) -> ControlFlow<()>) -
     ControlFlow::Continue(())
 }
 
+/// HTML [requires unique IDs](https://html.spec.whatwg.org/multipage/dom.html#the-id-attribute).
+/// The [header algorithm](https://html.spec.whatwg.org/multipage/tables.html#algorithm-for-assigning-header-cells)
+/// looks up the first matching element in the document before checking its
+/// table. Even a hidden element or one outside the table can take the ID.
+/// Build this index once per template, only for literal header references.
+fn duplicate_ids(nodes: &[Node]) -> HashSet<String> {
+    let mut seen = HashSet::new();
+    let mut duplicates = HashSet::new();
+    let mut pending = vec![nodes];
+    while let Some(nodes) = pending.pop() {
+        for node in nodes {
+            match node {
+                Node::Fragment(children) => pending.push(children),
+                Node::Element(el) => {
+                    if let Some(previous) = value(el, "id").and_then(|id| seen.replace(id)) {
+                        duplicates.insert(previous);
+                    }
+                    // Count the element itself but skip [template contents](https://html.spec.whatwg.org/multipage/scripting.html#template-contents)
+                    // and text-only content in a scripting-enabled document.
+                    if !el.children.is_empty()
+                        && ![
+                            "template",
+                            "script",
+                            "style",
+                            "title",
+                            "textarea",
+                            "iframe",
+                            "noscript",
+                            "noembed",
+                            "noframes",
+                            "xmp",
+                            "plaintext",
+                        ]
+                        .iter()
+                        .any(|name| el.name.as_markup_str().eq_ignore_ascii_case(name))
+                    {
+                        pending.push(&el.children);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    duplicates
+}
+
 /// Check explicit links independently of column inference. [Technique H43](https://www.w3.org/WAI/WCAG22/Techniques/html/H43)
 /// uses a space-separated list of header IDs. IDs are case-sensitive.
 pub(super) fn check(
+    template: &super::Template<'_>,
     el: &Element,
     report: &mut impl FnMut(Finding) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
@@ -283,27 +330,32 @@ pub(super) fn check(
     }
     let mut table = Table::default();
     table.collect(&el.children, None);
-    let mut ids = HashMap::new();
+    let duplicate = |token: &str| {
+        template
+            .table_duplicate_ids
+            .get_or_init(|| duplicate_ids(&template.root.nodes))
+            .contains(token)
+    };
+    let mut ids = HashSet::new();
     for cell in table.rows.iter().flatten() {
         if possible_header(cell) {
             match attr(cell, "id") {
                 Some(Attribute::Dynamic { .. }) => table.opaque = true,
                 Some(Attribute::Static { value, .. }) => {
-                    *ids.entry(value.value()).or_insert(0usize) += 1;
+                    ids.insert(value.value());
                 }
                 _ => {}
             }
         }
     }
 
-    let mut clean = true;
+    let mut infer_columns = true;
     let mut links = Vec::new();
     for cell in table.rows.iter().flatten() {
         if attr(cell, "-a11y-ok").is_some() {
             continue;
         }
         if let Some(finding) = invalid_scope(cell, table.has_colgroup || table.opaque) {
-            clean = false;
             report(finding)?;
         }
         let Some(Attribute::Static { value: headers, .. }) = attr(cell, "headers") else {
@@ -311,6 +363,7 @@ pub(super) fn check(
         };
         let id = value(cell, "id");
         let list = headers.value();
+        let mut valid_list = true;
         let mut seen = HashSet::new();
         for token in list.split_ascii_whitespace() {
             let (message, help) = if id.as_deref() == Some(token) {
@@ -321,13 +374,17 @@ pub(super) fn check(
                     "headers lists the same header more than once",
                     "List each header id only once in headers (HTML §4.9.11).",
                 )
-            } else if !table.opaque && ids.get(token) != Some(&1) {
-                ("headers does not identify a unique header in this table",
+            } else if duplicate(token) {
+                ("headers refers to an ID used by more than one element",
+                 "Give the header a unique id across the page and update headers to match (HTML §3.2.6, WCAG 1.3.1).")
+            } else if !table.opaque && !ids.contains(token) {
+                ("an ID in headers does not match a header in this table",
                  "Match each id to one <th> in this table. Check spelling and case, or omit headers for a simple table (WCAG 1.3.1, H43).")
             } else {
                 continue;
             };
-            clean = false;
+            valid_list = false;
+            infer_columns = false;
             report(Finding {
                 span: headers.span(),
                 code: "a11y/table-headers",
@@ -336,7 +393,9 @@ pub(super) fn check(
             })?;
             break;
         }
-        if clean && !table.opaque && cell.name.as_markup_str().eq_ignore_ascii_case("th") {
+        // Only discard the list that already earned a warning. Scope typos
+        // and unrelated cells cannot break a known cycle between headers.
+        if valid_list && cell.name.as_markup_str().eq_ignore_ascii_case("th") {
             if let Some(id) = id {
                 links.push(Link {
                     id,
@@ -346,8 +405,8 @@ pub(super) fn check(
             }
         }
     }
-    if clean {
-        cycles(&links, report)?;
+    cycles(&links, report)?;
+    if infer_columns {
         table.columns(report)?;
     }
     ControlFlow::Continue(())

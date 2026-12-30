@@ -2466,6 +2466,46 @@ fn render() {
 }
 
 #[test]
+fn duplicate_ids_and_cycles_point_to_the_referencing_headers() {
+    for name in ["html", "html_sync", "html_send"] {
+        let source = format!(
+            r#"fn render() {{
+    {name}! {{
+        <table><tr>
+            <th scope="column">"Zone"</th>
+            <th id="a" headers="b">"Group"</th>
+            <th id="b" headers="a">"Fare"</th>
+        </tr></table>
+        <table><tr>
+            <td><span id="fare">"Other"</span></td>
+            <th id="fare">"Fare"</th>
+            <td headers="fare">"15"</td>
+        </tr></table>
+    }};
+}}"#
+        );
+        let diagnostics = lint_file(Path::new("table.rs"), &source);
+        assert!(diagnostics.iter().any(|d| d.line == 11
+            && d.code == "a11y/table-headers"
+            && d.message.contains("more than one element")));
+        let positions: Vec<_> = diagnostics
+            .iter()
+            .filter(|d| d.code.starts_with("a11y/table-"))
+            .map(|d| (d.line, d.column, d.code))
+            .collect();
+        assert_eq!(
+            positions,
+            [
+                (4, 23, "a11y/table-scope"),
+                (6, 32, "a11y/table-headers"),
+                (11, 25, "a11y/table-headers"),
+            ],
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn table_references_and_scopes_point_to_the_values_in_html_only() {
     let source = r#"fn render() {
     html_sync! {
@@ -2478,6 +2518,9 @@ fn table_references_and_scopes_point_to_the_values_in_html_only() {
     xml_sync! { <table><tr><td headers="not-html">"0"</td></tr></table> };
 }"#;
     let diagnostics = lint_file(Path::new("table.rs"), source);
+    assert!(diagnostics.iter().any(|d| d.line == 5
+        && d.code == "a11y/table-headers"
+        && d.message.contains("does not match a header")));
     let hints: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.code.starts_with("a11y/table-"))
