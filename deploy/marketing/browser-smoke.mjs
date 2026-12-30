@@ -33,10 +33,21 @@ async function checkListingCard() {
     await cards.keyboard.press("Enter");
     await cards.waitForURL(listing);
     await cards.goto(search);
-    const photo = card.locator(".air-card-image");
-    await photo.evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
-    const image = await photo.boundingBox();
-    await cards.mouse.click(image.x + image.width / 2, image.y + image.height / 2);
+    // The lazy image can have zero height at window.load. Bring it into
+    // view to start the request, then center it again at its loaded size.
+    await card.evaluate(el => el.scrollIntoView({ block: "start", behavior: "instant" }));
+    const photo = card.locator('.air-card-image img[data-air-image-state="loaded"]');
+    await photo.waitFor({ state: "visible" });
+    const { x, y, overLink } = await photo.evaluate(img => {
+      img.scrollIntoView({ block: "center", behavior: "instant" });
+      const box = img.getBoundingClientRect();
+      const x = box.left + box.width / 2;
+      const y = box.top + box.height / 2;
+      const link = img.closest(".search-result-card").querySelector(".air-card-link");
+      return { x, y, overLink: !!link && document.elementFromPoint(x, y) === link };
+    });
+    assert.ok(overLink, `The first listing link must cover the photo center at (${x}, ${y})`);
+    await cards.mouse.click(x, y);
     await cards.waitForURL(listing);
   } finally {
     await cards.close();
