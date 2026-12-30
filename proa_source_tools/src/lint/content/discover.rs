@@ -144,8 +144,8 @@ fn canonical_facade_path(path: String) -> String {
     let first = rest.split("::").next().unwrap_or("");
     let package = match first {
         "Suspense" | "DataResolver" => "proa_stream",
-        "html" | "html_sync" | "html_send" | "html_hot_sync" | "xml" | "xml_sync" | "md"
-        | "md_sync" | "omit" | "content" => "proa_macros",
+        "html_hot_sync" | "omit" | "content" => "proa_macros",
+        name if crate::source::macro_dialect(name).is_some() => "proa_macros",
         _ => "proa_core",
     };
     format!("{package}::{rest}")

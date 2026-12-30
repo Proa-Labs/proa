@@ -4,7 +4,7 @@ error: a11y: invalid aria-colindex value "0". use an integer of at least 1 (WAI-
 10 |                 <td aria-colindex="0">"Total"</td>
    |                                   ^^^
 
-error: a11y: "imaginary" is not a valid ARIA role. use one of the 82 roles defined in WAI-ARIA 1.2. (WAI-ARIA 1.2 §5.4)
+error: a11y: "imaginary" is not a valid ARIA role. use a concrete ARIA role or supply a recognized fallback. (WAI-ARIA 1.2 §5.4)
   --> tests/ui/fail/multiple_expression_diagnostics.rs:11:26
    |
 11 |                 <td role="imaginary">"Price"</td>

@@ -2216,11 +2216,17 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for AirbnbParityApp {
                     </main>
                     <section class="air-parity-inspiration">
                         <div class="air-parity-shell">
-                            <h2>"Inspiration for future getaways"</h2>
-                            <div class="air-parity-footer-tabs" role="tablist">
+                            <h2 id="air-parity-footer-title">"Inspiration for future getaways"</h2>
+                            <div
+                                class="air-parity-footer-tabs"
+                                role="tablist"
+                                aria_labelledby="air-parity-footer-title"
+                            >
                                 <button
                                     type="button"
                                     class="air-parity-footer-tab"
+                                    id="air-parity-footer-popular-tab"
+                                    aria_controls="air-parity-footer-popular-panel"
                                     role="tab"
                                     data_active={footer_tab.get() == "popular"}
                                     aria_selected={footer_tab.get() == "popular"}
@@ -2231,6 +2237,8 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for AirbnbParityApp {
                                 <button
                                     type="button"
                                     class="air-parity-footer-tab"
+                                    id="air-parity-footer-culture-tab"
+                                    aria_controls="air-parity-footer-culture-panel"
                                     role="tab"
                                     data_active={footer_tab.get() == "culture"}
                                     aria_selected={footer_tab.get() == "culture"}
@@ -2241,6 +2249,8 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for AirbnbParityApp {
                                 <button
                                     type="button"
                                     class="air-parity-footer-tab"
+                                    id="air-parity-footer-beach-tab"
+                                    aria_controls="air-parity-footer-beach-panel"
                                     role="tab"
                                     data_active={footer_tab.get() == "beach"}
                                     aria_selected={footer_tab.get() == "beach"}
@@ -2251,6 +2261,8 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for AirbnbParityApp {
                                 <button
                                     type="button"
                                     class="air-parity-footer-tab"
+                                    id="air-parity-footer-mountains-tab"
+                                    aria_controls="air-parity-footer-mountains-panel"
                                     role="tab"
                                     data_active={footer_tab.get() == "mountains"}
                                     aria_selected={footer_tab.get() == "mountains"}
@@ -2261,6 +2273,8 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for AirbnbParityApp {
                                 <button
                                     type="button"
                                     class="air-parity-footer-tab"
+                                    id="air-parity-footer-outdoors-tab"
+                                    aria_controls="air-parity-footer-outdoors-panel"
                                     role="tab"
                                     data_active={footer_tab.get() == "outdoors"}
                                     aria_selected={footer_tab.get() == "outdoors"}
@@ -2271,6 +2285,8 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for AirbnbParityApp {
                                 <button
                                     type="button"
                                     class="air-parity-footer-tab"
+                                    id="air-parity-footer-things-tab"
+                                    aria_controls="air-parity-footer-things-panel"
                                     role="tab"
                                     data_active={footer_tab.get() == "things"}
                                     aria_selected={footer_tab.get() == "things"}
@@ -2281,6 +2297,8 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for AirbnbParityApp {
                                 <button
                                     type="button"
                                     class="air-parity-footer-tab"
+                                    id="air-parity-footer-travel-tab"
+                                    aria_controls="air-parity-footer-travel-panel"
                                     role="tab"
                                     data_active={footer_tab.get() == "travel"}
                                     aria_selected={footer_tab.get() == "travel"}
@@ -2291,6 +2309,8 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for AirbnbParityApp {
                                 <button
                                     type="button"
                                     class="air-parity-footer-tab"
+                                    id="air-parity-footer-apartments-tab"
+                                    aria_controls="air-parity-footer-apartments-panel"
                                     role="tab"
                                     data_active={footer_tab.get() == "apartments"}
                                     aria_selected={footer_tab.get() == "apartments"}
@@ -2301,6 +2321,8 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for AirbnbParityApp {
                             </div>
                             <div
                                 class="air-parity-links"
+                                id="air-parity-footer-popular-panel"
+                                aria_labelledby="air-parity-footer-popular-tab"
                                 role="tabpanel"
                                 hidden={footer_tab.get()!= "popular"}
                             >
@@ -2315,6 +2337,8 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for AirbnbParityApp {
                             </div>
                             <div
                                 class="air-parity-links"
+                                id="air-parity-footer-culture-panel"
+                                aria_labelledby="air-parity-footer-culture-tab"
                                 role="tabpanel"
                                 hidden={footer_tab.get()!= "culture"}
                             >
@@ -2329,6 +2353,8 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for AirbnbParityApp {
                             </div>
                             <div
                                 class="air-parity-links"
+                                id="air-parity-footer-beach-panel"
+                                aria_labelledby="air-parity-footer-beach-tab"
                                 role="tabpanel"
                                 hidden={footer_tab.get()!= "beach"}
                             >
@@ -2343,6 +2369,8 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for AirbnbParityApp {
                             </div>
                             <div
                                 class="air-parity-links"
+                                id="air-parity-footer-mountains-panel"
+                                aria_labelledby="air-parity-footer-mountains-tab"
                                 role="tabpanel"
                                 hidden={footer_tab.get()!= "mountains"}
                             >
@@ -2357,6 +2385,8 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for AirbnbParityApp {
                             </div>
                             <div
                                 class="air-parity-links"
+                                id="air-parity-footer-outdoors-panel"
+                                aria_labelledby="air-parity-footer-outdoors-tab"
                                 role="tabpanel"
                                 hidden={footer_tab.get()!= "outdoors"}
                             >
@@ -2371,6 +2401,8 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for AirbnbParityApp {
                             </div>
                             <div
                                 class="air-parity-links"
+                                id="air-parity-footer-things-panel"
+                                aria_labelledby="air-parity-footer-things-tab"
                                 role="tabpanel"
                                 hidden={footer_tab.get()!= "things"}
                             >
@@ -2385,6 +2417,8 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for AirbnbParityApp {
                             </div>
                             <div
                                 class="air-parity-links"
+                                id="air-parity-footer-travel-panel"
+                                aria_labelledby="air-parity-footer-travel-tab"
                                 role="tabpanel"
                                 hidden={footer_tab.get()!= "travel"}
                             >
@@ -2399,6 +2433,8 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for AirbnbParityApp {
                             </div>
                             <div
                                 class="air-parity-links"
+                                id="air-parity-footer-apartments-panel"
+                                aria_labelledby="air-parity-footer-apartments-tab"
                                 role="tabpanel"
                                 hidden={footer_tab.get()!= "apartments"}
                             >
@@ -2479,14 +2515,22 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for AirbnbParityApp {
                             <button type="button" aria_label="Close" on_click={close_locale()}>
                                 "×"
                             </button>
-                            <strong>"Choose a language and currency"</strong>
+                            <strong id="air-parity-locale-title">
+                                "Choose a language and currency"
+                            </strong>
                             <span></span>
                         </div>
                         <div class="air-parity-modal-body air-parity-locale-body">
-                            <div class="air-parity-locale-tabs" role="tablist">
+                            <div
+                                class="air-parity-locale-tabs"
+                                role="tablist"
+                                aria_labelledby="air-parity-locale-title"
+                            >
                                 <button
                                     type="button"
                                     class="air-parity-locale-tab"
+                                    id="air-parity-locale-language-tab"
+                                    aria_controls="air-parity-locale-language-panel"
                                     role="tab"
                                     aria_selected={locale_tab.get() == "language"}
                                     data_active={locale_tab.get() == "language"}
@@ -2497,6 +2541,8 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for AirbnbParityApp {
                                 <button
                                     type="button"
                                     class="air-parity-locale-tab"
+                                    id="air-parity-locale-currency-tab"
+                                    aria_controls="air-parity-locale-currency-panel"
                                     role="tab"
                                     aria_selected={locale_tab.get() == "currency"}
                                     data_active={locale_tab.get() == "currency"}
@@ -2505,7 +2551,12 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for AirbnbParityApp {
                                     "Currency"
                                 </button>
                             </div>
-                            <div role="tabpanel" hidden={locale_tab.get()!= "language"}>
+                            <div
+                                id="air-parity-locale-language-panel"
+                                aria_labelledby="air-parity-locale-language-tab"
+                                role="tabpanel"
+                                hidden={locale_tab.get()!= "language"}
+                            >
                                 <div class="air-parity-translation">
                                     <div>
                                         <strong>"Translation"</strong>
@@ -2535,7 +2586,12 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for AirbnbParityApp {
                                     }}
                                 </div>
                             </div>
-                            <div role="tabpanel" hidden={locale_tab.get()!= "currency"}>
+                            <div
+                                id="air-parity-locale-currency-panel"
+                                aria_labelledby="air-parity-locale-currency-tab"
+                                role="tabpanel"
+                                hidden={locale_tab.get()!= "currency"}
+                            >
                                 <h2>"Choose a currency"</h2>
                                 <div class="air-parity-locale-grid">
                                     {for (currency, code) in CURRENCY_OPTIONS {

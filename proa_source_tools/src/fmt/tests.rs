@@ -932,3 +932,18 @@ fn format_diagnostics_retain_the_original_file_and_keep_metadata_private() {
     assert_eq!(invalid.diagnostics.len(), 1);
     assert!(invalid.diagnostics[0].labels.is_empty());
 }
+
+#[test]
+fn formatting_send_html_preserves_markup_and_ignores_other_crates() {
+    let path = Path::new("sample.rs");
+    let source = r#"fn render() {
+    proa::html_send! {<main><button aria-label="Send">{icon}</button></main>}
+    other::html_send! {<untouched/>}
+}"#;
+    let once = format_file(path, source).unwrap();
+    assert!(once.diagnostics.is_empty(), "{:?}", once.diagnostics);
+    assert_ne!(once.output, source);
+    assert!(once.output.contains("other::html_send! {<untouched/>}"));
+    assert!(verify_render_preserving(path, source, &once.output).is_empty());
+    assert_eq!(format_file(path, &once.output).unwrap().output, once.output);
+}
