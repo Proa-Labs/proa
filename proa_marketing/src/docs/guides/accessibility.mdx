@@ -312,7 +312,9 @@ Proa checks literal tags against [BCP 47](https://www.rfc-editor.org/rfc/rfc5646
 
 A language warning can flag invalid HTML even when pronunciation is unaffected. For example, `en-US-GB` specifies two regions. A screen reader may still recognize English. Proa also checks tags on empty elements and panels that can appear later.
 
-Run `proa lint --min-severity info src` for `a11y/missing-title`. It looks for a complete `<html>` document without an HTML `<title>`. A title in an SVG names the graphic. With scripting enabled, a browser treats `<noscript>` content as text, so a slot there cannot supply the title. Proa skips inert templates and ordinary SVG and MathML content. Inside HTML, including content inside SVG `foreignObject`, `desc` and `title` elements, any Rust slot that could emit markup turns off this hint. That includes `{cx.head()}` and even `<p>{name}</p>`. Check the tab name after rendering and navigation. [HTML also allows a title supplied by another protocol](https://html.spec.whatwg.org/multipage/semantics.html#the-title-element), such as the subject of an email.
+Run `proa lint --min-severity info src` for `a11y/missing-title`. It looks for a complete `<html>` document without an HTML `<title>`. A title in an SVG names the graphic. With scripting enabled, a browser treats `<noscript>` content as text, so a slot there cannot supply the title. Titles inside inert templates and ordinary SVG or MathML content do not name the page. A browser reads everything after an HTML [`<plaintext>` start tag](https://html.spec.whatwg.org/multipage/parsing.html#plaintext-state) as text, even an apparent closing tag. A later `<title>` cannot name the tab.
+
+Inside HTML, including content inside SVG `foreignObject`, `desc` and `title` elements, any Rust slot that could emit markup turns off this hint. That includes `{cx.head()}` and even `<p>{name}</p>`. Check the tab name after rendering and navigation. [HTML also allows a title supplied by another protocol](https://html.spec.whatwg.org/multipage/semantics.html#the-title-element), such as the subject of an email.
 
 ## Test the rendered page
 

@@ -299,6 +299,8 @@ fn inline_style(el: &Element, style: &str, mut hint: impl FnMut(&'static str, &s
 /// [in head](https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-inhead)
 /// and [in body](https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-inbody).
 /// A slot inside `noscript` supplies text in that mode, never an HTML title.
+/// In the [PLAINTEXT state](https://html.spec.whatwg.org/multipage/parsing.html#plaintext-state),
+/// even closing tags are text. Only an earlier title can name the page.
 pub(super) fn missing_title(nodes: &[Node]) -> Option<proc_macro2::Span> {
     // A foreign title normally names a graphic. HTML parsing resumes
     // inside [integration points](https://html.spec.whatwg.org/multipage/parsing.html#html-integration-point),
@@ -312,10 +314,21 @@ pub(super) fn missing_title(nodes: &[Node]) -> Option<proc_macro2::Span> {
         Annotation,
     }
 
-    fn possible_title(nodes: &[Node], context: Context) -> bool {
-        nodes.iter().any(|node| match node {
-            Node::Block(_) => matches!(context, Context::Html | Context::MathText),
-            Node::Fragment(children) => possible_title(children, context),
+    // The first of these in document order ends the search, even when
+    // it appears inside a fragment or a deeply nested element.
+    enum Stop {
+        PossibleTitle,
+        Plaintext,
+    }
+
+    fn search(nodes: &[Node], context: Context, in_template: bool) -> Option<Stop> {
+        nodes.iter().find_map(|node| match node {
+            Node::Block(_)
+                if !in_template && matches!(context, Context::Html | Context::MathText) =>
+            {
+                Some(Stop::PossibleTitle)
+            }
+            Node::Fragment(children) => search(children, context, in_template),
             Node::Element(el) => {
                 let tag = el.name.as_markup_str();
                 let is = |name: &str| tag.eq_ignore_ascii_case(name);
@@ -343,7 +356,13 @@ pub(super) fn missing_title(nodes: &[Node]) -> Option<proc_macro2::Span> {
                                 .eq_ignore_ascii_case("encoding")
                         });
                         match encoding {
-                            Some(Attribute::Dynamic { .. }) => Context::Html,
+                            // A dynamic encoding might allow HTML, but it
+                            // cannot establish that plaintext consumes the
+                            // rest of the document.
+                            Some(Attribute::Dynamic { .. }) => {
+                                return search(&el.children, Context::Html, in_template)
+                                    .filter(|stop| matches!(stop, Stop::PossibleTitle));
+                            }
                             Some(Attribute::Static { value, .. })
                                 if ["text/html", "application/xhtml+xml"]
                                     .iter()
@@ -359,31 +378,31 @@ pub(super) fn missing_title(nodes: &[Node]) -> Option<proc_macro2::Span> {
                     Context::Html | Context::Annotation if is("svg") => Context::Svg,
                     Context::Annotation => Context::Math,
                     Context::Html if is("math") => Context::Math,
+                    Context::Html if is("plaintext") => return Some(Stop::Plaintext),
+                    // Template titles are inert, but their surrounding markup
+                    // can still switch the tokenizer to plaintext.
+                    Context::Html if is("template") => {
+                        return search(&el.children, Context::Html, true);
+                    }
                     // Empty titles have a separate diagnostic.
-                    Context::Html if is("title") => return true,
+                    Context::Html if is("title") => {
+                        return (!in_template).then_some(Stop::PossibleTitle);
+                    }
                     Context::Html
                         if [
-                            "template",
-                            "iframe",
-                            "textarea",
-                            "style",
-                            "script",
-                            "noscript",
-                            "xmp",
-                            "noframes",
+                            "iframe", "textarea", "style", "script", "noscript", "xmp", "noframes",
                             "noembed",
-                            "plaintext",
                         ]
                         .into_iter()
                         .any(is) =>
                     {
-                        return false
+                        return None
                     }
                     _ => context,
                 };
-                possible_title(&el.children, child_context)
+                search(&el.children, child_context, in_template)
             }
-            _ => false,
+            _ => None,
         })
     }
 
@@ -396,7 +415,10 @@ pub(super) fn missing_title(nodes: &[Node]) -> Option<proc_macro2::Span> {
                         .as_markup_str()
                         .eq_ignore_ascii_case("-a11y-ok")
                 })
-                && !possible_title(&el.children, Context::Html) =>
+                && !matches!(
+                    search(&el.children, Context::Html, false),
+                    Some(Stop::PossibleTitle)
+                ) =>
         {
             Some(el.name.span())
         }

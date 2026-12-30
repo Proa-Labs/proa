@@ -1987,6 +1987,62 @@ fn text_only_fallback_content_cannot_supply_a_document_title() {
 }
 
 #[test]
+fn plaintext_consumes_the_rest_of_the_document_even_across_elements() {
+    for (content, missing) in [
+        (
+            r#"<plaintext>"Notes"</plaintext><title>"Ignored"</title>"#,
+            true,
+        ),
+        (
+            r#"<section><><article><PLAINTEXT /></article></></section>{later}"#,
+            true,
+        ),
+        (
+            r#"<template><title>"Hidden"</title><plaintext /></template><title>"Later"</title>"#,
+            true,
+        ),
+        (
+            r#"<svg><foreignObject><plaintext /></foreignObject></svg><title>"Later"</title>"#,
+            true,
+        ),
+        (
+            r#"<math><mtext><plaintext /></mtext></math><title>"Later"</title>"#,
+            true,
+        ),
+        (r#"<title>"Earlier"</title><plaintext />"#, false),
+        (r#"{cx.head()}<plaintext />"#, false),
+        (
+            r#"<textarea><plaintext /></textarea><title>"Page"</title>"#,
+            false,
+        ),
+        (
+            r#"<template><title><plaintext /></title></template><title>"Page"</title>"#,
+            false,
+        ),
+        (r#"<svg><plaintext /></svg><title>"Page"</title>"#, false),
+        (
+            r#"<math><mrow><plaintext /></mrow></math><title>"Page"</title>"#,
+            false,
+        ),
+        (
+            r#"<math><annotation-xml encoding={kind}><plaintext /></annotation-xml></math><title>"Page"</title>"#,
+            false,
+        ),
+    ] {
+        let source = format!(
+            r#"fn render() {{ html_sync! {{ <html lang="en"><body>{content}</body></html> }}; }}"#
+        );
+        assert_eq!(
+            lint_file(Path::new("sample.rs"), &source)
+                .iter()
+                .any(|d| d.code == "a11y/missing-title"),
+            missing,
+            "{content}"
+        );
+    }
+}
+
+#[test]
 fn foreign_titles_are_distinct_from_titles_in_embedded_html() {
     for (inside, missing) in [
         (r#"<svg><g><title>"Graphic"</title></g></svg>"#, true),
@@ -2136,6 +2192,10 @@ fn document_titles_skip_composition_and_do_not_mistake_graphics_for_pages() {
         ),
         (
             r#"<html lang="en"><template><title>"Later"</title></template></html>"#,
+            true,
+        ),
+        (
+            r#"<html lang="en"><template>{panel}</template></html>"#,
             true,
         ),
         (
