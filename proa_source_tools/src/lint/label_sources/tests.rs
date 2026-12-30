@@ -92,9 +92,59 @@ fn report_once_when_every_local_text_label_is_empty() {
 }
 
 #[test]
+fn a_wrapper_around_the_control_cannot_supply_its_own_label() {
+    for label in [
+        r#"<label><span><input aria-labelledby="x"/></span></label>"#,
+        r#"<label><span><strong>""</strong><em><select aria-labelledby="x"><option>"BE"</option></select></em></span></label>"#,
+        r#"<label for="here"><span><input id="here" aria-labelledby="x"/></span></label>"#,
+        r#"<label><span aria-hidden="true">"Name"</span><input aria-labelledby="x"/></label>"#,
+        r#"<label><img alt="" src="/divider.svg"/><input aria-labelledby="x"/></label>"#,
+    ] {
+        let found = hints(&format!(r#"<span id="x"/>{label}"#));
+        assert_eq!(found.len(), 1, "{label}");
+        assert_eq!(found[0].code, LABEL);
+    }
+}
+
+#[test]
+fn only_the_associated_control_gets_a_label() {
+    for label in [
+        r#"<label for="other">"Name"<input aria-labelledby="x"/></label><input id="other"/>"#,
+        r#"<label>"Name"<input/><input aria-labelledby="x"/></label>"#,
+        r#"<label>"Name"<><em><output/></em></><input aria-labelledby="x"/></label>"#,
+        r#"<label>"Name"<span hidden><input/></span><input aria-labelledby="x"/></label>"#,
+        r#"<label>"Name"<input _a11y_ok/><input aria-labelledby="x"/></label>"#,
+        r#"<label>"Name"<input aria-labelledby="x"/><input aria-labelledby="x"/></label>"#,
+    ] {
+        let found = hints(&format!(r#"<span id="x"/>{label}"#));
+        assert_eq!(found.len(), 1, "{label}");
+        assert_eq!(found[0].code, LABEL);
+    }
+    for label in [
+        r#"<label for="field">"Name"<input id="field" aria-labelledby="x"/></label>"#,
+        r#"<label><span><input aria-labelledby="x"/></span><span><b>"Name"</b></span></label>"#,
+        r#"<label><span>{caption}</span><input aria-labelledby="x"/></label>"#,
+        r#"<label><img alt="Name" src="/name.svg"/><input aria-labelledby="x"/></label>"#,
+        r#"<label>"Name"<input type="hidden"/><input aria-labelledby="x"/></label>"#,
+        r#"<label>"Name"<template><input/></template><input aria-labelledby="x"/></label>"#,
+        r#"<label for={target}>"Name"<input id="f" aria-labelledby="x"/></label>"#,
+        // Native HTML validation already rejects nested labels. Do not
+        // guess which label names the field in this malformed subtree.
+        r#"<label>"City"<label><input aria-labelledby="x"/></label></label>"#,
+    ] {
+        assert!(
+            hints(&format!(r#"<span id="x"/>{label}"#)).is_empty(),
+            "{label}"
+        );
+    }
+}
+
+#[test]
 fn only_review_likely_media_objects() {
     for source in [
         r#"<object data="/voice.mp3"></object>"#,
+        r#"<object data="/media//voice.mp3"></object>"#,
+        r#"<div style={theme}><object data="track.ogg"></object></div>"#,
         r#"<object data="/film.MP4?download=1" title=""></object>"#,
         r#"<object data="map.svg#layer"><p>"Map fallback"</p></object>"#,
         r#"<object type="image/png" data="/media"></object>"#,
@@ -106,11 +156,17 @@ fn only_review_likely_media_objects() {
         assert_eq!(found.len(), 1, "{source}");
         assert_eq!(found[0].code, OBJECT);
         assert_eq!(found[0].severity, Severity::Info);
-        assert_eq!(found[0].column, "fn example() { html_sync! { <".len() + 1);
+        let offset = source.to_ascii_lowercase().find("<object").unwrap();
+        assert_eq!(
+            found[0].column,
+            "fn example() { html_sync! { <".len() + offset + 1
+        );
     }
     for source in [
         r#"<object data="/voice.mp3" aria-label="Broadcast"></object>"#,
         r#"<object data="movie.webm" title={name}></object>"#,
+        r#"<object data="https://site.mp3"></object>"#,
+        r#"<object data="//site.svg"></object>"#,
         r#"<object data="movie.webm" aria-labelledby="outside"></object>"#,
         r#"<object data={url}></object>"#,
         r#"<object data="movie.webm" type={mime}></object>"#,

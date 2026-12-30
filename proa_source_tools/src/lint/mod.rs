@@ -4339,21 +4339,7 @@ fn lint_template_accessibility(
     if inv.dialect != MacroDialect::Html {
         return;
     }
-    let _ = proa_dsl::consolidate::accessibility::visit(root, |finding| {
-        push_expr_diag_with_severity(
-            path,
-            SpanOrigin::Macro(inv),
-            diagnostics,
-            suppressions,
-            finding.span,
-            Severity::Info,
-            finding.code,
-            finding.message,
-            finding.help,
-        );
-        std::ops::ControlFlow::Continue(())
-    });
-    label_sources::check(&root.nodes, |span, code, message, help| {
+    let mut emit = |span, code, message: &str, help: &str| {
         push_expr_diag_with_severity(
             path,
             SpanOrigin::Macro(inv),
@@ -4365,7 +4351,12 @@ fn lint_template_accessibility(
             message,
             help,
         );
+    };
+    let _ = proa_dsl::consolidate::accessibility::visit(root, |finding| {
+        emit(finding.span, finding.code, finding.message, finding.help);
+        std::ops::ControlFlow::Continue(())
     });
+    label_sources::check(&root.nodes, &mut emit);
     let mut listboxes = Vec::new();
     let mut controlled_ids = HashSet::new();
     for node in &root.nodes {

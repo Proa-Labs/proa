@@ -57,6 +57,38 @@ fn empty_source(el: &Element) -> bool {
         .all(|key| attr(el, key).is_none())
 }
 
+/// [HTML §4.10.4](https://html.spec.whatwg.org/multipage/forms.html#the-label-element)
+/// assigns a label without `for` to its first labelable descendant.
+/// A hidden subtree can still contain that descendant. Only
+/// [type=hidden](https://html.spec.whatwg.org/multipage/forms.html#category-label)
+/// excludes an input from this category.
+fn labelable(el: &Element) -> bool {
+    let tag = el.name.as_markup_str();
+    [
+        "button", "meter", "output", "progress", "select", "textarea",
+    ]
+    .iter()
+    .any(|n| tag.eq_ignore_ascii_case(n))
+        || (tag.eq_ignore_ascii_case("input")
+            && !is(el, "type", "hidden")
+            && !matches!(attr(el, "type"), Some(Attribute::Dynamic { .. })))
+}
+
+fn first_labelable(nodes: &[Node]) -> Option<&Element> {
+    nodes.iter().find_map(|node| match node {
+        Node::Fragment(children) => first_labelable(children),
+        Node::Element(el) if labelable(el) => Some(el),
+        Node::Element(el) if !inert_content(el) => first_labelable(&el.children),
+        _ => None,
+    })
+}
+
+fn inert_content(el: &Element) -> bool {
+    ["template", "style", "script", "noscript", "label"]
+        .iter()
+        .any(|t| el.name.as_markup_str().eq_ignore_ascii_case(t))
+}
+
 // A wrapping label can supply text independently of its control.
 // Options and the control's value do not supply an outer label.
 fn possible_label(el: &Element) -> bool {
@@ -67,12 +99,24 @@ fn possible_label(el: &Element) -> bool {
             Node::Doctype(_) | Node::XmlDeclaration(_) => false,
             Node::Fragment(children) => possible_text(children),
             Node::Element(el) => {
-                !empty_source(el)
-                    && ![
-                        "button", "input", "meter", "output", "progress", "select", "textarea",
-                    ]
-                    .iter()
-                    .any(|name| el.name.as_markup_str().eq_ignore_ascii_case(name))
+                let tag = el.name.as_markup_str();
+                if labelable(el)
+                    || tag.eq_ignore_ascii_case("input")
+                    || inert_content(el)
+                    || is(el, "aria-hidden", "true")
+                    || matches!(
+                        attr(el, "hidden"),
+                        Some(Attribute::Bool { .. } | Attribute::Static { .. })
+                    )
+                {
+                    return false;
+                }
+                tag.contains('-')
+                    || ["title", "aria-label", "aria-labelledby"]
+                        .iter()
+                        .any(|key| text(attr(el, key)))
+                    || (tag.eq_ignore_ascii_case("img") && text(attr(el, "alt")))
+                    || possible_text(&el.children)
             }
         })
     }
@@ -104,7 +148,7 @@ fn index(nodes: &[Node], ids: &mut Sources) {
                 if tag.eq_ignore_ascii_case("template") {
                     continue;
                 }
-                if possible_label(el) {
+                if attr(el, "for").is_some() && possible_label(el) {
                     match attr(el, "for") {
                         Some(Attribute::Static { value, .. }) => {
                             ids.labels.insert(value.value());
@@ -158,10 +202,14 @@ fn media_object(el: &Element) -> bool {
         });
     }
     let path = url.split(['?', '#']).next().unwrap_or_default();
-    let path = match path.split_once("//") {
-        Some((_, host_path)) => host_path.split_once('/').map_or("", |(_, rest)| rest),
-        None => path,
-    };
+    // Ignore a hostname such as //icons.svg, but keep a doubled slash in
+    // a path such as /icons//map.svg.
+    let host_path = path.strip_prefix("//").or_else(|| {
+        path.split_once("://")
+            .filter(|(scheme, _)| !scheme.contains('/'))
+            .map(|(_, rest)| rest)
+    });
+    let path = host_path.map_or(path, |rest| rest.split_once('/').map_or("", |(_, p)| p));
     path.rsplit_once('.').is_some_and(|(_, ext)| {
         [
             "png", "jpg", "jpeg", "avif", "webp", "gif", "svg", "mp3", "wav", "ogg", "m4a", "mp4",
@@ -205,10 +253,10 @@ fn needs_label(el: &Element, tag: &str, wrapped: bool, ids: &Sources) -> bool {
     }
 }
 
-pub(super) fn check(nodes: &[Node], mut report: impl FnMut(Span, &'static str, &str, &str)) {
+pub(super) fn check(nodes: &[Node], report: &mut impl FnMut(Span, &'static str, &str, &str)) {
     // Only build a map if an actual literal reference needs resolving.
     let ids = OnceCell::new();
-    walk(nodes, false, &mut |el, wrapped| {
+    walk(nodes, None, false, &mut |el, wrapped| {
         let tag = el.name.as_markup_str();
         let reference = attr(el, "aria-labelledby");
         if reference.is_none() && !tag.eq_ignore_ascii_case("object") {
@@ -247,7 +295,6 @@ pub(super) fn check(nodes: &[Node], mut report: impl FnMut(Span, &'static str, &
 
 fn hidden_by_style(el: &Element) -> bool {
     match attr(el, "style") {
-        Some(Attribute::Dynamic { .. }) => true,
         Some(Attribute::Static { value, .. }) => value
             .value()
             .to_ascii_lowercase()
@@ -263,27 +310,55 @@ fn hidden_by_style(el: &Element) -> bool {
     }
 }
 
-fn walk(nodes: &[Node], wrapped: bool, check: &mut impl FnMut(&Element, bool)) {
+fn walk(
+    nodes: &[Node],
+    target: Option<&Element>,
+    in_label: bool,
+    check: &mut impl FnMut(&Element, bool),
+) {
     for node in nodes {
         match node {
-            Node::Fragment(children) => walk(children, wrapped, check),
+            Node::Fragment(children) => walk(children, target, in_label, check),
             Node::Element(el) => {
                 let tag = el.name.as_markup_str();
-                if ["template", "script", "style", "noscript"]
-                    .iter()
-                    .any(|t| tag.eq_ignore_ascii_case(t))
+                let label = tag.eq_ignore_ascii_case("label");
+                // A separate HTML error already explains nested labels.
+                if (label && in_label)
+                    || ["template", "script", "style", "noscript"]
+                        .iter()
+                        .any(|t| tag.eq_ignore_ascii_case(t))
                     || hidden_by_style(el)
-                    || attr(el, "hidden").is_some()
-                    || attr(el, "inert").is_some()
+                    || ["hidden", "inert"].iter().any(|key| {
+                        matches!(
+                            attr(el, key),
+                            Some(Attribute::Bool { .. } | Attribute::Static { .. })
+                        )
+                    })
                     || is(el, "aria-hidden", "true")
-                    || matches!(attr(el, "aria-hidden"), Some(Attribute::Dynamic { .. }))
                 {
                     continue;
                 }
-                if attr(el, "-a11y-ok").is_none() {
-                    check(el, wrapped);
+                // A dynamic style or visibility flag on an outer page wrapper
+                // does not remove the need to name controls when shown.
+                if attr(el, "-a11y-ok").is_none()
+                    && !["style", "hidden", "inert", "aria-hidden"]
+                        .iter()
+                        .any(|key| matches!(attr(el, key), Some(Attribute::Dynamic { .. })))
+                {
+                    check(el, target.is_some_and(|control| std::ptr::eq(el, control)));
                 }
-                walk(&el.children, wrapped || possible_label(el), check);
+                // Explicit labels are resolved by ID in the index, including
+                // those appearing after the control. A dynamic for can vanish.
+                let target = if label {
+                    match attr(el, "for") {
+                        Some(Attribute::Static { .. } | Attribute::Bool { .. }) => None,
+                        _ if possible_label(el) => first_labelable(&el.children),
+                        _ => None,
+                    }
+                } else {
+                    target
+                };
+                walk(&el.children, target, in_label || label, check);
             }
             _ => {}
         }
