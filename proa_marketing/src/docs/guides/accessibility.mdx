@@ -132,13 +132,51 @@ To help a browser fill a form, use [HTML autofill tokens](https://html.spec.what
 
 If a separate template supplies a label, first verify the association in the rendered page. As a last resort, `<input id="email" _a11y_ok />` suppresses accessibility hints and ARIA checks on that element. Required HTML attributes and nesting rules still apply. The marker is removed from the HTML. Descendants still receive their own checks.
 
+The text inside a custom [textbox](https://www.w3.org/TR/wai-aria-1.2/#textbox) is its value. If a screen reader announces “Ada”, the visitor still needs to know which field they are editing. A native field lets you associate a visible label with the input.
+
+```rust
+html_sync! {
+    <label for="given-name">"First name"</label>
+    <input id="given-name" autocomplete="given-name" value="Ada" />
+}
+```
+
+A `label` cannot name an ordinary `div` by wrapping it. If you need a custom text field, put `aria-labelledby` on the field and point it at its visible label. Check the name separately from the value as the user types. `a11y/form-label` covers these text fields. `a11y/widget-name` checks other cases, including custom switches and listboxes.
+
 A value alone does not name a progress indicator. For example, `<progress value="3" max="4">"75%"</progress>` needs a label such as “File upload”. The `a11y/range-name` warning covers unnamed custom progress bars, meters, sliders, and spin buttons.
 
 For a chart drawn with SVG, place a descriptive [`title` directly inside the graphic it names](https://www.w3.org/TR/svg-aam-1.0/#mapping_additional_nd). A title inside a nested group names that group.
 
 ### ARIA roles and values
 
-Proa recognizes the 82 concrete roles in [WAI-ARIA 1.2](https://www.w3.org/TR/wai-aria-1.2/#role_definitions) and rejects abstract roles. It checks the 48 [ARIA 1.2 property and state names](https://www.w3.org/TR/wai-aria-1.2/#state_prop_def) plus `aria-description`, `aria-braillelabel`, and `aria-brailleroledescription`. It checks selected literal tokens, token lists and numeric constraints.
+After `proa` 0.4.6, the compiler recognizes 82 concrete [WAI-ARIA 1.2 roles](https://www.w3.org/TR/wai-aria-1.2/#role_definitions), 41 [publishing roles](https://www.w3.org/TR/dpub-aria-1.1/#role_definitions), and three [graphics roles](https://www.w3.org/TR/graphics-aria-1.0/#role_definitions). It accepts [`image` as a synonym of `img`](https://www.w3.org/TR/html-aria/#el-img).
+
+The name warning follows WAI-ARIA 1.2 for explicit [form](https://www.w3.org/TR/wai-aria-1.2/#form) and [table](https://www.w3.org/TR/wai-aria-1.2/#table) roles. That version requires a name. The 1.3 draft recommends one for [forms](https://www.w3.org/TR/2026/WD-wai-aria-1.3-20260604/#form) and [tables](https://www.w3.org/TR/2026/WD-wai-aria-1.3-20260604/#table). This check skips native `<table>` elements and `<form>` elements without an explicit role.
+
+A space-separated role list provides [fallbacks](https://www.w3.org/TR/wai-aria-1.2/#introroles). Proa uses the first role it recognizes. For example, a browser that does not recognize `graphics-symbol` can fall back to `img`. Give the symbol its own accessible name.
+
+```rust
+html_sync! {
+    <svg viewBox="0 0 24 24">
+        <circle role="graphics-symbol img" aria-label="Online" cx="12" cy="12" r="8" />
+    </svg>
+}
+```
+
+An abstract role or a list containing only unknown roles is an error. `a11y/role-override` warns about roles that [HTML disallows](https://www.w3.org/TR/html-aria/#docconformance) on buttons, headings and textareas. For a clickable heading, put a button inside the heading.
+
+Proa checks the 48 [ARIA 1.2 property and state names](https://www.w3.org/TR/wai-aria-1.2/#state_prop_def) plus `aria-description`, `aria-braillelabel`, and `aria-brailleroledescription`. It checks selected literal tokens, token lists and numeric constraints.
+
+A valid value can still belong to the wrong control. `a11y/role-property` checks literal role-specific properties on explicit core roles and selected native elements. For example, a link to saved items should navigate. A toggle changes whether an item is saved.
+
+```rust
+html_sync! {
+    <a href="/saved">"Saved items"</a>
+    <button type="button" aria-pressed="true">"Save"</button>
+}
+```
+
+Keep [`aria-pressed`](https://www.w3.org/TR/wai-aria-1.2/#aria-pressed) on the toggle button and update it when the state changes. Check dynamic roles, extension roles and state changes in a browser. `a11y/active-descendant-focus` also warns when a composite points to an active item but has no apparent way to receive focus.
 
 For example, `aria-relevant="removals additions"` is a valid token list. A switch may be on or off. `aria-checked="mixed"` works on a checkbox but is invalid on a switch.
 

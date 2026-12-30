@@ -8,6 +8,34 @@ const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright")
 const base = process.argv[2] || "http://127.0.0.1:5000";
 const browser = await chromium.launch({ headless: true });
 
+// Each panel is named by the tab that opens it. Check the relationships
+// after the linked client has applied its initial state.
+// https://www.w3.org/WAI/ARIA/apg/patterns/tabs/#wai-ariaroles,states,andproperties
+async function checkTravelPanels() {
+  const travel = await browser.newPage();
+  try {
+    const origin = new URL(base).origin;
+    await travel.route(url => url.origin !== origin, route => route.abort());
+    await travel.goto(`${base}/showcase/airbnb/proa`, { waitUntil: "load" });
+    for (const group of ["footer", "locale"]) {
+      const tabs = travel.locator(`.air-parity-${group}-tabs [role="tab"]`);
+      const pairs = await tabs.evaluateAll(items => items.map(tab => {
+        const panel = document.getElementById(tab.getAttribute("aria-controls"));
+        return !!tab.id && panel?.getAttribute("role") === "tabpanel" &&
+          panel.getAttribute("aria-labelledby") === tab.id;
+      }));
+      assert.ok(pairs.length > 1 && pairs.every(Boolean), group);
+    }
+    const tab = travel.locator('.air-parity-footer-tabs [role="tab"]').nth(1);
+    await tab.press("Enter");
+    const name = (await tab.textContent()).trim();
+    await travel.getByRole("tabpanel", { name, exact: true }).waitFor({ state: "visible" });
+    assert.equal(await tab.getAttribute("aria-selected"), "true");
+  } finally {
+    await travel.close();
+  }
+}
+
 // Keep the stretched link and favorite button independently operable
 // without relying on third-party scripts or styles.
 // WCAG 2.1.1 https://www.w3.org/TR/WCAG22/#keyboard
@@ -144,11 +172,16 @@ try {
   const box = page.getByRole("button", { name: "Box Score", exact: true });
   await box.click();
   await page.locator('[data-panel="box-score"]').waitFor({ state: "visible" });
-  assert.equal(await box.getAttribute("aria-selected"), "true");
+  assert.equal(await box.getAttribute("aria-pressed"), "true");
+  assert.equal(await box.getAttribute("aria-selected"), null);
   assert.equal(await page.locator('[data-panel="gamecast"]').isVisible(), false);
-  await page.getByRole("button", { name: "Gamecast", exact: true }).click();
+  const gamecastView = page.getByRole("button", { name: "Gamecast", exact: true });
+  await gamecastView.press("Enter");
   await page.locator('[data-panel="gamecast"]').waitFor({ state: "visible" });
   assert.equal(await page.locator('[data-panel="box-score"]').isVisible(), false);
+  assert.equal(await gamecastView.getAttribute("aria-pressed"), "true");
+  assert.equal(await box.getAttribute("aria-pressed"), "false");
+  await checkTravelPanels();
   await checkListingCard();
   await page.goto(`${base}/showcase/airbnb/proa/listing`, { waitUntil: "domcontentloaded" });
   const dates = page.locator("[data-listing-date-picker]");

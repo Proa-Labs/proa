@@ -97,7 +97,12 @@ pub fn omit(input: TokenStream) -> TokenStream {
 ///
 /// The HTML macros check static roles and selected required states against
 /// [WAI-ARIA 1.2 §5.4](https://www.w3.org/TR/wai-aria-1.2/#role_definitions).
-/// Invalid roles are errors. Warnings cover likely gaps such as
+/// Static lists use the first recognized role, including
+/// [publishing](https://www.w3.org/TR/dpub-aria-1.1/#role_definitions) and
+/// [graphics](https://www.w3.org/TR/graphics-aria-1.0/#role_definitions) roles.
+/// Abstract roles and lists of only unknown tokens are errors. Warnings
+/// cover selected [role restrictions](https://www.w3.org/TR/html-aria/#docconformance),
+/// unsupported properties, and likely gaps such as
 /// [unnamed buttons (WCAG 4.1.2)](https://www.w3.org/TR/WCAG22/#name-role-value),
 /// [missing labels (WCAG 3.3.2)](https://www.w3.org/TR/WCAG22/#labels-or-instructions)
 /// and [click targets without a keyboard path (WCAG 2.1.1)](https://www.w3.org/TR/WCAG22/#keyboard).

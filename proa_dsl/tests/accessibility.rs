@@ -327,10 +327,10 @@ fn composite_keyboard_handlers_only_cover_their_own_items() {
         assert!(hints(source).is_empty(), "{source}");
     }
     for source in [
-        r#"<div role="listbox" tabindex="0">
+        r#"<div role="listbox" aria-label="Size" tabindex="0">
             <div role="option" aria-selected="true" on_click={pick}>"A"</div>
         </div>"#,
-        r#"<div role="listbox" on_keydown={keys}>
+        r#"<div role="listbox" aria-label="Size" on_keydown={keys}>
             <div role="option" aria-selected="true" on_click={pick}>"A"</div>
         </div>"#,
         r#"<div role="menu" tabindex="0" on_keydown={keys}>
@@ -527,9 +527,252 @@ fn hidden_focus_and_opt_out_have_local_scope_and_respect_the_budget() {
 }
 
 #[test]
+fn role_fallbacks_drive_required_states_values_and_names() {
+    use proa_dsl::consolidate::accessibility::first_recognized_role;
+    assert_eq!(
+        first_recognized_role("unknown\tChEcKbOx button"),
+        Some("checkbox")
+    );
+    assert_eq!(first_recognized_role("widget typo"), None);
+    assert_eq!(
+        first_recognized_role("graphics-symbol img"),
+        Some("graphics-symbol")
+    );
+    assert_eq!(first_recognized_role("IMAGE link"), Some("img"));
+    assert_eq!(
+        first_recognized_role("doc-chapter article"),
+        Some("doc-chapter")
+    );
+    for (source, expected) in [
+        (
+            r#"<div role="future checkbox">"Agree"</div>"#,
+            "aria-checked",
+        ),
+        (
+            r#"<div role="FUTURE sWiTch checkbox" aria-checked="mixed">"Sound"</div>"#,
+            "use true or false",
+        ),
+        (
+            r#"<div role="widget checkbox" aria-checked="true">"Agree"</div>"#,
+            "abstract ARIA role",
+        ),
+        (r#"<span role="list-box"/>"#, "\"listbox\""),
+        (
+            r#"<span role="typo misspelling"/>"#,
+            "not a valid ARIA role",
+        ),
+        (
+            r#"<span role="doc-chaptr"/>"#,
+            "Did you mean \"doc-chapter\"",
+        ),
+        (
+            r#"<span role="graphics-symbols"/>"#,
+            "Did you mean \"graphics-symbol\"",
+        ),
+    ] {
+        let result = check(source);
+        assert!(
+            result
+                .errors
+                .iter()
+                .any(|e| e.to_string().contains(expected)),
+            "{source}: {:?}",
+            result.errors
+        );
+    }
+    assert_eq!(
+        hints(r#"<div role="unknown BUTTON checkbox"/>"#),
+        ["a11y/button-name"]
+    );
+    assert_eq!(
+        hints(r#"<span role="future code" aria-label="Tag"/>"#),
+        ["a11y/prohibited-name"]
+    );
+    assert!(hints(
+        r#"<ul role="future LiStBoX" aria-label="Cities" tabindex="0" on_keydown={keys}>
+        <li role="future Option" aria-selected="true" on_click={select}>"Paris"</li>
+    </ul>"#
+    )
+    .is_empty());
+}
+
+#[test]
+fn graphics_and_publishing_roles_are_valid_and_graphics_need_names() {
+    for source in [
+        r#"<section role="doc-chapter">"Chapter 1"</section>"#,
+        r#"<span role="doc-pagebreak" aria-label="Page 12"/>"#,
+        r#"<svg role="graphics-document"><title>"Rainfall"</title><g role="graphics-object"/></svg>"#,
+        r#"<svg><circle role="graphics-symbol img" aria-label="March"/></svg>"#,
+        r#"<svg role="graphics-document">{graphic}</svg>"#,
+        r#"<span role="image" title="Cloudy"/>"#,
+    ] {
+        assert!(hints(source).is_empty(), "{source}");
+    }
+    for source in [
+        r#"<svg role="graphics-document"><g><title>"January"</title></g></svg>"#,
+        r#"<svg><circle role="graphics-symbol"/></svg>"#,
+        r#"<span role="image"/>"#,
+    ] {
+        assert_eq!(hints(source), ["a11y/image-name"], "{source}");
+    }
+}
+
+#[test]
+fn aria_properties_follow_explicit_implicit_and_inherited_roles() {
+    for source in [
+        r#"<a href="/cart" aria-pressed="true">"Cart"</a>"#,
+        r#"<button aria-sort="ascending">"Sort"</button>"#,
+        r#"<div role="note" aria_checked="false">"Heads up"</div>"#,
+        r#"<div role="future note" aria-expanded="true"/>"#,
+        r#"<audio controls aria-orientation="horizontal" />"#,
+        r#"<input type="CHECKBOX" aria-label="Save" aria-multiline="false"/>"#,
+        r#"<button ARIA_SELECTED="false">"Zoom"</button>"#,
+        r#"<div role="tab" aria-valuetext="new">"Inbox"</div>"#,
+    ] {
+        assert_eq!(hints(source), ["a11y/role-property"], "{source}");
+    }
+    for source in [
+        r#"<button aria-pressed="true">"Mute"</button>"#,
+        r#"<button role="tab" aria-selected="false">"Help"</button>"#,
+        r#"<a href="/help" aria-expanded="true">"Help"</a>"#,
+        r#"<div role="treeitem" aria-checked="true" aria-level="1">"Inbox"</div>"#,
+        r#"<div role="option" aria-checked="true" aria-selected="false">"Blue"</div>"#,
+        r#"<div role="rowheader" aria-sort="ascending" aria-colindex="1">"Email"</div>"#,
+        r#"<div role="switch" aria-checked="true" aria-readonly="true">"Sound"</div>"#,
+        r#"<input list="items" aria-expanded="true" aria-label="Search"/>"#,
+        r#"<input type={kind} aria-checked="false" aria-label="Size"/>"#,
+        r#"<button role={role} aria-selected="true">"News"</button>"#,
+        r#"<button aria-selected={selected}>"News"</button>"#,
+        r#"<div role="note" aria-live="polite">"Heads up"</div>"#,
+        r#"<td aria-selected="true">"Seat 12"</td>"#,
+    ] {
+        assert!(hints(source).is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn custom_field_values_and_wrapping_labels_do_not_name_a_div() {
+    for source in [
+        r#"<label>"First name"<span role="textbox"/></label>"#,
+        r#"<label for="n">"First name"</label><div role="textbox" id="n" />"#,
+        r#"<div role="searchbox" contenteditable>"Paris"</div>"#,
+        r#"<div role="combobox" aria-expanded="false" aria-controls="cities">"Paris"</div>"#,
+        r#"<button role="combobox" aria-expanded="false" aria-controls="cities">"Paris"</button>"#,
+        r#"<label><span><button role="combobox" aria-expanded="false" aria-controls="cities">"Paris"</button></span></label>"#,
+        r#"<label><meter value="0.9">"90%"</meter></label>"#,
+    ] {
+        assert_eq!(hints(source), ["a11y/form-label"], "{source}");
+    }
+    for source in [
+        r#"<div role="textbox" aria-labelledby="name" contenteditable>"Ana"</div>"#,
+        r#"<label for="city">"City"</label><button id="city" role="combobox" aria-expanded="false" aria-controls="cities">"Paris"</button>"#,
+        r#"<label>"City"<button role="combobox" aria-expanded="false" aria-controls="cities">"Paris"</button></label>"#,
+        r#"<label>"Speed"<button role="slider" aria-valuenow="50">"50"</button></label>"#,
+        r#"<label>"Search"<input type="search"/></label>"#,
+        r#"<div role="textbox" aria_label={name}/>"#,
+        r#"<div role="listbox" aria-labelledby="cities"/>"#,
+        r#"<div role="option" aria-selected="true">{city}</div>"#,
+        r#"<button role="switch" aria-checked="true">"Dark mode"</button>"#,
+        r#"<div role="checkbox" aria-checked="true"><span>"Save"</span></div>"#,
+        r#"<shop-field role="textbox"/>"#,
+    ] {
+        assert!(hints(source).is_empty(), "{source}");
+    }
+    for source in [
+        r#"<div role="switch" aria-checked="true"/>"#,
+        r#"<div role="dialog"><h2>"Confirm"</h2></div>"#,
+        r#"<div role="listbox"><div role="option" aria-selected="true">"Blue"</div></div>"#,
+        r#"<div role="tab"><svg aria-hidden="true"/></div>"#,
+    ] {
+        assert_eq!(hints(source), ["a11y/widget-name"], "{source}");
+    }
+}
+
+#[test]
+fn explicit_form_and_table_names_follow_the_published_aria_version() {
+    for source in [
+        r#"<div role="table"></div>"#,
+        r#"<form role="form"></form>"#,
+        r#"<div role="future form"></div>"#,
+    ] {
+        let result = check(source);
+        let names = result
+            .warnings
+            .iter()
+            .filter(|w| w.title == "a11y/widget-name")
+            .collect::<Vec<_>>();
+        assert_eq!(names.len(), 1, "{source}");
+        assert!(
+            names[0].message.contains("1.2") && names[0].message.contains("1.3 draft"),
+            "{source}"
+        );
+    }
+    for source in [
+        r#"<form></form>"#,
+        r#"<table><tr><td>"1"</td></tr></table>"#,
+        r#"<table role="table"><caption>"Orders"</caption></table>"#,
+        r#"<div role="table" aria-label="Orders"></div>"#,
+        r#"<form role="form" aria-labelledby="search"></form>"#,
+        r#"<div role="form" aria-label={label}></div>"#,
+    ] {
+        assert!(
+            !hints(source).iter().any(|h| h == "a11y/widget-name"),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn static_active_descendant_needs_a_focus_path() {
+    assert_eq!(
+        hints(r#"<div role="listbox" aria-label="Size" aria-activedescendant="first"/>"#),
+        ["a11y/active-descendant-focus"]
+    );
+    for source in [
+        r#"<div tabindex="-1" role="listbox" aria-label="Size" aria-activedescendant="first"/>"#,
+        r#"<div contenteditable role="textbox" aria-label="City" aria-activedescendant="first"/>"#,
+        r#"<input role="combobox" aria-label="City" aria-expanded="true" aria-controls="cities" aria-activedescendant="first"/>"#,
+        r#"<div role="listbox" aria-label="Size" tabindex={focus} aria-activedescendant="first"/>"#,
+        r#"<div role="listbox" aria-label="Size" aria-activedescendant={active}/>"#,
+    ] {
+        assert!(hints(source).is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn selected_host_overrides_and_suppression_are_local() {
+    for source in [
+        r#"<button role="heading" aria-level="2">"Continue"</button>"#,
+        r#"<h2 role="button" tabindex="0">"Continue"</h2>"#,
+        r#"<textarea role="note" aria-label="Comments"/>"#,
+    ] {
+        assert_eq!(hints(source), ["a11y/role-override"], "{source}");
+    }
+    for source in [
+        r#"<h2><button>"Continue"</button></h2>"#,
+        r#"<h2 role="tab" aria-selected="true">"Home"</h2>"#,
+        r#"<h2 role="doc-subtitle">"Tools"</h2>"#,
+        r#"<button role="link">"Details"</button>"#,
+        r#"<button _a11y_ok role="heading" aria-selected="true">"Continue"</button>"#,
+        r#"<aside hidden><button aria-selected="true">"News"</button></aside>"#,
+    ] {
+        assert!(hints(source).is_empty(), "{source}");
+    }
+    let root = parse_str(
+        r#"<button aria-checked="true" aria-selected="true" aria-sort="ascending">"Save"</button>"#,
+    )
+    .unwrap();
+    let result = validate_bounded(&root, 2);
+    assert!(result.limit_reached);
+    assert_eq!(result.validation.warnings.len(), 2);
+}
+
+#[test]
 fn malformed_aria_input_is_a_diagnostic_even_at_utf8_boundaries() {
     for source in [
         r#"<div role="🛸"/>"#,
+        r#"<div role="doc-abé"/>"#,
+        r#"<div role="graphics-abé"/>"#,
         r#"<div aria_="x"/>"#,
         r#"<div aria_à漢字="x"/>"#,
     ] {
@@ -623,6 +866,7 @@ fn page_language_requires_a_nonempty_tag() {
 fn plain_label_must_survive_an_accessible_name_override() {
     for source in [
         r#"<button aria-label="Send message">"Save"</button>"#,
+        r#"<button role="future button" aria-label="Submit">"Save"</button>"#,
         r#"<a href="/basket" aria_label="Checkout">"View cart"</a>"#,
         r#"<details><summary aria-label="More">"Shipping"</summary></details>"#,
     ] {
@@ -630,6 +874,9 @@ fn plain_label_must_survive_an_accessible_name_override() {
     }
     for source in [
         r#"<button aria-label="Next item">"Next…"</button>"#,
+        r#"<button role="combobox" aria-label="City" aria-expanded="false" aria-controls="cities">"Paris"</button>"#,
+        r#"<button role="future slider" aria-label="Volume" aria-valuenow="50">"Medium"</button>"#,
+        r#"<button role={kind} aria-label="City">"Paris"</button>"#,
         r#"<button aria-label="Open your résumé">"RÉSUMÉ"</button>"#,
         r#"<button aria-label="Close">"×"</button>"#,
         r#"<button aria-label="Bold">"B"</button>"#,

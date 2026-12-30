@@ -4412,7 +4412,10 @@ fn collect_accessibility(
                 controlled_ids.extend(id.split_ascii_whitespace().map(str::to_owned));
             }
 
-            if static_attr_value(el, "role").as_deref() == Some("listbox")
+            if static_attr_value(el, "role")
+                .as_deref()
+                .and_then(proa_dsl::consolidate::accessibility::first_recognized_role)
+                == Some("listbox")
                 && !bool_attr_present(el, "_a11y_ok")
             {
                 listboxes.push(ListboxAccessibility {
