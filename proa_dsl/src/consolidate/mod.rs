@@ -2163,20 +2163,6 @@ fn aria_constraint(attr: &str, value: &str, attrs: &ElementAttrs) -> Option<&'st
     }
 }
 
-/// Use the [BCP 47 grammar (RFC 5646 §2.1)](https://www.rfc-editor.org/rfc/rfc5646.html#section-2.1)
-/// to rule out impossible subtag shapes such as `en_US`. The [HTML `lang` attribute](https://html.spec.whatwg.org/multipage/dom.html#attr-lang)
-/// supports [WCAG 3.1.1 Language of Page](https://www.w3.org/TR/WCAG22/#language-of-page)
-/// and [SC 3.1.2 Language of Parts](https://www.w3.org/TR/WCAG22/#language-of-parts).
-/// Registry membership and language detection require separate checks.
-fn plausible_language_tag(tag: &str) -> bool {
-    let mut parts = tag.split('-');
-    let first = parts.next().unwrap_or_default();
-    ((2..=8).contains(&first.len())
-        || (matches!(first, "i" | "I" | "x" | "X") && tag.contains('-')))
-        && first.bytes().all(|b| b.is_ascii_alphabetic())
-        && parts.all(|p| (1..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric()))
-}
-
 /// Subset of the [HTML-AAM §3.5 role mappings](https://www.w3.org/TR/html-aam-1.0/#html-element-role-mappings)
 /// used to flag [redundant roles](https://www.w3.org/TR/html-aria/#avoid-specifying-redundant-roles).
 fn implicit_role(tag: &str, attrs: &ElementAttrs) -> Option<&'static str> {
@@ -2600,46 +2586,11 @@ fn validate_a11y(
         }
     }
 
-    // -------------------------------------------------------------------
-    // WCAG 3.1.1 https://www.w3.org/TR/WCAG22/#language-of-page
-    // HTML defines the empty string as an unknown language.
-    // https://html.spec.whatwg.org/multipage/dom.html#attr-lang
-    // -------------------------------------------------------------------
-    if tag == "html"
-        && (!attrs.has("lang")
-            || attrs
-                .static_value("lang")
-                .is_some_and(|v| !plausible_language_tag(v)))
-    {
-        warnings.push(emit_warning(
-            attrs
-                .static_value_and_span("lang")
-                .map_or(span, |(_, value)| value),
-            "a11y: missing or malformed html language",
-            &warning_message(
-                "a11y: <html> needs a valid language tag in `lang`",
-                "add lang=\"en\" (or the appropriate BCP 47 language tag)",
-                "WCAG 3.1.1",
-            ),
-        ));
-        if errors.exhausted() {
-            return;
-        }
-    } else if tag != "html" {
-        // HTML permits lang="" to mark an unknown language. A declared
-        // language change still needs a usable BCP 47 tag for pronunciation.
-        // https://www.w3.org/TR/WCAG22/#language-of-parts
-        if let Some((lang, span)) = attrs.static_value_and_span("lang") {
-            if !lang.is_empty() && !plausible_language_tag(lang) {
-                warnings.push(emit_warning(
-                    span,
-                    "a11y: malformed language of a passage",
-                    &warning_message(
-                        "a11y: malformed `lang` on this passage",
-                        "use a BCP 47 language tag such as lang=\"pt-BR\"",
-                        "WCAG 3.1.2, RFC 5646 §2.1",
-                    ),
-                ));
+    if !warnings.exhausted() {
+        if let Some(finding) = accessibility::language(el) {
+            warnings.push(finding.warning());
+            if warnings.exhausted() {
+                return;
             }
         }
     }

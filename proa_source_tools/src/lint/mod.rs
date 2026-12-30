@@ -4386,6 +4386,20 @@ fn lint_template_accessibility(
             "add `aria-controls` on the input/button that controls this listbox, or make the listbox itself focusable with keyboard handling",
         );
     }
+
+    if let Some(span) = accessibility::missing_title(&root.nodes) {
+        push_expr_diag_with_severity(
+            path,
+            SpanOrigin::Macro(inv),
+            diagnostics,
+            suppressions,
+            span,
+            Severity::Info,
+            "a11y/missing-title",
+            "this document appears to be missing a <title>",
+            "For a standalone page, add a descriptive <title> in <head> to identify the browser tab (WCAG 2.4.2).",
+        );
+    }
 }
 
 struct ListboxAccessibility {
@@ -4462,6 +4476,21 @@ fn lint_element_correctness(
         );
     }
 
+    if inv.dialect == MacroDialect::Html {
+        if let Some(finding) = proa_dsl::consolidate::accessibility::language(el) {
+            push_expr_diag_with_severity(
+                path,
+                SpanOrigin::Macro(inv),
+                diagnostics,
+                suppressions,
+                finding.span,
+                Severity::Info,
+                finding.code,
+                finding.message,
+                finding.help,
+            );
+        }
+    }
     let mut seen = HashSet::new();
     for attr in &el.attrs {
         let name = attr_name(attr);

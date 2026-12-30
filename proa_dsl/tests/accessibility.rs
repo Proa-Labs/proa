@@ -106,6 +106,8 @@ fn svg_titles_name_their_direct_parent_only() {
     for source in [
         r#"<svg><g role="img"><title>"Sales"</title><rect width="4" height="9"/></g></svg>"#,
         r#"<svg role="img"><><title>{label}</title></></svg>"#,
+        r#"<svg role="img"><TITLE>"Map"</TITLE></svg>"#,
+        r#"<SVG role="img"><Title>"Map"</Title></SVG>"#,
         r#"<svg role="img" aria-label="Sales"><text>"40"</text></svg>"#,
     ] {
         assert!(hints(source).is_empty(), "{source}");
@@ -113,6 +115,7 @@ fn svg_titles_name_their_direct_parent_only() {
     for source in [
         r#"<svg role="img"><text>"40"</text></svg>"#,
         r#"<svg role="img"><g><title>"Section"</title></g></svg>"#,
+        r#"<SVG><FOREIGNOBJECT><div role="img"><title>"HTML"</title></div></FOREIGNOBJECT></SVG>"#,
         r#"<svg><g role="img"><path d="M0 0"/></g></svg>"#,
     ] {
         assert_eq!(hints(source), ["a11y/image-name"], "{source}");
@@ -830,6 +833,169 @@ fn aria_tables_distinguish_lists_states_and_native_semantics() {
             "{source}"
         );
     }
+}
+
+#[test]
+fn languages_distinguish_registered_primaries_from_words_and_misspellings() {
+    for bad in ["dutch", "English", "invalid", "em-US", "eng", "zz", "qzz"] {
+        let source = format!(r#"<html lang="{bad}"><p lang="{bad}">"Hello"</p></html>"#);
+        assert_eq!(
+            hints(&source),
+            ["a11y/page-language", "a11y/passage-language"],
+            "{source}"
+        );
+        let result = check(&source);
+        assert!(
+            result.warnings.iter().all(|w| w.message.contains("IANA")),
+            "{source}"
+        );
+    }
+    for good in [
+        "en",
+        "FR",
+        "pt-BR",
+        "fr-CH",
+        "zh-Hant-TW",
+        "zh-cmn-Hans-CN",
+        "es-419",
+        "sl-rozaj-biske-1994",
+        "de-CH-1901",
+        "es-u-nu-latn",
+        "en-a-aaa-B-bb-x-1",
+        "en-0-foo",
+        "de-x-phonebk",
+        "X-company",
+        "qaa",
+        "qtz",
+        "und",
+        "mul",
+        "zxx",
+        "yue",
+        "tlh",
+        "en-GB",
+        "qaa-Qaaa-QM",
+        "qtz-Qabx-XZ-x-priv",
+        "es-001",
+        "en-US-u-ca-gregory",
+        "sgn-ase",
+        "zh-yue-Hant-HK",
+        "de-1901-x-1901",
+        "i-lux",
+        "I-DEFAULT",
+        "en-GB-oed",
+        "sgn-BE-FR",
+        "iw",
+    ] {
+        let source = format!(r#"<html lang="{good}"><p lang="{good}">"Hello"</p></html>"#);
+        assert!(check(&source).warnings.is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn unknown_subtags_name_the_part_to_correct() {
+    for (tag, reason) in [
+        ("en-UK", "region"),
+        ("en-Fake", "script"),
+        ("en-cmn", "extended language"),
+        ("en-bogus", "variant"),
+    ] {
+        let source = format!(r#"<html lang="{tag}"></html>"#);
+        let result = check(&source);
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|w| w.title == "a11y/page-language" && w.message.contains(reason)),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn language_checks_do_not_disappear_in_initially_hidden_panels() {
+    for wrapper in [
+        "section hidden",
+        "div inert",
+        r#"div aria-hidden="true""#,
+        "template",
+    ] {
+        let tag = wrapper.split_whitespace().next().unwrap();
+        let source = format!(r#"<{wrapper}><p lang="en_US">"Hello"</p></{tag}>"#);
+        assert_eq!(hints(&source), ["a11y/passage-language"], "{source}");
+    }
+    let result = check(r#"<html lang="de-1901-1901"><p lang="en-a-xa-A-xb">"Hello"</p></html>"#);
+    assert_eq!(result.warnings.len(), 2);
+    for warning in result.warnings {
+        assert!(warning.message.contains("repeated") && warning.message.contains("§2.2.9"));
+    }
+}
+
+#[test]
+fn language_extensions_use_distinct_case_insensitive_singletons() {
+    for key in ('a'..='z').chain('0'..='9') {
+        let upper = key.to_ascii_uppercase();
+        let source = format!(r#"<p lang="de-{upper}-foo">"Hallo"</p>"#);
+        assert!(hints(&source).is_empty(), "{source}");
+        let repeated = format!(r#"<p lang="de-{key}-foo-{upper}-bar">"Hallo"</p>"#);
+        if key == 'x' {
+            assert!(hints(&repeated).is_empty(), "{repeated}");
+        } else {
+            assert_eq!(hints(&repeated), ["a11y/passage-language"], "{repeated}");
+        }
+    }
+}
+
+#[test]
+fn languages_reject_malformed_subtags_without_guessing_at_runtime_values() {
+    for bad in [
+        "#1",
+        "en_US",
+        "-en",
+        " fr",
+        "it ",
+        "es--419",
+        "en-",
+        "Français",
+        "a",
+        "i-madeup",
+        "x",
+        "x-",
+        "en-x",
+        "es-4",
+        "en-a",
+        "en-U-X-test",
+        "en-US-GB",
+        "en-US-Latn",
+        "en-abcd-12",
+        "en-abc-deu-fra-xyz",
+        "de-1a9",
+        "de-1901-1901",
+        "sl-rozaj-ROZAJ",
+        "zh-cmn-yue",
+        "en-UK",
+        "en-998",
+        "en-Qaby",
+        "en-Fake-GB",
+        "en-fakefoo",
+        "en-cmn",
+        "zh-漢字",
+        "en-123456789",
+        "en-a-test-A-test",
+        "de-0-foo-0-bar",
+    ] {
+        let source = format!(r#"<p lang="{bad}">"Hello"</p>"#);
+        assert_eq!(hints(&source), ["a11y/passage-language"], "{source}");
+    }
+    assert_eq!(hints(r#"<html lang></html>"#), ["a11y/page-language"]);
+    assert!(hints(r#"<html lang={locale}><p lang>{text}</p></html>"#).is_empty());
+    assert_eq!(
+        hints(r#"<html _a11y_ok lang="English"><p lang="eng">"Hello"</p></html>"#),
+        ["a11y/passage-language"]
+    );
+    let root = parse_str(r#"<html><p lang="English">"Hello"</p></html>"#).unwrap();
+    let limited = validate_bounded(&root, 1);
+    assert!(limited.limit_reached);
+    assert_eq!(limited.validation.warnings.len(), 1);
 }
 
 #[test]

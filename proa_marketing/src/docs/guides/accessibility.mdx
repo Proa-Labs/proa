@@ -284,6 +284,38 @@ proa::html_sync! {
 
 The button stays outside the hidden backdrop. For older versions of Proa, write `<div class="backdrop" aria-hidden="true"></div>` explicitly. [HTML void elements](https://html.spec.whatwg.org/multipage/syntax.html#void-elements) such as `img` and `input` never take an end tag.
 
+### Page titles and languages
+
+A title helps someone find a tab again. A screen reader can use the page language to choose a voice, then switch pronunciation for a passage in another language.
+
+```rust
+html_sync! {
+    <html lang="en">
+        <head>
+            <title>"Train times to Brussels"</title>
+        </head>
+        <body>
+            <h1>"Train times to Brussels"</h1>
+            <p>
+                "Look for "
+                <span lang="nl">"Brussel-Zuid"</span>
+                " on the departure board."
+            </p>
+        </body>
+    </html>
+}
+```
+
+Use `lang="en"` for English and `lang="nl"` for Dutch. Writing `lang="English"` on `<html>` triggers `a11y/page-language`. Writing `lang="dutch"` on the span triggers `a11y/passage-language`. A regional code uses a hyphen, as in `en-GB`. A passage can inherit the page language by leaving out `lang`. An empty `lang=""` explicitly marks its language as unknown.
+
+Proa checks literal tags against [BCP 47](https://www.rfc-editor.org/rfc/rfc5646.html#section-2.2.9) and a bundled [IANA registry](https://www.iana.org/assignments/language-subtag-registry/language-subtag-registry). Builds work offline. If the registry added your code recently, check it against the latest file. Proa accepts grandfathered and private-use tags. It skips dynamic values, recommended variant prefixes and the meaning of extensions. Check that the language matches the text and listen to the result.
+
+A language warning can flag invalid HTML even when pronunciation is unaffected. For example, `en-US-GB` specifies two regions. A screen reader may still recognize English. Proa also checks tags on empty elements and panels that can appear later.
+
+Run `proa lint --min-severity info src` for `a11y/missing-title`. It looks for a complete `<html>` document without an HTML `<title>`. A title in an SVG names the graphic. With scripting enabled, a browser treats `<noscript>` content as text, so a slot there cannot supply the title. Titles inside inert templates and ordinary SVG or MathML content do not name the page. A browser reads everything after an HTML [`<plaintext>` start tag](https://html.spec.whatwg.org/multipage/parsing.html#plaintext-state) as text, even an apparent closing tag. A later `<title>` cannot name the tab.
+
+Proa skips the hint when a Rust slot could supply an HTML title. Examples include `{cx.head()}` and even `<p>{name}</p>`. This rule also applies where HTML resumes inside SVG `foreignObject`, `desc` or `title` elements. Slots inside an inert `<template>` or after an HTML `<plaintext>` start tag cannot supply the title. Check the tab name after rendering and navigation. [HTML also allows a title supplied by another protocol](https://html.spec.whatwg.org/multipage/semantics.html#the-title-element), such as the subject of an email.
+
 ## Test the rendered page
 
 Try this on the guide you’re reading. From the top of the page, press Tab to reveal “Skip to main content”. Press Enter to focus the article title, then Tab again to reach the first article action. In Safari on Mac you may need [Option-Tab](https://support.apple.com/guide/safari/keyboard-shortcuts-and-gestures-cpsh003/mac). The link lets you skip the header, sidebar and page outline. This is one way to meet [WCAG 2.4.1 Bypass Blocks](https://www.w3.org/TR/WCAG22/#bypass-blocks), described in [Technique G1](https://www.w3.org/WAI/WCAG22/Techniques/general/G1).

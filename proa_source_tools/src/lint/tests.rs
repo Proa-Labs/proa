@@ -1928,6 +1928,366 @@ impl<B: WriteBuf> WebRenderSync<::proa_core::NoLoader, B> for Page {
 }
 
 #[test]
+fn page_checks_point_to_language_values_and_complete_documents_only() {
+    let source = r#"fn render() {
+    html_sync! {
+        <html lang="English">
+            <head><meta charset="utf-8" /></head>
+            <body><p lang="zz">"Hello"</p></body>
+        </html>
+    };
+    html! { <html lang="en"><h1>"No title"</h1></html> };
+    xml_sync! { <html lang="English"><p lang="zz" /></html> };
+}"#;
+    let diagnostics = lint_file(Path::new("sample.rs"), source);
+    let mut hints = diagnostics
+        .iter()
+        .filter(|d| d.code.starts_with("a11y/"))
+        .map(|d| (d.line, d.column, d.code, d.severity))
+        .collect::<Vec<_>>();
+    hints.sort_by_key(|d| (d.0, d.1));
+    assert_eq!(
+        hints,
+        [
+            (3, 10, "a11y/missing-title", Severity::Info),
+            (3, 20, "a11y/page-language", Severity::Info),
+            (5, 27, "a11y/passage-language", Severity::Info),
+            (8, 14, "a11y/missing-title", Severity::Info),
+        ]
+    );
+}
+
+#[test]
+fn text_only_fallback_content_cannot_supply_a_document_title() {
+    // Check the HTML parser's scripting-enabled mode. In a template where
+    // a real head slot can supply a title, it still takes precedence.
+    for element in [
+        "noscript",
+        "xmp",
+        "noframes",
+        "noembed",
+        "plaintext",
+        "NOSCRIPT",
+    ] {
+        for fallback in ["{fallback}", r#"<title>"Fallback"</title>"#] {
+            let body = format!("<body><{element}>{fallback}</{element}></body>");
+            for (head, missing) in [("<head/>", true), ("<head>{cx.head()}</head>", false)] {
+                let source = format!(
+                    r#"fn render() {{ html_sync! {{ <html lang="en">{head}{body}</html> }}; }}"#
+                );
+                let diagnostics = lint_file(Path::new("sample.rs"), &source);
+                assert_eq!(
+                    diagnostics.iter().any(|d| d.code == "a11y/missing-title"),
+                    missing,
+                    "{source}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn plaintext_consumes_the_rest_of_the_document_even_across_elements() {
+    for (content, missing) in [
+        (
+            r#"<plaintext>"Notes"</plaintext><title>"Ignored"</title>"#,
+            true,
+        ),
+        (
+            r#"<section><><article><PLAINTEXT /></article></></section>{later}"#,
+            true,
+        ),
+        (
+            r#"<template><title>"Hidden"</title><plaintext /></template><title>"Later"</title>"#,
+            true,
+        ),
+        (
+            r#"<svg><foreignObject><plaintext /></foreignObject></svg><title>"Later"</title>"#,
+            true,
+        ),
+        (
+            r#"<math><mtext><plaintext /></mtext></math><title>"Later"</title>"#,
+            true,
+        ),
+        (r#"<title>"Earlier"</title><plaintext />"#, false),
+        (r#"{cx.head()}<plaintext />"#, false),
+        (
+            r#"<textarea><plaintext /></textarea><title>"Page"</title>"#,
+            false,
+        ),
+        (
+            r#"<template><title><plaintext /></title></template><title>"Page"</title>"#,
+            false,
+        ),
+        (r#"<svg><plaintext /></svg><title>"Page"</title>"#, false),
+        (
+            r#"<math><mrow><plaintext /></mrow></math><title>"Page"</title>"#,
+            false,
+        ),
+        (
+            r#"<math><annotation-xml encoding={kind}><plaintext /></annotation-xml></math><title>"Page"</title>"#,
+            false,
+        ),
+    ] {
+        let source = format!(
+            r#"fn render() {{ html_sync! {{ <html lang="en"><body>{content}</body></html> }}; }}"#
+        );
+        assert_eq!(
+            lint_file(Path::new("sample.rs"), &source)
+                .iter()
+                .any(|d| d.code == "a11y/missing-title"),
+            missing,
+            "{content}"
+        );
+    }
+}
+
+#[test]
+fn dynamic_math_annotations_can_use_either_parsing_mode() {
+    for (inside, after, missing) in [
+        // In MathML the first element does not consume the following SVG.
+        (
+            r#"<plaintext /><svg><foreignObject><title>"Page"</title></foreignObject></svg>"#,
+            "",
+            false,
+        ),
+        // The HTML path has no title, even without plaintext.
+        (
+            r#"<textarea><mtext><title>"Page"</title></mtext></textarea>"#,
+            "",
+            false,
+        ),
+        (r#"<title>"Page"</title><plaintext />"#, "", false),
+        (r#"<plaintext /><title>"Page"</title>"#, "", true),
+        (r#"<svg><title>"Graphic"</title></svg>"#, "", true),
+        // Both modes return to HTML here, so no later title can be parsed.
+        (
+            r#"<svg><foreignObject><plaintext /></foreignObject></svg>"#,
+            r#"<title>"Later"</title>"#,
+            true,
+        ),
+        // Only the MathML path enters plaintext. HTML can still supply the title.
+        (
+            r#"<textarea><mtext><plaintext /></mtext></textarea>"#,
+            r#"<title>"Later"</title>"#,
+            false,
+        ),
+        // The same inner annotation can appear in a template in just one mode.
+        (
+            r#"<template><mtext><math><annotation-xml encoding={inner}><title>"Page"</title></annotation-xml></math></mtext></template>"#,
+            "",
+            false,
+        ),
+    ] {
+        let source = format!(
+            r#"fn render() {{ html_sync! {{
+                <html lang="en"><body><math><annotation-xml encoding={{kind}}>
+                    {inside}
+                </annotation-xml></math>{after}</body></html>
+            }}; }}"#
+        );
+        assert_eq!(
+            lint_file(Path::new("sample.rs"), &source)
+                .iter()
+                .any(|d| d.code == "a11y/missing-title"),
+            missing,
+            "{inside} then {after}"
+        );
+    }
+}
+
+#[test]
+fn nested_dynamic_encodings_still_find_the_innermost_title() {
+    // Both modes reach each inner annotation. Rechecking both paths from
+    // scratch would visit the innermost element over 16 million times.
+    let open = "<math><annotation-xml encoding={kind}>".repeat(24);
+    let close = "</annotation-xml></math>".repeat(24);
+    for (inside, expected) in [(r#"<title>"Page"</title>"#, 0), ("", 1)] {
+        let source = format!(
+            r#"fn render() {{ html_sync! {{ <html lang="en">{open}{inside}{close}</html> }}; }}"#
+        );
+        assert_eq!(
+            lint_file(Path::new("sample.rs"), &source)
+                .iter()
+                .filter(|d| d.code == "a11y/missing-title")
+                .count(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn foreign_titles_are_distinct_from_titles_in_embedded_html() {
+    for (inside, missing) in [
+        (r#"<svg><g><title>"Graphic"</title></g></svg>"#, true),
+        (
+            r#"<svg><foreignObject><title>"Page"</title></foreignObject></svg>"#,
+            false,
+        ),
+        (
+            r#"<SVG><FOREIGNOBJECT>{panel}</FOREIGNOBJECT></SVG>"#,
+            false,
+        ),
+        (r#"<svg><desc><title>"Page"</title></desc></svg>"#, false),
+        (r#"<svg><title><title>"Page"</title></title></svg>"#, false),
+        (
+            r#"<svg><foreignObject><svg><title>"Graphic"</title></svg></foreignObject></svg>"#,
+            true,
+        ),
+        (
+            r#"<math><mrow><title>"Formula"</title></mrow></math>"#,
+            true,
+        ),
+        (
+            r#"<math><mtext><title>"Page"</title></mtext></math>"#,
+            false,
+        ),
+        (r#"<math><mi>{panel}</mi></math>"#, false),
+        (
+            r#"<math><mtext><mglyph><title>"Formula"</title></mglyph></mtext></math>"#,
+            true,
+        ),
+        (
+            r#"<math><ms><MALIGNMARK><title>"Formula"</title></MALIGNMARK></ms></math>"#,
+            true,
+        ),
+        (
+            r#"<math><mn><mglyph><mi><title>"Page"</title></mi></mglyph></mn></math>"#,
+            false,
+        ),
+        (
+            r#"<math><mo><span><mglyph><title>"Page"</title></mglyph></span></mo></math>"#,
+            false,
+        ),
+        (
+            r#"<math><annotation-xml encoding="text/html"><title>"Page"</title></annotation-xml></math>"#,
+            false,
+        ),
+        (
+            r#"<math><annotation-xml encoding="application/xml"><title>"Formula"</title></annotation-xml></math>"#,
+            true,
+        ),
+        (
+            r#"<math><semantics><mi>"x"</mi><annotation-xml encoding="SVG1.1"><svg><foreignObject><title>"Page"</title></foreignObject></svg></annotation-xml></semantics></math>"#,
+            false,
+        ),
+        (
+            r#"<math><annotation-xml encoding="MathML-Presentation"><mtext><title>"Page"</title></mtext></annotation-xml></math>"#,
+            false,
+        ),
+        (
+            r#"<math><annotation-xml encoding="MathML-Presentation"><annotation-xml encoding="text/html"><title>"Page"</title></annotation-xml></annotation-xml></math>"#,
+            false,
+        ),
+        (r#"<svg><title>{label}</title></svg>"#, false),
+    ] {
+        let source = format!(
+            r#"fn render() {{ html_sync! {{ <html lang="en"><body>{inside}</body></html> }}; }}"#
+        );
+        assert_eq!(
+            lint_file(Path::new("sample.rs"), &source)
+                .iter()
+                .any(|d| d.code == "a11y/missing-title"),
+            missing,
+            "{inside}"
+        );
+    }
+}
+
+#[test]
+fn an_empty_uppercase_title_gets_one_empty_title_hint() {
+    let source =
+        r#"fn render() { html_sync! { <HTML lang="en"><HEAD><TITLE>" "</TITLE></HEAD></HTML> }; }"#;
+    let diagnostics = lint_file(Path::new("sample.rs"), source);
+    let titles: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.code.ends_with("-title"))
+        .map(|d| d.code)
+        .collect();
+    assert_eq!(titles, ["a11y/empty-title"]);
+}
+
+#[test]
+fn hidden_panels_are_checked_for_language_even_before_they_are_revealed() {
+    let source = r#"fn render() {
+        html! {
+            <div hidden><p lang="en_US">"Hello"</p></div>
+            <template><p lang="zz">"Other"</p></template>
+            <p lang="en_US" _a11y_ok>"Suppressed"</p>
+        };
+    }"#;
+    let diagnostics = lint_file(Path::new("sample.rs"), source);
+    let lines: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.code == "a11y/passage-language")
+        .map(|d| d.line)
+        .collect();
+    assert_eq!(lines, [3, 4]);
+}
+
+#[test]
+fn document_titles_skip_composition_and_do_not_mistake_graphics_for_pages() {
+    for (markup, missing) in [
+        (r#"<head><meta charset="utf-8" /></head>"#, false),
+        (r#"<body><p>"Fragment"</p></body>"#, false),
+        (
+            r#"<html lang="en"><head>{cx.head()}</head><body>{page}</body></html>"#,
+            false,
+        ),
+        (r#"<html lang="en">{document}</html>"#, false),
+        (r#"<html lang="en"><title></title></html>"#, false),
+        (
+            r#"<HTML lang="en"><head><TITLE>"Trains"</TITLE></head></HTML>"#,
+            false,
+        ),
+        (
+            r#"<html lang="en"><head><TITLE>"Trains"</TITLE></head></html>"#,
+            false,
+        ),
+        (
+            r#"<HTML lang="en"><SVG><title>"Map"</title></SVG></HTML>"#,
+            true,
+        ),
+        (
+            r#"<html lang="en"><head><><title>{title}</title></></head></html>"#,
+            false,
+        ),
+        (
+            r#"<html lang="en"><body><title>"Page"</title></body></html>"#,
+            false,
+        ),
+        (
+            r#"<html lang="en" _a11y_ok><body>"Email"</body></html>"#,
+            false,
+        ),
+        (
+            r#"<html lang="en"><body><svg><title>"Map"</title></svg></body></html>"#,
+            true,
+        ),
+        (
+            r#"<html lang="en"><template><title>"Later"</title></template></html>"#,
+            true,
+        ),
+        (
+            r#"<html lang="en"><template>{panel}</template></html>"#,
+            true,
+        ),
+        (
+            r#"<!DOCTYPE html><><html lang="en"><iframe title="News" src="/" /></html></>"#,
+            true,
+        ),
+    ] {
+        let source = format!("fn render() {{ html_sync! {{ {markup} }}; }}");
+        let diagnostics = lint_file(Path::new("sample.rs"), &source);
+        assert_eq!(
+            diagnostics.iter().any(|d| d.code == "a11y/missing-title"),
+            missing,
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn lint_scans_root_template_blocks_for_unsafe_raw() {
     let source = r#"
 impl<B: WriteBuf> WebRenderSync<::proa_core::NoLoader, B> for Page {

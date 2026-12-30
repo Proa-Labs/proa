@@ -289,6 +289,180 @@ fn inline_style(el: &Element, style: &str, mut hint: impl FnMut(&'static str, &s
     }
 }
 
+/// A standalone [HTML document](https://html.spec.whatwg.org/multipage/semantics.html#the-title-element)
+/// needs a descriptive title for [WCAG 2.4.2](https://www.w3.org/TR/WCAG22/#page-titled).
+/// [ACT 2779a5](https://www.w3.org/WAI/standards-guidelines/act/rules/2779a5/)
+/// looks for an HTML title in the document, even when the head is implicit.
+/// Only hint in source tooling. An email subject or embedding context can
+/// supply the title, and `{cx.head()}` can supply it at render time.
+/// Follow scripting-enabled HTML parsing for fallback content. See
+/// [in head](https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-inhead)
+/// and [in body](https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-inbody).
+/// A slot inside `noscript` supplies text in that mode, never an HTML title.
+/// In the [PLAINTEXT state](https://html.spec.whatwg.org/multipage/parsing.html#plaintext-state),
+/// even closing tags are text. Only an earlier title can name the page.
+/// This check follows the authored tree. It does not model browser recovery
+/// from malformed nesting in foreign content or `select` elements.
+pub(super) fn missing_title(nodes: &[Node]) -> Option<proc_macro2::Span> {
+    // A foreign title normally names a graphic. HTML parsing resumes
+    // inside [integration points](https://html.spec.whatwg.org/multipage/parsing.html#html-integration-point),
+    // including [MathML text](https://html.spec.whatwg.org/multipage/parsing.html#mathml-text-integration-point).
+    #[derive(Clone, Copy)]
+    enum Context {
+        Html,
+        Svg,
+        Math,
+        MathText,
+        Annotation,
+    }
+
+    // The first of these in document order ends the search, even when
+    // it appears inside a fragment or a deeply nested element.
+    #[derive(Clone, Copy)]
+    enum Stop {
+        PossibleTitle,
+        Plaintext,
+    }
+
+    // Nested dynamic annotations can reach the same subtree in both modes.
+    // Cache by node identity in this immutable tree and by template state
+    // to avoid exponential work. The addresses are never dereferenced.
+    type Annotations = HashMap<(*const Element, bool), Option<Stop>>;
+
+    /// The encoding decides whether `annotation-xml` is an
+    /// [HTML integration point](https://html.spec.whatwg.org/multipage/parsing.html#html-integration-point).
+    /// A Rust expression can choose either interpretation at render time.
+    fn dynamic_annotation(
+        el: &Element,
+        in_template: bool,
+        cache: &mut Annotations,
+    ) -> Option<Stop> {
+        let key = (std::ptr::from_ref(el), in_template);
+        if let Some(&stop) = cache.get(&key) {
+            return stop;
+        }
+
+        // Either mode can supply a title. Only stop looking at later
+        // siblings if both modes have irrevocably entered plaintext.
+        let html = search(&el.children, Context::Html, in_template, cache);
+        let math = search(&el.children, Context::Annotation, in_template, cache);
+        let stop = match (html, math) {
+            (Some(Stop::PossibleTitle), _) | (_, Some(Stop::PossibleTitle)) => {
+                Some(Stop::PossibleTitle)
+            }
+            (Some(Stop::Plaintext), Some(Stop::Plaintext)) => Some(Stop::Plaintext),
+            _ => None,
+        };
+        cache.insert(key, stop);
+        stop
+    }
+
+    fn search(
+        nodes: &[Node],
+        context: Context,
+        in_template: bool,
+        cache: &mut Annotations,
+    ) -> Option<Stop> {
+        nodes.iter().find_map(|node| match node {
+            Node::Block(_)
+                if !in_template && matches!(context, Context::Html | Context::MathText) =>
+            {
+                Some(Stop::PossibleTitle)
+            }
+            Node::Fragment(children) => search(children, context, in_template, cache),
+            Node::Element(el) => {
+                let tag = el.name.as_markup_str();
+                let is = |name: &str| tag.eq_ignore_ascii_case(name);
+                // [Tree construction](https://html.spec.whatwg.org/multipage/parsing.html#tree-construction)
+                // switches back to HTML for a MathML text element's immediate
+                // children except mglyph and malignmark. Fragments add no node.
+                let context = match context {
+                    Context::MathText if is("mglyph") || is("malignmark") => Context::Math,
+                    Context::MathText => Context::Html,
+                    other => other,
+                };
+                let child_context = match context {
+                    Context::Svg if is("foreignObject") || is("desc") || is("title") => {
+                        Context::Html
+                    }
+                    Context::Math | Context::Annotation
+                        if ["mi", "mo", "mn", "ms", "mtext"].into_iter().any(is) =>
+                    {
+                        Context::MathText
+                    }
+                    Context::Math | Context::Annotation if is("annotation-xml") => {
+                        let encoding = el.attrs.iter().find(|a| {
+                            super::attr_name(a)
+                                .as_markup_str()
+                                .eq_ignore_ascii_case("encoding")
+                        });
+                        match encoding {
+                            Some(Attribute::Dynamic { .. }) => {
+                                return dynamic_annotation(el, in_template, cache);
+                            }
+                            Some(Attribute::Static { value, .. })
+                                if ["text/html", "application/xhtml+xml"]
+                                    .iter()
+                                    .any(|v| value.value().eq_ignore_ascii_case(v)) =>
+                            {
+                                Context::Html
+                            }
+                            _ => Context::Annotation,
+                        }
+                    }
+                    // An immediate svg child of annotation-xml starts SVG
+                    // regardless of encoding. See [HTML §13.2.6](https://html.spec.whatwg.org/multipage/parsing.html#tree-construction).
+                    Context::Html | Context::Annotation if is("svg") => Context::Svg,
+                    Context::Annotation => Context::Math,
+                    Context::Html if is("math") => Context::Math,
+                    Context::Html if is("plaintext") => return Some(Stop::Plaintext),
+                    // Template titles are inert, but their surrounding markup
+                    // can still switch the tokenizer to plaintext.
+                    Context::Html if is("template") => {
+                        return search(&el.children, Context::Html, true, cache);
+                    }
+                    // Empty titles have a separate diagnostic.
+                    Context::Html if is("title") => {
+                        return (!in_template).then_some(Stop::PossibleTitle);
+                    }
+                    Context::Html
+                        if [
+                            "iframe", "textarea", "style", "script", "noscript", "xmp", "noframes",
+                            "noembed",
+                        ]
+                        .into_iter()
+                        .any(is) =>
+                    {
+                        return None
+                    }
+                    _ => context,
+                };
+                search(&el.children, child_context, in_template, cache)
+            }
+            _ => None,
+        })
+    }
+
+    nodes.iter().find_map(|node| match node {
+        Node::Fragment(children) => missing_title(children),
+        Node::Element(el)
+            if el.name.as_markup_str().eq_ignore_ascii_case("html")
+                && !el.attrs.iter().any(|a| {
+                    super::attr_name(a)
+                        .as_markup_str()
+                        .eq_ignore_ascii_case("-a11y-ok")
+                })
+                && !matches!(
+                    search(&el.children, Context::Html, false, &mut Annotations::new()),
+                    Some(Stop::PossibleTitle)
+                ) =>
+        {
+            Some(el.name.span())
+        }
+        _ => None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
