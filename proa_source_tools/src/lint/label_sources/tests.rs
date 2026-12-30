@@ -34,6 +34,79 @@ fn empty_id_references_point_to_the_attribute_in_html_only() {
 }
 
 #[test]
+fn an_icon_may_supply_a_name_when_the_reference_is_empty() {
+    let icon = |attrs: &str| {
+        hints(&format!(
+            r#"<span id="name"></span><button aria-labelledby="name"><img src="/search.svg" {attrs} /></button>"#
+        ))
+    };
+    for attrs in [r#"alt="""#, r#"alt="Search" role="none""#] {
+        let found = icon(attrs);
+        assert_eq!(found.len(), 1, "{attrs}");
+        assert_eq!(found[0].code, LABEL);
+    }
+    for attrs in [
+        r#"alt="Search""#,
+        r#"alt={label}"#,
+        r#"alt="" title="Search""#,
+        r#"alt="" aria-label="Search""#,
+        r#"alt="" aria-labelledby="outside""#,
+        r#"alt="" aria-label={label}"#,
+        r#"alt="Search" role="none" tabindex="-1""#,
+    ] {
+        assert!(icon(attrs).is_empty(), "{attrs}");
+    }
+}
+
+#[test]
+fn distinguish_a_wrapped_icon_from_a_label_source() {
+    let icon = r#"<span id="x"></span><button aria-labelledby="x"><span class="icon"><img src="/search.svg" alt="" /></span></button>"#;
+    let found = hints(icon);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].code, LABEL);
+    for markup in [
+        icon.replace(r#"alt="""#, r#"alt="Search""#),
+        icon.replace(r#"class="icon""#, r#"title="Search""#),
+        icon.replace("<img", r#"{name}<img"#),
+        icon.replace("<img", r#"<span>"Search"</span><img"#),
+        // A directly referenced hidden node can still supply text.
+        r#"<span id="x" hidden><span aria-hidden="true">"Search"</span></span><button aria-labelledby="x" />"#.to_owned(),
+    ] {
+        assert!(hints(&markup).is_empty(), "{markup}");
+    }
+}
+
+#[test]
+fn a_combobox_needs_a_label_distinct_from_its_current_value() {
+    let menu = r#"<span id="name"></span><button type="button" role="combobox" aria-labelledby="name" aria-controls="fruits" aria-expanded="false">"Apple"</button>"#;
+    for markup in [
+        menu.to_owned(),
+        menu.replace("combobox", "COMBOBOX button"),
+        menu.replace("combobox", "future-role combobox"),
+        menu.replace("<button", "<div")
+            .replace("</button>", "</div>"),
+        menu.replace("<button", "<span")
+            .replace("</button>", "</span>"),
+    ] {
+        let found = hints(&markup);
+        assert_eq!(found.len(), 1, "{markup}");
+        assert_eq!(found[0].code, LABEL);
+    }
+    for markup in [
+        menu.replace("></span>", r#">"Fruit"</span>"#),
+        menu.replace("<button", r#"<label for="fruit">"Fruit"</label><button id="fruit""#),
+        menu.replace("combobox", "button combobox"),
+        menu.replace(r#"role="combobox""#, ""),
+        menu.replace(r#"role="combobox""#, "role={role}"),
+        menu.replace(r#"aria-labelledby="name""#, r#"aria-labelledby="name" aria-label="Fruit""#),
+        menu.replace(r#"aria-labelledby="name""#, r#"aria-labelledby="name external""#),
+        r#"<span id="name"></span><input type="button" value="Apple" role="combobox" aria-labelledby="name" aria-controls="fruits" aria-expanded="false" />"#.to_owned(),
+    ] {
+        assert!(hints(&markup).is_empty(), "{markup}");
+    }
+}
+
+#[test]
 fn defer_to_the_final_tree_if_any_label_might_supply_text() {
     for source in [
         r#"<div hidden id="x">"Title"</div><input aria-labelledby="x" />"#,

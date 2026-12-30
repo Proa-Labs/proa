@@ -6,6 +6,7 @@
 //! type of an embedded resource and the final accessible name.
 
 use super::{attr_name, Attribute, Element, Node};
+use proa_dsl::consolidate::accessibility::{first_recognized_role, presentational_image};
 use proc_macro2::Span;
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
@@ -32,18 +33,32 @@ fn blank(nodes: &[Node], visible_only: bool) -> bool {
     nodes.iter().all(|node| match node {
         Node::Text(s) => s.value().trim().is_empty(),
         Node::Fragment(children) => blank(children, visible_only),
-        Node::Element(el) if visible_only => is(el, "aria-hidden", "true") || empty_source(el),
+        Node::Element(el) if visible_only => {
+            is(el, "aria-hidden", "true") || empty_source(el, true) || decorative_icon(el)
+        }
         _ => false,
     })
 }
 
-// Check only a single layer of obvious containers. A nested component,
-// title or arbitrary child can supply text even if it is initially hidden.
-fn empty_source(el: &Element) -> bool {
+/// A [decorative image](https://www.w3.org/WAI/WCAG22/Techniques/html/H67)
+/// alone cannot name a button. Defer to the missing-alt diagnostic when
+/// the attribute is absent and allow other possible names at runtime.
+fn decorative_icon(el: &Element) -> bool {
+    el.name.as_markup_str().eq_ignore_ascii_case("img")
+        && (presentational_image(el)
+            || (is(el, "alt", "")
+                && ["aria-label", "aria-labelledby", "title"]
+                    .iter()
+                    .all(|key| !text(attr(el, key)))))
+}
+
+// Follow ordinary wrappers when checking a control's own text. For an
+// ID reference, stop at the first child element because even hidden
+// descendants can contribute to the referenced name.
+fn empty_source(el: &Element, visible_only: bool) -> bool {
     ["span", "div", "label", "p", "strong", "em", "small", "svg"]
         .iter()
         .any(|tag| el.name.as_markup_str().eq_ignore_ascii_case(tag))
-        && blank(&el.children, false)
         && [
             "aria-label",
             "aria-labelledby",
@@ -55,6 +70,7 @@ fn empty_source(el: &Element) -> bool {
         ]
         .iter()
         .all(|key| attr(el, key).is_none())
+        && blank(&el.children, visible_only)
 }
 
 /// [HTML §4.10.4](https://html.spec.whatwg.org/multipage/forms.html#the-label-element)
@@ -158,7 +174,7 @@ fn index(nodes: &[Node], ids: &mut Sources) {
                     }
                 }
                 if let Some(Attribute::Static { value, .. }) = attr(el, "id") {
-                    let empty = empty_source(el);
+                    let empty = empty_source(el, false);
                     ids.empty
                         .entry(value.value())
                         .and_modify(|v| *v = false)
@@ -246,6 +262,16 @@ fn needs_label(el: &Element, tag: &str, wrapped: bool, ids: &Sources) -> bool {
                 && !(is(el, "type", "button") && text(attr(el, "value")))
         }
         "img" => !text(attr(el, "alt")),
+        // The text of a [select-only combobox](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/)
+        // is its value. The [combobox role](https://www.w3.org/TR/wai-aria-1.2/#combobox)
+        // needs a separate author-provided name. Keep the native value
+        // fallback for input[type=button] above.
+        "button" | "div" | "span"
+            if matches!(attr(el, "role"), Some(Attribute::Static { value, .. })
+                if first_recognized_role(&value.value()) == Some("combobox")) =>
+        {
+            true
+        }
         "a" if attr(el, "href").is_none() => false,
         "a" | "button" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => blank(&el.children, true),
         "select" | "textarea" | "meter" | "progress" | "iframe" | "object" => true,

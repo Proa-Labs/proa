@@ -85,7 +85,7 @@ html_sync! {
 
 - `a11y/image-button-alt` points to an empty [image button label](https://www.w3.org/WAI/WCAG22/Techniques/html/H36), even if you also supplied an ARIA label. A missing `alt` on an image button is an error.
 - `a11y/image-alt` warns about spaces in place of an alternative. Use an [empty string for decoration](https://www.w3.org/WAI/WCAG22/Techniques/html/H67). A presentational image alone can leave its link, button or heading unnamed.
-- With `proa lint --min-severity info src`, `a11y/empty-label-reference` spots an `aria-labelledby` that points only to empty text elements in the same template. [Hidden text can still name a control](https://www.w3.org/TR/accname-1.2/#computation-steps). Check references to other components in the browser.
+- With `proa lint --min-severity info src`, `a11y/empty-label-reference` spots an `aria-labelledby` that points only to empty text elements in the same template. In a [combobox](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/), a selected value like “Apple” still needs a field name like “Fruit”. [Hidden text can still name a control](https://www.w3.org/TR/accname-1.2/#computation-steps). Check references to other components in the browser.
 - The optional `a11y/object-name` hint uses a literal media type or filename to flag a [potentially unnamed media object](https://www.w3.org/WAI/standards-guidelines/act/rules/8fc3b6/). Fallback text appears only when the map cannot load. Keep equivalent directions available even when the map loads.
 
 ## What Proa checks

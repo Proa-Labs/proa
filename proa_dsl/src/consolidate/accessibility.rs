@@ -48,6 +48,26 @@ fn attr<'a>(el: &'a Element, key: &str) -> Option<&'a Attribute> {
     })
 }
 
+/// Resolve a literal HTML role list in author order, following
+/// [WAI-ARIA 1.2 §4.1](https://www.w3.org/TR/wai-aria-1.2/#introroles)
+/// and [ACT 674b10](https://www.w3.org/WAI/standards-guidelines/act/rules/674b10/).
+/// [ARIA in HTML](https://www.w3.org/TR/html-aria/#el-img) uses `image`
+/// as a synonym of `img`. Return the ARIA 1.2 spelling for both.
+/// The actual accessible role can still
+/// depend on the host element and browser support for extensions.
+pub fn first_recognized_role(value: &str) -> Option<&'static str> {
+    value.split_ascii_whitespace().find_map(|token| {
+        if token.eq_ignore_ascii_case("image") {
+            return Some("img");
+        }
+        super::VALID_ARIA_ROLES
+            .iter()
+            .chain(super::EXTENDED_ARIA_ROLES)
+            .copied()
+            .find(|name| name.eq_ignore_ascii_case(token))
+    })
+}
+
 /// A present, dynamic source can provide text at render time.
 fn has_text(el: &Element, name: &str) -> bool {
     match attr(el, name) {
@@ -315,7 +335,7 @@ fn alternative(el: &Element, tag: &str) -> Option<Finding> {
 /// can restore an image to the accessibility tree. Treat possible focus,
 /// global ARIA or role fallbacks as uncertain. Only ignore a clearly
 /// presentational image when checking the name of its ancestor.
-fn presentational_image(el: &Element) -> bool {
+pub fn presentational_image(el: &Element) -> bool {
     el.name.as_markup_str().eq_ignore_ascii_case("img")
         && value(el, "role").is_some_and(|role| {
             let role = role.trim_ascii();
