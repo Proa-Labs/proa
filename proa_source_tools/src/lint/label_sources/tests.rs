@@ -1,0 +1,131 @@
+// Copyright Proa Labs, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+use super::super::{lint_file, Diagnostic, Path, Severity};
+
+const LABEL: &str = "a11y/empty-label-reference";
+const OBJECT: &str = "a11y/object-name";
+
+fn hints(markup: &str) -> Vec<Diagnostic> {
+    let source = format!("fn example() {{ html_sync! {{ {markup} }}; }}");
+    lint_file(Path::new("test.rs"), &source)
+        .into_iter()
+        .filter(|d| matches!(d.code, LABEL | OBJECT))
+        .collect()
+}
+
+#[test]
+fn empty_id_references_point_to_the_attribute_in_html_only() {
+    let body = r#"<select aria-labelledby="country"><option>"UK"</option></select><span hidden id="country">" "</span>"#;
+    for name in ["html", "html_sync", "xml", "xml_sync"] {
+        let source = format!("fn example() {{ {name}! {{ {body} }}; }}");
+        let found: Vec<_> = lint_file(Path::new("test.rs"), &source)
+            .into_iter()
+            .filter(|d| d.code == LABEL)
+            .collect();
+        if name.starts_with("xml") {
+            assert!(found.is_empty());
+            continue;
+        }
+        assert_eq!(found.len(), 1, "{name}");
+        assert_eq!(found[0].severity, Severity::Info);
+        assert_eq!(found[0].column, source.find("\"country\"").unwrap() + 1);
+    }
+}
+
+#[test]
+fn defer_to_the_final_tree_if_any_label_might_supply_text() {
+    for source in [
+        r#"<div hidden id="x">"Title"</div><input aria-labelledby="x" />"#,
+        r#"<span id="x"></span><span id="y">"City"</span><input aria-labelledby="x y" />"#,
+        r#"<span id="x"></span><input aria-labelledby="x external" />"#,
+        r#"<span id="x">{city}</span><input aria-labelledby="x" />"#,
+        r#"<span id="x"></span><input aria-labelledby={id} />"#,
+        r#"<span id="x"></span><input aria-labelledby="X" />"#,
+        r#"<span id="x"></span><span id="x"></span><input aria-labelledby="x" />"#,
+        r#"<input value="Paris" id="x"/><button aria-labelledby="x" />"#,
+        r#"<span id="x"><img src="pic" alt="Home"/></span><input aria-labelledby="x" />"#,
+        r#"<template><span id="x"></span></template><input aria-labelledby="x" />"#,
+        r#"<span id="x"></span><input aria-labelledby="x" _a11y_ok />"#,
+        r#"<span id="x"></span><button aria-labelledby="x" aria-label="Save" />"#,
+        r#"<span id="x"></span><div inert><input aria-labelledby="x" /></div>"#,
+        r#"<span id="x"></span><input type="hidden" aria-labelledby="x" />"#,
+        r#"<span id="x"></span><span aria-labelledby="x"></span>"#,
+        r#"<span id="x"></span><button aria-labelledby="x">"Save"</button>"#,
+        r#"<span id="x"></span><button aria-labelledby="x"><svg><title>"Home"</title></svg></button>"#,
+        r#"<span id="x"></span><button aria-labelledby="x"><svg aria-label="Find"></svg></button>"#,
+        r#"<label><span id="x"></span><span>{text}</span><input aria-labelledby="x" /></label>"#,
+        r#"<span id="x"></span><a href="/" aria-labelledby="x">"Home"</a>"#,
+        r#"<span id="x"></span><h1 aria-labelledby="x">"Routes"</h1>"#,
+        r#"<span id="x"></span><h1 aria-labelledby="x">{title}</h1>"#,
+        r#"<span id="x"></span><input id="c" aria-labelledby="x" /><label for="c">"City"</label>"#,
+        r#"<span id="x"></span><label>"Name"<input aria-labelledby="x" /></label>"#,
+        r#"<span id="x"></span><input type="submit" value="Save" aria-labelledby="x" />"#,
+        r#"<span id="x"></span><input type="reset" aria-labelledby="x" />"#,
+        r#"<span id="x"></span><input type="button" value={name} aria-labelledby="x" />"#,
+        r#"<span id="x"></span><input type="image" alt="Save" aria-labelledby="x" />"#,
+    ] {
+        assert!(hints(source).is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn report_once_when_every_local_text_label_is_empty() {
+    for source in [
+        r#"<div id="x"></div><input aria-labelledby="x" />"#,
+        r#"<label id="city-label" for="city"></label><input id="city" aria-labelledby="city-label" />"#,
+        r#"<span id="x"></span><label><input aria-labelledby="x" /></label>"#,
+        r#"<label><span id="x"></span><input aria-labelledby="x" /></label>"#,
+        r#"<span id="y"></span><button aria-labelledby="y"><svg></svg></button>"#,
+        // Placeholder text can disappear. It does not repair the empty reference.
+        r#"<span id="x"></span><input placeholder="City" aria-labelledby="x" />"#,
+        r#"<span id="x"></span><h1 aria-labelledby="x"><span aria-hidden="true">"Routes"</span></h1>"#,
+        r#"<div id="x"></div><select aria-labelledby="x" id="d"><option>"UK"</option></select>"#,
+        r#"<><label id="x">" "</label><span id="y" hidden /></><h1 aria_labelledby="x y"></h1>"#,
+        r#"<span id="x"></span><object aria-labelledby="x" data="voice.mp3"></object>"#,
+        r#"<a href="/"><img src="logo" alt="" aria-labelledby="x" /></a><span id="x"></span>"#,
+    ] {
+        let found = hints(source);
+        assert_eq!(found.len(), 1, "{source}");
+        assert_eq!(found[0].code, LABEL);
+    }
+}
+
+#[test]
+fn only_review_likely_media_objects() {
+    for source in [
+        r#"<object data="/voice.mp3"></object>"#,
+        r#"<object data="/film.MP4?download=1" title=""></object>"#,
+        r#"<object data="map.svg#layer"><p>"Map fallback"</p></object>"#,
+        r#"<object type="image/png" data="/media"></object>"#,
+        r#"<OBJECT TYPE="Audio/Ogg; codecs=opus" DATA="/clip"></OBJECT>"#,
+        r#"<object data="cover.webp" aria-label=" "></object>"#,
+        r#"<object data="cover.webp" alt="Red cover"></object>"#,
+    ] {
+        let found = hints(source);
+        assert_eq!(found.len(), 1, "{source}");
+        assert_eq!(found[0].code, OBJECT);
+        assert_eq!(found[0].severity, Severity::Info);
+        assert_eq!(found[0].column, "fn example() { html_sync! { <".len() + 1);
+    }
+    for source in [
+        r#"<object data="/voice.mp3" aria-label="Broadcast"></object>"#,
+        r#"<object data="movie.webm" title={name}></object>"#,
+        r#"<object data="movie.webm" aria-labelledby="outside"></object>"#,
+        r#"<object data={url}></object>"#,
+        r#"<object data="movie.webm" type={mime}></object>"#,
+        r#"<object data="movie.webm" type="text/html"></object>"#,
+        r#"<object type="audio/ogg"></object>"#,
+        r#"<object data="manual.pdf#page=3.jpg"></object>"#,
+        r#"<object data="manual.pdf?file=1.mp3"></object>"#,
+        r#"<object data="x.png" role="presentation"></object>"#,
+        r#"<object data="x.png" _a11y_ok></object>"#,
+        r#"<object data="x.png" style="display: none;"></object>"#,
+        r#"<div style="VISIBILITY: Hidden !important"><object data="x.png"></object></div>"#,
+        r#"<object data="x.png" style={style}></object>"#,
+        r#"<div aria-hidden="true"><object data="x.png"></object></div>"#,
+        r#"<template><object data="x.png"></object></template>"#,
+    ] {
+        assert!(hints(source).is_empty(), "{source}");
+    }
+}

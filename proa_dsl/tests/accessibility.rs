@@ -65,6 +65,105 @@ fn static_dynamic_and_external_name_sources_are_respected() {
 }
 
 #[test]
+fn an_image_submit_button_needs_action_text_even_if_it_has_an_aria_name() {
+    for source in [
+        r#"<input type="image" src="s" alt="" />"#,
+        r#"<input type="ImAgE" src="s" alt="  " aria-label="Search" />"#,
+        r#"<label>"Search"<input type="image" src="s" alt="\t" /></label>"#,
+        r#"<INPUT TYPE="IMAGE" SRC="s" ALT="" />"#,
+    ] {
+        assert_eq!(hints(source), ["a11y/image-button-alt"], "{source}");
+    }
+    let literal = r#"<input type="image" src="s" alt="" />"#;
+    let warning = check(literal)
+        .warnings
+        .into_iter()
+        .find(|w| w.title == "a11y/image-button-alt")
+        .unwrap();
+    assert_eq!(warning.span.start().column, literal.find("\"\"").unwrap());
+    assert_eq!(
+        hints(r#"<img src="s" role="button" tabindex="0" alt=" " />"#),
+        ["a11y/button-name"]
+    );
+    let bare = check(r#"<input type="image" src="s" alt />"#);
+    assert!(bare.errors.iter().any(|e| e.to_string().contains("alt")));
+    assert!(!bare
+        .warnings
+        .iter()
+        .any(|w| w.title == "a11y/image-button-alt"));
+    let absent = check(r#"<input type="image" src="s" />"#);
+    assert!(absent.errors.iter().any(|e| e.to_string().contains("alt")));
+    assert!(!absent.warnings.iter().any(|w| w.title == "a11y/form-label"));
+}
+
+#[test]
+fn distinguish_decorative_images_from_spaces_and_preserve_dynamic_alternatives() {
+    for source in [
+        r#"<img src="flower" alt=" " />"#,
+        r#"<img src="flower" alt=" \t\n" />"#,
+        r#"<IMG SRC="flower" ALT=" " />"#,
+    ] {
+        assert_eq!(hints(source), ["a11y/image-alt"], "{source}");
+    }
+    for source in [
+        r#"<img src="flower" alt="" />"#,
+        r#"<img src="flower" alt="" aria-labelledby="name"/>"#,
+        r#"<img src="flower" alt=" Red rose " />"#,
+        r#"<img src="flower" alt={description} />"#,
+        r#"<img src="flower" alt=" " _a11y_ok />"#,
+        r#"<img src="flower" alt=" " aria-label="Rose" />"#,
+        r#"<img src="flower" alt=" " role="none" />"#,
+        r#"<input type="image" src="s" alt="Search" />"#,
+        r#"<input type="image" src="s" alt={action} />"#,
+        r#"<input type={kind} src="s" alt="" />"#,
+        r#"<input type="image" src="s" alt="" _a11y_ok />"#,
+        r#"<template><input type="image" src="s" alt="" /></template>"#,
+        r#"<div hidden><img src="flower" alt=" " /></div>"#,
+    ] {
+        assert!(hints(source).is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn an_explicitly_decorative_image_does_not_name_its_parent() {
+    let wrapped =
+        check(r#"<a href="/"><><span><img src="s" role="none" alt="Home" /></span></></a>"#);
+    assert!(wrapped
+        .warnings
+        .iter()
+        .any(|warning| warning.title == "a11y/link-name"
+            && warning.message.contains("presentational role")));
+    for (source, expected) in [
+        (
+            r#"<h1><img src="s" role="presentation" alt="Routes" /></h1>"#,
+            "a11y/empty-heading",
+        ),
+        (
+            r#"<a href="/"><img src="s" role="none" alt="Home" /></a>"#,
+            "a11y/link-name",
+        ),
+        (
+            // Both none and presentation left the parent unnamed in
+            // Chromium and triggered axe button-name in all three engines.
+            r#"<button><img src="s" role="none" title="Search" alt="Find" /></button>"#,
+            "a11y/button-name",
+        ),
+    ] {
+        assert_eq!(hints(source), [expected], "{source}");
+    }
+    for source in [
+        r#"<a href="/"><img src="s" role="none" alt="Home" aria-describedby="hint" /></a>"#,
+        r#"<h1><img src="s" role="presentation" tabindex="-1" alt="Start" /></h1>"#,
+        r##"<h1><img src="s" role="presentation" usemap="#map" alt="Routes" /></h1>"##,
+        r#"<h1><img src="s" role={role} alt="Routes" /></h1>"#,
+        r#"<button>"Find"<img src="s" role="none" alt="Search" /></button>"#,
+        r#"<a href="/" aria-label="Home"><img src="s" role="none" alt="Home" /></a>"#,
+    ] {
+        assert!(hints(source).is_empty(), "{source}");
+    }
+}
+
+#[test]
 fn an_image_alternative_names_the_image_itself_with_a_widget_role() {
     for source in [
         r#"<img src="x" role="button" alt="Close" tabindex="0" onclick="close()" onkeydown="key()"/>"#,
