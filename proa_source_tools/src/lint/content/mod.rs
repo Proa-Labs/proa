@@ -59,7 +59,7 @@ pub fn default_targets() -> Vec<TargetDescriptor> {
             .map(|s| format!("proa_core::{s}"))
             .into(),
             methods: vec!["render".into(), "render_send".into()],
-            templates: ["html", "html_sync"]
+            templates: crate::source::HTML_MACROS
                 .map(|s| format!("proa_macros::{s}"))
                 .into(),
             adapters: [

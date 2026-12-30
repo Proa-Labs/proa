@@ -653,9 +653,13 @@ fn line_indentation_column(source: &str, byte: usize) -> usize {
         .count()
 }
 
+/// HTML macros share one grammar across source discovery, Rust visitors
+/// and the default content comparison target.
+pub(crate) const HTML_MACROS: [&str; 3] = ["html", "html_sync", "html_send"];
+
 pub(crate) fn macro_dialect(name: &str) -> Option<MacroDialect> {
     match name {
-        "html" | "html_sync" | "html_send" => Some(MacroDialect::Html),
+        name if HTML_MACROS.contains(&name) => Some(MacroDialect::Html),
         "xml" | "xml_sync" => Some(MacroDialect::Xml),
         "md" | "md_sync" => Some(MacroDialect::Md),
         _ => None,

@@ -2718,11 +2718,7 @@ impl RsjsNamedClientLocalUsageCollector<'_> {
 }
 
 fn parse_rsjs_template_macro(mac: &syn::Macro) -> Option<HtmlRoot> {
-    let dialect = match mac.path.segments.last()?.ident.to_string().as_str() {
-        "html" | "html_sync" => MacroDialect::Html,
-        "xml" | "xml_sync" => MacroDialect::Xml,
-        _ => return None,
-    };
+    let dialect = markup_macro_dialect(&mac.path)?;
     parse_markup_tokens(dialect, mac.tokens.clone()).ok()
 }
 

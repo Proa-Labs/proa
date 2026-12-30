@@ -482,6 +482,47 @@ impl OtherTrait for NotRender {
 }
 
 #[test]
+fn send_template_head_writes_are_detected_in_slots_and_attributes() {
+    let source = r#"
+impl WebRenderSend for SendCard {
+    fn render_send(self, cx: &mut SendWebContext) -> RenderOutcome<impl Future<Output = Result<(), WriteError>> + Send> {
+        html_send! { <section>{cx.head_mut().title("Late")?}</section> };
+        proa::html_send! { <span title={cx.head_mut().description("Late")?} /> };
+        foreign::html_send! { {cx.head_mut().title("Foreign")?} };
+        crate::html_sync! { {cx.head_mut().title("Local")?} };
+        crate::templates::html! { {cx.head_mut().title("Nested")?} };
+        ::proa_macros::html_send! { {cx.head_mut().canonical("/also-late")?} }.render_send(cx)
+    }
+}
+"#;
+    let diagnostics = lint_file(Path::new("card.rs"), source);
+    assert_eq!(
+        codes_at(&diagnostics, "render/head-mutation-in-body"),
+        [4, 5, 7, 8, 9],
+        "{diagnostics:#?}"
+    );
+}
+
+#[test]
+fn send_body_does_not_suggest_switching_to_a_local_sync_template() {
+    let source = r#"
+impl WebRenderSend for SendCard {
+    fn render_send(self, cx: &mut SendWebContext) -> RenderOutcome<impl Future<Output = Result<(), WriteError>> + Send> {
+        html_send! { <p>"Done"</p> }.render_send(cx)
+    }
+}
+"#;
+    let diagnostics = lint_file(Path::new("card.rs"), source);
+    assert!(
+        diagnostics.iter().all(|d| !matches!(
+            d.code,
+            "render/async-unneeded" | "perf/async-html-static-subtree"
+        )),
+        "{diagnostics:#?}"
+    );
+}
+
+#[test]
 fn head_roles_in_suspense_and_inside_a_page_are_errors() {
     let source = r#"
 use crate::components::Card;
