@@ -41,6 +41,22 @@ stack `WriteCursor`. Its preflight rejects output drift, render-path heap
 allocation, loss of static dispatch, or component layout drift. Treat those
 contracts—not a workstation-local point estimate—as the durable evidence.
 
+## Framework request dispatch
+
+```bash
+cargo bench --locked -p proa_bench --bench context_parts_page -- '^framework_request/'
+```
+
+The `framework_request` group measures a dynamic route through `FrameworkBuilder`
+with a plain 204 handler, synchronous SSR, and synchronous SSR with strict CSP.
+The `ssr_strict_csp_resolved` row also calls `with_state(())` before timing to
+model the handler setup that `axum::serve` performs once per connection.
+Each iteration times `runtime.block_on(app.clone().oneshot(request))` through
+response construction. Request setup, body collection and response drop stay
+outside the timer. The preflight checks the status and CSP header, compares
+each SSR body with a direct render, and reports allocation calls and requested
+bytes for one warmed dispatch on the current thread.
+
 ## Streaming and buffer regressions
 
 The remaining Criterion targets isolate implementation behavior within Proa:
