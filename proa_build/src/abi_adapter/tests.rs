@@ -7553,6 +7553,7 @@ fn unsupported_helper_without_a_rust_path_names_its_kind_and_build_record() {
                 construct: "helper `format_total` calls a browser API".to_owned(),
                 help: "call the browser API from an event handler".to_owned(),
                 source_file: None,
+                source_point: None,
                 source_anchor: Some(rsjs_ir::SourceAnchor {
                     start_line: 12,
                     start_column: 5,
@@ -7564,8 +7565,8 @@ fn unsupported_helper_without_a_rust_path_names_its_kind_and_build_record() {
         report.to_string(),
         format!(
             "client helper descriptor abababab (record {}) cannot be compiled for the browser\n\
-             \n  line 12, column 5: helper `format_total` calls a browser API\n    \
-             help: call the browser API from an event handler\n\
+             \nerror[rsjs/unsupported-shape]: helper `format_total` calls a browser API\n   \
+             = note: line 12, column 5\n   = help: call the browser API from an event handler\n\
              \nLines and columns are positions in the source file that defines this client \
              helper.\n\
              This code is valid Rust, so `cargo check` and `proa lint` accept it. Browser code \

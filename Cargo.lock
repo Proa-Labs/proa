@@ -3401,6 +3401,7 @@ name = "proa_build"
 version = "0.3.3"
 dependencies = [
  "object",
+ "proc-macro2",
  "rayon",
  "rsjs_ir",
  "rsjs_transport",
@@ -3411,6 +3412,7 @@ dependencies = [
  "syn 3.0.10",
  "tempfile",
  "thiserror",
+ "unicode-width",
  "windows-sys 0.61.2",
 ]
 

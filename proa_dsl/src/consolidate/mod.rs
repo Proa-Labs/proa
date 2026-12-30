@@ -28,7 +28,6 @@ use crate::parse::{Attribute, Element, HtmlRoot, MarkupName, Node};
 use proc_macro2::TokenStream;
 use quote::quote;
 use std::{cell::Cell, fmt::Write as _};
-#[cfg(not(feature = "no-perf-hints"))]
 use syn::spanned::Spanned;
 use syn::Expr;
 
@@ -94,7 +93,7 @@ impl MarkupDialect {
 
 /// A validation warning, carried as structured data so both consumers can
 /// materialize it their own way: the macro path lowers each warning to a
-/// `#[deprecated(note = "...")]` no-op helper call (via [`Warning::into_tokens`]),
+/// `#[deprecated(note = "...")]` no-op macro call (via [`Warning::into_tokens`]),
 /// while a runtime-template compiler can map it into a serializable diagnostic.
 #[derive(Debug, Clone)]
 pub struct Warning {
@@ -106,9 +105,6 @@ pub struct Warning {
     /// Full human-readable message.
     pub message: String,
 }
-
-/// Counter for generating unique warning struct names.
-static WARNING_COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Build a structured [`Warning`]. Kept under the historical name so the
 /// validator call sites read unchanged; token materialization happens at
@@ -122,48 +118,29 @@ fn emit_warning(span: proc_macro2::Span, title: &str, message: &str) -> Warning 
 }
 
 impl Warning {
-    /// Generate a `#[deprecated(note = "message")]` no-op helper call at the
+    /// Generate a `#[deprecated(note = "message")]` no-op macro call at the
     /// warning's span. This triggers rustc's `deprecated` lint, which displays
     /// the message with proper file/line/column info without emitting a bogus
     /// `help: use let _ = ...` quick-fix inside HTML templates.
     ///
-    /// The `#[warn(deprecated)]` inside the block ensures the warning fires
-    /// even if the calling crate has `#![allow(deprecated)]`. Test targets
-    /// suppress advisory diagnostics so warning-denied CI can exercise unsafe
-    /// input handling without turning the expected warning into a hard error.
+    /// Respect the caller’s [lint levels](https://doc.rust-lang.org/rustc/lints/levels.html).
+    /// Forcing `warn(deprecated)` here duplicates the source excerpt and
+    /// conflicts with `forbid(deprecated)`. Test targets omit the helper so
+    /// warning-denied tests can exercise templates with known issues.
     ///
     /// TODO: Replace with `Diagnostic::span_warning()` once `proc_macro_diagnostic`
     /// stabilizes on stable Rust. Tracking issue:
     /// <https://github.com/rust-lang/rust/issues/54140>
     pub fn into_tokens(&self) -> TokenStream {
-        let id = WARNING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        // Turn the title into a valid Rust identifier for the helper name.
-        // e.g. "a11y: prefer <a href> over <span role=\"link\">"
-        //    → "a11y__prefer_a_href_over_span_role_link"
-        let ident_str: String = self
-            .title
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect::<String>()
-            .replace("__", "_")
-            .trim_matches('_')
-            .to_string();
-        let fn_name = syn::Ident::new(&format!("_{ident_str}_{id}"), self.span);
-        let msg = self.message.clone();
-        quote! {
+        // A block-local macro gives rustc a short, stable name even inside
+        // generic impls. No generated path, user text or counter appears in it.
+        let msg = &self.message;
+        quote::quote_spanned! {self.span=>
+            #[cfg(not(test))]
             {
-                #[allow(non_snake_case, dead_code)]
                 #[deprecated(note = #msg)]
-                const fn #fn_name() {}
-                #[cfg_attr(not(test), warn(deprecated))]
-                #[cfg_attr(test, allow(deprecated))]
-                #fn_name();
+                macro_rules! proa_warning { () => {} }
+                proa_warning!();
             }
         }
     }
@@ -173,10 +150,24 @@ impl Warning {
 // Diagnostic formatting
 // ---------------------------------------------------------------------------
 
-/// Format a structured diagnostic message for compile-time template warnings.
-/// Kept concise since rustc adds its own "note:" lines around it.
+/// Rust renders warnings as the note on a deprecated helper. Give the fix
+/// its own line so it stays visible after rustc's longer warning prefix.
+fn warning_message(title: &str, help: &str, spec: &str) -> String {
+    format!("{title}\nhelp: {help} ({spec})")
+}
+
+/// Template errors use the compact `compile_error!` header.
 fn diagnostic(title: &str, _note: &str, help: &str, spec: &str) -> String {
     format!("{title}. {help} ({spec})")
+}
+
+/// Fit the preview and ellipsis into 60 bytes without splitting a character.
+fn expression_preview(mut text: String) -> String {
+    if text.len() > 60 {
+        text.truncate(text.floor_char_boundary(57));
+        text.push_str("...");
+    }
+    text
 }
 
 /// Shorthand for diagnostics without a help section.
@@ -315,7 +306,8 @@ impl<'a> AncestorCtx<'a> {
     }
 }
 
-/// Raw-text elements per HTML5 §13.2.5, other than `<script>`/`<style>`.
+/// Tags handled as [RAWTEXT (HTML §13.2.5.3)](https://html.spec.whatwg.org/multipage/parsing.html#rawtext-state)
+/// here, excluding `<script>` and `<style>` which get their own diagnostics.
 /// Entities are not decoded inside them, so an HTML-escaped dynamic value
 /// would show the reader literal `&lt;` and `&amp;`.
 fn is_raw_text_element(tag: &str) -> bool {
@@ -379,16 +371,20 @@ fn is_foreign_content_root(tag: &str) -> bool {
 /// included in the macro output (compilation succeeds but shows warnings).
 pub fn validate_security(root: &HtmlRoot) -> Result<TokenStream, TokenStream> {
     let Validation { errors, warnings } = validate(root);
-    if !errors.is_empty() {
-        let compile_errors: Vec<TokenStream> =
-            errors.iter().map(|e| e.to_compile_error()).collect();
-        Err(quote! { #(#compile_errors)* })
-    } else if warnings.is_empty() {
-        Ok(quote! {})
-    } else {
-        let warnings: Vec<TokenStream> = warnings.iter().map(Warning::into_tokens).collect();
+    let warnings = warnings.iter().map(Warning::into_tokens);
+    if errors.is_empty() {
         Ok(quote! { #(#warnings)* })
+    } else {
+        Err(validation_errors(&errors, quote! { #(#warnings)* }))
     }
+}
+
+/// The template is an expression. Adjacent `compile_error!` calls outside
+/// a block parse as a path, masking all but the first diagnostic with bogus
+/// syntax errors. Keep each error's original span inside one expression.
+fn validation_errors(errors: &[syn::Error], warnings: TokenStream) -> TokenStream {
+    let errors = errors.iter().map(syn::Error::to_compile_error);
+    quote! {{ #warnings #(#errors)* }}
 }
 
 /// Structured result of the full validation pass (security, a11y,
@@ -504,9 +500,7 @@ pub fn validate_xml(root: &HtmlRoot) -> Result<TokenStream, TokenStream> {
     if errors.is_empty() {
         Ok(quote! {})
     } else {
-        let compile_errors: Vec<TokenStream> =
-            errors.iter().map(|e| e.to_compile_error()).collect();
-        Err(quote! { #(#compile_errors)* })
+        Err(validation_errors(&errors, TokenStream::new()))
     }
 }
 
@@ -583,21 +577,11 @@ fn validate_block_expr(
     let is_raw = expr_text.starts_with("StaticRaw") || expr_text.starts_with("UnsafeRaw");
     let is_unsafe_raw = expr_text.starts_with("UnsafeRaw");
     let ancestor_tag = ctx.stack.last().map(|s| s.as_str()).unwrap_or("unknown");
-    let expr_short = if expr_text.len() > 60 {
-        format!("{}...", &expr_text[..57])
-    } else {
-        expr_text.clone()
-    };
-    let span = match expr {
-        Expr::Path(p) => p
-            .path
-            .segments
-            .first()
-            .map_or_else(proc_macro2::Span::call_site, |seg| seg.ident.span()),
-        _ => proc_macro2::Span::call_site(),
-    };
+    let expr_short = expression_preview(expr_text);
+    let span = expr.span();
 
-    // OWASP XSS Prevention, Rules #3 (JavaScript) & #4 (CSS):
+    // OWASP XSS Prevention, Dangerous Contexts:
+    // https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.html#dangerous-contexts
     // HTML-context escaping is insufficient inside <script>/<style>.
     // These are distinct encoding contexts that require JS/CSS-specific
     // encoding, which Proa (an HTML engine) does not provide.
@@ -608,9 +592,9 @@ fn validate_block_expr(
             span,
             "OWASP XSS: dynamic expr in script/style",
             &format!(
-                "OWASP XSS: dynamic expression `{expr_short}` inside <{ancestor_tag}>. \
-                 HTML escaping does NOT prevent injection in JS/CSS contexts. \
-                 Prefer data-* attributes with JSON serialization."
+                "OWASP XSS: dynamic expression `{expr_short}` inside <{ancestor_tag}>\n\
+                 note: HTML escaping cannot prevent injection in JavaScript or CSS\n\
+                 help: pass the value as JSON in a data-* attribute"
             ),
         ));
         if warnings.exhausted() {
@@ -635,12 +619,9 @@ fn validate_block_expr(
             span,
             "raw-text element dynamic interpolation",
             &format!(
-                "dynamic expression `{expr_short}` inside raw-text element <{ancestor_tag}>. \
-                 Raw-text elements (<xmp>, <noscript>, <noframes>) do not decode entities, \
-                 so the HTML-escaped value is shown with literal `&lt;`/`&amp;`. Render the \
-                 text in an element with normal content such as <pre>, or wrap the \
-                 expression in `raw_text_ok(...)` if the literal entities are acceptable \
-                 (HTML5 §13.2.5.4)"
+                "dynamic expression `{expr_short}` inside raw-text element <{ancestor_tag}>\n\
+                 note: escaped entities like `&lt;` appear as literal text (HTML §13.2.5.3)\n\
+                 help: render the text in <pre> or use `raw_text_ok(...)` if literal entities are intended"
             ),
         ));
         if warnings.exhausted() {
@@ -660,12 +641,9 @@ fn validate_block_expr(
             span,
             "mXSS: UnsafeRaw in foreign content",
             &format!(
-                "UnsafeRaw `{expr_short}` inside foreign content <{ancestor_tag}>. \
-                 Browsers re-parse SVG/MathML content in a different namespace, so \
-                 HTML that looks inert in HTML context can become executable after \
-                 a namespace flip (DOMPurify bypass series, 2019–2020). Sanitize the \
-                 content with a SVG/MathML-aware sanitizer before passing to UnsafeRaw, \
-                 or move the subtree out of the foreign-content container"
+                "UnsafeRaw `{expr_short}` inside foreign content <{ancestor_tag}>\n\
+                 note: browsers can interpret raw HTML differently inside SVG or MathML and execute scripts\n\
+                 help: sanitize the content for SVG or MathML before passing it to UnsafeRaw"
             ),
         ));
     }
@@ -815,7 +793,7 @@ struct ElementAttrs {
     /// All attribute names present on the element (static, dynamic, or boolean).
     names: Vec<String>,
     /// Static attribute values keyed by normalized name.
-    static_values: Vec<(String, String)>,
+    static_values: Vec<(String, String, proc_macro2::Span)>,
 }
 
 impl ElementAttrs {
@@ -826,7 +804,7 @@ impl ElementAttrs {
             match attr {
                 Attribute::Static { name, value } => {
                     let n = name.as_markup_str().to_ascii_lowercase();
-                    static_values.push((n.clone(), value.value()));
+                    static_values.push((n.clone(), value.value(), value.span()));
                     names.push(n);
                 }
                 Attribute::Dynamic { name, .. } => {
@@ -852,10 +830,14 @@ impl ElementAttrs {
     }
 
     fn static_value(&self, name: &str) -> Option<&str> {
+        self.static_value_and_span(name).map(|(value, _)| value)
+    }
+
+    fn static_value_and_span(&self, name: &str) -> Option<(&str, proc_macro2::Span)> {
         self.static_values
             .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, v)| v.as_str())
+            .find(|(n, _, _)| n == name)
+            .map(|(_, v, span)| (v.as_str(), *span))
     }
 }
 
@@ -981,6 +963,8 @@ fn validate_element(
     }
 
     // -----------------------------------------------------------------------
+    // HTML §4.8.5, iframe srcdoc:
+    // https://html.spec.whatwg.org/multipage/iframe-embed-object.html#attr-iframe-srcdoc
     // CVE review Gap C — dynamic `srcdoc=` / `style=` values are second-order
     // contexts: attribute-value escaping is correct for the attribute itself,
     // but `srcdoc` content re-parses as HTML inside the iframe and `style`
@@ -996,30 +980,21 @@ fn validate_element(
             let attr_name = name.to_string().replace('_', "-");
             let guidance = match attr_name.as_str() {
                 "srcdoc" => Some(
-                    "`srcdoc` is a second-order HTML context — the value re-parses as HTML \
-                     when the iframe mounts, so attribute escaping does not prevent <script> \
-                     or event-handler injection. Prefer StaticRaw (compile-time HTML) or a \
-                     data URL for isolated content",
+                    "note: the iframe parses this value as HTML, even after attribute escaping\n\
+                     help: use fixed HTML for srcdoc and keep untrusted data out of the document",
                 ),
                 "style" if !is_dynamic_style_suppressed(value) => Some(
-                    "`style` is a second-order CSS context — attribute escaping does not \
-                     prevent `background:url(//attacker?leak=...)` data exfiltration or CSS \
-                     expression-based attacks on legacy browsers. Prefer a class + typed \
-                     recipe, or inline only static style strings",
+                    "note: attribute escaping still lets this value set CSS rules and load external URLs\n\
+                     help: use a class, a typed recipe or a static style string",
                 ),
                 _ => None,
             };
             if let Some(help) = guidance {
-                let expr_text = quote::quote!(#value).to_string();
-                let expr_short = if expr_text.len() > 60 {
-                    format!("{}...", &expr_text[..57])
-                } else {
-                    expr_text
-                };
+                let expr_short = expression_preview(quote::quote!(#value).to_string());
                 warnings.push(emit_warning(
                     name.span(),
                     &format!("dynamic {attr_name} attribute"),
-                    &format!("dynamic `{attr_name}={{{expr_short}}}`. {help} (CVE review Gap C)"),
+                    &format!("dynamic `{attr_name}={{{expr_short}}}`\n{help}"),
                 ));
             }
         }
@@ -1043,22 +1018,14 @@ fn validate_element(
         if let Attribute::Dynamic { name, value } = attr {
             let attr_name = name.to_string().replace('_', "-");
             if is_event_handler_attr_name(&attr_name) {
-                let expr_text = quote::quote!(#value).to_string();
-                let expr_short = if expr_text.len() > 60 {
-                    format!("{}...", &expr_text[..57])
-                } else {
-                    expr_text
-                };
+                let expr_short = expression_preview(quote::quote!(#value).to_string());
                 warnings.push(emit_warning(
                     name.span(),
                     &format!("dynamic {attr_name} event handler"),
                     &format!(
-                        "dynamic `{attr_name}={{{expr_short}}}` injects its value into a \
-                         JavaScript execution context; attribute escaping does not prevent \
-                         script execution when the value is attacker-controlled. Prefer a \
-                         delegated island handler (e.g. `on_click`) and enforce a strict \
-                         Content-Security-Policy that disallows inline event handlers \
-                         (CVE review Gap Q)"
+                        "dynamic `{attr_name}={{{expr_short}}}` in an inline event handler\n\
+                         note: the browser executes the value as JavaScript even after attribute escaping\n\
+                         help: use a delegated island handler such as `on_click` and block inline handlers with Content-Security-Policy"
                     ),
                 ));
             }
@@ -1189,7 +1156,8 @@ fn validate_child_indentation(
                     child_el.name.span(),
                     "format: nested markup indentation",
                     &format!(
-                        "format: `<{child_tag}>` starts at column {child_col}, but its parent `<{parent_tag}>` starts at column {parent_col}. Nested markup should be indented deeper than its parent. rustfmt cannot currently rewrite Proa macro bodies; adjust the indentation manually."
+                        "format: `<{child_tag}>` starts at column {child_col}, level with its parent `<{parent_tag}>` at column {parent_col}\n\
+                         help: indent the child inside its parent or run `proa fmt`"
                     ),
                 ));
             }
@@ -1595,9 +1563,8 @@ fn validate_required_attrs(
                 warnings.push(emit_warning(
                     span,
                     "a11y: img missing alt attribute",
-                    &diagnostic(
+                    &warning_message(
                         "a11y: <img> is missing `alt` attribute",
-                        "screen readers cannot describe this image without alt text",
                         "add alt=\"description\" for informative images, or alt=\"\" for decorative images",
                         "WCAG 1.1.1, HTML §4.8.3",
                     ),
@@ -2287,7 +2254,7 @@ fn validate_a11y(
     // -------------------------------------------------------------------
     // P0: ARIA role validation
     // -------------------------------------------------------------------
-    if let Some(role_value) = attrs.static_value("role") {
+    if let Some((role_value, span)) = attrs.static_value_and_span("role") {
         // Check each role in the value (space-separated token list)
         for role in role_value.split_whitespace() {
             if errors.exhausted() {
@@ -2376,9 +2343,8 @@ fn validate_a11y(
                 warnings.push(emit_warning(
                     span,
                     &format!("a11y: redundant role={role_value} on {tag}"),
-                    &diagnostic(
+                    &warning_message(
                         &format!("a11y: <{tag} role=\"{role_value}\"> is redundant"),
-                        &format!("<{tag}> already has an implicit ARIA role of \"{implicit}\" — the explicit role adds noise"),
                         "remove the role attribute",
                         "HTML-AAM 1.0",
                     ),
@@ -2396,9 +2362,8 @@ fn validate_a11y(
                 warnings.push(emit_warning(
                     span,
                     &format!("a11y: prefer {native} over {tag} role={first_role}"),
-                    &diagnostic(
+                    &warning_message(
                         &format!("a11y: prefer {native} over <{tag} role=\"{first_role}\">"),
-                        "native HTML elements provide built-in keyboard support, focus management, and accessibility semantics that ARIA roles alone cannot replicate",
                         &format!("replace <{tag} role=\"{first_role}\"> with {native}"),
                         "WCAG 4.1.2",
                     ),
@@ -2520,15 +2485,14 @@ fn validate_a11y(
     // Positive order is a review hint under WCAG 2.4.3, not a failure by itself.
     // https://www.w3.org/TR/WCAG22/#focus-order
     // -------------------------------------------------------------------
-    if let Some(tabindex_str) = attrs.static_value("tabindex") {
+    if let Some((tabindex_str, span)) = attrs.static_value_and_span("tabindex") {
         if let Ok(tabindex) = tabindex_str.parse::<i32>() {
             if tabindex > 0 {
                 warnings.push(emit_warning(
                     span,
                     &format!("a11y: tabindex={tabindex} overrides tab order"),
-                    &diagnostic(
+                    &warning_message(
                         &format!("a11y: tabindex=\"{tabindex}\" overrides the natural document tab order"),
-                        "positive tabindex values force elements to the front of the tab sequence, creating a confusing navigation experience for keyboard and screen reader users",
                         "use tabindex=\"0\" to add to natural order, or tabindex=\"-1\" for programmatic focus only",
                         "WCAG 2.4.3",
                     ),
@@ -2550,9 +2514,8 @@ fn validate_a11y(
                         warnings.push(emit_warning(
                             span,
                             &format!("a11y: {tag} has tabindex=0 but no role"),
-                            &diagnostic(
+                            &warning_message(
                                 &format!("a11y: <{tag}> has tabindex=\"0\" but no ARIA role"),
-                                "adding tabindex makes an element focusable, but without a role, screen readers announce it as a generic element — users won't know what it does",
                                 "add role=\"button\", role=\"link\", or another appropriate role",
                                 "WCAG 4.1.2",
                             ),
@@ -2575,11 +2538,12 @@ fn validate_a11y(
                 .is_some_and(|v| !plausible_language_tag(v)))
     {
         warnings.push(emit_warning(
-            span,
+            attrs
+                .static_value_and_span("lang")
+                .map_or(span, |(_, value)| value),
             "a11y: missing or malformed html language",
-            &diagnostic(
+            &warning_message(
                 "a11y: <html> needs a valid language tag in `lang`",
-                "screen readers use lang to select the correct pronunciation rules — without it, the screen reader guesses the language, often incorrectly",
                 "add lang=\"en\" (or the appropriate BCP 47 language tag)",
                 "WCAG 3.1.1",
             ),
@@ -2591,12 +2555,16 @@ fn validate_a11y(
         // HTML permits lang="" to mark an unknown language. A declared
         // language change still needs a usable BCP 47 tag for pronunciation.
         // https://www.w3.org/TR/WCAG22/#language-of-parts
-        if let Some(lang) = attrs.static_value("lang") {
+        if let Some((lang, span)) = attrs.static_value_and_span("lang") {
             if !lang.is_empty() && !plausible_language_tag(lang) {
                 warnings.push(emit_warning(
                     span,
                     "a11y: malformed language of a passage",
-                    "Use a BCP 47 tag such as lang=\"pt-BR\" to identify the language of this passage (WCAG 3.1.2, RFC 5646 §2.1).",
+                    &warning_message(
+                        "a11y: malformed `lang` on this passage",
+                        "use a BCP 47 language tag such as lang=\"pt-BR\"",
+                        "WCAG 3.1.2, RFC 5646 §2.1",
+                    ),
                 ));
             }
         }
@@ -2608,11 +2576,12 @@ fn validate_a11y(
     // -------------------------------------------------------------------
     if attrs.has("accesskey") {
         warnings.push(emit_warning(
-            span,
+            attrs
+                .static_value_and_span("accesskey")
+                .map_or(span, |(_, value)| value),
             &format!("a11y: {tag} uses accesskey"),
-            &diagnostic(
+            &warning_message(
                 &format!("a11y: <{tag}> uses the `accesskey` attribute"),
-                "access keys create hidden keyboard shortcuts that conflict across browsers, operating systems, and assistive technologies",
                 "check for conflicts with browser and assistive technology shortcuts",
                 "HTML accesskey",
             ),
@@ -2650,7 +2619,7 @@ fn perf_warn(
         return;
     }
     let msg = format!(
-        "perf: {title}. {help} (https://proa.so/docs/guides/performance). Wrap in perf_ok() to suppress if intentional"
+        "perf: {title}\nhelp: {help}\nnote: wrap in perf_ok() to suppress if intentional (https://proa.so/docs/guides/performance)"
     );
     warnings.push(emit_warning(span, &format!("perf: {title}"), &msg));
 }
@@ -2695,6 +2664,7 @@ fn check_expr_perf(
         // .to_string(), .to_owned(), .join(), .collect()
         Expr::MethodCall(m) => {
             let method = m.method.to_string();
+            let span = m.method.span();
             match method.as_str() {
                 "to_string" => perf_warn(
                     warnings,
@@ -3103,13 +3073,58 @@ mod tests {
         // Raw text does not, so the reader would see `&lt;` and `&amp;`.
         for tag in ["xmp", "noscript", "noframes"] {
             let root: HtmlRoot = syn::parse_str(&format!("<{tag}>{{value}}</{tag}>")).unwrap();
-            let warnings = validate_security(&root).unwrap().to_string();
+            let validation = validate(&root);
+            assert!(validation.errors.is_empty());
             assert!(
-                warnings.contains("raw_text_element_dynamic_interpolation"),
-                "{tag}: {warnings}"
+                validation
+                    .warnings
+                    .iter()
+                    .any(|w| w.title == "raw-text element dynamic interpolation"
+                        && w.message.contains("raw_text_ok")),
+                "{tag}: {:?}",
+                validation.warnings
             );
-            assert!(warnings.contains("raw_text_ok"), "{tag}: {warnings}");
         }
+    }
+
+    #[test]
+    fn compiler_hints_separate_the_fix_from_the_problem() {
+        for source in [
+            r#"<img src="logo.svg" />"#,
+            r#"<div tabindex="2">"Item"</div>"#,
+            "<div style={theme}></div>",
+            "<p onclick={handler}>\"Open\"</p>",
+            "<script>{code}</script>",
+            "<iframe srcdoc={body}></iframe>",
+            "<pre><xmp>{raw}</xmp></pre>",
+            "<div>\n<p>\"Child\"</p>\n</div>",
+        ] {
+            let root: HtmlRoot = syn::parse_str(source).unwrap();
+            let warnings = validate(&root).warnings;
+            assert!(!warnings.is_empty(), "{source}");
+            for warning in warnings {
+                let (problem, help) = warning
+                    .message
+                    .split_once("\nhelp: ")
+                    .unwrap_or_else(|| panic!("{source}: {warning:?}"));
+                assert!(!problem.is_empty() && !help.is_empty(), "{source}");
+            }
+        }
+    }
+
+    #[test]
+    fn long_unicode_expression_does_not_panic_while_building_a_warning() {
+        // The byte budget for a preview can end inside a multibyte scalar.
+        let source = r#"<script>{"VALUE"}</script>"#.replace("VALUE", &"界".repeat(30));
+        let root: HtmlRoot = syn::parse_str(&source).unwrap();
+        let validation = validate(&root);
+        let warning = validation
+            .warnings
+            .iter()
+            .find(|w| w.title.contains("script/style"))
+            .unwrap();
+        assert!(warning.message.contains("界..."));
+        assert_eq!(warning.span.start().column, "<script>{".len());
     }
 
     #[test]
@@ -3121,9 +3136,10 @@ mod tests {
         )
         .unwrap();
 
-        let warnings = validate_security(&root).unwrap().to_string();
-
-        assert!(warnings.contains("nested_markup_indentation"));
+        assert!(validate(&root)
+            .warnings
+            .iter()
+            .any(|w| w.title == "format: nested markup indentation"));
     }
 
     #[test]
@@ -3135,9 +3151,10 @@ mod tests {
         )
         .unwrap();
 
-        let warnings = validate_security(&root).unwrap().to_string();
-
-        assert!(!warnings.contains("nested_markup_indentation"));
+        assert!(!validate(&root)
+            .warnings
+            .iter()
+            .any(|w| w.title == "format: nested markup indentation"));
     }
 
     #[test]

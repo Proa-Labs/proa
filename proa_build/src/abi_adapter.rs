@@ -1124,25 +1124,37 @@ impl fmt::Display for UnsupportedDescriptor {
             match gap {
                 CompatibilityGap::UnsupportedClientShapes { shapes } => {
                     for shape in shapes {
-                        formatter.write_str("\n\n  ")?;
-                        if let Some(file) = &shape.source_file {
-                            write!(formatter, "{}", file.display())?;
-                            if let Some(anchor) = shape.source_anchor {
+                        write!(
+                            formatter,
+                            "\n\nerror[rsjs/unsupported-shape]: {}",
+                            shape.construct
+                        )?;
+                        let width = shape
+                            .source_anchor
+                            .map_or(1, |p| p.start_line.max(1).ilog10() as usize + 1);
+                        match (&shape.source_file, shape.source_anchor) {
+                            (Some(file), Some(anchor)) => {
                                 write!(
                                     formatter,
-                                    ":{}:{}",
-                                    anchor.start_line, anchor.start_column
+                                    "\n{:width$}--> {}:{}:{}",
+                                    "",
+                                    file.display(),
+                                    anchor.start_line,
+                                    anchor.start_column
                                 )?;
+                                if let Some(point) = &shape.source_point {
+                                    point.render(formatter, anchor.start_line, width)?;
+                                }
                             }
-                            formatter.write_str(": ")?;
-                        } else if let Some(anchor) = shape.source_anchor {
-                            write!(
+                            (Some(file), None) => write!(formatter, "\n --> {}", file.display())?,
+                            (None, Some(anchor)) => write!(
                                 formatter,
-                                "line {}, column {}: ",
-                                anchor.start_line, anchor.start_column
-                            )?;
+                                "\n{:width$} = note: line {}, column {}",
+                                "", anchor.start_line, anchor.start_column
+                            )?,
+                            (None, None) => {}
                         }
-                        write!(formatter, "{}\n    help: {}", shape.construct, shape.help)?;
+                        write!(formatter, "\n{:width$} = help: {}", "", shape.help)?;
                     }
                 }
                 // The constructs above already say what `unsupported_shapes`

@@ -34,7 +34,7 @@ impl Finding {
         super::emit_warning(
             self.span,
             self.code,
-            &format!("{}: {}. {}", self.code, self.message, self.help),
+            &format!("{}: {}\nhelp: {}", self.code, self.message, self.help),
         )
     }
 }

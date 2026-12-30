@@ -120,6 +120,7 @@ pub(super) fn lint_impl(
                         "render/head-role-required",
                         format!("`{hook}` cannot run with `ComponentRole::COMPONENT`"),
                     )
+                    .with_source_span(method.sig.ident.span())
                     .with_help(help),
                 );
             }
@@ -146,6 +147,7 @@ pub(super) fn lint_impl(
                     "render/head-mutation-in-body",
                     format!("`head_mut().{setter}(..)` in `{body}` always fails: head metadata is written only in `{hook}`"),
                 )
+                    .with_source_span(span)
                 .with_note(format!("`{body}` runs after the head hook has closed, so checked setters return `HeadError::OutsideHook`, or `HeadError::Closed` once the Page has sealed the head"))
                 .with_help(format!("move this call into `{hook}` on the layout or Page that owns the metadata. For manual composition, declare `proa::ComponentRole::PAGE` or `proa::ComponentRole::LAYOUT`")),
             );
@@ -1509,6 +1511,7 @@ pub(super) fn lint_parsed(
                             "render/head-page-missing",
                             message,
                         )
+                    .with_source_span(finding.span)
                         .with_help("supply a Page that declares `proa::ComponentRole::PAGE`, or wrap the component in one"),
                     );
                 }
@@ -1527,6 +1530,7 @@ pub(super) fn lint_parsed(
                         "render/head-role-required",
                         format!("`{name}` overrides `render_head` but this render site supplies no metadata role"),
                     )
+                    .with_source_span(finding.span)
                     .with_help(help),
                 );
                 continue;

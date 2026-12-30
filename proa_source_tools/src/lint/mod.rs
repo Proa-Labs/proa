@@ -30,7 +30,7 @@ mod accessibility;
 mod asset_urls;
 mod async_templates;
 pub mod content;
-mod frames;
+use crate::diagnostic::frames;
 mod head_lifecycle;
 pub mod live;
 mod predicates;
@@ -42,7 +42,7 @@ mod suppression;
 #[cfg(test)]
 mod tests;
 
-pub use frames::LintReport;
+pub use crate::diagnostic::DiagnosticReport as LintReport;
 pub(crate) use predicates::*;
 pub use rsjs_strategy::*;
 pub(crate) use scope::*;
@@ -410,6 +410,7 @@ fn lint_files_impl(
         let mut displayed = HashMap::new();
         for (path, absolute) in files.iter().zip(&paths) {
             let source = indexed[absolute.as_path()];
+            displayed.insert(absolute.clone(), source);
             displayed.insert(display_path(path), source);
             displayed.insert(display_path(absolute), source);
         }
@@ -447,12 +448,11 @@ fn lint_format_canonicalization(
         if inv.dialect == MacroDialect::Md {
             let body = inv.body(source);
             if crate::fmt::format_md_body(inv, body) != body {
-                push_source_diag_with_severity(
+                push_macro_diag(
                     path,
                     diagnostics,
                     suppressions,
-                    inv.name_line,
-                    inv.name_column + 1,
+                    inv,
                     Severity::Warning,
                     "format/markdown-layout",
                     "raw Markdown template indentation is not canonical",
@@ -468,12 +468,11 @@ fn lint_format_canonicalization(
         let preserve_legacy_names = line_in_ranges(inv.name_line, &rsjs_ranges);
         let formatted = crate::fmt::format_macro_body(inv, body, root, preserve_legacy_names);
         if formatted != body {
-            push_source_diag_with_severity(
+            push_macro_diag(
                 path,
                 diagnostics,
                 suppressions,
-                inv.name_line,
-                inv.name_column + 1,
+                inv,
                 Severity::Info,
                 "format/macro-body",
                 "Proa macro body is not in canonical formatter layout",
@@ -486,12 +485,11 @@ fn lint_format_canonicalization(
                 root,
                 preserve_legacy_names,
             ) {
-                push_source_diag_with_severity(
+                push_macro_diag(
                     path,
                     diagnostics,
                     suppressions,
-                    inv.name_line,
-                    inv.name_column + 1,
+                    inv,
                     Severity::Warning,
                     "format/rust-expression-layout",
                     "Rust expressions inside Proa markup are not in canonical layout",
@@ -500,12 +498,11 @@ fn lint_format_canonicalization(
             }
 
             if macro_body_has_attr_spacing(body) {
-                push_source_diag_with_severity(
+                push_macro_diag(
                     path,
                     diagnostics,
                     suppressions,
-                    inv.name_line,
-                    inv.name_column + 1,
+                    inv,
                     Severity::Warning,
                     "format/attrs",
                     "Proa markup uses Rust-style token spacing",
@@ -514,12 +511,11 @@ fn lint_format_canonicalization(
             }
 
             if macro_body_has_noncanonical_self_closing(body) {
-                push_source_diag_with_severity(
+                push_macro_diag(
                     path,
                     diagnostics,
                     suppressions,
-                    inv.name_line,
-                    inv.name_column + 1,
+                    inv,
                     Severity::Info,
                     "format/self-closing",
                     "self-closing tag spacing is not canonical",
@@ -4077,7 +4073,7 @@ pub(crate) fn parse_markup_tokens(
     }
 }
 
-fn parse_error_diag(path: &Path, inv: &MacroInvocation, err: syn::Error) -> Diagnostic {
+pub(crate) fn parse_error_diag(path: &Path, inv: &MacroInvocation, err: syn::Error) -> Diagnostic {
     let pos =
         file_line_column_for_body_span(inv, err.span()).unwrap_or(crate::source::LineColumn {
             line: inv.name_line,
@@ -4091,7 +4087,7 @@ fn parse_error_diag(path: &Path, inv: &MacroInvocation, err: syn::Error) -> Diag
         "parse/template",
         format!("failed to parse {}! macro body: {err}", inv.name),
     )
-    .with_lint_span(err.span())
+    .with_source_span(err.span())
 }
 
 fn lint_indentation(
@@ -4184,7 +4180,7 @@ fn validate_child_indentation(
                             child = child_el.tag_str()
                         ),
                     )
-                    .with_lint_span(child_el.name.span())
+                    .with_source_span(child_el.name.span())
                     .with_help(
                         "run `cargo proa fmt` or indent nested markup deeper than its parent",
                     ),
@@ -6095,9 +6091,25 @@ fn push_expr_diag_with_severity(
     }
     diagnostics.push(
         Diagnostic::new(path, pos.line, pos.column + 1, severity, code, message)
-            .with_lint_span(span)
+            .with_source_span(span)
             .with_help(help),
     );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_macro_diag(
+    path: &Path,
+    diagnostics: &mut Vec<Diagnostic>,
+    suppressions: &SuppressionComments,
+    inv: &MacroInvocation,
+    severity: Severity,
+    code: &'static str,
+    message: &str,
+    help: &str,
+) {
+    if !suppressions.is_suppressed(inv.name_line, code) {
+        diagnostics.push(Diagnostic::at_macro(path, inv, severity, code, message).with_help(help));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

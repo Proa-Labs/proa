@@ -11,7 +11,7 @@ use clap::Args;
 use super::selection::{selected_files, FileSelectionArgs};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::lint;
-use crate::output::{file_count, has_errors, has_warnings, print_diagnostics};
+use crate::output::{file_count, has_errors, has_warnings, print_structured};
 use crate::util::resolve_config_root;
 
 #[derive(Debug, Args)]
@@ -86,11 +86,11 @@ pub(crate) fn run(args: LintArgs) -> Result<()> {
     let diagnostics = if args.json || args.github {
         let diagnostics = lint::lint_files(&files, options)?;
         let shown: Vec<_> = diagnostics.iter().filter(|d| show(d)).cloned().collect();
-        print_diagnostics(&shown, args.json, args.github)?;
+        print_structured(&shown, args.json)?;
         diagnostics
     } else {
         let report = lint::lint_files_with_source(&files, options)?;
-        let shown = crate::output::print_lints(&report, show);
+        let shown = crate::output::print_report(&report, show);
         let hidden = report.diagnostics().len() - shown;
         if hidden > 0 {
             eprintln!(

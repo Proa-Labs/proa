@@ -543,7 +543,9 @@ fn parse_element(input: ParseStream, mode: ParseMode) -> Result<Element> {
     // Parse children (if not self-closing)
     let mut children = Vec::new();
     if !self_closing {
-        while !input.peek(Token![<]) || !peek_closing_tag(input, &name, mode) {
+        // Let the closing-tag check below diagnose a mismatched name.
+        // Parsing `</other>` as a child would report "expected ident" at `/`.
+        while !(input.peek(Token![<]) && input.peek2(Token![/])) {
             if input.is_empty() {
                 return Err(syn::Error::new(
                     span,

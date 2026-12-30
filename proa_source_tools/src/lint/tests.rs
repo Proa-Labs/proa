@@ -26,7 +26,7 @@ fn source_frames_keep_scalar_locations_and_align_display_cells() {
     // the combining accent shares the preceding cell.
     let spaces = " ".repeat(prefix.chars().count() + 4);
     assert!(
-        rendered.contains(&format!("\n  | {spaces}^^^^^^\n  = help: ")),
+        rendered.contains(&format!("\n  | {spaces}^^^^^^\n  |\n  = help: ")),
         "{rendered}"
     );
 
@@ -34,7 +34,7 @@ fn source_frames_keep_scalar_locations_and_align_display_cells() {
         .iter()
         .find(|(d, _)| d.code == "format/macro-body")
         .unwrap();
-    assert!(point.to_string().contains("\n  |             ^\n"));
+    assert!(point.to_string().contains("\n  |             ^^^^^^^^^\n"));
     assert!(lint_file(&file, &source)
         .iter()
         .all(|d| d.labels.is_empty()));
@@ -8394,13 +8394,13 @@ pub fn router(state: AppState) -> Router {
         diagnostics[0].to_string(),
         r#"error[route/express-path-syntax]: route path `/api/issues/:id` uses the Express-style capture `:id`; Axum 0.8 writes captures as `{id}`
   --> src/routes.rs:10:29
-    |
-  9 |         .route("/healthz", get(health))
- 10 |         .route("/api/issues/:id", get(api::issue).delete(api::delete_issue))
-    |                             ^^^ Axum 0.8 rejects a segment that starts with `:`
- 11 |         .route("/orgs/:org/repos/:repo", get(api::repo))
- 12 |         .route_service("/media/*file", media())
-    |
+   |
+ 9 |         .route("/healthz", get(health))
+10 |         .route("/api/issues/:id", get(api::issue).delete(api::delete_issue))
+   |                             ^^^ Axum 0.8 rejects a segment that starts with `:`
+11 |         .route("/orgs/:org/repos/:repo", get(api::repo))
+12 |         .route_service("/media/*file", media())
+   |
    = note: Axum 0.8 panics while the router is built ("Path segments must not start with `:`"), so the server exits at startup instead of serving requests
    = note: for more information, see https://proa.so/docs/framework/routing#register-a-route
    = help: write the path as
