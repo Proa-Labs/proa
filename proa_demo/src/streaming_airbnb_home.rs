@@ -218,28 +218,28 @@ impl<L: ::proa_core::DataLoader, B: WriteBuf> WebRenderSync<L, B> for HomeTopBar
                             <span class="text-[30px] font-semibold leading-none tracking-[-0.02em]">"airbnb"</span>
                         </a>
 
-                        <nav class="hidden md:flex items-center justify-center gap-8 lg:gap-10" role="tablist" aria-label="Search modes">
-                            <button class="home-mode-tab active" type="button">
+                        <ul class="hidden md:flex items-center justify-center gap-8 lg:gap-10" aria-label="Search modes">
+                            <li class="home-mode-tab active" aria-current="true">
                                 <span class="home-mode-icon">
                                     <img src={HOUSE_POSTER} alt="" class="home-mode-media" loading="eager" fetchpriority="low"/>
                                 </span>
                                 <span>"Homes"</span>
-                            </button>
-                            <button class="home-mode-tab" type="button">
+                            </li>
+                            <li class="home-mode-tab">
                                 <span class="home-mode-icon relative">
                                     <img src={BALLOON_POSTER} alt="" class="home-mode-media" loading="eager" fetchpriority="low"/>
                                     <span class="home-mode-badge">"NEW"</span>
                                 </span>
                                 <span>"Experiences"</span>
-                            </button>
-                            <button class="home-mode-tab" type="button">
+                            </li>
+                            <li class="home-mode-tab">
                                 <span class="home-mode-icon relative">
                                     <img src={SERVICE_POSTER} alt="" class="home-mode-media" loading="eager" fetchpriority="low"/>
                                     <span class="home-mode-badge">"NEW"</span>
                                 </span>
                                 <span>"Services"</span>
-                            </button>
-                        </nav>
+                            </li>
+                        </ul>
 
                         <div class="flex items-center justify-end gap-2 md:gap-3">
                             <a href="/showcase/airbnb/proa" class="hidden rounded-full px-4 py-3 text-sm font-semibold hover:bg-[var(--air-soft)] lg:block">"Become a host"</a>
@@ -643,6 +643,28 @@ mod tests {
                 Ok(())
             })
         }
+    }
+
+    #[test]
+    fn static_search_modes_describe_the_current_mode_without_promising_tabs() {
+        let page = render_sync();
+        let header = page.split_once("</header>").unwrap().0;
+        assert!(!header.contains("role=\"tablist\""));
+        let modes = header
+            .split_once("<ul ")
+            .unwrap()
+            .1
+            .split_once("</ul>")
+            .unwrap()
+            .0;
+        assert_eq!(modes.matches("<li ").count(), 3);
+        assert_eq!(modes.matches("aria-current=\"true\"").count(), 1);
+        let current = modes
+            .split("<li ")
+            .find(|item| item.contains("aria-current=\"true\""))
+            .unwrap();
+        assert!(current.contains("class=\"home-mode-tab active\""));
+        assert!(!modes.contains("<button"));
     }
 
     #[test]
