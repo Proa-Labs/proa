@@ -349,7 +349,7 @@ impl<'ast> Visit<'ast> for HeadMutationVisitor {
     fn visit_item(&mut self, _: &'ast Item) {}
 }
 
-/// Visit every Rust expression in an `html!`/`html_sync!` template: slots and
+/// Visit every Rust expression in a Proa HTML template: slots and
 /// dynamic attribute values, including nested elements.
 fn visit_template_exprs(mac: &syn::Macro, mut visit: impl FnMut(&Expr)) {
     if !is_html_macro(mac) {
@@ -1112,10 +1112,7 @@ fn component_path(path: &SynPath) -> SynPath {
 }
 
 fn is_html_macro(mac: &syn::Macro) -> bool {
-    mac.path
-        .segments
-        .last()
-        .is_some_and(|seg| seg.ident == "html" || seg.ident == "html_sync")
+    path_is_html_macro(&mac.path)
 }
 
 fn html_slot_exprs<'a>(nodes: &'a [Node], out: &mut Vec<&'a Expr>) {

@@ -1,11 +1,11 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Review hints for a small, unambiguous subset of inline CSS. These run
-//! only in source tooling. Never infer the cascade from a class name, or
-//! reject a build based on dimensions without measuring the clickable area.
+//! Source-only reviews of media and inline CSS. Never infer a soundtrack
+//! from a file name or a computed style from a class name.
 
-use super::{static_attr_value, Attribute, Element, Node};
+use super::{attr_name, Attribute, Element, Node};
+use proc_macro2::Span;
 use std::collections::HashMap;
 
 /// [WCAG 2.2 relative luminance](https://www.w3.org/TR/WCAG22/#dfn-relative-luminance)
@@ -56,25 +56,164 @@ fn low_contrast(style: &HashMap<&str, &str>) -> Option<f64> {
     (ratio < minimum).then_some(minimum)
 }
 
+fn attribute<'a>(el: &'a Element, key: &str) -> Option<&'a Attribute> {
+    el.attrs
+        .iter()
+        .find(|a| attr_name(a).as_markup_str().eq_ignore_ascii_case(key))
+}
+
+fn has_source(el: &Element) -> bool {
+    matches!(attribute(el, "src"), Some(Attribute::Static { value, .. }) if !value.value().trim().is_empty())
+}
+
+/// [SC 1.2.2 Captions (Prerecorded)](https://www.w3.org/TR/WCAG22/#captions-prerecorded)
+/// concerns audio in synchronized media. A [caption track (H95)](https://www.w3.org/WAI/WCAG22/Techniques/html/H95)
+/// is only one way to provide captions. A muted player may still contain
+/// audio. A silent film, open captions or a clearly labeled alternative for
+/// text need separate judgment, so never emit a compiler warning here.
+fn review_captions(el: &Element) -> bool {
+    fn scan(nodes: &[Node], source: &mut bool) -> bool {
+        nodes.iter().any(|node| match node {
+            Node::Block(_) => true, // A component can supply tracks.
+            Node::Fragment(nodes) => scan(nodes, source),
+            Node::Element(child) => match child.name.as_markup_str() {
+                "source" => {
+                    *source |= has_source(child);
+                    false
+                }
+                "track" => {
+                    let captions = match attribute(child, "kind") {
+                        Some(Attribute::Static { value, .. }) => {
+                            value.value().eq_ignore_ascii_case("captions")
+                        }
+                        Some(Attribute::Dynamic { .. }) => true,
+                        _ => false,
+                    };
+                    captions
+                        && (has_source(child)
+                            || matches!(attribute(child, "src"), Some(Attribute::Dynamic { .. })))
+                }
+                _ => false,
+            },
+            _ => false,
+        })
+    }
+    let mut source = has_source(el);
+    !scan(&el.children, &mut source) && source
+}
+
+/// Inert video can remain visible, but an inactive control has no pointer
+/// target and is [exempt from text contrast](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html#inactive-controls).
+#[derive(Default, Clone, Copy)]
+pub(super) struct Visibility {
+    hidden: bool,
+    inert: bool,
+}
+
+impl Visibility {
+    pub(super) fn enter(self, el: &Element) -> Self {
+        // A conditional attribute may be removed, for example when a
+        // dialog opens. Keep checking the content of those states.
+        let present = |key| {
+            matches!(
+                attribute(el, key),
+                Some(Attribute::Static { .. } | Attribute::Bool { .. })
+            )
+        };
+        Self {
+            hidden: self.hidden || el.name == "template" || present("hidden"),
+            inert: self.inert || present("inert"),
+        }
+    }
+
+    pub(super) fn review(self, el: &Element, mut hint: impl FnMut(Span, &'static str, &str, &str)) {
+        if self.hidden || attribute(el, "-a11y-ok").is_some() {
+            return;
+        }
+        if el.name == "video" && review_captions(el) {
+            hint(
+                el.name.span(),
+                "a11y/video-captions",
+                "no caption track is visible for this video",
+                "For prerecorded video with sound, check for open captions or provide a track with kind=\"captions\". Verify timing and non-speech sounds (WCAG 1.2.2).",
+            );
+        }
+        if self.inert {
+            return;
+        }
+        if let Some(Attribute::Static { value, .. }) = attribute(el, "style") {
+            inline_style(el, &value.value(), |code, message, help| {
+                hint(value.span(), code, message, help)
+            });
+        }
+    }
+}
+
+/// [SC 1.4.12 Text Spacing](https://www.w3.org/TR/WCAG22/#text-spacing)
+/// requires overrides to work without loss of content or functionality.
+/// These are test settings, not minimum defaults. Inspect only literal
+/// inline `!important` declarations following the ACT checks for
+/// [line height](https://www.w3.org/WAI/standards-guidelines/act/rules/78fd32/),
+/// [letter spacing](https://www.w3.org/WAI/standards-guidelines/act/rules/24afc2/)
+/// and [word spacing](https://www.w3.org/WAI/standards-guidelines/act/rules/9e45ec/).
+fn review_spacing(style: &HashMap<&str, &str>, mut hint: impl FnMut(&'static str, &str, &str)) {
+    for (property, minimum) in [
+        ("line-height", 1.5),
+        ("letter-spacing", 0.12),
+        ("word-spacing", 0.16),
+    ] {
+        let Some((raw, priority)) = style.get(property).and_then(|s| s.split_once('!')) else {
+            continue;
+        };
+        if priority.trim_ascii() != "important" {
+            continue;
+        }
+        let raw = raw.trim_ascii();
+        let line = property == "line-height";
+        let number = |s: &str| {
+            s.parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite() && (!line || *n >= 0.0))
+        };
+        let ratio = if let Some(em) = raw.strip_suffix("em") {
+            number(em)
+        } else if let Some(length) = raw.strip_suffix("px").and_then(number) {
+            if length == 0.0 {
+                Some(0.0)
+            } else {
+                style
+                    .get("font-size")
+                    .and_then(|s| px(s))
+                    .filter(|s| *s > 0.0)
+                    .map(|size| length / size)
+            }
+        } else if let Some(percent) = raw.strip_suffix('%').filter(|_| line) {
+            number(percent).map(|n| n / 100.0)
+        } else {
+            number(raw).filter(|n| line || *n == 0.0)
+        };
+        if matches!(raw, "normal" | "initial") || ratio.is_some_and(|n| n < minimum) {
+            let context = if line { " where text wraps" } else { "" };
+            hint("a11y/text-spacing",
+                &format!("inline {property} with !important can block text spacing changes{context}"),
+                &format!("Remove !important. Test {property} at {minimum} times the font size and check for clipping or overlap (WCAG 1.4.12)."));
+        }
+    }
+}
+
 /// [SC 2.5.8](https://www.w3.org/TR/WCAG22/#target-size-minimum) has
 /// spacing, equivalent control, inline, user-agent and essential exceptions.
-pub(super) fn inline_style(el: &Element, mut hint: impl FnMut(&'static str, &str, &str)) {
-    let Some(style) = static_attr_value(el, "style") else {
-        return;
-    };
-    if el.attrs.iter().any(|attr| {
-        let (Attribute::Bool { name }
-        | Attribute::Dynamic { name, .. }
-        | Attribute::Static { name, .. }) = attr;
-        matches!(
-            name.as_markup_str(),
-            "disabled" | "hidden" | "inert" | "class" | "-a11y-ok"
-        )
-    }) {
+fn inline_style(el: &Element, style: &str, mut hint: impl FnMut(&'static str, &str, &str)) {
+    if el
+        .attrs
+        .iter()
+        .any(|attr| matches!(attr_name(attr).as_markup_str(), "disabled" | "class"))
+    {
         return;
     }
     let css = style.to_ascii_lowercase();
     let mut declarations = HashMap::new();
+    let mut has_spacing = false;
     for line in css
         .split(';')
         .map(str::trim_ascii)
@@ -85,14 +224,23 @@ pub(super) fn inline_style(el: &Element, mut hint: impl FnMut(&'static str, &str
         };
         let value = raw.trim_ascii();
         // Skip unknown declarations, duplicate properties, CSS functions
-        // (including variables and gradients), comments and priority changes.
+        // (including variables and gradients), comments and priorities on
+        // anything except the spacing declarations under review.
         let key = match property.trim_ascii() {
             "background" => "background-color",
             k @ ("color" | "background-color" | "font-size" | "font-weight" | "width"
-            | "height" | "display" | "box-sizing") => k,
+            | "height" | "display" | "box-sizing" | "max-width") => k,
+            k @ ("line-height" | "letter-spacing" | "word-spacing") => {
+                has_spacing = true;
+                k
+            }
             _ => return,
         };
-        if value.contains(['(', '/', '!', '\\']) || declarations.insert(key, value).is_some() {
+        if value.contains(['(', '/', '\\'])
+            || (value.contains('!')
+                && !matches!(key, "line-height" | "letter-spacing" | "word-spacing"))
+            || declarations.insert(key, value).is_some()
+        {
             return;
         }
     }
@@ -106,6 +254,9 @@ pub(super) fn inline_style(el: &Element, mut hint: impl FnMut(&'static str, &str
         .iter()
         .any(|n| matches!(n, Node::Text(t) if !t.value().trim().is_empty()))
     {
+        if has_spacing {
+            review_spacing(&declarations, &mut hint);
+        }
         if let Some(minimum) = low_contrast(&declarations) {
             hint("a11y/text-contrast",
                 &format!("inline colors fall below {minimum}:1 contrast"),
@@ -116,7 +267,7 @@ pub(super) fn inline_style(el: &Element, mut hint: impl FnMut(&'static str, &str
     let target = match el.name.as_markup_str() {
         "button" => true,
         "a" => {
-            static_attr_value(el, "href").is_some()
+            matches!(attribute(el, "href"), Some(Attribute::Static { .. }))
                 && matches!(
                     display,
                     Some("block" | "inline-block" | "flex" | "inline-flex")
