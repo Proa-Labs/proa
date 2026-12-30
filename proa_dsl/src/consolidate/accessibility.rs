@@ -399,6 +399,7 @@ impl Labels {
 
 struct Template<'a> {
     root: &'a HtmlRoot,
+    table_duplicate_ids: OnceCell<HashSet<String>>,
     labels: OnceCell<Labels>,
     controlled: OnceCell<HashSet<String>>,
     refresh: document::Refresh,
@@ -950,6 +951,8 @@ fn focusable(el: &Element, tag: &str, controls_disabled: bool, editor: bool) -> 
         || (matches!(tag, "a" | "area") && statically_present(el, "href"))
 }
 
+mod table;
+
 /// Fragments share the parent's context because they emit no wrapping element.
 #[derive(Clone, Copy, Default)]
 struct Scope<'a> {
@@ -962,8 +965,9 @@ struct Scope<'a> {
     form: Fieldset,
 }
 
-/// Report source-level hints in document order. Returning `Break` stops
-/// traversal immediately, including when a bounded validator spends its budget.
+/// Report hints in document order, grouping table relationships at the
+/// table start. Returning `Break` stops traversal immediately, including
+/// when a bounded validator spends its budget.
 pub fn visit(
     root: &HtmlRoot,
     mut report: impl FnMut(Finding) -> ControlFlow<()>,
@@ -1029,6 +1033,11 @@ pub fn visit(
                         };
                         labelable && !used.replace(true)
                     });
+                    // Table findings belong to cells. Suppressing a table
+                    // must not suppress every cell inside it.
+                    if tag.eq_ignore_ascii_case("table") && !concealed && !svg {
+                        table::check(t, el, report)?;
+                    }
                     if attr(el, "-a11y-ok").is_none() {
                         if concealed
                             && focusable(el, tag, form.disabled, editable && !scope.editable)
@@ -1085,6 +1094,7 @@ pub fn visit(
     }
     let t = Template {
         root,
+        table_duplicate_ids: OnceCell::new(),
         labels: OnceCell::new(),
         controlled: OnceCell::new(),
         refresh: document::Refresh::default(),

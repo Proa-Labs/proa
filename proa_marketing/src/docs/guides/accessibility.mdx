@@ -120,6 +120,34 @@ Warnings normally let the build continue. A passing build gives you no conforman
 
 The compiler also checks selected [HTML content models](https://html.spec.whatwg.org/multipage/dom.html#content-models) and advises on redundant roles, native elements, and `accesskey` conflicts. These are useful authoring rules. Invalid HTML by itself is not a WCAG 2.2 failure. [4.1.1 Parsing was removed](https://www.w3.org/TR/WCAG22/#parsing).
 
+### Connect table cells to their headers
+
+Hearing “$15” in a table is easier to understand when a screen reader can also announce “Adult” and “Fare”. Use [column and row headers](https://www.w3.org/WAI/WCAG22/Techniques/html/H63) to identify what a price belongs to.
+
+```rust
+html_sync! {
+    <table>
+        <caption>"Train tickets"</caption>
+        <tr>
+            <th scope="col">"Ticket"</th>
+            <th scope="col">"Fare"</th>
+        </tr>
+        <tr>
+            <th scope="row">"Adult"</th>
+            <td>"$15"</td>
+        </tr>
+    </table>
+}
+```
+
+For more complex tables, you can [name headers by ID](https://www.w3.org/WAI/WCAG22/Techniques/html/H43). If the two headers have `id="adult"` and `id="fare"`, write `<td headers="adult fare">"$15"</td>`. A typo in either ID can break that association. Run `proa lint --min-severity info src` to see these checks in addition to compiler warnings.
+
+- `a11y/table-headers` checks that literal IDs lead to a header in the same table. IDs are case-sensitive. List each ID once and avoid direct or indirect references back to the same header. The [browser looks up the first matching ID](https://html.spec.whatwg.org/multipage/tables.html#algorithm-for-assigning-header-cells) on the page. If an earlier `<span>` also uses `id="fare"`, the price can lose its heading. Proa checks for repeated literal IDs within one template. Check the finished page for duplicates across components.
+- `a11y/table-scope` checks that `scope` belongs to a `<th>` and uses `col`, `row`, `colgroup` or `rowgroup`. Use `scope="colgroup"` only for columns in a `<colgroup>`.
+- `a11y/table-column` flags a heading with no apparent data cell in simple tables with one header row and only data cells below it. Explicit `headers` lists take precedence over column position.
+
+Proa also checks a `<table>` whose first recognized role is `grid`, `treegrid` or `table`. A Rust slot that can add rows or headers makes missing IDs uncertain. Spanning cells, dynamic structure and multiple header levels can also make column positions uncertain. Check the rendered associations with a screen reader, especially after filtering or sorting. If a warning is a false alarm, put `_a11y_ok` on the reported cell. A marker on the table leaves its cells checked. These warnings help with [WCAG 1.3.1](https://www.w3.org/TR/WCAG22/#info-and-relationships).
+
 ### How the name checks work
 
 Proa looks inside **one template**. A `label` can wrap its control or use `for` and a matching `id` in either order. A wrapping label names only its first labelable control. Give each field its own visible label. A title or an ARIA label alone can leave sighted users without instructions.
