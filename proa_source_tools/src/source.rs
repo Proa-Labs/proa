@@ -655,7 +655,7 @@ fn line_indentation_column(source: &str, byte: usize) -> usize {
 
 pub(crate) fn macro_dialect(name: &str) -> Option<MacroDialect> {
     match name {
-        "html" | "html_sync" => Some(MacroDialect::Html),
+        "html" | "html_sync" | "html_send" => Some(MacroDialect::Html),
         "xml" | "xml_sync" => Some(MacroDialect::Xml),
         "md" | "md_sync" => Some(MacroDialect::Md),
         _ => None,

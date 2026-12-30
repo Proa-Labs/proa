@@ -9420,3 +9420,158 @@ impl MdRenderSync for Page {
         );
     }
 }
+
+#[test]
+fn accessibility_document_hints_point_at_the_limits_in_html_only() {
+    let source = r#"fn render() {
+    html! { <meta name="viewport" content="maximum-scale=1" /> };
+    html_sync! { <meta http-equiv="refresh" content="15; /cart" /> };
+    html_send! { <audio autoplay src="/audio" /> };
+    html! { <video autoplay muted loop src="/clip" /> };
+    xml_sync! { <meta name="viewport" content="maximum-scale=1" /> };
+    xml! { <audio autoplay="autoplay" src="/audio" /> };
+    foreign::html_send! { <audio autoplay src="/skipped" /> };
+    proa::html_send! { <button /> };
+}"#;
+    let diagnostics = lint_file(Path::new("sample.rs"), source);
+    let positions = diagnostics
+        .iter()
+        .filter(|d| d.code.starts_with("a11y/"))
+        .map(|d| {
+            assert_eq!(d.severity, Severity::Info);
+            let line = source.lines().nth(d.line - 1).unwrap();
+            (d.code, d.line, &line[d.column - 1..d.column + 3])
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        positions,
+        [
+            ("a11y/viewport-zoom", 2, r#""max"#),
+            ("a11y/timed-refresh", 3, r#""15;"#),
+            ("a11y/audio-autoplay", 4, "auto"),
+            ("a11y/auto-motion", 5, "auto"),
+            ("a11y/video-captions", 5, "vide"),
+            ("a11y/button-name", 9, "butt"),
+        ]
+    );
+}
+
+#[test]
+fn accessibility_caption_review_distinguishes_tracks_from_subtitles_and_opaque_slots() {
+    let source = r#"fn render() {
+    html_sync! {
+        <video controls src="/clip.mp4" />
+        <video muted><source src="/clip.mp4" /><track kind="subtitles" src="/en.vtt" /></video>
+        <video src="/clip.mp4"><track kind="captions" src="" /></video>
+        <video src="/clip.mp4"><track kind="CAPTIONS" src="/en.vtt" /></video>
+        <video><source src="/clip.mp4" /><track kind={kind} src="/en.vtt" /></video>
+        <video src="/clip.mp4"><track kind="captions" src={url} /></video>
+        <video src="/clip.mp4">{tracks}</video>
+        <video src={stream} />
+        <video _a11y_ok src="/silent.mp4" />
+        <video hidden src="/sample.mp4" />
+        <div hidden><video src="/hidden.mp4" /></div>
+        <template><video src="/inert-template.mp4" /></template>
+        <video inert src="/visible.mp4" />
+    };
+    xml! { <video src="/movie" /> };
+}"#;
+    let lines = lint_file(Path::new("sample.rs"), source)
+        .into_iter()
+        .filter(|d| d.code == "a11y/video-captions")
+        .map(|d| d.line)
+        .collect::<Vec<_>>();
+    assert_eq!(lines, [3, 4, 5, 15]);
+}
+
+#[test]
+fn accessibility_spacing_reviews_only_resolvable_priority_overrides() {
+    let source = r#"fn render() {
+    html_sync! {
+        <p style="letter-spacing: .1em !Important">"Limited"</p>
+        <p style="word-spacing: normal ! important">"Tight text"</p>
+        <p style="line-height: 140% !important; max-width: 30em">"Limited"</p>
+        <p style="line-height: 1.2 !important">"Limited"</p>
+        <p style="line-height: 20px !important; font-size:16px">"Limited"</p>
+        <p style="word-spacing:0 !important;letter-spacing:-.01em !important">"Tight text"</p>
+        <p style="line-height: 1.5 !important; word-spacing:.16em!important;letter-spacing:.12em!important">"At thresholds"</p>
+        <p style="line-height:1!important;line-height:2!important">"Override"</p>
+        <p style="word-spacing:.1em">"Default text"</p>
+        <p style="line-height: 20px !important">"Unknown scale"</p>
+        <p style="line-height: calc(1em + 2px) !important">"Expression"</p>
+        <p style="display:none; line-height: .8em !important">"Hidden"</p>
+        <p style="line-height:1 !important">{slot}</p>
+        <p _a11y_ok style="line-height:1 !important">"Reviewed"</p>
+    };
+    xml! { <p style="line-height:1 !important">"XML"</p> };
+}"#;
+    let diagnostics = lint_file(Path::new("sample.rs"), source);
+    let mut rows = diagnostics
+        .iter()
+        .filter(|d| d.code == "a11y/text-spacing")
+        .map(|d| {
+            assert_eq!(d.severity, Severity::Info);
+            assert_eq!(d.column, 18);
+            (d.line, d.message.split_whitespace().nth(1).unwrap())
+        })
+        .collect::<Vec<_>>();
+    rows.sort_unstable();
+    assert_eq!(
+        rows,
+        [
+            (3, "letter-spacing"),
+            (4, "word-spacing"),
+            (5, "line-height"),
+            (6, "line-height"),
+            (7, "line-height"),
+            (8, "letter-spacing"),
+            (8, "word-spacing")
+        ]
+    );
+}
+
+#[test]
+fn accessibility_visibility_preserves_popup_discovery_and_skips_inactive_targets() {
+    let source = r##"fn render() {
+    html! {
+        <ul role="listbox" hidden id="cities"><li role="option" aria-selected="false">"Oslo"</li></ul>
+    };
+    html! {
+        <div hidden><input aria-label="City" aria-controls="cities" aria-activedescendant={active} /></div>
+        <ul role="listbox" id="cities">{options}</ul>
+        <button inert style="width:20px;height:20px;color:#999;background:#fff;font-size:16px">"Save"</button>
+        <div inert><button style="width:12px;height:12px;color:#999;background:#fff">"Send"</button></div>
+        <div hidden><button style="width:12px;height:12px">"Buy"</button></div>
+    };
+}"##;
+    let hints = lint_file(Path::new("sample.rs"), source)
+        .into_iter()
+        .filter(|d| d.code.starts_with("a11y/"))
+        .map(|d| (d.line, d.code))
+        .collect::<Vec<_>>();
+    assert_eq!(hints, [(3, "a11y/listbox-control")]);
+}
+
+#[test]
+fn accessibility_reviews_content_that_can_become_visible() {
+    let source = r#"fn render() {
+    html_sync! {
+        <div hidden={!open}><button style="width:12px;height:12px">"Buy"</button></div>
+        <section inert={inactive}><p style="word-spacing:0!important">"More text"</p></section>
+        <video hidden={loading} src="/movie.mp4" />
+    };
+}"#;
+    let hints = lint_file(Path::new("sample.rs"), source)
+        .into_iter()
+        .filter(|d| d.code.starts_with("a11y/"))
+        .map(|d| (d.line, d.code))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        hints,
+        [
+            (3, "a11y/target-size"),
+            (4, "a11y/text-spacing"),
+            (5, "a11y/video-captions")
+        ]
+    );
+}

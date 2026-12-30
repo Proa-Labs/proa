@@ -13,6 +13,8 @@
 //! [keyboard operation (SC 2.1.1)](https://www.w3.org/TR/WCAG22/#keyboard)
 //! in the composed document.
 
+mod document;
+
 use super::{is_heading, Attribute, Element, HtmlRoot, Node, Warning};
 use proc_macro2::Span;
 use std::{
@@ -348,6 +350,7 @@ struct Template<'a> {
     root: &'a HtmlRoot,
     labels: OnceCell<Labels>,
     controlled: OnceCell<HashSet<String>>,
+    refresh: document::Refresh,
 }
 
 impl Template<'_> {
@@ -876,6 +879,7 @@ struct Scope<'a> {
     clicks: ClickScope,
     wrapping_label_used: Option<&'a Cell<bool>>,
     concealed: bool,
+    page: document::Context,
     in_svg: bool,
     editable: bool,
     form: Fieldset,
@@ -908,12 +912,30 @@ pub fn visit(
                             .get_or_init(|| keyboard_targets(t.root, ClickScope::default()))
                             .contains(id)
                     });
-                    if tag == "template" || hidden(el) {
+                    if tag == "template" {
+                        continue;
+                    }
+                    let svg = scope.in_svg || tag == "svg";
+                    let child_svg =
+                        svg && !matches!(tag, "foreignObject" | "foreignobject" | "desc" | "title");
+                    let page = scope.page.enter(el, tag);
+                    if !scope.in_svg {
+                        page.check(el, tag, &t.refresh, report)?;
+                    }
+                    if page.inactive() {
+                        // Hidden or inert descendants still affect the page.
+                        // Leave them out of name, keyboard and focus checks.
+                        let mut children = Scope {
+                            page,
+                            clicks,
+                            in_svg: child_svg,
+                            ..Scope::default()
+                        };
+                        walk(t, &el.children, &mut children, report)?;
                         continue;
                     }
                     let editable = editable(el, scope.editable);
                     let concealed = scope.concealed || aria_hidden(el);
-                    let svg = scope.in_svg || tag == "svg";
                     let wrapped = scope.wrapping_label_used.is_some_and(|used| {
                         let labelable = match tag {
                             "button" | "meter" | "output" | "progress" | "select" | "textarea" => {
@@ -960,12 +982,11 @@ pub fn visit(
                     } else {
                         scope.wrapping_label_used
                     };
-                    let child_svg =
-                        svg && !matches!(tag, "foreignObject" | "foreignobject" | "desc" | "title");
                     let mut children = Scope {
                         clicks,
                         wrapping_label_used: label,
                         concealed,
+                        page,
                         in_svg: child_svg,
                         editable,
                         form,
@@ -981,6 +1002,7 @@ pub fn visit(
         root,
         labels: OnceCell::new(),
         controlled: OnceCell::new(),
+        refresh: document::Refresh::default(),
     };
     walk(&t, &root.nodes, &mut Scope::default(), &mut report)
 }
