@@ -39,6 +39,9 @@ fn registered(language: &str) -> bool {
 /// and [passages](https://www.w3.org/WAI/standards-guidelines/act/rules/de46e4/)
 /// focus on the primary language. A tag like `en-US-GB` has a known primary
 /// but two regions, so the separate syntax check still reports it.
+/// Conversely, a grandfathered tag such as `i-lux` or a private-use tag
+/// such as `x-company` can be valid without identifying a primary language
+/// that assistive technology can use to choose a voice.
 fn validate(mut value: String) -> Result<(), Invalid> {
     value.make_ascii_lowercase();
     let tag = value.as_str();

@@ -1971,6 +1971,23 @@ fn foreign_titles_are_distinct_from_titles_in_embedded_html() {
             r#"<math><mtext><title>"Page"</title></mtext></math>"#,
             false,
         ),
+        (r#"<math><mi>{panel}</mi></math>"#, false),
+        (
+            r#"<math><mtext><mglyph><title>"Formula"</title></mglyph></mtext></math>"#,
+            true,
+        ),
+        (
+            r#"<math><ms><MALIGNMARK><title>"Formula"</title></MALIGNMARK></ms></math>"#,
+            true,
+        ),
+        (
+            r#"<math><mn><mglyph><mi><title>"Page"</title></mi></mglyph></mn></math>"#,
+            false,
+        ),
+        (
+            r#"<math><mo><span><mglyph><title>"Page"</title></mglyph></span></mo></math>"#,
+            false,
+        ),
         (
             r#"<math><annotation-xml encoding="text/html"><title>"Page"</title></annotation-xml></math>"#,
             false,
@@ -1985,6 +2002,10 @@ fn foreign_titles_are_distinct_from_titles_in_embedded_html() {
         ),
         (
             r#"<math><annotation-xml encoding="MathML-Presentation"><mtext><title>"Page"</title></mtext></annotation-xml></math>"#,
+            false,
+        ),
+        (
+            r#"<math><annotation-xml encoding="MathML-Presentation"><annotation-xml encoding="text/html"><title>"Page"</title></annotation-xml></annotation-xml></math>"#,
             false,
         ),
         (r#"<svg><title>{label}</title></svg>"#, false),

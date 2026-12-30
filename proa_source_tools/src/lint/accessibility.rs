@@ -157,16 +157,25 @@ pub(super) fn missing_title(nodes: &[Node]) -> Option<proc_macro2::Span> {
         Html,
         Svg,
         Math,
+        MathText,
         Annotation,
     }
 
     fn possible_title(nodes: &[Node], context: Context) -> bool {
         nodes.iter().any(|node| match node {
-            Node::Block(_) => matches!(context, Context::Html),
+            Node::Block(_) => matches!(context, Context::Html | Context::MathText),
             Node::Fragment(children) => possible_title(children, context),
             Node::Element(el) => {
                 let tag = el.name.as_markup_str();
                 let is = |name: &str| tag.eq_ignore_ascii_case(name);
+                // [Tree construction](https://html.spec.whatwg.org/multipage/parsing.html#tree-construction)
+                // switches back to HTML for a MathML text element's immediate
+                // children except mglyph and malignmark. Fragments add no node.
+                let context = match context {
+                    Context::MathText if is("mglyph") || is("malignmark") => Context::Math,
+                    Context::MathText => Context::Html,
+                    other => other,
+                };
                 let child_context = match context {
                     Context::Svg if is("foreignObject") || is("desc") || is("title") => {
                         Context::Html
@@ -174,7 +183,7 @@ pub(super) fn missing_title(nodes: &[Node]) -> Option<proc_macro2::Span> {
                     Context::Math | Context::Annotation
                         if ["mi", "mo", "mn", "ms", "mtext"].into_iter().any(is) =>
                     {
-                        Context::Html
+                        Context::MathText
                     }
                     Context::Math | Context::Annotation if is("annotation-xml") => {
                         let encoding = el.attrs.iter().find(|a| {
