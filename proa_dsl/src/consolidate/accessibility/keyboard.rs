@@ -25,13 +25,22 @@ pub use visibility::InlineVisibility;
 /// its keyboard support. A hidden option inside it still cannot take focus.
 /// Test the open popup in a browser to establish that the handler moves focus.
 pub fn has_roving_option(listbox: &Element) -> bool {
-    fn find(nodes: &[Node], parent: InlineVisibility) -> bool {
+    fn find(
+        nodes: &[Node],
+        parent: InlineVisibility,
+        form: &mut super::Fieldset,
+        editable: bool,
+    ) -> bool {
         nodes.iter().any(|node| match node {
-            Node::Fragment(children) => find(children, parent),
+            Node::Fragment(children) => find(children, parent, form, editable),
             // A loop or component can supply the option at render time.
             // Ordinary text slots are not evidence of a Tab stop.
             Node::Block(expr) => super::possible_component(expr),
-            Node::Element(el) if !super::hidden(el) && !super::aria_hidden(el) => {
+            Node::Element(el) => {
+                let Some(mut form) = form.keyboard_child(el) else {
+                    return false;
+                };
+                let editable = super::editable(el, editable);
                 let visibility = parent.resolve(el);
                 if visibility == InlineVisibility::DisplayNone
                     || el.name.as_markup_str().eq_ignore_ascii_case("template")
@@ -43,17 +52,22 @@ pub fn has_roving_option(listbox: &Element) -> bool {
                     .and_then(super::first_recognized_role)
                 {
                     Some("option") if visibility == InlineVisibility::Visible => {
+                        // An [invalid tabindex](https://html.spec.whatwg.org/multipage/interaction.html#attr-tabindex)
+                        // falls back to the native button or link behavior.
+                        let tag = el.name.as_markup_str();
+                        let native = tag.eq_ignore_ascii_case("button")
+                            || (super::href_can_focus(tag, editable) && attr(el, "href").is_some());
                         match attr(el, "tabindex") {
                             Some(Attribute::Dynamic { .. }) => true,
                             Some(Attribute::Static { value, .. }) => {
                                 super::parse_tabindex(&value.value())
-                                    .is_some_and(|index| index >= 0)
+                                    .map_or(native, |index| index >= 0)
                             }
-                            _ => false,
+                            _ => native,
                         }
                     }
                     None | Some("group" | "presentation" | "none") => {
-                        find(&el.children, visibility)
+                        find(&el.children, visibility, &mut form, editable)
                     }
                     _ => false,
                 }
@@ -61,7 +75,13 @@ pub fn has_roving_option(listbox: &Element) -> bool {
             _ => false,
         })
     }
-    super::key_handler(listbox) && find(&listbox.children, InlineVisibility::Visible)
+    super::key_handler(listbox)
+        && find(
+            &listbox.children,
+            InlineVisibility::Visible,
+            &mut super::Fieldset::default(),
+            super::editable(listbox, false),
+        )
 }
 
 pub(super) fn html_tag(tag: &str) -> Cow<'_, str> {

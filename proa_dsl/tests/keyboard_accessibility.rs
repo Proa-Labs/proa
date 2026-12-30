@@ -126,6 +126,89 @@ fn a_dynamic_wrapper_does_not_disable_the_check_for_a_whole_page() {
 }
 
 #[test]
+fn invalid_display_values_do_not_replace_a_valid_declaration() {
+    for (style, expected) in [
+        ("display:none; display:bogus", 0),
+        ("display:none; display:broken!important", 0),
+        ("display:bogus!important; display:none", 0),
+        ("display:none; display:flex bogus", 0),
+        ("display:none; display:badvar(--layout)", 0),
+        ("display:none; display:flow inline block", 0),
+        ("display:none; display:grid list-item", 0),
+        ("display:none; display: inline flex", 1),
+        ("display:none; display:flow-root inline", 1),
+        ("display:none; display:block flow list-item", 1),
+        ("display:none; display: list-item block", 1),
+        ("display:none; display:revert", 1),
+        ("display:none; display:revert-rule", 1),
+        ("display:none; display:var(--layout, block)", 1),
+        ("display:inline-grid!important;display:none", 1),
+        ("display:none!important; display:grid", 0),
+        ("display:none; display:contents", 1),
+    ] {
+        let source = format!(
+            r#"<div role="checkbox" aria-checked="false" aria-label="A"><span style="{style}"><a href="/x">"B"</a></span></div>"#
+        );
+        assert_eq!(count(&source), expected, "{style}");
+    }
+}
+
+#[test]
+fn comments_and_substitutions_preserve_the_winning_inline_declaration() {
+    for (style, expected) in [
+        ("display:none; /* until open */", 0),
+        ("/* show */ display:/* first */none; /*display:block*/", 0),
+        ("display:none; display:b/**/lock", 0),
+        ("display:none; display:block/**/!/**/important", 1),
+        ("display:none; /* ; display:block; */", 0),
+        ("display:none; /* unfinished", 0),
+        ("dis/**/play:none", 1),
+        ("font-family:'/*'; display:none", 0),
+        ("font-family:'/*'; display:block; /* */ display:none", 0),
+        ("display:none; font-family:'/*'; display:block; /* */", 1),
+        ("visibility:hidden; visibility:var(--v,visible)", 1),
+        (
+            "visibility:hidden!important; visibility:var(--v,visible)",
+            0,
+        ),
+        (
+            "visibility:var(--v,visible)!important; visibility:hidden",
+            1,
+        ),
+        ("visibility:hidden; visibility:badvar(--v)", 0),
+    ] {
+        let source = format!(
+            r#"<div role="checkbox" aria-checked="false" aria-label="A"><span style="{style}"><a href="/x">"B"</a></span></div>"#
+        );
+        assert_eq!(count(&source), expected, "{style}");
+    }
+}
+
+#[test]
+fn css_url_contents_do_not_split_declarations() {
+    for (style, expected) in [
+        ("background:url(a[1.png);display:none", 0),
+        ("display:none;background:url(a[1.png);display:block", 1),
+        ("background:url(a{1.png);display:none", 0),
+        ("background:url(a[1].png); display:none", 0),
+        ("background:url(a];display:none;);display:block", 1),
+        ("background:url(a'b.png); display:none", 0),
+        ("background:url(/img/*.png); display:none", 0),
+        ("background:URL(  /img/*icon); visibility:hidden", 0),
+        ("background:url('/img/)/*'); display:none", 0),
+        ("background:url(/a\\)/*b); display:none", 0),
+        ("background:url(/a/*b); /* display:block */ display:none", 0),
+        ("display:none; background:url(/a/*b); display:block", 1),
+        ("--x:myurl(/* ) ; display:none; */); display:block", 1),
+    ] {
+        let source = format!(
+            r#"<div role="checkbox" aria-checked="false" aria-label="A"><span style={style:?}><a href="/x">"B"</a></span></div>"#
+        );
+        assert_eq!(count(&source), expected, "{style}");
+    }
+}
+
+#[test]
 fn inline_visibility_can_be_restored_but_display_none_cannot() {
     for (source, expected) in [
         (

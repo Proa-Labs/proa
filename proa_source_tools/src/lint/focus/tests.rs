@@ -158,6 +158,9 @@ fn inline_hiding_respects_the_subtree_and_visibility_overrides() {
     for markup in [
         r#"<button style="display:none" on_mouseover={show}>"Preview"</button>"#,
         r#"<button style="display:none; display:hidden" on_mouseover={show}>"Preview"</button>"#,
+        r#"<button style="display:none; display:bogus" on_mouseover={show}>"Preview"</button>"#,
+        r#"<button style="display:none; /* until open */" on_mouseover={show}>"Preview"</button>"#,
+        r#"<div style="display:typo !important;display:none" on_keydown={save}>"Save"</div>"#,
         r#"<button style="display:none; color:var(--ink)" on_mouseover={show}>"Preview"</button>"#,
         r#"<button style="font-family:'Demo; Serif'; visibility:hidden" on_mouseover={show}>"Preview"</button>"#,
         r#"<button style="visibility:hidden; visibility:none" on_mouseover={show}>"Preview"</button>"#,
@@ -172,8 +175,11 @@ fn inline_hiding_respects_the_subtree_and_visibility_overrides() {
         r#"<div style="visibility:hidden"><button style="visibility:visible" onmouseover={show}>"Preview"</button></div>"#,
         r#"<div style="display:none; display:block"><button onmouseover={show}>"Preview"</button></div>"#,
         r#"<button style="display:block!important; display:none" onmouseover={show}>"Preview"</button>"#,
+        r#"<button style="display:none; display:inline flex" onmouseover={show}>"Preview"</button>"#,
+        r#"<button style="display:none; display:var(--kind)" onmouseover={show}>"Preview"</button>"#,
         r#"<button style="display:hidden; visibility:none" onmouseover={show}>"Preview"</button>"#,
         r#"<button style="display:noneish" onmouseover={show}>"Preview"</button>"#,
+        r#"<button style="visibility:hidden;visibility:var(--v, visible)" onmouseover={show}>"Preview"</button>"#,
         r#"<button style="font-family:'Demo;display:none; Serif'" onmouseover={show}>"Preview"</button>"#,
         r#"<button style="--x:var(--fallback, foo;display:none;bar)" onmouseover={show}>"Preview"</button>"#,
         r#"<button style={theme} onmouseover={show}>"Preview"</button>"#,
@@ -245,6 +251,56 @@ fn a_key_handler_and_a_roving_option_can_control_a_listbox() {
         format!(r#"<div role="listbox" aria-label="Outside" on_keydown={{keys}}>{menu}</div>"#),
     ] {
         assert!(uncontrolled(&markup), "{markup}");
+    }
+}
+
+#[test]
+fn native_options_can_provide_a_tab_stop() {
+    for (option, reachable) in [
+        (r#"<button role="option">"Apple"</button>"#, true),
+        (
+            r#"<button role="option" tabindex="bad">"Apple"</button>"#,
+            true,
+        ),
+        (
+            r#"<button role="option" tabindex="-1">"Apple"</button>"#,
+            false,
+        ),
+        (r#"<button role="option" disabled>"Apple"</button>"#, false),
+        (
+            r#"<button role="option" disabled tabindex="0">"Apple"</button>"#,
+            false,
+        ),
+        (
+            r#"<fieldset disabled><button role="option">"Apple"</button></fieldset>"#,
+            false,
+        ),
+        (r#"<a role="option" href="/apple">"Apple"</a>"#, true),
+        (
+            r#"<a role="option" href="/apple" tabindex="-1">"Apple"</a>"#,
+            false,
+        ),
+        (r#"<a role="option">"Apple"</a>"#, false),
+        (
+            r#"<div contenteditable><a role="option" href="/apple">"Apple"</a></div>"#,
+            false,
+        ),
+    ] {
+        let option = option.replace(r#"role="option""#, r#"role="option" aria-selected="true""#);
+        let source = format!(
+            r#"fn demo() {{ html_sync! {{
+            <div role="listbox" on_keydown={{keys}} aria-label="Fruit">
+                {option}
+                <button role="option" aria-selected="false" tabindex="-1">"Pear"</button>
+            </div>
+        }}; }}"#
+        );
+        let lint = lint_file(Path::new("sample.rs"), &source);
+        assert_eq!(
+            lint.iter().any(|d| d.code == "a11y/listbox-control"),
+            !reachable,
+            "{option}"
+        );
     }
 }
 

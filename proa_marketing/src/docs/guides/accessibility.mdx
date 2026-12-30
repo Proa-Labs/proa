@@ -338,7 +338,7 @@ html_sync! {
 }
 ```
 
-Tab to the link and press Enter to read the conditions. If Tab skips links in Safari on a Mac, use [Option-Tab](https://support.apple.com/guide/safari/keyboard-and-other-shortcuts-cpsh003/mac). On return, move to the checkbox and press Space. Check that it changes state without following the link.
+Tab to the link and press Enter to read the conditions. If Tab skips links in Safari on a Mac, use [Option-Tab](https://support.apple.com/guide/safari/keyboard-shortcuts-and-gestures-cpsh003/mac). On return, move to the checkbox and press Space. Check that it changes state without following the link.
 
 For [keyboard access](https://www.w3.org/TR/WCAG22/#keyboard), run `proa lint --min-severity info src` and review two more hints.
 
@@ -347,7 +347,7 @@ For [keyboard access](https://www.w3.org/TR/WCAG22/#keyboard), run `proa lint --
 
 An editable paragraph can receive keys. A span inside it usually sends keystrokes to the [editing host](https://html.spec.whatwg.org/multipage/interaction.html#editing-host). Put the handler on the editor itself. Writing `contenteditable="yes"` inherits the parent’s setting, so it won’t turn an ordinary paragraph into an editor.
 
-These hints recognize simple inline styles. A wrapper with [`display: none`](https://www.w3.org/TR/css-display-3/#valdef-display-none) hides every child. Under [`visibility: hidden`](https://www.w3.org/TR/css-display-3/#visibility), a child can become visible again. Check the final styles in the browser, especially when classes or scripts control visibility.
+These hints recognize simple inline styles. A wrapper with [`display: none`](https://www.w3.org/TR/css-display-3/#valdef-display-none) hides every child. A later `display: block` on the wrapper can undo that. An invalid value such as `display: bogus` cannot. Under [`visibility: hidden`](https://www.w3.org/TR/css-display-3/#visibility), a child can become visible again. These keyboard checks skip content that starts with inline `display: none`. If a script opens a menu, test its controls with the menu open. Check the final styles in the browser.
 
 If a preview appears, check that people can move the pointer onto it and keep it open while reading. If it covers or replaces other content, provide a way to dismiss it without moving the pointer or focus. See [WCAG 1.4.13](https://www.w3.org/TR/WCAG22/#content-on-hover-or-focus) for the conditions and exceptions.
 
