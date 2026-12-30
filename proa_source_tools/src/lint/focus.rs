@@ -77,7 +77,6 @@ struct FocusScope {
     editable: bool,
     visibility: InlineVisibility,
     keys: CompositeKeys,
-    item_key: bool,
 }
 
 fn walk(
@@ -190,25 +189,11 @@ fn walk(
                 } else {
                     events.scope.target = ancestor.target;
                 }
-                // A [listbox option](https://www.w3.org/WAI/ARIA/apg/patterns/listbox/)
-                // can use a text wrapper for its hover handler. Keep the
-                // item's keyboard path for that text, but never hand it to
-                // an independently focusable or explicitly named role.
-                events.scope.item_key = ancestor.keys.handles(el, events.scope.visibility)
-                    || (ancestor.item_key
-                        && !events.focusable
-                        && ["span", "strong", "em", "b", "i", "small", "div"]
-                            .iter()
-                            .any(|name| tag.eq_ignore_ascii_case(name))
-                        && !el
-                            .attrs
-                            .iter()
-                            .any(|a| attr_name(a).as_markup_str().eq_ignore_ascii_case("role")));
                 if visible
                     && !skip
                     && (events.key.is_some() || events.enter.is_some() || events.leave.is_some())
                 {
-                    events.review(el, &tag.to_ascii_lowercase(), report);
+                    events.review(el, &tag.to_ascii_lowercase(), ancestor.keys, report);
                 }
                 if !el.children.is_empty() {
                     // A sibling combobox can still handle keys for a
@@ -276,7 +261,7 @@ impl Events {
     /// A possible key handler on a focusable control can supplement
     /// pointer events. Only a keyboard test can establish equivalence
     /// under [WCAG 2.1.1](https://www.w3.org/TR/WCAG22/#keyboard).
-    fn review(&self, el: &Element, tag: &str, report: &mut Report<'_>) {
+    fn review(&self, el: &Element, tag: &str, keys: CompositeKeys, report: &mut Report<'_>) {
         let plain = matches!(
             tag,
             "div"
@@ -311,7 +296,7 @@ impl Events {
         // A lone exit handler can cancel a press without changing anything on hover.
         if self.key.is_some()
             || self.scope.target.key
-            || self.scope.item_key
+            || keys.handles(el, self.scope.visibility)
             || (self.press && self.enter.is_none())
             || !(self.focusable || plain && plain_text(&el.children))
         {

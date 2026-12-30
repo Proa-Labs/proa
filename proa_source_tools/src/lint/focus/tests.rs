@@ -223,6 +223,7 @@ fn a_key_handler_and_a_roving_option_can_control_a_listbox() {
     </ul>"#;
     for markup in [
         menu.to_owned(),
+        menu.replace("<ul ", r#"<ul style="visibility:hidden" "#),
         menu.replace(r#"tabindex="0""#, "tabindex={index}"),
         menu.replace("on_keydown", "onkeyup"),
         r#"<div role="listbox" aria-label="Fruit" tabindex={index} aria-activedescendant={active} on_keydown={keys}>
@@ -244,6 +245,27 @@ fn a_key_handler_and_a_roving_option_can_control_a_listbox() {
         format!(r#"<div role="listbox" aria-label="Outside" on_keydown={{keys}}>{menu}</div>"#),
     ] {
         assert!(uncontrolled(&markup), "{markup}");
+    }
+}
+
+#[test]
+fn a_loop_can_supply_the_roving_options() {
+    let list = r#"<ul role="listbox" aria-label="Cities" on_keydown={move_focus}>
+        {for city in cities {
+            html_sync! {
+                <li role="option" aria-selected={city.selected} tabindex={city.tabindex}>{city.name}</li>
+            }
+        }}
+    </ul>"#;
+    for (markup, expected) in [
+        (list.to_owned(), false),
+        (list.replace("on_keydown={move_focus}", ""), true),
+        (r#"<div role="listbox" aria-label="Cities" on_keydown={keys}>{city.name}</div>"#.to_owned(), true),
+        (r#"<div role="listbox" aria-label="Cities" on_keydown={keys}>{CityOptions { cities }}</div>"#.to_owned(), false),
+    ] {
+        let source = format!("fn example() {{ html_sync! {{ {markup} }}; }}");
+        let found = lint_file(Path::new("sample.rs"), &source);
+        assert_eq!(found.iter().any(|d| d.code == "a11y/listbox-control"), expected, "{markup}");
     }
 }
 
@@ -312,6 +334,8 @@ fn a_sibling_can_handle_keys_for_its_own_options() {
         r#"><strong><span on_mouseover={activate}>"Paris"</span></strong>"#,
     );
     assert!(codes(&format!("{controller}{wrapped}")).is_empty());
+    let clickable = wrapped.replace("<li", "<li on_click={pick}");
+    assert!(codes(&format!("{controller}{clickable}")).is_empty());
     assert_eq!(codes(&wrapped), [HOVER]);
     for extra in [r#"tabindex="0""#, r#"role="button""#] {
         let independent = wrapped.replace("<span", &format!("<span {extra}"));

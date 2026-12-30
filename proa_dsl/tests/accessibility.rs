@@ -361,6 +361,30 @@ fn composite_keyboard_handlers_only_cover_their_own_items() {
 }
 
 #[test]
+fn only_the_item_label_can_share_the_items_keyboard_path() {
+    let list = r#"<ul role="listbox" tabindex="0" aria-label="Cities" on_keydown={keys}>
+        <li role="option" aria-selected="true">
+            <strong><span on_click={pick}>"Paris"</span></strong>
+        </li>
+    </ul>"#;
+    assert!(hints(list).is_empty());
+    assert_eq!(
+        hints(&list.replace("<span", r#"<span tabindex="0""#)),
+        ["a11y/nested-focus", "a11y/click-keyboard"]
+    );
+    for markup in [
+        list.replace("on_keydown={keys}", ""),
+        list.replace(r#"tabindex="0""#, ""),
+        list.replace("<span", r#"<span role="button""#),
+        list.replace("<span", r#""Remove "<span"#),
+        list.replace("<strong", r#""Destination "<strong"#),
+        list.replace("<strong", "<strong on_click={another}"),
+    ] {
+        assert_eq!(hints(&markup), ["a11y/click-keyboard"], "{markup}");
+    }
+}
+
+#[test]
 fn a_visible_option_needs_a_reachable_keyboard_target() {
     let list = r#"<ul id="cities" role="listbox" aria-label="City" tabindex="0" style="visibility:hidden" on_keydown={keys}>
         <li role="option" aria-selected="true" style="visibility:visible" on_click={pick}>"Paris"</li>

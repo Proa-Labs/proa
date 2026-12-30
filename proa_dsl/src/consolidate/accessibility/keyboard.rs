@@ -20,11 +20,17 @@ pub use visibility::InlineVisibility;
 /// can receive bubbled key events while focus moves between its options.
 /// With [roving tabindex](https://www.w3.org/WAI/ARIA/apg/practices/keyboard-interface/#kbd_roving_tabindex),
 /// look for a possible Tab stop in this listbox, including grouped options.
-/// Only a browser test can establish that the handler moves focus.
+/// Check the options as if the listbox were open. A popup may start
+/// hidden, so hiding the listbox itself should not trigger a hint about
+/// its keyboard support. A hidden option inside it still cannot take focus.
+/// Test the open popup in a browser to establish that the handler moves focus.
 pub fn has_roving_option(listbox: &Element) -> bool {
     fn find(nodes: &[Node], parent: InlineVisibility) -> bool {
         nodes.iter().any(|node| match node {
             Node::Fragment(children) => find(children, parent),
+            // A loop or component can supply the option at render time.
+            // Ordinary text slots are not evidence of a Tab stop.
+            Node::Block(expr) => super::possible_component(expr),
             Node::Element(el) if !super::hidden(el) && !super::aria_hidden(el) => {
                 let visibility = parent.resolve(el);
                 if visibility == InlineVisibility::DisplayNone

@@ -818,11 +818,16 @@ impl ClickScope {
                 ..Self::default()
             };
         };
-        let keys = if el.children.is_empty() {
+        let mut keys = if el.children.is_empty() {
             CompositeKeys::default()
         } else {
             self.keys.children(el, visibility, controlled)
         };
+        // Two click handlers can represent distinct actions. A separate
+        // hover handler on the label can still use the item's key path.
+        if keys.item_label && click_handler(el).is_some() {
+            keys.item_label = false;
+        }
         Self {
             form,
             keys,
@@ -839,6 +844,24 @@ impl ClickScope {
 pub struct CompositeKeys {
     items: &'static [&'static str],
     container_focus: bool,
+    item_label: bool,
+}
+
+/// The label of a [listbox option](https://www.w3.org/WAI/ARIA/apg/patterns/listbox/)
+/// can contain markup. Follow a single text wrapper unless it has a role,
+/// an ARIA label or a focus target of its own. `ClickScope` keeps separate
+/// click actions distinct. Hover can still share the item's key handler.
+fn wraps_item_label(el: &Element) -> bool {
+    let [Node::Element(child)] = el.children.as_slice() else {
+        return false;
+    };
+    ["span", "strong", "em", "b", "i", "small", "div"]
+        .iter()
+        .any(|tag| child.name.as_markup_str().eq_ignore_ascii_case(tag))
+        && !focus_target(child)
+        && ["role", "aria-label", "aria-labelledby"]
+            .iter()
+            .all(|name| attr(child, name).is_none())
 }
 
 impl CompositeKeys {
@@ -867,7 +890,12 @@ impl CompositeKeys {
             Some("radiogroup") => &["radio"],
             Some("grid" | "treegrid") => &["row", "gridcell", "columnheader", "rowheader"],
             _ if el.name == "table" => return Self::default(),
-            _ => return self,
+            _ => {
+                return Self {
+                    item_label: self.handles(el, visibility) && wraps_item_label(el),
+                    ..self
+                }
+            }
         };
         let external = value(el, "id").is_some_and(|id| controlled(&id));
         if !external && !key_handler(el) {
@@ -875,6 +903,7 @@ impl CompositeKeys {
         }
         Self {
             items,
+            item_label: false,
             container_focus: external
                 || (visibility == InlineVisibility::Visible && focus_target(el)),
         }
@@ -884,6 +913,9 @@ impl CompositeKeys {
     /// [headers](https://www.w3.org/TR/html-aam-1.0/#el-th-columnheader) and
     /// [rows](https://www.w3.org/TR/html-aam-1.0/#el-tr) have implicit roles.
     pub fn handles(self, el: &Element, visibility: InlineVisibility) -> bool {
+        if self.item_label {
+            return true;
+        }
         if self.items.is_empty()
             || !(self.container_focus
                 || (visibility == InlineVisibility::Visible && focus_target(el)))
@@ -902,6 +934,10 @@ impl CompositeKeys {
     }
 }
 
+fn click_handler(el: &Element) -> Option<&Attribute> {
+    attr(el, "on-click").or_else(|| attr(el, "onclick"))
+}
+
 impl ClickScope {
     /// [WCAG 2.1.1 Keyboard](https://www.w3.org/TR/WCAG22/#keyboard).
     /// Only flag likely controls. A container may delegate clicks to native
@@ -912,7 +948,7 @@ impl ClickScope {
         children: Self,
         controlled: &impl Fn(&str) -> bool,
     ) -> Option<Finding> {
-        let event = attr(el, "on-click").or_else(|| attr(el, "onclick"))?;
+        let event = click_handler(el)?;
         if attr(el, "-a11y-ok").is_some()
             || native_control(el)
             || el.name == "dialog"
