@@ -62,7 +62,7 @@
   --line: rgba(22,21,26,0.16); --line-strong: rgba(22,21,26,0.26); --line-mid: rgba(22,21,26,0.22);
   --line-soft: rgba(22,21,26,0.2); --line-faint: rgba(22,21,26,0.08); --line-hair: rgba(22,21,26,0.07);
   --grid: rgba(22,21,26,0.06);
-  --cyan: #0B6E77; --red: #9E1D14; --brand: #9A4C10;
+  --cyan: #09656F; --red: #9E1D14; --brand: #9A4C10;
   color-scheme: light;
 }
 /* ORIGIN is dark-first: the server ships html.dark and the head bootstrap
@@ -119,7 +119,10 @@ a:hover { color: var(--ink, #E5E1D6); }
   overflow-y: auto;
   overflow-wrap: anywhere;
 }
-[data-md-panel] > [role="region"] { min-height: min(8rem, 35vh); }
+[data-md-panel] > [role="region"] {
+  min-height: min(8rem, 25vh);
+  min-height: min(8rem, 25dvh);
+}
 [data-md-panel] > :not([role="region"]) { flex-shrink: 0; }
 [data-origin-atlas] :focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
 [data-origin-atlas] [role="region"]:focus-visible { outline-offset: -3px; }
@@ -148,6 +151,10 @@ button.origin-trace[data-button] { display: flex; align-items: center; border: 0
 @media (max-height: 480px) {
   [data-origin-atlas] > main :is(a, button, input, [tabindex], [id]) { scroll-margin-block: 1rem; }
   [data-site-header], [data-receipt] { position: relative; }
+
+  /* Make room for a two-line copy result at 320 × 320. A second scroll
+     area around the source pane would add another keyboard stop. */
+  [data-md-panel] > :is(:first-child, :last-child) { padding-block: 6px; }
 }
 
 /* Let text zoom stack columns too. At the atlas's normal 12px font size
@@ -158,13 +165,58 @@ button.origin-trace[data-button] { display: flex; align-items: center; border: 0
 [data-summary-bar], [data-neighbourhood] > div { flex-wrap: wrap; row-gap: 6px; }
 [data-neighbourhood] > div span { white-space: normal; flex-shrink: 1; min-width: 0; }
 
-/* A single live event can carry an arbitrarily long route. Let its
-   existing ellipsis work without stretching the parent grid or flex row. */
+/* Keep the feed controls in place when rows arrive. Only the data tables
+   need two-dimensional scrolling on narrow screens (WCAG 2.2 SC 1.4.10).
+   https://www.w3.org/WAI/WCAG22/Understanding/reflow.html */
+[data-tape-filter][aria-pressed="true"] {
+  border-color: currentColor;
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+[data-tape-filter="new"][aria-pressed="true"] { color: var(--cyan); }
+[data-tape-filter="removed"][aria-pressed="true"] { color: var(--red); }
+:is([data-tape-scroll], [data-flood-table]) table {
+  width: 100%;
+  min-width: 42rem;
+  table-layout: fixed;
+  font-size: 11px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+:is([data-tape-scroll], [data-flood-table]) th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 8px 10px;
+  background: var(--bg2);
+  color: var(--ink4);
+  text-align: inherit;
+  text-transform: uppercase;
+  font-size: 9px;
+  font-weight: normal;
+  letter-spacing: 0.14em;
+}
+:is([data-tape-scroll], [data-flood-table]) td { padding: 4px 10px; border-bottom: 1px solid var(--line-hair); }
+:is([data-tape-scroll], [data-flood-table]) :is(th, td):last-child { text-align: right; }
+[data-tape-header] th:first-child { width: 7rem; }
+[data-tape-header] th:nth-child(2), [data-tape-header] th:last-child { width: 5rem; }
+[data-tape-header] th:nth-child(4) { width: 7.5rem; }
+[data-tape] td { padding-block: 6px; }
+:is([data-tape], [data-events]) > * { --tone: var(--cyan); }
+:is([data-tape], [data-events]) > [data-type="W"] { --tone: var(--red); }
+:is([data-tape], [data-events]) > :first-child { background: color-mix(in srgb, var(--tone) 7%, transparent); animation: org-in .18s ease-out; }
+[data-tape] td:nth-child(2) { color: var(--tone); font-weight: 600; }
+[data-tape] td:nth-child(4), [data-flood-rows] td:nth-child(3) { color: var(--cyan); }
+[data-tape] td:nth-child(5), [data-flood-rows] td:nth-child(4) { color: var(--ink3); }
+:is([data-tape], [data-flood-rows]) :is(td:first-child, td:last-child) { color: var(--ink4); }
+[data-flood-table] th:first-child, [data-flood-table] th:last-child { width: 6rem; }
+
+/* Allow long paths to wrap inside the grid without widening the page. */
 [data-live-wire] > *,
 [data-pane-grid] > *,
 [data-agent-surface] > *,
-[data-flood-lab] > div:first-child > *,
-[data-events] div { min-width: 0; }
+[data-flood-lab] > div:first-child > * { min-width: 0; }
 
 @container atlas (max-width: 90em) {
   /* Two-column sections stack, main content first. */
@@ -219,22 +271,8 @@ button.origin-trace[data-button] { display: flex; align-items: center; border: 0
 }
 
 @media (max-width: 720px) {
-  /* Route tape: keep time, type, range, and origin; the full AS path and
-     collector need more room than a phone has. */
-  [data-tape-header],
-  [data-tape] > div { grid-template-columns: 74px 24px minmax(0, 1fr) 78px !important; }
-  [data-tape-header] > div:nth-child(5),
-  [data-tape-header] > div:nth-child(6),
-  [data-tape] > div > div:nth-child(5),
-  [data-tape] > div > div:nth-child(6) { display: none !important; }
-
   /* Metric tiles: two across on phones. */
   [data-dossier-metrics] { grid-template-columns: repeat(2, 1fr) !important; }
-
-  /* Lab readout tiles stack in pairs already (2x2); keep, but the row of
-     synthetic-table columns gets tighter. */
-  [data-flood-table] > div,
-  [data-flood-table] > div:first-child { padding-left: 12px !important; padding-right: 12px !important; }
 
   /* The install command is the widest footer item; the links matter more. */
   [data-receipt] > div:last-child > span:first-child { display: none; }

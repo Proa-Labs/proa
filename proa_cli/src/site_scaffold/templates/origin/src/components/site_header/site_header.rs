@@ -202,11 +202,16 @@ impl<L: DataLoader> WebRenderSync<L> for MarkdownOverlayBody {
                             }}
                         </div>
                     </div>
+                    <span
+                        role="status"
+                        data-md-status
+                        class="min-h-[1.5em] px-[18px] text-[11px] text-ink2"
+                    ></span>
                     <div
                         role="region"
                         aria-label="Markdown source"
                         tabindex="0"
-                        class="overflow-y-auto pt-[24px] px-[26px] pb-[40px]"
+                        class="overflow-y-auto pt-[8px] px-[26px] pb-[40px]"
                     >
                         {match md_text {
                             Some(text) => proa::html_sync! {
@@ -239,7 +244,9 @@ impl<L: DataLoader> WebRenderSync<L> for MarkdownOverlayBody {
     }
 }
 
-/// Clipboard needs a typed browser API, so the copy button stays an island.
+/// The island supplies the Markdown verbatim. The dialog keeps a status
+/// region mounted to announce the result without moving keyboard focus
+/// ([WCAG 2.2 SC 4.1.3](https://www.w3.org/WAI/WCAG22/Understanding/status-messages.html)).
 struct CopyMarkdown {
     md_text: String,
 }
@@ -250,20 +257,16 @@ struct CopyMarkdown {
 impl<L: DataLoader> WebRenderSync<L> for CopyMarkdown {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let md = rsjs::signal(self.md_text.clone());
-        let copied = rsjs::signal(false);
         proa::html_sync! {
             <button
                 type="button"
                 class="hv-cyan border border-line-strong bg-transparent [font-family:inherit] py-[5px] px-[12px] cursor-pointer text-ink text-[10px] tracking-[0.14em] uppercase"
                 data-md-copy
                 tabindex="0"
-                on_click={|_| { rsjs::clipboard::write_text(md.get()); copied.set(true); }}
+                on_click={|_| rsjs::document::dispatch_event_with_detail("origin:copy-markdown", md.get())}
             >
-                {if copied.get() { proa::html_sync! {
-                    <span>"Copied"</span>
-                } } else { proa::html_sync! {
-                    <span>"Copy"</span>
-                } }}
+                "Copy"
+                <span class="sr-only">" Markdown"</span>
             </button>
         }
         .render(cx)
@@ -309,6 +312,9 @@ mod tests {
                 assert!(button.contains("type=\"button\""));
                 assert!(button.contains("tabindex=\"0\""));
             }
+            let (status, message) = tag("data-md-status");
+            assert!(status.contains("role=\"status\""));
+            assert!(message.is_empty());
             assert_eq!(html.contains("data-md-copy"), ready);
             if ready {
                 assert!(tag("data-md-copy").0.contains("tabindex=\"0\""));
