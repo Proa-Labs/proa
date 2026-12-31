@@ -2375,6 +2375,42 @@ fn css_accessibility_hints_only_review_literal_declarations() {
 }
 
 #[test]
+fn inactive_fieldset_controls_have_no_contrast_or_pointer_target_but_links_still_do() {
+    let source = r#"fn render() {
+    html_sync! {
+        <fieldset disabled>
+            <legend><button style="width:12px;color:#777;background:#fff;font-size:16px">"First"</button></legend>
+            <button style="width:12px;color:#777;background:#fff;font-size:16px">"Inactive"</button>
+            <legend><button style="width:12px">"Later"</button></legend>
+            <fieldset disabled><legend><button style="width:12px">"Nested"</button></legend></fieldset>
+            <a href="/" style="width:12px;display:block">"Still active"</a>
+            <span style="color:#777;background:#fff;font-size:16px">"Still visible"</span>
+        </fieldset>
+        <button style="width:12px">"Outside"</button>
+        <fieldset disabled={saving}><button style="width:12px">"Conditional"</button></fieldset>
+        <FIELDSET DISABLED><BUTTON STYLE="width:12px">"Uppercase"</BUTTON></FIELDSET>
+        <fieldset disabled><button style="line-height:1 !important;width:12px">"Inactive"</button></fieldset>
+        <button disabled style="line-height:1 !important;width:12px">"Save"</button>
+        <fieldset disabled><button><span style="color:#777;background:#fff;font-size:16px">"Inactive"</span></button></fieldset>
+        <button disabled><span style="color:#777;background:#fff;font-size:16px;line-height:1 !important">"Save"</span></button>
+        <span style="color:#777;background:#fff;font-size:16px">"Still visible"</span>
+    };
+}"#;
+    for (code, expected) in [
+        ("a11y/text-contrast", &[4, 9, 18][..]),
+        ("a11y/text-spacing", &[14, 15, 17][..]),
+        ("a11y/target-size", &[4, 8, 11, 12][..]),
+    ] {
+        let lines = lint_file(Path::new("sample.rs"), source)
+            .into_iter()
+            .filter(|d| d.code == code)
+            .map(|d| d.line)
+            .collect::<Vec<_>>();
+        assert_eq!(lines, expected, "{code}");
+    }
+}
+
+#[test]
 fn target_size_uses_html_case_rules_for_controls_and_exclusions() {
     let source = r#"fn render() {
     html_sync! {
@@ -2462,6 +2498,35 @@ fn render() {
         .find(|diag| diag.code == "a11y/listbox-control")
         .expect("uncontrolled listbox should be reported");
     assert_eq!(diag.severity, Severity::Info);
+}
+
+#[test]
+fn listbox_controller_tracks_a_shared_binding_without_matching_arbitrary_calls() {
+    let source = r#"fn render() {
+    html_sync! {
+        <input aria-controls={results} />
+        <div id={results} role="listbox"></div>
+        <div id="results" role="listbox"></div>
+        <div id={other} role="listbox"></div>
+        <div id={self.results} role="listbox"></div>
+        <input aria_controls={rsjs::server_attr(self.results)} />
+        <input aria-controls={new_id()} />
+        <div id={new_id()} role="listbox"></div>
+        <input aria-controls="one two" />
+        <div id={two} role="listbox"></div>
+        <div id="two" role="listbox"></div>
+        <input aria-controls={proa::rsjs::server_attr(self.popup)} />
+        <div id={self.popup} role="listbox"></div>
+        <input aria-controls={other::rsjs::server_attr(self.fake)} />
+        <div id={self.fake} role="listbox"></div>
+    };
+}"#;
+    let hints: Vec<_> = lint_file(Path::new("sample.rs"), source)
+        .into_iter()
+        .filter(|d| d.code == "a11y/listbox-control")
+        .map(|d| d.line)
+        .collect();
+    assert_eq!(hints, [5, 6, 10, 12, 17]);
 }
 
 #[test]

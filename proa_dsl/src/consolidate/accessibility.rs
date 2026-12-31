@@ -1304,6 +1304,7 @@ struct Scope<'a> {
     clicks: ClickScope,
     label: WrappingLabel<'a>,
     concealed: bool,
+    audio_fallback: bool,
     page: document::Context,
     in_svg: bool,
     editable: bool,
@@ -1385,6 +1386,7 @@ pub fn visit(
                     if attr(el, "-a11y-ok").is_none() {
                         if concealed
                             && visible
+                            && !scope.audio_fallback
                             && focusable(el, tag, focus, statically_present(el, "tabindex"))
                         {
                             report(Finding {
@@ -1434,6 +1436,12 @@ pub fn visit(
                         clicks,
                         label,
                         concealed,
+                        // A control-free [audio element](https://html.spec.whatwg.org/multipage/media.html#the-audio-element)
+                        // does not render its fallback. Limit this to descendant
+                        // focus checks. The player itself can have tabindex.
+                        // With controls or video, WebKit can focus fallback links.
+                        audio_fallback: scope.audio_fallback
+                            || (!scope.in_svg && tag == "audio" && attr(el, "controls").is_none()),
                         page,
                         in_svg: child_svg,
                         editable,
