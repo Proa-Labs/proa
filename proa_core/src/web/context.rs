@@ -51,7 +51,9 @@ pub struct RequestContext {
     method: Option<Method>,
     location: Option<RequestLocation>,
     route_params: Option<RouteParams>,
-    headers: Option<HeaderMap>,
+    // A request can be handed to several renderers, streams and cache
+    // refreshes. Only mutation needs a private copy of the header map.
+    headers: Option<Arc<HeaderMap>>,
     client_ip: Option<String>,
     original_pathname: Option<String>,
     base_path: super::BasePath,
@@ -188,18 +190,19 @@ impl RequestContext {
     }
 
     pub fn headers(&self) -> &HeaderMap {
-        match self.headers.as_ref() {
+        match self.headers.as_deref() {
             Some(headers) => headers,
             None => empty_headers(),
         }
     }
 
     pub fn headers_mut(&mut self) -> &mut HeaderMap {
-        self.headers.get_or_insert_with(HeaderMap::new)
+        Arc::make_mut(self.headers.get_or_insert_with(Arc::default))
     }
 
     pub fn set_headers(&mut self, headers: HeaderMap) {
-        self.headers = Some(headers);
+        // Reuse the static empty map unless the caller reserved storage.
+        self.headers = (headers.capacity() != 0).then(|| Arc::new(headers));
     }
 
     pub fn with_headers(mut self, headers: HeaderMap) -> Self {
@@ -4459,6 +4462,34 @@ mod tests {
         assert_eq!(request.cookie("session"), Some("abc123"));
         assert_eq!(request.user_agent(), Some("proa-test"));
         assert_eq!(request.client_ip(), Some("203.0.113.5"));
+    }
+
+    #[test]
+    fn request_clones_share_headers_until_mutation() {
+        let mut headers = HeaderMap::new();
+        headers.append("x-value", HeaderValue::from_static("first"));
+        let mut sensitive = HeaderValue::from_static("second");
+        sensitive.set_sensitive(true);
+        headers.append("x-value", sensitive);
+
+        let mut parent = RequestContext::new().with_headers(headers);
+        let mut child = parent.clone();
+        assert!(std::ptr::eq(parent.headers(), child.headers()));
+
+        child
+            .headers_mut()
+            .insert("x-value", HeaderValue::from_static("changed"));
+        assert_eq!(child.headers()["x-value"], "changed");
+        let mut values = parent.headers().get_all("x-value").iter();
+        assert_eq!(values.next().unwrap(), "first");
+        let second = values.next().unwrap();
+        assert_eq!(second, "second");
+        assert!(second.is_sensitive());
+        assert!(values.next().is_none());
+
+        parent.set_headers(HeaderMap::new());
+        assert!(parent.headers().is_empty());
+        assert_eq!(child.headers()["x-value"], "changed");
     }
 
     #[test]

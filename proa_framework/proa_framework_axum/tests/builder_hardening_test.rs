@@ -12,8 +12,10 @@ use std::time::Duration;
 
 use axum::{
     body::{to_bytes, Body},
+    extract::DefaultBodyLimit,
     http::{header, HeaderMap, Request, StatusCode},
     routing::{get, post},
+    Router,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use proa_core::{
@@ -398,7 +400,10 @@ async fn exploding_handler() -> &'static str {
 async fn catch_panic_turns_handler_panics_into_500() {
     let routes = vec![Route::endpoint("/explode", get(exploding_handler))];
 
-    let app = builder_with_routes(routes).with_catch_panic(true).build();
+    let app = builder_with_routes(routes)
+        .with_catch_panic(true)
+        .with_strict_csp()
+        .build();
 
     let response = app
         .oneshot(
@@ -411,6 +416,9 @@ async fn catch_panic_turns_handler_panics_into_500() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_default_security_headers(response.headers());
+    assert!(response
+        .headers()
+        .contains_key(header::CONTENT_SECURITY_POLICY));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -432,6 +440,100 @@ async fn concurrency_limit_still_serves_sequential_requests() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
     }
+}
+
+#[tokio::test]
+async fn body_limit_preserves_route_overrides_and_cross_origin_rejections() {
+    let echo = post(|body: String| async move { body });
+    let routes = Router::new()
+        .route("/default", echo.clone())
+        .route("/larger", echo.layer(DefaultBodyLimit::max(8)));
+    let app = FrameworkBuilder::new()
+        .with_dynamic_routes(routes)
+        .with_body_limit(4)
+        .with_strict_csp()
+        .build();
+    for (path, site, expected) in [
+        ("/default", "same-origin", StatusCode::PAYLOAD_TOO_LARGE),
+        ("/larger", "same-origin", StatusCode::OK),
+        ("/default", "cross-site", StatusCode::FORBIDDEN),
+        ("/_proa/visit", "cross-site", StatusCode::FORBIDDEN),
+        ("/missing", "same-origin", StatusCode::NOT_FOUND),
+    ] {
+        let request = Request::post(path)
+            .header("sec-fetch-site", site)
+            .body(Body::from("12345"))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), expected, "{path} {site}");
+        assert_default_security_headers(response.headers());
+        assert!(response
+            .headers()
+            .contains_key(header::CONTENT_SECURITY_POLICY));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn navigation_shares_the_global_limit_and_times_out_only_after_admission() {
+    let app = FrameworkBuilder::new()
+        .with_dynamic_routes(Router::new().route("/busy", get(std::future::pending::<()>)))
+        .with_concurrency_limit(1)
+        .with_request_timeout(Duration::from_secs(1))
+        .with_catch_panic(true)
+        .with_strict_csp()
+        .build();
+    let send = |path| {
+        app.clone()
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+    };
+    let mut busy = Box::pin(send("/busy"));
+    let mut probe = Box::pin(send("/_proa/visit"));
+    assert!(futures::poll!(&mut busy).is_pending());
+    assert!(futures::poll!(&mut probe).is_pending());
+
+    // The queued probe has waited longer than the handler deadline. It
+    // must still have its full timeout when the first request releases it.
+    tokio::time::advance(Duration::from_secs(2)).await;
+    let timeout = busy.await.unwrap();
+    assert_eq!(timeout.status(), StatusCode::REQUEST_TIMEOUT);
+    let probe = probe.await.unwrap();
+    assert_eq!(probe.status(), StatusCode::NO_CONTENT);
+    for response in [timeout, probe] {
+        assert_default_security_headers(response.headers());
+        assert!(response
+            .headers()
+            .contains_key(header::CONTENT_SECURITY_POLICY));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_body_outlives_the_response_deadline_and_the_global_permit() {
+    let stream = get(|| async {
+        Body::from_stream(futures::stream::once(async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            Ok::<_, std::convert::Infallible>("chunk")
+        }))
+    });
+    let app = FrameworkBuilder::new()
+        .with_dynamic_routes(Router::new().route("/stream", stream))
+        .with_catch_panic(true)
+        .with_concurrency_limit(1)
+        .with_request_timeout(Duration::from_secs(1))
+        .build();
+    let send = |path| {
+        app.clone()
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+    };
+    let response = send("/stream").await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = Box::pin(to_bytes(response.into_body(), 16));
+    assert!(futures::poll!(&mut body).is_pending());
+    let next = tokio::time::timeout(Duration::from_secs(1), send("/_proa/visit"))
+        .await
+        .expect("streaming body retained the only permit")
+        .unwrap();
+    assert_eq!(next.status(), StatusCode::NO_CONTENT);
+    assert_eq!(body.await.unwrap(), "chunk");
 }
 
 #[tokio::test]

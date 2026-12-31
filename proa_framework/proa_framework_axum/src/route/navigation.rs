@@ -4,6 +4,7 @@
 //! Axum routing, registration and asset publication for layout visits.
 //! The request and response contract lives in proa_framework_core.
 
+use std::convert::Infallible;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     LazyLock,
@@ -12,13 +13,12 @@ use std::sync::{
 use axum::{
     extract::{MatchedPath, Request},
     http::{header, HeaderMap, StatusCode},
-    middleware::{from_fn, Next},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, MethodRouter},
     Router,
 };
-use proa_framework_core::{navigation as visit, VisitKind};
-use tower::ServiceExt;
+use proa_framework_core::navigation as visit;
+use tower::{layer::layer_fn, service_fn, ServiceExt};
 
 #[derive(Clone, Copy)]
 pub(super) struct Disabled;
@@ -74,6 +74,26 @@ pub(super) static PATH: LazyLock<String> = LazyLock::new(|| {
     format!("/_proa/navigation.{}.js", &digest[..16])
 });
 
+#[tokio::test]
+async fn navigation_endpoints_skip_page_matching_but_keep_builder_protections() {
+    let app = crate::FrameworkBuilder::new().with_strict_csp().build();
+    for (path, status) in [
+        (PATH.as_str(), StatusCode::OK),
+        ("/_proa/visit", StatusCode::NO_CONTENT),
+    ] {
+        let request = Request::get(path)
+            .header("x-proa-client", "layout")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), status, "{path}");
+        assert_eq!(response.headers()[header::X_FRAME_OPTIONS], "DENY");
+        assert!(response
+            .headers()
+            .contains_key(header::CONTENT_SECURITY_POLICY));
+    }
+}
+
 // Axum composes route patterns when nesting and merging. Keep a marker
 // alongside each Page so the same matcher can classify a layout request
 // before it runs an unrelated GET handler. The marker serves no content.
@@ -95,14 +115,13 @@ pub(super) fn register<S: Clone + Send + Sync + 'static>(
     router.route(&marker, get(|| async { StatusCode::NOT_FOUND }))
 }
 
-// This layer deliberately does not call the next service, including for
-// catch-all routes and fallbacks. Only Axum's pattern match is needed.
-async fn pattern(request: Request, _: Next) -> Response {
+// Only Axum's pattern match is needed, even for catch-alls and fallbacks.
+async fn pattern(mut request: Request) -> Result<Response, Infallible> {
     let mut response = StatusCode::NO_CONTENT.into_response();
-    if let Some(path) = request.extensions().get::<MatchedPath>() {
-        response.extensions_mut().insert(path.clone());
+    if let Some(path) = request.extensions_mut().remove::<MatchedPath>() {
+        response.extensions_mut().insert(path);
     }
-    response
+    Ok(response)
 }
 
 fn marker(mut path: &str, mut matched: &str) -> Option<(String, String)> {
@@ -130,63 +149,65 @@ async fn matched_path(routes: Router, path: &str) -> Option<MatchedPath> {
         .remove::<MatchedPath>()
 }
 
-async fn is_page(routes: Router, path: &str) -> bool {
-    if !path.starts_with('/') || path.contains(['?', '#']) {
-        return false;
+/// The matcher never runs the handler or any application middleware.
+#[derive(Clone)]
+pub(crate) struct Navigation {
+    routes: Router,
+}
+
+impl Navigation {
+    pub(super) fn new(router: &Router) -> Self {
+        Self {
+            routes: router.clone().layer(layer_fn(|_| service_fn(pattern))),
+        }
     }
-    let Some(matched) = matched_path(routes.clone(), path).await else {
-        return false;
-    };
-    let Some((probe, expected)) = marker(path, matched.as_str()) else {
-        return false;
-    };
-    matched_path(routes, &probe)
-        .await
-        .is_some_and(|pattern| pattern.as_str() == expected)
-}
 
-// Ask a framework endpoint about a path, without dispatching the
-// destination. A same-origin link can lead to another app, a download,
-// or a handler registered after this middleware. Never probe those by GET.
-async fn supports_visit(routes: Router, headers: HeaderMap) -> Response {
-    let supported = match headers.get("x-proa-path").and_then(|h| h.to_str().ok()) {
-        Some(path) => is_page(routes, path).await,
-        None => false,
-    };
-    visit::probe_response(supported)
-}
+    pub(super) async fn matches_page(self, path: &str) -> bool {
+        if !path.starts_with('/') || path.contains(['?', '#']) {
+            return false;
+        }
+        let Some(matched) = matched_path(self.routes.clone(), path).await else {
+            return false;
+        };
+        let Some((probe, expected)) = marker(path, matched.as_str()) else {
+            return false;
+        };
+        matched_path(self.routes, &probe)
+            .await
+            .is_some_and(|pattern| pattern.as_str() == expected)
+    }
 
-pub(super) fn install(router: Router) -> Router {
-    let routes = router.clone().layer(from_fn(pattern));
-    let matcher = routes.clone();
-    router
-        .layer(from_fn(move |request: Request, next: Next| {
-            let routes = routes.clone();
-            async move {
-                let kind = VisitKind::from_headers(request.headers());
-                if kind == VisitKind::Layout && !is_page(routes, request.uri().path()).await {
-                    return visit::document_visit();
-                }
-                let mut response = next.run(request).await;
-                visit::finalize_response(kind, &mut response);
-                response
-            }
-        }))
-        .route(
-            &PATH,
-            get(|| async {
-                (
-                    [
-                        (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
-                        (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
-                        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-                    ],
-                    MODULE.as_str(),
-                )
-            }),
-        )
-        .route(
-            "/_proa/visit",
-            get(move |headers: HeaderMap| supports_visit(matcher, headers)),
-        )
+    // Ask about a destination without dispatching it. A same-origin link
+    // can lead to another app or a download. Never probe those by GET.
+    async fn supports_visit(self, headers: HeaderMap) -> Response {
+        let supported = match headers.get("x-proa-path").and_then(|h| h.to_str().ok()) {
+            Some(path) => self.matches_page(path).await,
+            None => false,
+        };
+        visit::probe_response(supported)
+    }
+
+    /// These endpoints get the builder's protections but must stay outside
+    /// the layout check and the set of routes the matcher can probe.
+    pub(crate) fn install(
+        self,
+        router: Router,
+        protect: impl Fn(MethodRouter) -> MethodRouter,
+    ) -> Router {
+        let module = get(|| async {
+            (
+                [
+                    (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+                    (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                ],
+                MODULE.as_str(),
+            )
+        });
+        let probe =
+            get(move |request: Request| self.supports_visit(request.into_parts().0.headers));
+        router
+            .route(&PATH, protect(module.with_state(())))
+            .route("/_proa/visit", protect(probe.with_state(())))
+    }
 }
