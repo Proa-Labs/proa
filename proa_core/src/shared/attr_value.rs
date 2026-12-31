@@ -241,8 +241,71 @@ impl AttrValue for Option<&str> {
     }
 }
 
-// Implementation for bool - boolean attribute (present/absent)
+/// [WAI-ARIA 1.2 §6.2.4](https://www.w3.org/TR/wai-aria-1.2/#propcharacteristic_value)
+/// defines explicit true/false values. Include tristates and tokens that also
+/// accept both values, such as [`aria-current`](https://www.w3.org/TR/wai-aria-1.2/#aria-current).
+/// Keep this list in sync with `valid_aria_values` in `proa_dsl`.
+///
+/// The HTML boolean spelling is ` name`. XML passes ` name=""` instead,
+/// so a same-named XML attribute never matches.
+#[inline(always)]
+fn accepts_aria_bool(bare: &str) -> bool {
+    let Some((prefix, name)) = bare.as_bytes().split_at_checked(b" aria-".len()) else {
+        return false;
+    };
+    if !prefix.eq_ignore_ascii_case(b" aria-") {
+        return false;
+    }
+    let mut scratch = [0; b"multiselectable".len()];
+    let Some(lower) = scratch.get_mut(..name.len()) else {
+        return false;
+    };
+    lower.copy_from_slice(name);
+    lower.make_ascii_lowercase();
+    matches!(
+        &*lower,
+        b"atomic"
+            | b"busy"
+            | b"checked"
+            | b"current"
+            | b"disabled"
+            | b"expanded"
+            | b"grabbed"
+            | b"haspopup"
+            | b"hidden"
+            | b"invalid"
+            | b"modal"
+            | b"multiline"
+            | b"multiselectable"
+            | b"pressed"
+            | b"readonly"
+            | b"required"
+            | b"selected"
+    )
+}
+
+/// HTML boolean attributes use presence. For a state like
+/// [`aria-expanded`](https://www.w3.org/TR/wai-aria-1.2/#aria-expanded),
+/// `false` means collapsed, while omission means the state is undefined.
 impl AttrValue for bool {
+    #[inline(always)]
+    fn render_attr<B: WriteBuf, L: DataLoader>(
+        &self,
+        name_prefix: &'static str,
+        name_bool: &'static str,
+        cx: &mut WebContext<L, B>,
+    ) -> Result<(), WriteError> {
+        if accepts_aria_bool(name_bool) {
+            cx.out.extend_static_str(name_prefix)?;
+            cx.out
+                .extend_static_str(if *self { "true\"" } else { "false\"" })
+        } else if *self {
+            cx.out.extend_static_str(name_bool)
+        } else {
+            Ok(())
+        }
+    }
+
     #[inline(always)]
     fn should_render(&self) -> bool {
         *self
@@ -309,10 +372,8 @@ impl AttrValue for SafeAttr {
 
 /// Render a `Display` value as a normal quoted attribute value.
 ///
-/// This is intentionally distinct from the blanket `bool` implementation:
-/// `disabled={false}` should omit a boolean HTML attribute, but
-/// `aria-expanded={display_attr(false)}` must render as
-/// `aria-expanded="false"`.
+/// This always quotes the value, even for a flag such as `data-ready`.
+/// HTML boolean attributes like `disabled` should use a plain `bool` instead.
 pub struct DisplayAttr<T>(pub T);
 
 pub const fn display_attr<T>(value: T) -> DisplayAttr<T> {
@@ -535,6 +596,32 @@ mod tests {
             );
         } else {
             assert_eq!(caught.unwrap(), " href=\"\"");
+        }
+    }
+
+    #[test]
+    fn aria_boolean_matching_uses_full_html_names() {
+        for name in [
+            " ARIA-Invalid",
+            " aria-multiSelectable",
+            " aria-checked",
+            " aria-current",
+            " aria-haspopup",
+            " aria-pressed",
+        ] {
+            assert!(accepts_aria_bool(name), "{name}");
+        }
+        for name in [
+            " hidden",
+            " data-aria-disabled",
+            " aria-controls",
+            " aria-label",
+            " aria-disabled-extra",
+            " aria-multiselectable-extra",
+            " aria-invalíd",
+            " aria-pressed=\"\"",
+        ] {
+            assert!(!accepts_aria_bool(name), "{name}");
         }
     }
 

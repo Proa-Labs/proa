@@ -453,10 +453,12 @@ pub fn derive_proa_component(input: TokenStream) -> TokenStream {
             accessor,
         } = bool_attr_field;
         let expr = accessor.to_expr(field, AccessTarget::BoolAttr);
-        let attribute = LitStr::new(&format!(" {}", name.value()), name.span());
+        let prefix = LitStr::new(&format!(" {}=\"", name.value()), name.span());
+        let bare = LitStr::new(&format!(" {}", name.value()), name.span());
         quote! {
-            if { #expr } {
-                #proa_core::WebRenderSync::render(UnsafeRaw(#attribute), cx)?;
+            {
+                let present: bool = { #expr };
+                #proa_core::shared::attr_value::AttrValue::render_attr(&present, #prefix, #bare, cx)?;
             }
         }
     });
