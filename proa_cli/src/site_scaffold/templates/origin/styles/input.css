@@ -55,12 +55,14 @@
 
 :root {
   --bg: #EFECE4; --bg2: #E4E0D5; --panel: #FFFEFA; --blur: rgba(239,236,228,0.94);
-  --scrim: rgba(239,236,228,0.86); --shadow: rgba(22,20,16,0.22); --scroll: #C6C1B4;
-  --ink: #16151A; --ink2: #35332D; --ink3: #4F4C45; --ink4: #6B6860; --ink5: #6F6B62; --ink6: #7B776E;
+  --scrim: rgba(239,236,228,0.86); --shadow: rgba(22,20,16,0.22); --scroll: #827E73;
+  /* Keep small text legible on the darker, tinted rows too (WCAG 2.2 SC 1.4.3).
+     https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html */
+  --ink: #16151A; --ink2: #35332D; --ink3: #4F4C45; --ink4: #5D5A53; --ink5: #626057; --ink6: #65635A;
   --line: rgba(22,21,26,0.16); --line-strong: rgba(22,21,26,0.26); --line-mid: rgba(22,21,26,0.22);
   --line-soft: rgba(22,21,26,0.2); --line-faint: rgba(22,21,26,0.08); --line-hair: rgba(22,21,26,0.07);
   --grid: rgba(22,21,26,0.06);
-  --cyan: #0B6E77; --red: #9E1D14; --brand: #A85411;
+  --cyan: #0B6E77; --red: #9E1D14; --brand: #9A4C10;
   color-scheme: light;
 }
 /* ORIGIN is dark-first: the server ships html.dark and the head bootstrap
@@ -68,8 +70,8 @@
    first paint, matching the proa-ui theme-toggle contract. */
 .dark {
   --bg: #0B0B0C; --bg2: #0E0E0F; --panel: #15151A; --blur: rgba(11,11,12,0.94);
-  --scrim: rgba(11,11,12,0.86); --shadow: rgba(0,0,0,0.65); --scroll: #2A2A2C;
-  --ink: #E5E1D6; --ink2: #A8A49A; --ink3: #8C887E; --ink4: #6F6C64; --ink5: #4A4844; --ink6: #3B3A37;
+  --scrim: rgba(11,11,12,0.86); --shadow: rgba(0,0,0,0.65); --scroll: #736F68;
+  --ink: #E5E1D6; --ink2: #A8A49A; --ink3: #989489; --ink4: #908C81; --ink5: #898579; --ink6: #878379;
   --line: rgba(229,225,214,0.14); --line-strong: rgba(229,225,214,0.22); --line-mid: rgba(229,225,214,0.2);
   --line-soft: rgba(229,225,214,0.18); --line-faint: rgba(229,225,214,0.06); --line-hair: rgba(229,225,214,0.05);
   --grid: rgba(229,225,214,0.045);
@@ -96,11 +98,9 @@ a:hover { color: var(--ink, #E5E1D6); }
 [data-xray="1"] [data-stream] { outline: 1px dashed #DD7627; outline-offset: 3px; }
 
 /* Hover states from the prototype's style-hover attributes. */
-.hv-bg-ink:hover { background: var(--ink, #E5E1D6) !important; }
 .hv-line-strong:hover { color: var(--ink, #E5E1D6) !important; border-color: var(--line-strong, rgba(229,225,214,0.22)) !important; }
 .hv-bg-cyan:hover { background: var(--cyan, #3DE1E8) !important; color: var(--bg, #0B0B0C) !important; border-color: var(--cyan, #3DE1E8) !important; }
 .hv-cyan:hover { border-color: var(--cyan, #3DE1E8) !important; color: var(--cyan, #3DE1E8) !important; }
-.hv-bg-red:hover { background: var(--red, #FF3B30) !important; }
 .hv-row:hover { background: color-mix(in srgb, var(--cyan, #3DE1E8) 5%, transparent); }
 
 /* proa-ui tooltip skin: pure CSS hover reveal on the anatomy contract. */
@@ -108,19 +108,65 @@ a:hover { color: var(--ink, #E5E1D6); }
 [data-scope="tooltip"] [data-part="trigger"] { border: 0; background: none; padding: 0; margin: 0; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; box-shadow: none; border-radius: 0; }
 [data-scope="tooltip"] [data-part="content"] { display: none; position: absolute; top: 100%; margin-top: 8px; left: 0; white-space: normal; width: 236px; z-index: 30; background: var(--panel, #15151A); border: 1px solid var(--line-strong, rgba(229,225,214,0.22)); box-shadow: 0 12px 26px var(--shadow, rgba(0,0,0,0.65)); padding: 9px 11px; font-size: 10px; line-height: 1.65; letter-spacing: 0; text-transform: none; color: var(--ink2, #A8A49A); }
 [data-scope="tooltip"]:hover [data-part="content"] { display: block; }
-dialog[data-md-overlay]::backdrop { background: var(--scrim, rgba(11,11,12,0.86)); backdrop-filter: blur(4px); }
+/* Long paths and preformatted lines must fit at 320 CSS px (WCAG 2.2 SC 1.4.10).
+   https://www.w3.org/WAI/WCAG22/Understanding/reflow.html */
+[data-md-panel] {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-height: calc(100vh - 2rem);
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+[data-md-panel] > [role="region"] { min-height: min(8rem, 35vh); }
+[data-md-panel] > :not([role="region"]) { flex-shrink: 0; }
+[data-origin-atlas] :focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+[data-origin-atlas] [role="region"]:focus-visible { outline-offset: -3px; }
+
+@media (prefers-reduced-motion: reduce) {
+  html, body { scroll-behavior: auto; }
+  [data-origin-atlas] *, [data-origin-atlas] *::before, [data-origin-atlas] *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
 
 /* ORIGIN skin for the vendored Button used as the TRACE submit. */
 button.origin-trace[data-button] { display: flex; align-items: center; border: 0; border-radius: 0; padding: 0 22px; height: auto; background: var(--ink, #E5E1D6); color: var(--bg, #0B0B0C); font-family: inherit; font-size: 11px; font-weight: 600; letter-spacing: 0.14em; cursor: pointer; }
 
-/* ------------------------------------------------------------------------
-   Responsive layer. The section markup carries its desktop layout inline
-   (ported verbatim from the ORIGIN v2 prototype), so narrow viewports are
-   restyled here via each section's data-* root; !important is required to
-   outrank those inline declarations and is confined to this block.
-   ------------------------------------------------------------------------ */
+/* Reserve space around content only. Putting scroll-padding on html
+   makes focusing a sticky button scroll the page behind the dialog.
+   WCAG 2.2 SC 2.4.11 https://www.w3.org/WAI/WCAG22/Understanding/focus-not-obscured-minimum.html */
+[data-origin-atlas] > main :is(a, button, input, [tabindex], [id]) { scroll-margin-block: 5rem 4rem; }
+[data-site-header] { flex-wrap: wrap; row-gap: 8px; }
+[data-receipt], [data-receipt] > div { flex-wrap: wrap; row-gap: 6px; }
+@media (max-width: 900px) {
+  [data-origin-atlas] > main :is(a, button, input, [tabindex], [id]) { scroll-margin-block: 7rem 1rem; }
+  [data-receipt] { position: relative; }
+}
+@media (max-height: 480px) {
+  [data-origin-atlas] > main :is(a, button, input, [tabindex], [id]) { scroll-margin-block: 1rem; }
+  [data-site-header], [data-receipt] { position: relative; }
+}
 
-@media (max-width: 1080px) {
+/* Let text zoom stack columns too. At the atlas's normal 12px font size
+   90em and 75em correspond to the 1080px and 900px layouts.
+   WCAG 2.2 SC 1.4.4 https://www.w3.org/WAI/WCAG22/Understanding/resize-text.html */
+[data-origin-atlas] > main { container: atlas / inline-size; overflow-wrap: anywhere; }
+[data-trace-grid] .whitespace-nowrap { white-space: normal; }
+[data-summary-bar], [data-neighbourhood] > div { flex-wrap: wrap; row-gap: 6px; }
+[data-neighbourhood] > div span { white-space: normal; flex-shrink: 1; min-width: 0; }
+
+/* A single live event can carry an arbitrarily long route. Let its
+   existing ellipsis work without stretching the parent grid or flex row. */
+[data-live-wire] > *,
+[data-pane-grid] > *,
+[data-agent-surface] > *,
+[data-flood-lab] > div:first-child > *,
+[data-events] div { min-width: 0; }
+
+@container atlas (max-width: 90em) {
   /* Two-column sections stack, main content first. */
   [data-live-wire],
   [data-agent-surface],
@@ -141,7 +187,7 @@ button.origin-trace[data-button] { display: flex; align-items: center; border: 0
   [data-hero] h1 { font-size: clamp(44px, 9vw, 92px) !important; }
 }
 
-@media (max-width: 900px) {
+@container atlas (max-width: 75em) {
   /* The trace strip's five-column journey stacks; the dashed connector and
      arrowheads only make sense horizontally. */
   [data-trace-grid] { display: flex !important; flex-direction: column; gap: 18px; padding: 28px 22px 30px !important; }
@@ -154,15 +200,8 @@ button.origin-trace[data-button] { display: flex; align-items: center; border: 0
   [data-agent-surface] h2,
   [data-flood-lab] h2 { font-size: clamp(38px, 8vw, 70px) !important; }
 
-  /* The receipt keeps its numbers and wraps the brand cluster below. */
-  [data-receipt] { flex-wrap: wrap; row-gap: 6px; }
-  [data-receipt] > div { flex-wrap: wrap; row-gap: 6px; }
-
   /* Flood controls: four buttons in a row need to wrap. */
   [data-flood-controls] { flex-wrap: wrap; }
-
-  /* Header: title row plus tools wrap instead of overflowing. */
-  [data-site-header] { flex-wrap: wrap; row-gap: 8px; }
 
   /* Feed and road-sign headers are single-line flexes of nowrap clusters;
      let the clusters wrap onto new lines instead of forcing the column
@@ -170,28 +209,6 @@ button.origin-trace[data-button] { display: flex; align-items: center; border: 0
   [data-live-wire] > div > div:first-child { flex-wrap: wrap; row-gap: 8px; }
   [data-route-tape] > div:first-child { flex-wrap: wrap; row-gap: 8px; }
   [data-route-tape] > div:first-child > div { flex-wrap: wrap; }
-  [data-summary-bar] { flex-wrap: wrap; }
-
-  /* Neighbourhood header, route caption, and legend rows wrap; their long
-     labels give up nowrap and their fixed flex basis so a phone column can
-     break them. */
-  [data-neighbourhood] > div { flex-wrap: wrap; row-gap: 6px; }
-  [data-neighbourhood] > div span { white-space: normal !important; flex-shrink: 1 !important; min-width: 0; }
-
-  /* Grid items default to min-width auto, so a nowrap ticker line deep in a
-     column widens the whole page; opting the stacked sections' items into
-     min-width 0 lets those lines clip (they carry their own ellipsis). */
-  [data-live-wire] > *,
-  [data-pane-grid] > *,
-  [data-agent-surface] > *,
-  [data-flood-lab] > div:first-child > * { min-width: 0 !important; }
-
-  /* The narrated feed builds flex rows whose content column holds a nowrap
-     raw line with its own ellipsis; flex min-width auto would let that line
-     set the page width. */
-  [data-events] div { min-width: 0 !important; }
-  [data-events] { overflow-x: hidden; }
-
   /* Hero: the lookup form's input yields, and the try-chips row wraps. */
   [data-hero] form { flex-wrap: wrap; }
   [data-hero] form input { min-width: 0; }
@@ -223,6 +240,6 @@ button.origin-trace[data-button] { display: flex; align-items: center; border: 0
   [data-receipt] > div:last-child > span:first-child { display: none; }
   [data-receipt] > div:last-child > span:nth-child(2) { display: none; }
 
-  /* Agent-surface curl lines scroll rather than stretch the page. */
+  /* Use smaller command text on phones. */
   [data-agent-surface] code { font-size: 10px; }
 }

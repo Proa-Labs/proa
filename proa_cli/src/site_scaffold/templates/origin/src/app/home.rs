@@ -121,24 +121,26 @@ impl<L: DataLoader + 'static> WebRender<L> for AtlasPage {
                     class="min-h-screen bg-bg text-ink font-mono text-[12px] font-light tracking-[-0.01em]"
                 >
                     {SiteHeader { query: query.clone() }}
-                    {proa::to_async(Hero { query: query.clone(), active_host })}
-                    {Suspense::new(TraceStrip { query: query.clone() }, PaneFallback { label: "Resolving the trace" })}
-                    {Suspense::new(SummaryBar { query: query.clone() }, PaneFallback { label: "Loading" })}
-                    <div>
-                        {Suspense::new(DossierMetrics { query: query.clone() }, PaneFallback { label: "Loading dossier metrics" })}
-                        {Suspense::new(NeighbourhoodGraph { query: query.clone() }, PaneFallback { label: "Mapping the neighbourhood" })}
-                        <div
-                            data-pane-grid
-                            class="grid grid-cols-[1fr_1fr_1fr] border-b border-line"
-                        >
-                            {Suspense::new(RangesPane { query: query.clone() }, PaneFallback { label: "Loading announced ranges" })}
-                            {Suspense::new(CarriersPane { query: query.clone() }, PaneFallback { label: "Loading neighbours" })}
-                            {Suspense::new(PathsPane { query: query.clone() }, PaneFallback { label: "Loading observed routes" })}
+                    <main>
+                        {proa::to_async(Hero { query: query.clone(), active_host })}
+                        {Suspense::new(TraceStrip { query: query.clone() }, PaneFallback { label: "Resolving the trace" })}
+                        {Suspense::new(SummaryBar { query: query.clone() }, PaneFallback { label: "Loading" })}
+                        <div>
+                            {Suspense::new(DossierMetrics { query: query.clone() }, PaneFallback { label: "Loading dossier metrics" })}
+                            {Suspense::new(NeighbourhoodGraph { query: query.clone() }, PaneFallback { label: "Mapping the neighbourhood" })}
+                            <div
+                                data-pane-grid
+                                class="grid grid-cols-[1fr_1fr_1fr] border-b border-line"
+                            >
+                                {Suspense::new(RangesPane { query: query.clone() }, PaneFallback { label: "Loading announced ranges" })}
+                                {Suspense::new(CarriersPane { query: query.clone() }, PaneFallback { label: "Loading neighbours" })}
+                                {Suspense::new(PathsPane { query: query.clone() }, PaneFallback { label: "Loading observed routes" })}
+                            </div>
                         </div>
-                    </div>
-                    {proa::to_async(LiveWire)}
-                    {proa::to_async(AgentSurface { query: query.clone(), host: self.host.clone() })}
-                    {proa::to_async(FloodLab)}
+                        {proa::to_async(LiveWire)}
+                        {proa::to_async(AgentSurface { query: query.clone(), host: self.host.clone() })}
+                        {proa::to_async(FloodLab)}
+                    </main>
                     {Suspense::new(Receipt { query: query.clone() }, ReceiptFallback)}
                 </div>
             }
