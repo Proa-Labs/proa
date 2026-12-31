@@ -88,6 +88,16 @@ html_sync! {
 - With `proa lint --min-severity info src`, `a11y/empty-label-reference` spots an `aria-labelledby` that points only to empty text elements in the same template. In a [combobox](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/), a selected value like “Apple” still needs a field name like “Fruit”. [Hidden text can still name a control](https://www.w3.org/TR/accname-1.2/#computation-steps). Check references to other components in the browser.
 - The optional `a11y/object-name` hint uses a literal media type or filename to flag a [potentially unnamed media object](https://www.w3.org/WAI/standards-guidelines/act/rules/8fc3b6/). Fallback text appears only when the map cannot load. Keep equivalent directions available even when the map loads.
 
+An empty `alt` says the image is decorative. An ARIA name can still make a screen reader announce it. Consider this divider.
+
+```rust
+proa::html_sync! {
+    <img src="/divider.svg" alt="" aria-label="Divider" />
+}
+```
+
+Run `proa lint --min-severity info src` to see `a11y/decorative-image-name`. It looks for a literal name or an `aria-labelledby` reference to text in the template. [Check what the browser announces](https://www.w3.org/WAI/standards-guidelines/act/rules/46ca7f/). Remove the ARIA name for a purely visual divider. If the graphic carries information, put its purpose in `alt`. The hint asks you to review the intent because [ARIA can legitimately name an image](https://www.w3.org/TR/html-aria/#el-img).
+
 ## What Proa checks
 
 Both `html!` and `html_sync!` validate HTML. `html_send!` shares those checks. RSJS checks `on_click` while the original event names are still visible. HTML accessibility checks do not apply to XML templates.
@@ -248,7 +258,7 @@ For example, `aria-relevant="removals additions"` is a valid token list. A switc
 
 In a listbox, the parent can handle arrow keys while focus moves between its options. For example, give the active option `tabindex="0"` and the others `tabindex="-1"`. The `a11y/listbox-control` hint recognizes the parent’s key handler and the reachable option. An enabled [checkbox used as an option](https://www.w3.org/TR/html-aria/#el-input-checkbox) can receive focus without an explicit `tabindex`. A disabled checkbox or an `input type="hidden"` cannot. A link inside an editor may count as text, so test its focus behavior. If a Rust expression supplies a role or an entire option, Proa checks for a possible keyboard path. Verify that Tab enters the rendered list once, the arrow keys move focus and assistive technology announces the change. The ARIA Authoring Practices Guide explains [focus on the container](https://www.w3.org/WAI/ARIA/apg/practices/keyboard-interface/#kbd_focus_activedescendant) and [moving focus between items](https://www.w3.org/WAI/ARIA/apg/practices/keyboard-interface/#kbd_roving_tabindex).
 
-An editable [combobox](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/) can keep focus on the input beside the popup. Proa recognizes a key handler there when `aria-controls` names the popup’s literal `id` in the same template and `aria-activedescendant` identifies the active item. Check dynamic IDs and relationships across separate templates in the browser.
+An editable [combobox](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/) can keep focus on the input beside the popup. Proa recognizes a key handler there when `aria-controls` names the popup’s literal `id` in the same template and `aria-activedescendant` identifies the active item. The separate `a11y/listbox-control` hint also recognizes a shared Rust binding such as `aria-controls={popup_id}` and `id={popup_id}`. Two calls to `new_id()` may return different values. Verify the rendered IDs and keyboard behavior in the browser, especially across separate templates.
 
 ### Give readers time and control
 
@@ -305,7 +315,7 @@ proa::html_sync! {
 
 The contrast is about 4.48 to 1. The minimum for ordinary text is 4.5 to 1, so rounding would give the wrong answer. Large text needs 3 to 1. Proa uses the lower threshold when it cannot establish that text is small.
 
-The style check is deliberately narrow. It looks for direct text with opaque three- or six-digit hex colors on the same element and for explicit pixel dimensions on buttons and selected links. It skips classes, variables, gradients and other ambiguous styles. The browser resolves the final cascade and box sizes.
+The style check is deliberately narrow. It looks for direct text with opaque three- or six-digit hex colors on the same element and for explicit pixel dimensions on buttons and selected links. It skips classes, variables, gradients and other ambiguous styles. A [disabled fieldset](https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#concept-fe-disabled) also disables its buttons, except those inside the first legend. Proa skips the contrast and size hints for those disabled buttons. It still checks links and enabled buttons in the legend. The browser resolves the final cascade and box sizes.
 
 A pointer target should ordinarily be at least 24 by 24 CSS pixels. A smaller target can still pass through [spacing, equivalent controls, inline text, user-agent sizing, or an essential presentation](https://www.w3.org/WAI/WCAG22/Understanding/target-size-minimum.html).
 
@@ -375,6 +385,8 @@ proa::html_sync! {
 ```
 
 The button stays outside the hidden backdrop. For older versions of Proa, write `<div class="backdrop" aria-hidden="true"></div>` explicitly. [HTML void elements](https://html.spec.whatwg.org/multipage/syntax.html#void-elements) such as `img` and `input` never take an end tag.
+
+Proa skips `a11y/hidden-focus` for fallback children of [audio without controls](https://html.spec.whatwg.org/multipage/media.html#the-audio-element). Current browsers hide that fallback. When you add `controls` or use `video`, test the fallback links with Tab in each browser. In WebKit they can still receive focus.
 
 ### Page titles and languages
 
