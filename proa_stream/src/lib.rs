@@ -10,6 +10,10 @@
 //!   runtime-agnostic builds: loads then start lazily on first await,
 //!   overlap through cooperative polling, and the crate carries no runtime
 //!   dependency at all.
+//! - HTML streaming modes share a cooperative scheduler. Ordered delivery
+//!   sends each contiguous ready prefix, while out-of-order delivery sends
+//!   completed sections as browser swaps. Sibling loads can overlap in
+//!   either mode without declaring preload keys.
 //! - Artifact-aware out-of-order drains keep committed boundary HTML together
 //!   with its rsjs island ids, query seeds, and SharedState seeds so framework
 //!   adapters can emit metadata immediately before each swap frame.

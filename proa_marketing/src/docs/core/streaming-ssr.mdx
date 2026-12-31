@@ -1,7 +1,7 @@
 ---
 title: Streaming SSR
 description: Flush the page shell first and stream slow sections as they resolve.
-keywords: [Suspense, streaming, out-of-order]
+keywords: [Suspense, streaming, in-order, out-of-order, concurrent loading]
 ---
 
 Streaming sends the parts of a page that are ready before the parts that are not. The reader sees the shell immediately; a slow section arrives when its data resolves.
@@ -88,7 +88,7 @@ html! {
 }
 ```
 
-Reviews takes 40 ms and comes first in the document. Stock takes 5 ms and comes second. The two modes resolve that conflict differently:
+Suppose reviews take 40 ms and stock takes 5 ms. Both HTML streaming modes start the independent sections together, even when each section discovers its own load key. The difference is when the reader sees the results.
 
 ```text
 time ─────────────────────────────────────────────────────────────►
@@ -103,7 +103,7 @@ in-order         shell                                       reviews, stock
                                                              5 ms and waited
 ```
 
-Out-of-order sends each boundary as it resolves. In-order preserves document order, so a slow boundary holds up every boundary behind it.
+Out-of-order can send stock at 5 ms. In-order holds stock until reviews can go first at 40 ms. If you put stock first in the template, the in-order stream can send it at 5 ms while reviews are still loading.
 
 That difference is visible on the wire. Out-of-order writes the fallback between comment markers, then sends each boundary later as a `<template>` plus a one-line swap call:
 
@@ -122,13 +122,13 @@ In-order writes the resolved content inline, in document order, and emits nothin
 <main><h1>Product</h1><section>reviews</section><section>stock</section></main>
 ```
 
-No markers, no templates, no script. That is the whole response.
+In this example the client can read the complete HTML without running JavaScript. Islands or other features on the page can still add their own scripts.
 
 | | In-order | Out-of-order |
 |---|---|---|
 | Arrival | Document order | Readiness order |
-| A slow boundary | Blocks the ones behind it | Blocks nothing |
-| Client JavaScript | None | One small swap script |
+| A slow boundary | Delays delivery of later HTML | Independent siblings can arrive first |
+| JavaScript for Suspense | None | One small swap script |
 | `priority` and `timeout` | Ignored | Honored |
 | Output equals the buffered render | Yes | Yes, after the swaps run |
 
@@ -176,7 +176,7 @@ This page is about delivery. Getting the data into a boundary is [Data loading a
 RouteResponse::ssr_stream_with_loader(ProductPage { id }, loader)
 ```
 
-Loading through `WebContext` is what lets independent boundaries overlap instead of running one after another, and request-local dedupe keeps two boundaries that need the same record from fetching it twice. If a page streams but every boundary waits on the same serial query, the data layer is the problem and streaming will not hide it.
+Each section can call `cx.load_typed(...)` when it renders. A shared `DataResolver` lets two sections asking for the same key join one fetch. The typed handler creates it with `DataResolver::request_scope(app_loader)`. The `_dyn` constructors install it automatically. You can skip `with_preload_keys` for independent siblings. Preloading can help when a key is known before Proa can reach its section.
 
 ## What happens underneath
 
@@ -188,7 +188,9 @@ Three pieces cooperate, and you rarely name any of them directly:
 | `RenderBuffer` | Buffers boundary bytes in pages the context owns and recycles |
 | `StreamChunkFlusher` | Hands ordered chunks to the transport |
 
-In-order boundaries flush and reuse the parent `RenderBuffer`, so a page with twenty boundaries renders through one recycled buffer. Out-of-order gives each detached boundary its own `RenderBuffer` and flattens it once when the chunk is framed. [Sink](/docs/core/sink) documents the legacy pool-backed writer these replaced.
+Once the response head is ready, both HTML modes use the same scheduler. Each scheduled child has its own `RenderBuffer` and inherits the request loader. Treat siblings as independent. Pass shared inputs through props or the loader instead of relying on one child to change a later child's context.
+
+In-order delivery sends the longest ready stretch of HTML, including nested sections. Proa slows down discovery of later siblings when too much output is waiting behind a slow section. Awaiting a value in the parent before declaring the next `Suspense` still delays discovery of that child.
 
 For manual checkpoint control without a page pool, `StreamingZeroCopyBuf` flushes complete parts and never half-written dynamic content. Normal routes should not manage checkpoints by hand.
 

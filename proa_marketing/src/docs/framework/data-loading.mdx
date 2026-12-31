@@ -386,7 +386,9 @@ pub async fn product_handler() -> impl axum::response::IntoResponse {
 }
 ```
 
-The fallback renders into the shell immediately. The child renders when its future completes. Streaming responses default to out-of-order chunked rendering.
+The default out-of-order stream shows the fallback until the child is ready. For clients that read plain HTML, set `.with_render_mode(RenderMode::ChunkedInOrder)`. Both modes can load independent `Suspense` siblings concurrently. In-order delivery sends their resolved HTML in template order without a swap script. See [Streaming SSR](/docs/core/streaming-ssr#in-order-and-out-of-order) for a timeline.
+
+Use one `DataResolver` per response. In the example above, two siblings calling `cx.load_typed(...)` with the same key share a single underlying load, even when the first call is still pending. The `_dyn` response constructors wrap the application loader for you.
 
 Out-of-order boundaries can opt into scheduling metadata:
 
@@ -436,7 +438,9 @@ Markdown `Suspense` boundaries preserve document order. The fallback is an HTML 
 
 ## Preload Known Keys
 
-If you already know which keys a streamed route will need, start them before the component tree reaches each boundary.
+Independent HTML `Suspense` siblings need no preload list. A preload can help if you already know a key for work hidden behind another await. For example, if the handler knows the product ID but the page must wait for a category lookup before it can create the recommendations section, the handler can start loading recommendations early.
+
+Eager preloads require the `rt-tokio` feature and an active Tokio runtime. On a runtime-neutral build, prepared loads start when polled. Both builds support concurrent sibling rendering.
 
 On the typed path, wrap the loader explicitly:
 

@@ -201,12 +201,38 @@ impl<const N: usize> StreamChunkView for ChainedBumpWriter<N> {
     }
 }
 
+/// Admission usually completes immediately. A full ordered window suspends
+/// the producer at a boundary until the stream can make progress.
+#[doc(hidden)]
+pub type BoundaryAdmission =
+    crate::RenderOutcome<Pin<Box<dyn Future<Output = Result<(), WriteError>> + Send + 'static>>>;
+
+/// One child position in a local HTML stream. It is also the sink for any
+/// intermediate flushes and nested boundaries produced by that child.
+#[doc(hidden)]
+pub trait OrderedChild: StreamChunkFlusher {
+    fn submit(&self, child: PendingBoundaryFuture) -> BoundaryAdmission;
+}
+
+/// Counterpart for a compiler-proved Send graph.
+#[doc(hidden)]
+pub trait SendOrderedChild: SendStreamChunkFlusher {
+    fn submit(&self, child: SendPendingBoundaryFuture) -> BoundaryAdmission;
+}
+
 /// Request-scoped sink for in-order streamed HTML chunks.
 ///
 /// This lets components like `Suspense` flush the bytes currently buffered in
 /// `WebContext<::proa_core::NoLoader, Vec<u8>>` without depending on the framework's response body
 /// implementation details.
 pub trait StreamChunkFlusher {
+    /// Framework HTML drivers supply a scheduler. Standalone sinks retain
+    /// same-context, inline rendering and their existing flush semantics.
+    #[doc(hidden)]
+    fn ordered_child(&self) -> Option<std::rc::Rc<dyn OrderedChild>> {
+        None
+    }
+
     fn flush_chunk(&self, chunk: Vec<u8>) -> Result<(), WriteError>;
 
     fn flush_chunk_view(&self, chunk: &dyn StreamChunkView) -> Result<(), WriteError> {
@@ -228,6 +254,12 @@ pub trait StreamChunkFlusher {
 
 /// Send-safe chunk sink used by in-order direct streams.
 pub trait SendStreamChunkFlusher: Send + Sync {
+    /// See [`StreamChunkFlusher::ordered_child`].
+    #[doc(hidden)]
+    fn ordered_child(&self) -> Option<std::sync::Arc<dyn SendOrderedChild>> {
+        None
+    }
+
     fn flush_chunk(&self, chunk: Vec<u8>) -> Result<(), WriteError>;
 
     fn flush_chunk_view(&self, chunk: &dyn StreamChunkView) -> Result<(), WriteError> {

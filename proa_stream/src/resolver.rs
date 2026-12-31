@@ -27,64 +27,28 @@ type SharedLoad = Shared<BoxFuture<'static, Result<LoadValue, LoadError>>>;
 /// path used when the framework only has a runtime-erased loader).
 pub struct DataResolver<L: ?Sized = dyn DynDataLoader> {
     inner: Arc<L>,
-    inflight: Arc<Mutex<HashMap<LoadKey, SharedLoad>>>,
-    resolved: Arc<Mutex<HashMap<LoadKey, Result<LoadValue, LoadError>>>>,
+    // Shared keeps its completed result as well as the pending future. One
+    // entry per key makes joining atomic even when a preload completes on a
+    // different thread between a sibling's lookup and its first poll.
+    loads: Mutex<HashMap<LoadKey, SharedLoad>>,
 }
 
 impl<L: ?Sized> DataResolver<L> {
-    fn shared_load_with<F>(&self, key: LoadKey, miss: F) -> SharedLoad
+    fn shared_load_with<F>(&self, key: &LoadKey, miss: F) -> SharedLoad
     where
         F: FnOnce() -> BoxFuture<'static, Result<LoadValue, LoadError>>,
     {
-        if let Some(result) = self
-            .resolved
-            .lock()
-            .expect("data resolver resolved mutex poisoned")
-            .get(&key)
-            .cloned()
-        {
-            trace!(load_key = %key, "data resolver resolved hit");
-            return futures::future::ready(result).boxed().shared();
-        }
-
-        let mut inflight = self
-            .inflight
-            .lock()
-            .expect("data resolver inflight mutex poisoned");
-
-        if let Some(shared) = inflight.get(&key) {
-            trace!(load_key = %key, "data resolver inflight hit");
+        let mut loads = self.loads.lock().expect("data resolver mutex poisoned");
+        if let Some(shared) = loads.get(key) {
+            trace!(load_key = %key, resolved = shared.peek().is_some(), "data resolver hit");
             return shared.clone();
         }
 
         trace!(load_key = %key, "data resolver miss");
-
-        let load_fut = miss();
-        let inflight_map = Arc::downgrade(&self.inflight);
-        let resolved_map = Arc::downgrade(&self.resolved);
-        let future_key = key.clone();
-        let shared = async move {
-            let result = load_fut.await;
-            // The map owns this shared future. Weak backlinks prevent a
-            // request -> map -> pending future -> map ownership cycle.
-            if let Some(resolved_map) = resolved_map.upgrade() {
-                resolved_map
-                    .lock()
-                    .expect("data resolver resolved mutex poisoned")
-                    .insert(future_key.clone(), result.clone());
-            }
-            if let Some(inflight_map) = inflight_map.upgrade() {
-                inflight_map
-                    .lock()
-                    .expect("data resolver inflight mutex poisoned")
-                    .remove(&future_key);
-            }
-            result
-        }
-        .boxed()
-        .shared();
-
-        inflight.insert(key, shared.clone());
+        // Only construct the future under the lock. The caller polls it
+        // outside the lock and the future never points back to the map.
+        let shared = miss().shared();
+        loads.insert(key.clone(), shared.clone());
         shared
     }
 }
@@ -94,8 +58,7 @@ impl DataResolver<dyn DynDataLoader> {
     pub fn new(inner: Arc<dyn DynDataLoader>) -> Self {
         Self {
             inner,
-            inflight: Arc::new(Mutex::new(HashMap::new())),
-            resolved: Arc::new(Mutex::new(HashMap::new())),
+            loads: Mutex::new(HashMap::new()),
         }
     }
 
@@ -125,8 +88,7 @@ impl<L: DataLoader + 'static> DataResolver<L> {
     pub fn new_typed(inner: Arc<L>) -> Self {
         Self {
             inner,
-            inflight: Arc::new(Mutex::new(HashMap::new())),
-            resolved: Arc::new(Mutex::new(HashMap::new())),
+            loads: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -136,12 +98,11 @@ impl DataLoader for DataResolver<dyn DynDataLoader> {
         &self,
         request: &LoadRequest,
     ) -> impl Future<Output = Result<LoadValue, LoadError>> + Send {
-        let inner = Arc::clone(&self.inner);
-        let request_for_miss = request.clone();
-        let shared = self.shared_load_with(request.key().clone(), || {
-            async move { inner.load_boxed(&request_for_miss).await }.boxed()
-        });
-        shared
+        self.shared_load_with(request.key(), || {
+            let inner = Arc::clone(&self.inner);
+            let request = request.clone();
+            async move { inner.load_boxed(&request).await }.boxed()
+        })
     }
 }
 
@@ -150,12 +111,11 @@ impl<L: DataLoader + 'static> DataLoader for DataResolver<L> {
         &self,
         request: &LoadRequest,
     ) -> impl Future<Output = Result<LoadValue, LoadError>> + Send {
-        let inner = Arc::clone(&self.inner);
-        let request_for_miss = request.clone();
-        let shared = self.shared_load_with(request.key().clone(), || {
-            async move { inner.load(&request_for_miss).await }.boxed()
-        });
-        shared
+        self.shared_load_with(request.key(), || {
+            let inner = Arc::clone(&self.inner);
+            let request = request.clone();
+            async move { inner.load(&request).await }.boxed()
+        })
     }
 }
 

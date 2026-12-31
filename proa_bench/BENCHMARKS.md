@@ -80,8 +80,15 @@ For an HTTP-body chunk timeline rather than a Criterion microbenchmark:
 cargo run --locked --release -p proa_bench --bin stream_trace -- --iterations 25
 ```
 
-Generated trace output stays under the ignored `proa_bench/results/`
-directory.
+The trace compares buffered, out-of-order, and two in-order responses for
+the same six panels. `in_order` keeps the existing explicit key list.
+`in_order_without_preloads` lets each `Suspense` child discover its own key.
+Complete time runs from constructing the in-process HTTP request through
+draining the body, including the simulated waits and recording arrival
+times. Marker checks and swap decoding run after the timer. A panel time
+measures arrival of its marker or encoded template, before browser paint.
+The ignored `proa_bench/results/` directory holds summary statistics and
+individual samples.
 
 ## Suspense adapter architecture benchmark
 

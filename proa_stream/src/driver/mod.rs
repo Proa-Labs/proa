@@ -3,8 +3,11 @@
 
 //! Streaming drivers for the different render modes.
 
+#[doc(hidden)]
+pub mod in_order;
 pub mod in_order_markdown;
 pub mod out_of_order;
+mod scheduler;
 #[cfg(feature = "rt-tokio")]
 pub mod supervised;
 

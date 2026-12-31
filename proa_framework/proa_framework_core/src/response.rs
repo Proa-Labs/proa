@@ -29,6 +29,7 @@ use proa_stream::driver::out_of_order::{
 #[cfg(feature = "rt-tokio")]
 use proa_stream::driver::{RuntimeOutOfOrderBoundaryDriver, RuntimeSendOutOfOrderBoundaryDriver};
 use proa_stream::{
+    driver::in_order::InOrder,
     driver::out_of_order::{
         append_boundary_batch_script_with_nonce, append_boundary_buffer_template,
         append_boundary_template, append_boundary_timeout_chunk, BoundaryEvent,
@@ -2062,109 +2063,76 @@ where
     L: DataLoader + 'static,
 {
     pub fn into_stream(self) -> impl Stream<Item = Result<Bytes, FrameworkError>> + 'static {
-        try_stream! {
-            let Self {
-                component,
-                request,
-                loader,
-                preload_keys,
-            } = self;
+        let Self {
+            component,
+            request,
+            loader,
+            preload_keys,
+        } = self;
 
-            // Preload keys are wired in by `with_loader_dyn`/`with_preload_keys`
-            // on the dyn path (it rewraps the loader with `PreparedLoader<dyn>`
-            // ahead of time). On the typed-L path the field is informational
-            // only; the loader itself is responsible for in-order warm-up.
-            let _ = preload_keys;
-            // Backpressure note: this channel is intentionally unbounded. The
-            // producer (`render_fut`) and the consumer (the `select` loop below)
-            // are sub-futures of the SAME task: `ChannelSink::flush_chunk`
-            // is a sync `StreamChunkFlusher` method invoked from deep
-            // inside render code, so it cannot `.await` channel capacity,
-            // and blocking the thread would stall the very loop that
-            // drains the receiver (deadlock). The queue is bounded in
-            // practice by the bytes one render flushes while the outer
-            // stream is not being polled, i.e. at most one response body,
-            // which matches the buffered (non-streaming) path's memory
-            // profile. Cross-task backpressure against slow clients is
-            // applied one level up by the bounded axum bridge channel in
-            // the bounded local executor in `proa_framework_axum`.
-            let (tx, mut rx) = mpsc::unbounded::<Result<Bytes, FrameworkError>>();
+        // Preload keys are wired in by `with_loader_dyn`/`with_preload_keys`
+        // on the dyn path (it rewraps the loader with `PreparedLoader<dyn>`
+        // ahead of time). On the typed-L path the field is informational
+        // only; the loader itself is responsible for in-order warm-up.
+        let _ = preload_keys;
+        let managed = request.head.is_some();
+        let (tx, rx) = mpsc::unbounded::<Result<Bytes, FrameworkError>>();
 
-            let mut render_fut: LocalBoxFuture<'static, Result<(), FrameworkError>> = async move {
-                let sink: Rc<ChannelSink<FRAMEWORK_SINK_PAGE_SIZE>> =
-                    Rc::new(ChannelSink::new(tx.clone()));
-                let flusher: Rc<dyn StreamChunkFlusher> = sink.clone();
+        let render_fut: LocalBoxFuture<'static, Result<(), FrameworkError>> = async move {
+            let sink = ChannelSink::<FRAMEWORK_SINK_PAGE_SIZE>::new(tx.clone());
+            let (ordered, flusher) = InOrder::local();
 
-                let (render_artifacts, shared_seed_table_json, shell) = {
-                    let mut ctx =
-                        WebContext::<L, RenderBuffer>::with_loader_buffer(RenderBuffer::new(), loader);
-                    ctx.set_render_mode(request.render_mode);
-                    install_request_context(&mut ctx, &request);
+            let (render_artifacts, shared_seed_table_json, shell) = {
+                let mut ctx =
+                    WebContext::<L, RenderBuffer>::with_loader_buffer(RenderBuffer::new(), loader);
+                ctx.set_render_mode(request.render_mode);
+                install_request_context(&mut ctx, &request);
                 crate::managed_response::setup_local(&mut ctx, &request)?;
-                    if request.head.is_none() { ctx.response_mut().mark_streaming_started(); }
-                    ctx.set_stream_chunk_flusher(flusher);
-                    drive_dyn_render(component.render_dyn(&mut ctx)).await?;
-        if let Some(head) = ctx.head_state().document() { head.final_check()?; }
-                    let state = (
-                        ctx.render_artifacts_snapshot(),
-                        ctx.rsjs_shared_state_seed_table_json(),
-                    );
-                    (state.0, state.1, ctx.into_output())
-                };
-                let rsjs_artifacts = render_artifacts.rsjs;
-                let mut shell = shell.into_vec();
-                let query_seed_table_json = rsjs_artifacts.query_seed_table_json();
-                let response_tail_start = shell.len();
-                append_rsjs_query_seed_table_if_needed(
-                    &mut shell,
-                    query_seed_table_json.as_deref(),
-                    request.csp_nonce.as_ref(),
-                )?;
-                append_rsjs_shared_state_seed_table_if_needed(
-                    &mut shell,
-                    shared_seed_table_json.as_deref(),
-                    request.csp_nonce.as_ref(),
-                )?;
-                append_rsjs_runtime_plan_for_request(
-                    &mut shell,
-                    rsjs_artifacts.rendered_islands(),
-                    request.csp_nonce.as_ref(),
-                    &request.request,
-                )?;
-                move_appended_response_tail_before_body(&mut shell, response_tail_start);
-                if !shell.is_empty() {
-                    tx.unbounded_send(Ok(Bytes::from(shell)))
-                        .map_err(|_| FrameworkError::Render(WriteError::StreamClosed))?;
+                if request.head.is_none() {
+                    ctx.response_mut().mark_streaming_started();
                 }
-                Ok(())
-            }
-            .boxed_local();
-
-            loop {
-                let next_chunk = rx.next();
-                futures::pin_mut!(next_chunk);
-
-                match select(render_fut, next_chunk).await {
-                    Either::Left((render_result, _)) => {
-                        render_result?;
-                        while let Some(item) = rx.next().await {
-                            yield item?;
-                        }
-                        break;
-                    }
-                    Either::Right((maybe_item, next_render_fut)) => {
-                        render_fut = next_render_fut;
-                        match maybe_item {
-                            Some(item) => yield item?,
-                            None => {
-                                render_fut.await?;
-                                break;
-                            }
-                        }
-                    }
+                ctx.set_stream_chunk_flusher(flusher);
+                ordered
+                    .run(drive_dyn_render(component.render_dyn(&mut ctx)), &sink)
+                    .await?;
+                if let Some(head) = ctx.head_state().document() {
+                    head.final_check()?;
                 }
+                let state = (
+                    ctx.render_artifacts_snapshot(),
+                    ctx.rsjs_shared_state_seed_table_json(),
+                );
+                (state.0, state.1, ctx.into_output())
+            };
+            let rsjs_artifacts = render_artifacts.rsjs;
+            let mut shell = shell.into_vec();
+            let query_seed_table_json = rsjs_artifacts.query_seed_table_json();
+            let response_tail_start = shell.len();
+            append_rsjs_query_seed_table_if_needed(
+                &mut shell,
+                query_seed_table_json.as_deref(),
+                request.csp_nonce.as_ref(),
+            )?;
+            append_rsjs_shared_state_seed_table_if_needed(
+                &mut shell,
+                shared_seed_table_json.as_deref(),
+                request.csp_nonce.as_ref(),
+            )?;
+            append_rsjs_runtime_plan_for_request(
+                &mut shell,
+                rsjs_artifacts.rendered_islands(),
+                request.csp_nonce.as_ref(),
+                &request.request,
+            )?;
+            move_appended_response_tail_before_body(&mut shell, response_tail_start);
+            if !shell.is_empty() {
+                tx.unbounded_send(Ok(Bytes::from(shell)))
+                    .map_err(|_| FrameworkError::Render(WriteError::StreamClosed))?;
             }
+            Ok(())
         }
+        .boxed_local();
+        in_order_chunks(render_fut, rx, managed)
     }
 }
 
@@ -2183,88 +2151,118 @@ where
     L: DataLoader + 'static,
 {
     pub fn into_stream(self) -> impl Stream<Item = Result<Bytes, FrameworkError>> + Send + 'static {
-        try_stream! {
-            let Self {
-                component,
-                request,
-                loader,
-                preload_keys,
-            } = self;
-            let _ = preload_keys;
-            let (tx, mut rx) = mpsc::unbounded::<Result<Bytes, FrameworkError>>();
+        let Self {
+            component,
+            request,
+            loader,
+            preload_keys,
+        } = self;
+        let _ = preload_keys;
+        let managed = request.head.is_some();
+        let (tx, rx) = mpsc::unbounded::<Result<Bytes, FrameworkError>>();
 
-            let mut render_fut: BoxFuture<'static, Result<(), FrameworkError>> = async move {
-                let sink: Arc<ChannelSink<FRAMEWORK_SINK_PAGE_SIZE>> =
-                    Arc::new(ChannelSink::new(tx.clone()));
-                let flusher: Arc<dyn SendStreamChunkFlusher> = sink;
+        let render_fut: BoxFuture<'static, Result<(), FrameworkError>> = async move {
+            let sink = ChannelSink::<FRAMEWORK_SINK_PAGE_SIZE>::new(tx.clone());
+            let (ordered, flusher) = InOrder::send();
 
-                let (render_artifacts, shell) = {
-                    let mut ctx = SendWebContext::<L, RenderBuffer>::with_loader_buffer(
-                        RenderBuffer::new(),
-                        loader,
-                    );
-                    ctx.set_render_mode(request.render_mode);
-                    install_send_request_context(&mut ctx, &request);
+            let (render_artifacts, shell) = {
+                let mut ctx = SendWebContext::<L, RenderBuffer>::with_loader_buffer(
+                    RenderBuffer::new(),
+                    loader,
+                );
+                ctx.set_render_mode(request.render_mode);
+                install_send_request_context(&mut ctx, &request);
                 crate::managed_response::setup_send(&mut ctx, &request)?;
-                    if request.head.is_none() { ctx.response_mut().mark_streaming_started(); }
-                    ctx.set_stream_chunk_flusher(flusher);
-                    drive_dyn_send_render(component.render_send_dyn(&mut ctx)).await?;
-        if let Some(head) = ctx.head_state().document() { head.final_check()?; }
-                    let (output, artifacts) = ctx.into_output_and_render_artifacts();
-                    (artifacts, output)
-                };
-                let rsjs_artifacts = render_artifacts.rsjs;
-                let mut shell = shell.into_vec();
-                let query_seed_table_json = rsjs_artifacts.query_seed_table_json();
-                let shared_seed_table_json = rsjs_artifacts.shared_state_seed_table_json();
-                let response_tail_start = shell.len();
-                append_rsjs_query_seed_table_if_needed(
-                    &mut shell,
-                    query_seed_table_json.as_deref(),
-                    request.csp_nonce.as_ref(),
-                )?;
-                append_rsjs_shared_state_seed_table_if_needed(
-                    &mut shell,
-                    shared_seed_table_json.as_deref(),
-                    request.csp_nonce.as_ref(),
-                )?;
-                append_rsjs_runtime_plan_for_request(
-                    &mut shell,
-                    rsjs_artifacts.rendered_islands(),
-                    request.csp_nonce.as_ref(),
-                    &request.request,
-                )?;
-                move_appended_response_tail_before_body(&mut shell, response_tail_start);
-                if !shell.is_empty() {
-                    tx.unbounded_send(Ok(Bytes::from(shell)))
-                        .map_err(|_| FrameworkError::Render(WriteError::StreamClosed))?;
+                if request.head.is_none() {
+                    ctx.response_mut().mark_streaming_started();
                 }
-                Ok(())
+                ctx.set_stream_chunk_flusher(flusher);
+                let children = ordered
+                    .run_send(
+                        drive_dyn_send_render(component.render_send_dyn(&mut ctx)),
+                        &sink,
+                    )
+                    .await?;
+                ctx.merge_render_artifacts(children);
+                if let Some(head) = ctx.head_state().document() {
+                    head.final_check()?;
+                }
+                let (output, artifacts) = ctx.into_output_and_render_artifacts();
+                (artifacts, output)
+            };
+            let rsjs_artifacts = render_artifacts.rsjs;
+            let mut shell = shell.into_vec();
+            let query_seed_table_json = rsjs_artifacts.query_seed_table_json();
+            let shared_seed_table_json = rsjs_artifacts.shared_state_seed_table_json();
+            let response_tail_start = shell.len();
+            append_rsjs_query_seed_table_if_needed(
+                &mut shell,
+                query_seed_table_json.as_deref(),
+                request.csp_nonce.as_ref(),
+            )?;
+            append_rsjs_shared_state_seed_table_if_needed(
+                &mut shell,
+                shared_seed_table_json.as_deref(),
+                request.csp_nonce.as_ref(),
+            )?;
+            append_rsjs_runtime_plan_for_request(
+                &mut shell,
+                rsjs_artifacts.rendered_islands(),
+                request.csp_nonce.as_ref(),
+                &request.request,
+            )?;
+            move_appended_response_tail_before_body(&mut shell, response_tail_start);
+            if !shell.is_empty() {
+                tx.unbounded_send(Ok(Bytes::from(shell)))
+                    .map_err(|_| FrameworkError::Render(WriteError::StreamClosed))?;
             }
-            .boxed();
+            Ok(())
+        }
+        .boxed();
+        in_order_chunks(render_fut, rx, managed)
+    }
+}
 
-            loop {
-                let next_chunk = rx.next();
-                futures::pin_mut!(next_chunk);
-
-                match select(render_fut, next_chunk).await {
-                    Either::Left((render_result, _)) => {
-                        render_result?;
+// Rendering and transport run on the same task. A synchronous flush cannot
+// await capacity. Drain each ready burst before polling the producer again
+// so a slow reader does not encourage more lookahead. The Axum bridge also
+// applies bounded backpressure between tasks.
+fn in_order_chunks(
+    mut render: impl std::future::Future<Output = Result<(), FrameworkError>> + Unpin,
+    mut rx: mpsc::UnboundedReceiver<Result<Bytes, FrameworkError>>,
+    managed: bool,
+) -> impl Stream<Item = Result<Bytes, FrameworkError>> {
+    try_stream! {
+        // Managed documents publish Ready through a separate channel
+        // before any flush is allowed. Their first queued body chunk is
+        // already committed, even before this stream yields an item.
+        let mut started = managed;
+        loop {
+            match select(&mut render, rx.next()).await {
+                Either::Left((result, _)) => {
+                    // An uncommitted failure can still become a clean HTTP
+                    // error. After commit, deliver earlier siblings even if
+                    // a later error became ready in the same poll.
+                    if started || result.is_ok() {
                         while let Some(item) = rx.next().await {
                             yield item?;
                         }
-                        break;
                     }
-                    Either::Right((maybe_item, next_render_fut)) => {
-                        render_fut = next_render_fut;
-                        match maybe_item {
-                            Some(item) => yield item?,
-                            None => {
-                                render_fut.await?;
-                                break;
-                            }
-                        }
+                    result?;
+                    break;
+                }
+                Either::Right((Some(item), _)) => {
+                    started = true;
+                    yield item?;
+                    // Drain frames already queued. The next select polls
+                    // the receiver with the task waker before suspending.
+                    while let Some(Some(item)) = rx.next().now_or_never() {
+                        yield item?;
                     }
+                }
+                Either::Right((None, _)) => {
+                    render.await?;
+                    break;
                 }
             }
         }
