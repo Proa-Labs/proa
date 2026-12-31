@@ -16,17 +16,24 @@ use std::future::{ready, Future};
 use std::rc::Rc;
 use std::time::Duration;
 
-use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, Uri};
-use criterion::{criterion_group, Criterion, Throughput};
+use axum::{
+    body::{to_bytes, Body},
+    http::{header, HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, Uri},
+    routing::get,
+    Router,
+};
+use criterion::{criterion_group, BatchSize, Criterion, Throughput};
 use proa_bench::{CARDS_PER_SECTION, ITEMS_PER_CARD, NUM_SECTIONS};
 use proa_core::{
     render_in_context_async, DataLoader, RenderBuffer, RenderMode, RenderOutcome, RequestContext,
     RequestLocation, ResponseContext, RouteParam, RouteParams, SafeText, StreamBoundaryRecorder,
     SyncToAsync, WebContext, WebRenderSync, WriteBuf, WriteError,
 };
+use proa_framework_axum::{FrameworkBuilder, RouteResponse};
 use proa_macros::{html, html_sync};
 use proa_stream::{drain_pending_boundaries_with_artifacts, StreamContext, Suspense};
 use std::hint::black_box;
+use tower::ServiceExt;
 
 struct ThreadCountingAllocator;
 
@@ -357,7 +364,10 @@ where
             3 => "Pre-allocated buffers",
             _ => "Minimal heap allocations",
         });
-        html_sync! { <li class="feature-item">{text}</li> }.render(cx)
+        html_sync! {
+            <li class="feature-item">{text}</li>
+        }
+        .render(cx)
     }
 }
 
@@ -389,6 +399,7 @@ fn benchmark_request() -> RequestContext {
 
 fn render_fresh_request(request: &RequestContext, buffer: RenderBuffer) -> (RenderBuffer, usize) {
     let mut cx = WebContext::with_buffer(buffer);
+    // proa-perf-ok: this fixture measures installing an owned request snapshot.
     cx.set_request(request.clone());
     RequestAwarePage
         .render(&mut cx)
@@ -404,10 +415,12 @@ fn render_out_of_order_request(
 ) -> (RenderBuffer, usize, usize) {
     runtime.block_on(async {
         let stream = StreamContext::new(RenderMode::ChunkedOutOfOrder);
+        // proa-perf-ok: the drain and the recorder must share this stream.
         let recorder: Rc<dyn StreamBoundaryRecorder> = Rc::new(stream.clone());
         let mut cx = WebContext::with_buffer(buffer)
             .with_render_mode(RenderMode::ChunkedOutOfOrder)
             .with_stream_recorder(recorder);
+        // proa-perf-ok: include the same request snapshot cost as the sync fixture.
         cx.set_request(request.clone());
         let mut response = ResponseContext::new();
         response.mark_streaming_started();
@@ -537,6 +550,7 @@ fn bench_context_parts_page(c: &mut Criterion) {
 
     group.bench_function("reused_context_render", |b| {
         let mut cx = WebContext::with_buffer(RenderBuffer::new());
+        // proa-perf-ok: include the same request snapshot cost as the sync fixture.
         cx.set_request(request.clone());
         RequestAwarePage
             .render(&mut cx)
@@ -578,7 +592,76 @@ fn bench_context_parts_page(c: &mut Criterion) {
     streaming_group.finish();
 }
 
-criterion_group!(benches, bench_context_parts_page);
+// Measure dispatch through response construction, including middleware and
+// finalization. Request setup, body collection and response drop stay outside.
+fn bench_framework_request(c: &mut Criterion) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let fixture = benchmark_request();
+    let expected = render_fresh_request(&fixture, RenderBuffer::new())
+        .0
+        .into_vec();
+    let request = || {
+        let mut req = Request::get(fixture.location().unwrap().uri().clone())
+            .body(Body::empty())
+            .unwrap();
+        *req.headers_mut() = fixture.headers().clone();
+        req
+    };
+    let builder = |route| {
+        FrameworkBuilder::new().with_dynamic_routes(Router::new().route("/bench/{tenant}", route))
+    };
+    let page = get(|| async { RouteResponse::ssr_sync(RequestAwarePage) });
+    let plain = builder(get(|| async { StatusCode::NO_CONTENT })).build();
+    let ssr = builder(page.clone()).build();
+    let strict = builder(page).with_strict_csp().build();
+    // axum::serve resolves handlers once for each connection. Measure that
+    // path separately from using the builder's router directly.
+    let resolved = strict.clone().with_state(());
+    let mut group = c.benchmark_group("framework_request");
+    group.throughput(Throughput::Elements(1));
+    for (name, app, status, strict_csp) in [
+        ("plain", plain, StatusCode::NO_CONTENT, false),
+        ("ssr", ssr, StatusCode::OK, false),
+        ("ssr_strict_csp", strict, StatusCode::OK, true),
+        ("ssr_strict_csp_resolved", resolved, StatusCode::OK, true),
+    ] {
+        let dispatch = |req| runtime.block_on(app.clone().oneshot(req)).unwrap();
+        let response = dispatch(request());
+        assert_eq!(response.status(), status);
+        assert_eq!(
+            response
+                .headers()
+                .contains_key(header::CONTENT_SECURITY_POLICY),
+            strict_csp
+        );
+        if status == StatusCode::OK {
+            let body = runtime
+                .block_on(to_bytes(response.into_body(), usize::MAX))
+                .unwrap();
+            assert_eq!(body.as_ref(), expected.as_slice());
+        }
+
+        let req = request();
+        start_counting_allocations();
+        let response = dispatch(req);
+        let allocations = stop_counting_allocations();
+        eprintln!(
+            "framework_request/{name}: {allocations} allocations, {} bytes",
+            allocated_bytes()
+        );
+        drop(response);
+
+        group.bench_function(name, |b| {
+            b.iter_batched(request, dispatch, BatchSize::LargeInput);
+        });
+    }
+    group.finish();
+}
+
+criterion_group!(benches, bench_context_parts_page, bench_framework_request);
 
 fn main() {
     verify_contract();

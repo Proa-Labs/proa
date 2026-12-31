@@ -365,8 +365,13 @@ impl ResolvedCsp {
 fn fresh_nonce() -> CspNonce {
     let mut random = [0_u8; NONCE_BYTES];
     rand::rng().fill_bytes(&mut random);
-    // proa-perf-ok: one small allocation per response, off the render path.
-    CspNonce::new(STANDARD_NO_PAD.encode(random)).expect("base64 output is a valid CSP nonce")
+    // Encode into a fixed scratch buffer so only the shared nonce needs storage.
+    let mut encoded = [0; base64::encoded_len(NONCE_BYTES, false).unwrap()];
+    STANDARD_NO_PAD
+        .encode_slice(random, &mut encoded)
+        .expect("buffer holds the unpadded nonce");
+    let nonce = std::str::from_utf8(&encoded).expect("base64 is ASCII");
+    CspNonce::new(nonce).expect("base64 output is a valid CSP nonce")
 }
 
 /// Tower layer that mints a per-request [`CspNonce`] and writes the matching
@@ -662,6 +667,10 @@ mod tests {
         assert_ne!(first.as_str(), second.as_str());
         // 16 bytes, base64 without padding.
         assert_eq!(first.as_str().len(), 22);
+        assert_eq!(
+            STANDARD_NO_PAD.decode(first.as_str()).unwrap().len(),
+            NONCE_BYTES
+        );
     }
 
     async fn call_layer<F>(layer: CspNonceLayer, handler: F) -> Response<Body>

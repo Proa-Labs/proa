@@ -13,17 +13,19 @@ use axum::extract::{
     rejection::RawPathParamsRejection, FromRequestParts, MatchedPath, OriginalUri, RawPathParams,
 };
 use axum::response::{IntoResponse, Response};
+use futures::TryFutureExt as _;
 use pin_project::{pin_project, pinned_drop};
-use proa_core::{CspNonce, PublicAssetUrls, RouteParam, RouteParams};
+use proa_core::{CspNonce, RequestContext, RouteParam, RouteParams};
 use proa_framework_core::{
-    extract_route_params, visit_route_params, ComputedRouteMeta, FrameworkRouteSnapshot,
-    MetadataRef, ResolvedMetadata,
+    extract_route_params, navigation as visit, visit_route_params, ComputedRouteMeta,
+    FrameworkRouteSnapshot, MetadataRef, ResolvedMetadata, VisitKind,
 };
 use tower::layer::Layer;
 use tower::Service;
 
 use super::cdn_cache::{finish_route_document, MayStore};
 use super::local_executor::{LocalStreamExecutor, LocalStreamExecutorConfig};
+use super::navigation::Navigation;
 
 tokio::task_local! {
     pub(super) static ROUTE_CONTEXT: RefCell<RouteContext>;
@@ -34,13 +36,9 @@ tokio::task_local! {
 #[derive(Clone)]
 pub struct RouteContext {
     snapshot: FrameworkRouteSnapshot<AxumRouteParams>,
-    request_method: Option<http::Method>,
-    request_headers: http::HeaderMap,
+    request: RequestContext,
+    pending_headers: Option<http::HeaderMap>,
     csp_nonce: Option<CspNonce>,
-    base_path: proa_core::BasePath,
-    public_asset_urls: Option<PublicAssetUrls>,
-    framework_assets: Option<proa_core::FrameworkAssets>,
-    asset_prefix: Option<Arc<str>>,
     head: Option<proa_core::HeadConfig>,
     /// Runs local buffered renders. See [`RouteContext::detach`].
     local_stream_executor: Option<LocalStreamExecutor>,
@@ -175,13 +173,9 @@ impl RouteContext {
                 computed_metadata,
                 AxumRouteParams::Ready(RouteParams::default()),
             ),
-            request_method: None,
-            request_headers: http::HeaderMap::new(),
+            request: RequestContext::new(),
+            pending_headers: None,
             csp_nonce: None,
-            base_path: proa_core::BasePath::default(),
-            public_asset_urls: None,
-            framework_assets: None,
-            asset_prefix: None,
             head: None,
             local_stream_executor: None,
             may_store: false,
@@ -217,19 +211,16 @@ impl RouteContext {
     }
 
     pub(super) fn base_path(&self) -> &proa_core::BasePath {
-        &self.base_path
+        self.request.base_path()
     }
 
-    pub(super) fn public_asset_urls(&self) -> Option<PublicAssetUrls> {
-        self.public_asset_urls.clone()
-    }
-
-    pub(super) fn framework_assets(&self) -> Option<proa_core::FrameworkAssets> {
-        self.framework_assets.clone()
-    }
-
-    pub(super) fn asset_prefix(&self) -> Option<Arc<str>> {
-        self.asset_prefix.clone()
+    pub(super) fn request(&mut self) -> &RequestContext {
+        // Plain handlers never need a shared copy. Move the snapshot into
+        // the render request once, on the first render.
+        if let Some(headers) = self.pending_headers.take() {
+            self.request.set_headers(headers);
+        }
+        &self.request
     }
 
     pub(super) fn set_is_client_request(&mut self, is_client: bool) {
@@ -254,25 +245,6 @@ impl RouteContext {
 
     pub(super) fn current_uri(&self) -> Option<&http::Uri> {
         self.snapshot.current_uri()
-    }
-
-    fn set_current_request_parts(
-        &mut self,
-        method: http::Method,
-        headers: http::HeaderMap,
-        uri: http::Uri,
-    ) {
-        self.request_method = Some(method);
-        self.request_headers = headers;
-        self.snapshot.set_current_uri(uri);
-    }
-
-    pub(super) fn current_method(&self) -> Option<&http::Method> {
-        self.request_method.as_ref()
-    }
-
-    pub(super) fn current_headers(&self) -> &http::HeaderMap {
-        &self.request_headers
     }
 
     pub(super) fn set_csp_nonce(&mut self, nonce: Option<CspNonce>) {
@@ -474,13 +446,60 @@ impl PreviousContext {
 /// Tower layer for establishing the route context for each request
 #[derive(Clone)]
 pub struct RouteContextLayer {
+    config: Arc<RouteContextConfig>,
+}
+
+// Axum can apply a layer once per endpoint or when a handler is resolved
+// on demand. Share the configuration in both cases.
+#[derive(Clone)]
+struct RouteContextConfig {
     computed_metadata: Arc<std::collections::HashMap<String, ComputedRouteMeta>>,
     local_stream_executor: LocalStreamExecutor,
     base_path: proa_core::BasePath,
     public_assets: Option<crate::PublicAssets>,
     framework_assets: Option<proa_core::FrameworkAssets>,
     head: Option<proa_core::HeadConfig>,
-    layout_navigation: bool,
+    navigation: Option<Navigation>,
+}
+
+impl RouteContextConfig {
+    fn capture(&self, req: &mut http::Request<Body>, kind: VisitKind) -> RouteContext {
+        req.extensions_mut().insert(self.base_path.clone());
+        let mut context = RouteContext::new(self.computed_metadata.clone());
+        context.may_store = req.extensions().get::<MayStore>().is_some();
+        // A service mounted with nest_service or fallback_service has its
+        // own matcher. This router cannot vouch for Pages inside it.
+        if self.navigation.is_some() {
+            context.navigation_route = req.extensions().get::<MatchedPath>().cloned();
+        }
+        context.head = self.head.clone();
+        context.set_is_client_request(kind.is_client());
+        context.set_current_uri(req.uri().clone());
+        context.set_csp_nonce(req.extensions().get::<CspNonce>().cloned());
+        context.request.set_method(req.method().clone());
+        // Snapshot before inner middleware can edit the request.
+        context.pending_headers = Some(req.headers().clone());
+        context.request.set_base_path(self.base_path.clone());
+        context
+            .request
+            .set_framework_assets(self.framework_assets.clone());
+        context.local_stream_executor = Some(self.local_stream_executor.clone());
+        if let Some(assets) = &self.public_assets {
+            // One generation per request: the URLs rendered into the page and
+            // the cache key a later layer reads from the extension must agree,
+            // even when `proa dev` republishes between the two.
+            let assets = assets.current();
+            context
+                .request
+                .set_public_asset_urls(Some(assets.render_urls()));
+            context
+                .request
+                .set_asset_prefix(assets.asset_prefix().map(crate::AssetPrefix::shared));
+            req.extensions_mut().insert(assets);
+        }
+
+        context
+    }
 }
 
 impl RouteContextLayer {
@@ -488,14 +507,17 @@ impl RouteContextLayer {
     pub fn new(
         computed_metadata: Arc<std::collections::HashMap<String, ComputedRouteMeta>>,
     ) -> Self {
-        Self {
+        let config = RouteContextConfig {
             computed_metadata,
             local_stream_executor: LocalStreamExecutor::new(LocalStreamExecutorConfig::default()),
             base_path: proa_core::BasePath::default(),
             public_assets: None,
             framework_assets: None,
             head: None,
-            layout_navigation: false,
+            navigation: None,
+        };
+        Self {
+            config: Arc::new(config),
         }
     }
 
@@ -504,20 +526,27 @@ impl RouteContextLayer {
     /// [`FrameworkBuilder`](crate::FrameworkBuilder) does this automatically.
     /// For a custom Axum stack, call this once on the combined Page router.
     /// A plain `.layer(context)` still works for server-only rendering.
-    pub fn wrap(mut self, router: axum::Router) -> axum::Router {
-        self.layout_navigation = true;
-        super::navigation::install(router.layer(self))
+    pub fn wrap(self, router: axum::Router) -> axum::Router {
+        let router = router.with_state(());
+        let (context, navigation) = self.with_navigation(&router);
+        navigation.install(router.layer(context), std::convert::identity)
+    }
+
+    pub(crate) fn with_navigation(mut self, router: &axum::Router) -> (Self, Navigation) {
+        let navigation = Navigation::new(router);
+        Arc::make_mut(&mut self.config).navigation = Some(navigation.clone());
+        (self, navigation)
     }
 
     /// Enable managed head rendering for the document responses in this layer.
     pub fn with_head(mut self, head: proa_core::HeadConfig) -> Self {
-        self.head = Some(head);
+        Arc::make_mut(&mut self.config).head = Some(head);
         self
     }
 
     /// Set the public mount prefix without changing incoming routes.
     pub fn with_base_path(mut self, base_path: proa_core::BasePath) -> Self {
-        self.base_path = base_path;
+        Arc::make_mut(&mut self.config).base_path = base_path;
         self
     }
 
@@ -525,21 +554,22 @@ impl RouteContextLayer {
     /// Merge [`PublicAssets::router`](crate::PublicAssets::router) to serve the URLs.
     /// The layer also provides the catalog as an Axum request extension.
     pub fn with_public_assets(mut self, assets: crate::PublicAssets) -> Self {
-        self.base_path = assets.base_path().clone();
-        self.public_assets = Some(assets);
+        let config = Arc::make_mut(&mut self.config);
+        config.base_path = assets.base_path().clone();
+        config.public_assets = Some(assets);
         self
     }
 
     /// Link the RSJS modules by the names `assets` publishes them under.
     /// Merge [`RsjsAssets::router`](crate::RsjsAssets::router) to serve them.
     pub fn with_rsjs_assets(mut self, assets: &crate::RsjsAssets) -> Self {
-        self.framework_assets = Some(assets.published().clone());
+        Arc::make_mut(&mut self.config).framework_assets = Some(assets.published().clone());
         self
     }
 
     /// Configure the bounded executor used only for genuinely local renders.
     pub fn with_local_stream_executor_config(mut self, config: LocalStreamExecutorConfig) -> Self {
-        self.local_stream_executor = LocalStreamExecutor::new(config);
+        Arc::make_mut(&mut self.config).local_stream_executor = LocalStreamExecutor::new(config);
         self
     }
 }
@@ -550,13 +580,7 @@ impl<S> Layer<S> for RouteContextLayer {
     fn layer(&self, inner: S) -> Self::Service {
         RouteContextService {
             inner,
-            computed_metadata: self.computed_metadata.clone(),
-            local_stream_executor: self.local_stream_executor.clone(),
-            base_path: self.base_path.clone(),
-            public_assets: self.public_assets.clone(),
-            framework_assets: self.framework_assets.clone(),
-            head: self.head.clone(),
-            layout_navigation: self.layout_navigation,
+            config: self.config.clone(),
         }
     }
 }
@@ -564,13 +588,7 @@ impl<S> Layer<S> for RouteContextLayer {
 #[derive(Clone)]
 pub struct RouteContextService<S> {
     inner: S,
-    computed_metadata: Arc<std::collections::HashMap<String, ComputedRouteMeta>>,
-    local_stream_executor: LocalStreamExecutor,
-    base_path: proa_core::BasePath,
-    public_assets: Option<crate::PublicAssets>,
-    framework_assets: Option<proa_core::FrameworkAssets>,
-    head: Option<proa_core::HeadConfig>,
-    layout_navigation: bool,
+    config: Arc<RouteContextConfig>,
 }
 
 impl<S> Service<axum::http::Request<Body>> for RouteContextService<S>
@@ -588,78 +606,71 @@ where
     }
 
     fn call(&mut self, mut req: axum::http::Request<Body>) -> Self::Future {
-        req.extensions_mut().insert(self.base_path.clone());
-        let is_client_request =
-            proa_framework_core::VisitKind::from_headers(req.headers()).is_client();
-        let current_method = req.method().clone();
-        let current_headers = req.headers().clone();
-        let current_uri = req.uri().clone();
-        let csp_nonce = req.extensions().get::<CspNonce>().cloned();
-        // A page cache outside this layer may store the document.
+        let config = &self.config;
+        let kind = VisitKind::from_headers(req.headers());
+        let navigation_enabled = config.navigation.is_some();
+        let layout_matcher = config
+            .navigation
+            .as_ref()
+            .filter(|_| kind == VisitKind::Layout)
+            .cloned();
+        let finish_navigation = move |mut response| {
+            if navigation_enabled {
+                visit::finalize_response(kind, &mut response);
+            }
+            response
+        };
+        let mut context = config.capture(&mut req, kind);
+        let params_ready = prepare_ascii_params(&req, &mut context);
+        let outer_cache = context.may_store;
         let probe = matches!(req.uri().path(), "/healthz" | "/readyz");
-        let outer_cache = req.extensions().get::<MayStore>().is_some();
+        let executor = config.local_stream_executor.clone();
+        let finish = move |response| async move {
+            let response = finish_route_document(response, executor, outer_cache, probe).await;
+            Ok(finish_navigation(response))
+        };
 
-        let mut context = RouteContext::new(self.computed_metadata.clone());
-        context.may_store = outer_cache;
-        // A service mounted with nest_service or fallback_service has its
-        // own matcher. This router cannot vouch for Pages inside it.
-        if self.layout_navigation {
-            context.navigation_route = req.extensions().get::<MatchedPath>().cloned();
-        }
-        context.head = self.head.clone();
-        context.set_is_client_request(is_client_request);
-        context.set_current_request_parts(current_method, current_headers, current_uri);
-        context.set_csp_nonce(csp_nonce);
-        context.base_path = self.base_path.clone();
-        context.framework_assets = self.framework_assets.clone();
-        context.local_stream_executor = Some(self.local_stream_executor.clone());
-        if let Some(assets) = &self.public_assets {
-            // One generation per request: the URLs rendered into the page and
-            // the cache key a later layer reads from the extension must agree,
-            // even when `proa dev` republishes between the two.
-            let assets = assets.current();
-            context.public_asset_urls = Some(assets.render_urls());
-            context.asset_prefix = assets.asset_prefix().map(crate::AssetPrefix::shared);
-            req.extensions_mut().insert(assets);
-        }
-
-        if prepare_ascii_params(&req, &mut context) {
+        if params_ready && layout_matcher.is_none() {
             let future = self.inner.call(req);
             let scoped = ROUTE_CONTEXT.scope(RefCell::new(context), future);
-            let local_stream_executor = self.local_stream_executor.clone();
-            return Box::pin(async move {
-                let response = scoped.await?;
-                Ok(
-                    finish_route_document(response, local_stream_executor, outer_cache, probe)
-                        .await,
-                )
-            });
+            // Chain directly so the boxed future stores the scoped handler
+            // and the response finalizer in the same space.
+            return Box::pin(scoped.and_then(finish));
         }
 
         // Move the ready service into the future; its clone may need poll_ready
         // before use on the next request.
         let replacement = self.inner.clone();
         let mut inner = std::mem::replace(&mut self.inner, replacement);
-        let local_stream_executor = self.local_stream_executor.clone();
         Box::pin(async move {
-            let (mut parts, body) = req.into_parts();
-            let params = match RawPathParams::from_request_parts(&mut parts, &()).await {
-                Ok(params) => params
-                    .iter()
-                    .map(|(name, value)| RouteParam::new(name, value))
-                    .collect(),
-                Err(RawPathParamsRejection::MissingPathParams(_)) => RouteParams::default(),
-                Err(rejection) => return Ok(rejection.into_response()),
+            // Never dispatch a layout request to a non-Page handler.
+            if let Some(navigation) = layout_matcher {
+                if !navigation.matches_page(req.uri().path()).await {
+                    return Ok(visit::document_visit());
+                }
+            }
+            let request = if params_ready {
+                req
+            } else {
+                let (mut parts, body) = req.into_parts();
+                let params = match RawPathParams::from_request_parts(&mut parts, &()).await {
+                    Ok(params) => params
+                        .iter()
+                        .map(|(name, value)| RouteParam::new(name, value))
+                        .collect(),
+                    Err(RawPathParamsRejection::MissingPathParams(_)) => RouteParams::default(),
+                    Err(rejection) => return Ok(finish_navigation(rejection.into_response())),
+                };
+                context.set_route_params(params);
+                axum::http::Request::from_parts(parts, body)
             };
-            context.set_route_params(params);
-            let request = axum::http::Request::from_parts(parts, body);
             let response = ROUTE_CONTEXT
                 .scope(
                     RefCell::new(context),
                     async move { inner.call(request).await },
                 )
                 .await?;
-            Ok(finish_route_document(response, local_stream_executor, outer_cache, probe).await)
+            finish(response).await
         })
     }
 }
