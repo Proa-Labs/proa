@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.6](https://github.com/Proa-Labs/proa/compare/proa_source_tools-v0.1.5...proa_source_tools-v0.1.6) - 2026-12-31
+
+### Other
+
+- Preserve the published FormatSummary struct for formatter clients
+- Refine accessibility checks for shared IDs, image names and disabled controls
+- Recognize native listbox options and check hover actions on media players
+- Respect inline CSS and native option tab stops in keyboard checks
+- Match wrapping labels to their actual controls and catch unnamed icons
+- Catch competing table header IDs and report cycles independently of scope
+- Check both possible MathML annotation encodings before reporting a missing title
+- Stop searching for page titles when the HTML parser enters plaintext
+- Preserve keyboard handling through grouped option labels
+- Recognize generated options and share keyboard checks on option labels
+- Require a visible focus target when a list handles keys for its options
+- Share focus checks for hidden controls, editors and listbox options
+- Distinguish combobox values and decorative icons from accessible names
+- Catch nested Tab stops and flag mouse-only actions and unreachable keys
+- Associate label text with the right field and share the lint reporter
+- Check image button alternatives and flag empty label references
+- Ignore inactive templates and hidden subtrees when resolving ARIA ownership
+- Keep glyphs and alignment marks in MathML when detecting page titles
+- Flag misplaced ARIA items and missing widget children in Proa lint
+- Keep text-only fallback content out of page title inference
+- Check table header references, scope and simple column associations
+- Check page and passage language tags offline and flag missing page titles
+- Check ARIA roles, names and states and label the showcase panels
+- Check head writes and content inside send-capable HTML templates
+- Flag zoom restrictions, reading deadlines and media without usable controls
+- Show Proa diagnostics at the offending source and preserve multiple template errors
+- Underline each Proa lint finding at its source location
+- Check editor and fieldset focus correctly and link the accessibility standards
+- Catch unnamed controls and keyboard gaps in Proa templates
+
 ## [0.1.5](https://github.com/Proa-Labs/proa/compare/proa_source_tools-v0.1.4...proa_source_tools-v0.1.5) - 2026-12-28
 
 ### Other

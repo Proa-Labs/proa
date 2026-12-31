@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.7](https://github.com/Proa-Labs/proa/compare/proa_macros-v0.4.6...proa_macros-v0.4.7) - 2026-12-31
+
+### Other
+
+- Render explicit true and false tokens for ARIA states in HTML
+- Check image button alternatives and flag empty label references
+- Check ARIA roles, names and states and label the showcase panels
+- Flag zoom restrictions, reading deadlines and media without usable controls
+- Show Proa diagnostics at the offending source and preserve multiple template errors
+- Check editor and fieldset focus correctly and link the accessibility standards
+- Catch unnamed controls and keyboard gaps in Proa templates
+- Clear workspace and starter Clippy warnings and enforce both feature sets in CI
+
 ## [0.4.5](https://github.com/Proa-Labs/proa/compare/proa_macros-v0.4.4...proa_macros-v0.4.5) - 2026-12-25
 
 ### Other

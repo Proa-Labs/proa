@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2](https://github.com/Proa-Labs/proa/compare/rsjs_web-v0.4.1...rsjs_web-v0.4.2) - 2026-12-31
+
+### Compatibility
+
+This release keeps the browser bindings aligned with RSJS 0.4.2. The DOM
+types and event interfaces are unchanged.
+
 ## [0.3.0](https://github.com/Proa-Labs/proa/releases/tag/rsjs_web-v0.3.0) - 2026-11-24
 
 ### Other

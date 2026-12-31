@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.7](https://github.com/Proa-Labs/proa/compare/proa_framework_core-v0.4.6...proa_framework_core-v0.4.7) - 2026-12-31
+
+### Compatibility
+
+This release tracks the Proa 0.4.7 renderer and streaming crates.
+The framework core has no new public APIs in this patch.
+
 ## [0.4.6](https://github.com/Proa-Labs/proa/compare/proa_framework_core-v0.4.5...proa_framework_core-v0.4.6) - 2026-12-28
 
 ### Other
