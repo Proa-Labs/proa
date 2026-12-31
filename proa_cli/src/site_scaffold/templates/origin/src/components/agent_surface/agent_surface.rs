@@ -114,10 +114,11 @@ impl<L: DataLoader> WebRenderSync<L> for AgentSurface {
                         "Every component on this page renders twice from the same Rust: the HTML you are reading, and a markdown dossier for agents and pipelines. No second template, no scraper, no drift. Ask for it with a header, or fetch the document route directly:"
                     </p>
                     <div class="grid gap-[8px] max-w-[62ch] mt-[20px]">
-                        <div class="group relative">
+                        <div class="relative">
                             <code class={base::CURL_LINE}>{curl_accept.as_str()}</code>
                             {CopyCommand { command }}
                         </div>
+                        <span role="status" data-command-status class="text-[11px] text-ink2"></span>
                     </div>
                     <div class="mt-[16px] text-[11px]">
                         <a
@@ -160,9 +161,10 @@ impl<L: DataLoader> WebRenderSync<L> for ToolRows {
     }
 }
 
-/// Hover-revealed copy for the curl line; clipboard access needs a typed
-/// browser API, so this is a small island. The copied text omits the `$ `
-/// prompt so it pastes ready to run.
+/// Keep the command visible to touch and keyboard users. The island sends
+/// the exact command without its shell prompt. The result is announced
+/// separately so the button keeps its name after repeated attempts
+/// ([WCAG 2.2 SC 4.1.3](https://www.w3.org/WAI/WCAG22/Understanding/status-messages.html)).
 struct CopyCommand {
     command: String,
 }
@@ -173,22 +175,48 @@ struct CopyCommand {
 impl<L: DataLoader> WebRenderSync<L> for CopyCommand {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let command = rsjs::signal(self.command.clone());
-        let copied = rsjs::signal(false);
         html_sync! {
             <button
                 type="button"
                 aria-label="Copy command"
-                class="hv-cyan absolute right-[6px] top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity border border-line-strong bg-bg2 [font-family:inherit] py-[3px] px-[9px] cursor-pointer text-ink text-[9px] tracking-[0.14em] uppercase"
+                tabindex="0"
+                class={base::COPY_BUTTON}
                 data-curl-copy
-                on_click={|_| { rsjs::clipboard::write_text(command.get()); copied.set(true); }}
+                on_click={|_| rsjs::document::dispatch_event_with_detail("origin:copy-command", command.get())}
             >
-                {if copied.get() { html_sync! {
-                    <span>"Copied"</span>
-                } } else { html_sync! {
-                    <span>"Copy"</span>
-                } }}
+                "Copy"
             </button>
         }
         .render(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_copy_has_a_separate_empty_status_for_clipboard_results() {
+        let mut cx = WebContext::new();
+        AgentSurface {
+            query: "github.com".to_owned(),
+            host: None,
+        }
+        .render(&mut cx)
+        .unwrap();
+
+        let html = cx.into_output().into_string();
+        let (button, rest) = html.split_once("</button>").unwrap();
+        let button = button.rsplit_once("<button ").unwrap().1;
+        assert!(button.contains("data-curl-copy"));
+        assert!(button.contains("tabindex=\"0\""));
+        assert!(button.contains("aria-label="));
+        let (status, content) = rest
+            .split('<')
+            .filter_map(|part| part.split_once('>'))
+            .find(|(tag, _)| tag.contains("data-command-status"))
+            .expect("copy result follows the button");
+        assert!(status.contains("role=\"status\""));
+        assert!(content.is_empty());
     }
 }

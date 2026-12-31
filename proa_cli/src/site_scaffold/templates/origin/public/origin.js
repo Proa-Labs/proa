@@ -4,7 +4,7 @@
 // ORIGIN progressive engine. Everything with a typed rsjs surface lives in
 // the islands (theme, tooltips, overlay, tape controls, flood controls);
 // this file covers what rsjs rejects by design: the RIS Live WebSocket, bulk
-// innerHTML row building, performance timings, and wall-clock formatting,
+// innerHTML row building, clipboard results, timings and wall-clock formatting,
 // wired to the islands through document events.
 //
 // Honesty contract: the feed banner says LIVE only while the RIS Live socket
@@ -34,7 +34,7 @@ const APP_ROOT = new URL(basePath() + "/", location.href);
 // Replay pool: every range is documentation space, every operator unnamed.
 const REPLAY_EVENTS = [
   { headline: "A route to 198.51.100.0/24 disappeared", explanation: "One network stopped offering this path. Other routes remained available, so the range stayed reachable.", prefix: "198.51.100.0/24", origin: "64496", kind: "W" },
-  { headline: "A new route for 203.0.113.0/16 appeared", explanation: "A transit provider began carrying this range. Traffic from nearby networks may take a shorter path.", prefix: "203.0.113.0/24", origin: "64499", kind: "A" },
+  { headline: "A new route for 203.0.113.0/24 appeared", explanation: "A transit provider began carrying this range. Traffic from nearby networks may take a shorter path.", prefix: "203.0.113.0/24", origin: "64499", kind: "A" },
   { headline: "A backup path for 192.0.2.0/24 was withdrawn", explanation: "Routine. The path was one of many; the remaining ones still carry traffic normally.", prefix: "192.0.2.0/24", origin: "64500", kind: "W" },
   { headline: "A regional network re-announced its ranges", explanation: "This network went quiet for six minutes and then re-announced all of its address space.", prefix: "198.51.100.0/24", origin: "64502", kind: "A" },
   { headline: "2001:db8::/32 gained a shorter route", explanation: "A carrier began announcing a direct path, one hop shorter than before.", prefix: "2001:db8::/32", origin: "64505", kind: "A" },
@@ -69,24 +69,68 @@ document.addEventListener("click", (event) => {
   window.addEventListener("load", jump, { once: true });
 })();
 
+// RSJS clipboard::write_text returns () even on denial. The islands supply
+// the text and handle activation. This bridge awaits the browser's promise
+// and owns only the status messages (WCAG 2.2 SC 4.1.3).
+// https://www.w3.org/TR/clipboard-apis/#dom-clipboard-writetext
+function bindCopy(eventName, selector, success, resetOn) {
+  let latest = 0;
+  let lastAnnounced = "";
+  if (resetOn) {
+    // A reopened dialog starts clean, even if a previous permission
+    // prompt is still pending. Its trigger may arrive in a streamed chunk.
+    document.addEventListener("click", (event) => {
+      if (!event.target.closest?.(resetOn)) return;
+      latest += 1;
+      lastAnnounced = "";
+      const status = query(selector);
+      if (status) status.textContent = "";
+    }, true);
+  }
+  document.addEventListener(eventName, async ({ detail }) => {
+    const status = query(selector);
+    if (!status || typeof detail !== "string") return;
+    const attempt = ++latest;
+    status.textContent = "";
+    let message = success;
+    try {
+      await navigator.clipboard.writeText(detail);
+    } catch {
+      message = "Copy failed. Select the text and copy it manually.";
+    }
+    // Give assistive technology time to notice a cleared live region when
+    // the same result repeats, even if the clipboard API throws immediately.
+    if (message === lastAnnounced) await new Promise(resolve => setTimeout(resolve, 150));
+    // Permission prompts can finish out of order when a user retries.
+    if (attempt !== latest) return;
+    status.textContent = message;
+    lastAnnounced = message;
+  });
+}
+bindCopy("origin:copy-command", "[data-command-status]", "Command copied.");
+bindCopy("origin:copy-markdown", "[data-md-status]", "Markdown copied.", "[data-header-tools] [data-dialog-trigger]");
+
+let paused = false;
+let floodRows = 0;
 const clockEl = query("[data-clock]");
-function tickClock() { if (clockEl) clockEl.textContent = utc(false) + " UTC"; }
+function tickClock() {
+  if (clockEl && !paused && !floodRows) clockEl.textContent = utc(false) + " UTC";
+}
 setInterval(tickClock, 1000);
 tickClock();
 
 const eventsEl = query("[data-events]");
 const tapeEl = query("[data-tape]");
+const tapeScroll = query("[data-tape-scroll]");
 const sparkEl = query("[data-spark]");
 const rateAnnounceEl = query("[data-rate-announce]");
 const rateWithdrawEl = query("[data-rate-withdraw]");
 const feedStatusEl = query("[data-feed-status]");
 const feedDotEl = query("[data-feed-dot]");
 
-let paused = false;
 let filter = "all";
-let floodRows = 0;
 let mode = "connecting"; // connecting | live | replay
-const events = [];
+const eventTemplate = query("[data-event-template]");
 const tape = [];
 
 // Rolling 60s window of real message timestamps for the per-minute rates.
@@ -97,59 +141,39 @@ const withdrawTimes = [];
 let ratesStartedAt = null;
 let secondCount = 0;
 
-function eventRow(entry, first) {
-  const color = entry.kind === "W" ? RED : CYAN;
-  const background = first
-    ? (entry.kind === "W"
-      ? "color-mix(in srgb, var(--red, #FF3B30) 9%, transparent)"
-      : "color-mix(in srgb, var(--cyan, #3DE1E8) 3.5%, transparent)")
-    : "transparent";
-  return '<div style="padding: 14px 22px; border-bottom: 1px solid var(--line-faint, rgba(229,225,214,0.06)); animation: ' + (first ? "org-in .22s ease-out" : "none") + "; background: " + background + ';">' +
-    '<div style="display: flex; align-items: baseline; gap: 12px;">' +
-    '<span style="width: 6px; height: 6px; border-radius: 50%; background: ' + color + '; flex-shrink: 0; transform: translateY(-2px);"></span>' +
-    '<div style="flex: 1;">' +
-    '<div style="font-size: 13px; color: var(--ink, #E5E1D6);">' + entry.headline + "</div>" +
-    '<div style="font-size: 11px; line-height: 1.6; color: var(--ink3, #8C887E); margin-top: 4px; max-width: 78ch;">' + entry.explanation + "</div>" +
-    '<div style="font-size: 10px; color: var(--ink5, #4A4844); margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">' + entry.raw + "</div>" +
-    "</div>" +
-    '<span style="font-size: 10px; color: var(--ink4, #6F6C64); flex-shrink: 0;">' + entry.time + "</span>" +
-    "</div></div>";
-}
-
+// Insert one row at a time to preserve the text and DOM nodes a reader
+// is inspecting. Keep live network data in text nodes.
 function pushEvent(entry) {
-  events.unshift(entry);
-  events.length = Math.min(events.length, 9);
-  if (eventsEl) eventsEl.innerHTML = events.map((e, i) => eventRow(e, i === 0)).join("");
+  if (!eventsEl || !eventTemplate) return;
+  const row = eventTemplate.content.firstElementChild.cloneNode(true);
+  row.dataset.type = entry.kind;
+  row.querySelector("[data-headline]").textContent = entry.headline;
+  row.querySelector("[data-explanation]").textContent = entry.explanation;
+  row.querySelector("[data-raw]").textContent = entry.raw;
+  row.querySelector("[data-time]").textContent = entry.time;
+  eventsEl.prepend(row);
+  if (eventsEl.childElementCount > 9) eventsEl.lastElementChild.remove();
 }
 
-function tapeRow(entry, first) {
-  const color = entry.type === "W" ? RED : CYAN;
-  const background = first
-    ? (entry.type === "W"
-      ? "color-mix(in srgb, var(--red, #FF3B30) 9%, transparent)"
-      : "color-mix(in srgb, var(--cyan, #3DE1E8) 7%, transparent)")
-    : "transparent";
-  return '<div style="display: grid; grid-template-columns: 84px 30px 112px 50px minmax(0, 1fr) 52px; column-gap: 12px; box-sizing: border-box; padding: 6px 22px; border-bottom: 1px solid var(--line-hair, rgba(229,225,214,0.05)); font-size: 11px; white-space: nowrap; background: ' + background + "; animation: " + (first ? "org-in .18s ease-out" : "none") + ';">' +
-    '<div style="color: var(--ink4, #6F6C64);">' + entry.time + "</div>" +
-    '<div style="color: ' + color + '; font-weight: 600;">' + entry.type + "</div>" +
-    '<div style="color: var(--ink, #E5E1D6);">' + entry.prefix + "</div>" +
-    '<div style="color: var(--cyan, #3DE1E8);">' + entry.origin + "</div>" +
-    '<div style="color: var(--ink3, #8C887E); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">' + entry.path + "</div>" +
-    '<div style="text-align: right; color: var(--ink4, #6F6C64);">' + entry.collector + "</div>" +
-    "</div>";
+function tapeRow(entry) {
+  const row = document.createElement("tr");
+  row.dataset.type = entry.type;
+  const kind = entry.type === "W" ? "Removed" : "New";
+  for (const text of [entry.time, kind, entry.prefix, entry.origin, entry.path, entry.collector]) {
+    row.insertCell().textContent = text;
+  }
+  return row;
 }
 
-function renderTape() {
-  if (!tapeEl) return;
-  const rows = tape.filter((entry) =>
-    filter === "all" || (filter === "removed" ? entry.type === "W" : entry.type === "A"));
-  tapeEl.innerHTML = rows.map((entry, index) => tapeRow(entry, index === 0)).join("");
+function matchesFilter(entry) {
+  return filter === "all" || entry.type === (filter === "removed" ? "W" : "A");
 }
 
 function pushTape(entry) {
+  if (!tapeEl) return;
   tape.unshift(entry);
-  tape.length = Math.min(tape.length, 30);
-  renderTape();
+  if (tape.length > 30 && matchesFilter(tape.pop())) tapeEl.lastElementChild.remove();
+  if (matchesFilter(entry)) tapeEl.prepend(tapeRow(entry));
 }
 
 function renderSpark(count) {
@@ -168,7 +192,16 @@ function renderSpark(count) {
   }
 }
 
+// Paused time and time inside the lab are not traffic samples. Start a
+// fresh window so we do not report a misleading drop after resuming.
+function resetRates() {
+  announceTimes.length = withdrawTimes.length = 0;
+  secondCount = 0;
+  ratesStartedAt = null;
+}
+
 function updateRates() {
+  if (paused || floodRows > 0) return;
   const now = Date.now();
   const cutoff = now - 60000;
   while (announceTimes.length && announceTimes[0] < cutoff) announceTimes.shift();
@@ -210,7 +243,7 @@ function feedStatus() {
     label = "Connecting to RIS Live…";
     dot = "background: " + MID + "; animation: org-pulse 1.6s ease-in-out infinite;";
   }
-  feedStatusEl.textContent = label;
+  if (feedStatusEl.textContent !== label) feedStatusEl.textContent = label;
   feedDotEl.style.cssText = "flex-shrink: 0; width: 6px; height: 6px; " + dot;
 }
 
@@ -344,21 +377,16 @@ function connectRis() {
   };
 }
 
-// Wired to the TapeControls island.
+// Wired to the PauseControl and FilterControls islands.
 document.addEventListener("origin:pause", () => {
   paused = !paused;
+  if (paused) resetRates();
   feedStatus();
 });
 document.addEventListener("origin:filter", (event) => {
   filter = event.detail || "all";
-  for (const other of document.querySelectorAll("[data-tape-filter]")) {
-    const key = other.getAttribute("data-tape-filter");
-    const active = key === filter;
-    const tone = key === "removed" ? RED : key === "new" ? CYAN : BONE;
-    other.style.borderColor = active ? tone : "var(--line-soft, rgba(229,225,214,0.18))";
-    other.style.color = active ? tone : MID;
-  }
-  renderTape();
+  if (tapeScroll) tapeScroll.scrollTop = 0;
+  if (tapeEl) tapeEl.replaceChildren(...tape.filter(matchesFilter).map(tapeRow));
 });
 
 // ---------------------------------------------------------------------------
@@ -367,6 +395,7 @@ document.addEventListener("origin:filter", (event) => {
 // ---------------------------------------------------------------------------
 
 const floodTable = query("[data-flood-table]");
+const floodBody = query("[data-flood-rows]");
 const floodEmpty = query("[data-flood-empty]");
 const floodStage = query("[data-flood-stage]");
 const labRows = query("[data-lab-rows]");
@@ -377,6 +406,7 @@ const labBytes = query("[data-lab-bytes]");
 const receiptRecords = query("[data-receipt-records]");
 const labVerdict = query("[data-lab-verdict]");
 
+let measurement = 0;
 let lastServerMillis = null;
 let lastFlood = null;
 function updateVerdict() {
@@ -414,7 +444,8 @@ function receipt() {
 }
 
 async function flood(count) {
-  if (!floodTable) return;
+  if (!floodTable || !floodBody) return;
+  floodTable.hidden = false;
   // A mounted table of this size makes every feed tick a full-document style
   // recalc, so the feeds stand down until it is cleared.
   if (floodStage) floodStage.style.height = "520px";
@@ -423,9 +454,13 @@ async function flood(count) {
   // long the render took.
   labMetric(labServer, "…", MID);
   lastServerMillis = null;
+  if (labVerdict) labVerdict.hidden = true;
+  // A previous run can finish after the user starts over or clears the table.
+  const run = ++measurement;
   fetch(new URL("lab/rows?n=" + count, APP_ROOT))
     .then((r) => r.json())
     .then((s) => {
+      if (run !== measurement) return;
       // A debug dev binary is an order of magnitude slower than release;
       // say so rather than let the number mislead either way.
       const suffix = s.profile === "release" ? "" : " · debug build";
@@ -433,7 +468,9 @@ async function flood(count) {
       lastServerMillis = s.millis;
       updateVerdict();
     })
-    .catch(() => labMetric(labServer, "unavailable", MID));
+    .catch(() => {
+      if (run === measurement) labMetric(labServer, "unavailable", MID);
+    });
 
   const t0 = performance.now();
   const parts = new Array(count);
@@ -448,21 +485,13 @@ async function flood(count) {
   };
   for (let i = 0; i < count; i++) {
     const { range, owner } = rowFor(i);
-    parts[i] =
-      '<div style="display:grid;grid-template-columns:76px 176px 104px minmax(0,1fr) 84px;column-gap:10px;box-sizing:border-box;padding:4px 22px;border-bottom:1px solid var(--line-hair, rgba(229,225,214,.05));font-size:11px;white-space:nowrap">' +
-      '<span style="color:var(--ink5, #4A4844)">' + (i + 1) + "</span>" +
-      '<span style="color:var(--ink, #E5E1D6)">' + range + "</span>" +
-      '<span style="color:#3DE1E8">AS' + owner + "</span>" +
-      '<span style="color:var(--ink3, #8C887E)">64496 ' + owner + "</span>" +
-      '<span style="color:var(--ink4, #6F6C64);text-align:right">' + ((i * 7) % 1400) + "d</span>" +
-      "</div>";
+    // Match the five cells in LabRows. The header is shared by all runs.
+    parts[i] = "<tr><td>" + (i + 1) + "</td><td>" + range +
+      "</td><td>AS" + owner + "</td><td>64496 " + owner +
+      "</td><td>" + ((i * 7) % 1400) + "d</td></tr>";
   }
-  const COLS = "display:grid;grid-template-columns:76px 176px 104px minmax(0,1fr) 84px;column-gap:10px;box-sizing:border-box;padding:4px 22px";
-  const header =
-    '<div style="' + COLS + ';position:sticky;top:0;z-index:2;padding-top:9px;padding-bottom:9px;font-size:9px;letter-spacing:0.16em;color:var(--ink4, #6F6C64);text-transform:uppercase;border-bottom:1px solid var(--line, rgba(229,225,214,0.14));background:var(--bg2, #0E0E0F)">' +
-    "<div>#</div><div>Address range</div><div>Announced by</div><div>Route</div><div style=\"text-align:right\">Age</div></div>";
-  const html = header + parts.join("");
-  floodTable.innerHTML = html;
+  const html = parts.join("");
+  floodBody.innerHTML = html;
   const build = performance.now() - t0;
   // Reading offsetHeight forces synchronous layout of every inserted row, so
   // the sample is real work rather than a queued frame.
@@ -481,7 +510,10 @@ async function flood(count) {
 }
 
 function clearFlood() {
-  if (floodTable) floodTable.innerHTML = "";
+  measurement += 1;
+  if (floodBody) floodBody.replaceChildren();
+  if (floodTable) floodTable.hidden = true;
+  if (floodRows > 0) resetRates();
   floodRows = 0;
   if (floodEmpty) floodEmpty.hidden = false;
   if (floodStage) floodStage.style.height = "180px";

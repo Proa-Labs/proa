@@ -41,10 +41,12 @@ impl<L: DataLoader> WebRenderSync<L> for FloodLab {
                             <div class="text-[10px] text-ink4 mt-[2px]">"every one in the DOM"</div>
                         </div>
                         <div class="p-[20px] border-r border-b border-line">
-                            <div class="text-[9px] tracking-[0.16em] text-ink4 uppercase">
-                                "Server render (measured)"
+                            <div role="status" aria-atomic="true">
+                                <div class="text-[9px] tracking-[0.16em] text-ink4 uppercase">
+                                    "Server render (measured)"
+                                </div>
+                                <div data-lab-server class={base::READOUT_VALUE}>"—"</div>
                             </div>
-                            <div data-lab-server class={base::READOUT_VALUE}>"—"</div>
                             <div class="text-[10px] text-ink4 mt-[2px]">
                                 "same rows, timed on this server"
                             </div>
@@ -84,8 +86,25 @@ impl<L: DataLoader> WebRenderSync<L> for FloodLab {
                     >
                         <div
                             data-flood-table
-                            class="absolute inset-0 overflow-y-auto [contain:strict]"
-                        ></div>
+                            role="region"
+                            aria-label="Rendered route rows"
+                            tabindex="0"
+                            hidden
+                            class="absolute inset-0 overflow-auto [contain:strict]"
+                        >
+                            <table aria-label="Synthetic routes">
+                                <thead>
+                                    <tr>
+                                        <th scope="col">"Row"</th>
+                                        <th scope="col">"Address range"</th>
+                                        <th scope="col">"Announced by"</th>
+                                        <th scope="col">"Route"</th>
+                                        <th scope="col">"Age"</th>
+                                    </tr>
+                                </thead>
+                                <tbody data-flood-rows></tbody>
+                            </table>
+                        </div>
                         <div
                             data-flood-empty
                             class="absolute inset-0 flex items-center justify-center pointer-events-none text-[11px] tracking-[0.14em] text-ink3 uppercase"
@@ -100,15 +119,16 @@ impl<L: DataLoader> WebRenderSync<L> for FloodLab {
     }
 }
 
-/// AS numbers from the RFC 6996 private-use range; the lab renders rows, not
-/// claims about real networks.
+/// Example AS numbers reserved for documentation by
+/// [RFC 5398 §4](https://www.rfc-editor.org/rfc/rfc5398.html#section-4).
 const HOLDERS: [&str; 8] = [
     "64496", "64497", "64498", "64499", "64500", "64501", "64502", "64503",
 ];
 
 /// The server half of the lab: the same synthetic rows the browser builds,
 /// rendered here so `/lab/rows` can report a measured (not modelled) time.
-/// Documentation ranges only (RFC 5737 / RFC 3849).
+/// IPv4 addresses use [RFC 5737 §3](https://www.rfc-editor.org/rfc/rfc5737.html#section-3).
+/// IPv6 addresses use [RFC 3849 §2](https://www.rfc-editor.org/rfc/rfc3849.html#section-2).
 pub struct LabRows {
     pub count: usize,
 }
@@ -130,15 +150,13 @@ impl<L: DataLoader> WebRenderSync<L> for LabRows {
             let path = format!("64496 {owner}"); // proa-perf-ok: the measured workload itself.
             let age = format!("{}d", (i * 7) % 1400); // proa-perf-ok: the measured workload itself.
             html_sync! {
-                <div style="display: grid; grid-template-columns: 76px 176px 104px minmax(0, 1fr) 84px; column-gap: 10px; box-sizing: border-box; padding: 4px 22px; border-bottom: 1px solid var(--line-hair, rgba(229,225,214,0.05)); font-size: 11px; white-space: nowrap;">
-                    <span style="color: var(--ink5, #4A4844);">{index.as_str()}</span>
-                    <span style="color: var(--ink, #E5E1D6);">{range.as_str()}</span>
-                    <span style="color: var(--cyan, #3DE1E8);">"AS"{owner}</span>
-                    <span style="color: var(--ink3, #8C887E);">{path.as_str()}</span>
-                    <span style="color: var(--ink4, #6F6C64); text-align: right;">
-                        {age.as_str()}
-                    </span>
-                </div>
+                <tr>
+                    <td>{index.as_str()}</td>
+                    <td>{range.as_str()}</td>
+                    <td>"AS"{owner}</td>
+                    <td>{path.as_str()}</td>
+                    <td>{age.as_str()}</td>
+                </tr>
             }
             .render(cx)?;
         }
@@ -148,6 +166,9 @@ impl<L: DataLoader> WebRenderSync<L> for LabRows {
 
 /// The lab's control row: an rsjs island that tracks the requested count for
 /// assistive tech and hands the actual work to the progressive engine.
+/// The server timing has a separate status so repeating the same count
+/// can announce a new result without moving focus or reading every row.
+/// See [WCAG 2.2 SC 4.1.3](https://www.w3.org/WAI/WCAG22/Understanding/status-messages.html).
 struct FloodControls;
 
 #[rsjs(component, client)]
@@ -159,6 +180,7 @@ impl<L: DataLoader> WebRenderSync<L> for FloodControls {
                 <button
                     type="button"
                     class="hv-bg-cyan border border-ink bg-transparent text-ink py-[12px] px-[20px] [font-family:inherit] text-[11px] font-semibold tracking-[0.14em] uppercase cursor-pointer"
+                    tabindex="0"
                     data-flood-count="1000"
                     on_click={|_| { requested.set(1_000); rsjs::document::dispatch_event_with_detail("origin:flood", "1000"); }}
                 >
@@ -167,6 +189,7 @@ impl<L: DataLoader> WebRenderSync<L> for FloodControls {
                 <button
                     type="button"
                     class="hv-bg-cyan border border-ink bg-transparent text-ink py-[12px] px-[20px] [font-family:inherit] text-[11px] font-semibold tracking-[0.14em] uppercase cursor-pointer"
+                    tabindex="0"
                     data-flood-count="10000"
                     on_click={|_| { requested.set(10_000); rsjs::document::dispatch_event_with_detail("origin:flood", "10000"); }}
                 >
@@ -175,6 +198,7 @@ impl<L: DataLoader> WebRenderSync<L> for FloodControls {
                 <button
                     type="button"
                     class="hv-bg-cyan border border-ink bg-transparent text-ink py-[12px] px-[20px] [font-family:inherit] text-[11px] font-semibold tracking-[0.14em] uppercase cursor-pointer"
+                    tabindex="0"
                     data-flood-count="100000"
                     on_click={|_| { requested.set(100_000); rsjs::document::dispatch_event_with_detail("origin:flood", "100000"); }}
                 >
@@ -183,12 +207,13 @@ impl<L: DataLoader> WebRenderSync<L> for FloodControls {
                 <button
                     type="button"
                     class="hv-bg-cyan border border-line-mid bg-transparent text-ink3 py-[12px] px-[18px] [font-family:inherit] text-[11px] tracking-[0.14em] uppercase cursor-pointer"
+                    tabindex="0"
                     data-flood-clear
                     on_click={|_| { requested.set(0); rsjs::document::dispatch_event_with_detail("origin:flood", "0"); }}
                 >
                     "Clear"
                 </button>
-                <span data-flood-requested hidden aria-live="polite">
+                <span data-flood-requested class="sr-only" role="status">
                     {requested.get()}
                     " rows requested"
                 </span>
