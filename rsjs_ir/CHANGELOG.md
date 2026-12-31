@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2](https://github.com/Proa-Labs/proa/compare/rsjs_ir-v0.4.1...rsjs_ir-v0.4.2) - 2026-12-31
+
+### Compatibility
+
+This patch keeps the intermediate representation aligned with `rsjs_web`
+0.4.2. Existing compiler integrations need no changes to the IR.
+
 ## [0.4.1](https://github.com/Proa-Labs/proa/compare/rsjs_ir-v0.4.0...rsjs_ir-v0.4.1) - 2026-12-28
 
 ### Other

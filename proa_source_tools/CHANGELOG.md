@@ -11,28 +11,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Other
 
-- Merge current main to verify PR #258 against the latest accessibility fixes
 - Preserve the published FormatSummary struct for formatter clients
 - Refine accessibility checks for shared IDs, image names and disabled controls
 - Recognize native listbox options and check hover actions on media players
 - Respect inline CSS and native option tab stops in keyboard checks
-- Merge branch 'main' into fix/wcag-keyboard-interactions
 - Match wrapping labels to their actual controls and catch unnamed icons
-- Merge branch 'main' into fix/wcag-image-alternatives
-- Merge branch 'main' into fix/wcag-aria-relationships
 - Catch competing table header IDs and report cycles independently of scope
-- Merge branch 'main' into fix/wcag-table-headers
 - Check both possible MathML annotation encodings before reporting a missing title
 - Stop searching for page titles when the HTML parser enters plaintext
-- Merge branch 'main' into fix/wcag-document-language
-- Merge branch 'main' into fix/wcag-aria-roles
 - Preserve keyboard handling through grouped option labels
 - Recognize generated options and share keyboard checks on option labels
 - Require a visible focus target when a list handles keys for its options
 - Share focus checks for hidden controls, editors and listbox options
 - Distinguish combobox values and decorative icons from accessible names
 - Catch nested Tab stops and flag mouse-only actions and unreachable keys
-- Give the popup visibility fixture a name to isolate the keyboard check
 - Associate label text with the right field and share the lint reporter
 - Check image button alternatives and flag empty label references
 - Ignore inactive templates and hidden subtrees when resolving ARIA ownership

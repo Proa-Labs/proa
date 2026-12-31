@@ -12,8 +12,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Other
 
 - Render explicit true and false tokens for ARIA states in HTML
-- Merge branch 'main' into fix/wcag-image-alternatives
-- Merge branch 'main' into fix/wcag-aria-roles
 - Check image button alternatives and flag empty label references
 - Check ARIA roles, names and states and label the showcase panels
 - Flag zoom restrictions, reading deadlines and media without usable controls

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.7](https://github.com/Proa-Labs/proa/compare/proa_stream-v0.4.6...proa_stream-v0.4.7) - 2026-12-31
+
+### Compatibility
+
+This release uses `proa_core` 0.4.7. The streaming and Suspense APIs are
+unchanged.
+
 ## [0.4.5](https://github.com/Proa-Labs/proa/compare/proa_stream-v0.4.4...proa_stream-v0.4.5) - 2026-12-25
 
 ### Other

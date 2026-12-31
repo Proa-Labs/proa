@@ -6,6 +6,19 @@ For release highlights and upgrade steps, see the [Proa 0.4.0 overview](docs/rel
 
 ## Unreleased
 
+## 0.4.7
+
+- HTML templates render Rust booleans as `"true"` or `"false"` for ARIA
+  attributes that accept both values. To style an open menu, use
+  `[aria-expanded="true"]` instead of checking for the attribute alone.
+- CLI 0.2.7 underlines the source of each finding. It adds checks for
+  keyboard access, labels, images, document language and table headers.
+- The Axum adapter prepares handlers at startup to reduce allocations
+  on each request.
+
+See the [upgrade notes](proa/CHANGELOG.md) and the
+[accessibility guide](https://proa.so/docs/guides/accessibility).
+
 ## 0.4.6
 
 - CLI 0.2.6 creates sites with the [page router](https://proa.so/docs/framework/page-router)

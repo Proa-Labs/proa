@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.7](https://github.com/Proa-Labs/proa/compare/proa_actions-v0.4.6...proa_actions-v0.4.7) - 2026-12-31
+
+### Compatibility
+
+This release keeps `proa_actions` aligned with Proa 0.4.7. Existing action
+handlers need no changes.
+
 ## [0.4.5](https://github.com/Proa-Labs/proa/compare/proa_actions-v0.4.4...proa_actions-v0.4.5) - 2026-12-25
 
 ### Other

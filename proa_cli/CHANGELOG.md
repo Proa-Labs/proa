@@ -9,12 +9,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.2.7](https://github.com/Proa-Labs/proa/compare/proa-cli-v0.2.6...proa-cli-v0.2.7) - 2026-12-31
 
+### Inspect a finding in context
+
+Run `proa lint --min-severity info src` to include informational checks.
+For example, an empty alternative marks a decorative image, but a separate
+ARIA name may still get announced. The CLI points to the conflicting name.
+
+```console
+info[a11y/decorative-image-name]: this image combines an empty alt with an ARIA name
+ --> src/lib.rs:3:51
+  |
+3 |         <img src="/divider.svg" alt="" aria-label="Divider" />
+  |                                                   ^^^^^^^^^
+  |
+  = help: Check the rendered name. For decoration, remove the naming attribute. For meaningful images, describe their purpose in alt (WCAG 1.1.1).
+```
+
+An informational finding does not fail lint. Review the
+[accessibility checks and their limits](https://proa.so/docs/guides/accessibility).
+
 ### Other
 
 - Show Proa diagnostics at the offending source and preserve multiple template errors
 - Underline each Proa lint finding at its source location
 - Catch unnamed controls and keyboard gaps in Proa templates
-- Merge branch 'main' into fix/rsjs-facade-examples
 - Use Proa's default RSJS exports in the guides and ORIGIN starter
 - Clear workspace and starter Clippy warnings and enforce both feature sets in CI
 

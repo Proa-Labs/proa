@@ -9,10 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.4.7](https://github.com/Proa-Labs/proa/compare/proa_core-v0.4.6...proa_core-v0.4.7) - 2026-12-31
 
+### HTML rendering
+
+Both `html!` and `html_sync!` preserve false and true values for ARIA
+attributes such as `aria-expanded` and `aria-invalid`. When styling an
+expanded control, change `[aria-expanded]` to `[aria-expanded="true"]`.
+Native flags such as `disabled` still disappear when false. See the
+[upgrade example](https://proa.so/docs/guides/accessibility#boolean-states-in-html-templates).
+
 ### Other
 
-- Merge main and verify ARIA rendering with the updated Axum request path
-- Render explicit true and false tokens for ARIA states in HTML
 - Reduce per-request allocations in FrameworkBuilder and the Axum adapter
 - Clear workspace and starter Clippy warnings and enforce both feature sets in CI
 
