@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.7](https://github.com/Proa-Labs/proa/compare/proa_fonts_build-v0.2.6...proa_fonts_build-v0.2.7) - 2026-12-31
+
+### Other
+
+- Clear workspace and starter Clippy warnings and enforce both feature sets in CI
+
 ## [0.2.6](https://github.com/Proa-Labs/proa/compare/proa_fonts_build-v0.2.5...proa_fonts_build-v0.2.6) - 2026-12-28
 
 ### Other

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.7](https://github.com/Proa-Labs/proa/compare/proa-cli-v0.2.6...proa-cli-v0.2.7) - 2026-12-31
+
+### Other
+
+- Show Proa diagnostics at the offending source and preserve multiple template errors
+- Underline each Proa lint finding at its source location
+- Catch unnamed controls and keyboard gaps in Proa templates
+- Merge branch 'main' into fix/rsjs-facade-examples
+- Use Proa's default RSJS exports in the guides and ORIGIN starter
+- Clear workspace and starter Clippy warnings and enforce both feature sets in CI
+
 ## [0.2.6](https://github.com/Proa-Labs/proa/compare/proa-cli-v0.2.5...proa-cli-v0.2.6) - 2026-12-28
 
 ### Other

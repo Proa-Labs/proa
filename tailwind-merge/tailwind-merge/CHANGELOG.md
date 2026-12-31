@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.6](https://github.com/Proa-Labs/proa/compare/proa_tailwind_merge-v0.1.5...proa_tailwind_merge-v0.1.6) - 2026-12-31
+
+### Other
+
+- Clear workspace and starter Clippy warnings and enforce both feature sets in CI
+
 ## [0.1.5](https://github.com/Proa-Labs/proa/compare/proa_tailwind_merge-v0.1.4...proa_tailwind_merge-v0.1.5) - 2026-12-25
 
 ### Other

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2](https://github.com/Proa-Labs/proa/compare/rsjs_macros-v0.4.1...rsjs_macros-v0.4.2) - 2026-12-31
+
+### Other
+
+- Share focus checks for hidden controls, editors and listbox options
+- Show Proa diagnostics at the offending source and preserve multiple template errors
+- Respect delegated keyboard controls and let readers skip repeated navigation
+- Catch unnamed controls and keyboard gaps in Proa templates
+- Clear workspace and starter Clippy warnings and enforce both feature sets in CI
+
 ## [0.4.1](https://github.com/Proa-Labs/proa/compare/rsjs_macros-v0.4.0...rsjs_macros-v0.4.1) - 2026-12-28
 
 ### Other
