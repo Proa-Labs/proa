@@ -20,8 +20,18 @@ use crate::source::{
 const INDENT_WIDTH: usize = 4;
 const INLINE_WIDTH: usize = 100;
 
-/// Source-independent result used by callers of [`format_files_with_options`].
-pub type FormatSummary = FormatResult<Vec<Diagnostic>>;
+// A type alias removes the published struct even if the fields still match.
+// https://doc.rust-lang.org/cargo/reference/semver.html#item-remove
+/// Result of [`format_files_with_options`] or [`format_paths_with_options`].
+///
+/// Use [`format_files_with_source`] for terminal excerpts from the original files.
+#[derive(Debug, Default)]
+pub struct FormatSummary {
+    pub changed: Vec<PathBuf>,
+    pub diagnostics: Vec<Diagnostic>,
+    /// Unified diffs for changed files, populated in check mode.
+    pub diffs: Vec<(PathBuf, String)>,
+}
 
 /// Formatting result with terminal excerpts, captured before rewriting files.
 pub type FormatReport = FormatResult<DiagnosticReport>;
