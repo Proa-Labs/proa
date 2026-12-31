@@ -42,8 +42,11 @@ const PRIVATE_NO_STORE: &str = "private, no-store";
 
 /// Marks a response rendered by the framework: a `RouteResponse` document or
 /// client payload, or a Markdown representation.
-#[derive(Clone, Copy)]
-pub(super) struct FrameworkDocument;
+#[derive(Clone, Copy, Default)]
+pub(super) struct FrameworkDocument {
+    pub(super) vary_accept: bool,
+    pub(super) vary_agent: bool,
+}
 
 /// Marks a request a page cache may store.
 ///
@@ -118,34 +121,27 @@ pub(super) struct CacheableStream(Option<LocalStreamExecutor>);
 /// cache would otherwise read the default as the page's own `private`
 /// policy and never store it. That cache sets a policy on every response.
 fn default_document_policy(mut response: Response, outer_cache: bool, probe: bool) -> Response {
-    let document = response
-        .extensions_mut()
-        .remove::<FrameworkDocument>()
-        .is_some();
-    // Middleware may have replaced Vary after a synchronous render. Check
-    // both representations here, preserving other fields and wildcards.
-    if document
-        && media_type(response.headers()).is_some_and(|ty| {
-            ty.eq_ignore_ascii_case("text/html") || ty.eq_ignore_ascii_case("application/json")
-        })
-        && !response
-            .headers()
-            .get_all(header::VARY)
-            .iter()
-            .any(|value| {
-                value.to_str().is_ok_and(|fields| {
-                    fields.split(',').any(|field| {
-                        let field = field.trim();
-                        field == "*" || field.eq_ignore_ascii_case("x-proa-client")
-                    })
-                })
-            })
-    {
-        response
-            .headers_mut()
-            .append(header::VARY, HeaderValue::from_static("X-Proa-Client"));
+    let document = response.extensions_mut().remove::<FrameworkDocument>();
+    // Middleware can replace Vary. Restore the final negotiation fields
+    // after rendering, preserving other values and wildcards.
+    if let (Some(document), Some(ty)) = (document, media_type(response.headers())) {
+        use super::representation::merge_vary;
+        let html = ty.eq_ignore_ascii_case("text/html");
+        let client = ty.eq_ignore_ascii_case("application/json");
+        // A client visit takes precedence even over explicit Markdown.
+        // A separate .md URL always serves Markdown.
+        let canonical_markdown = document.vary_accept && ty.eq_ignore_ascii_case("text/markdown");
+        if (html && document.vary_accept) || canonical_markdown {
+            merge_vary(response.headers_mut(), "Accept");
+        }
+        if html || client || canonical_markdown {
+            merge_vary(response.headers_mut(), "X-Proa-Client");
+        }
+        if html && document.vary_agent {
+            merge_vary(response.headers_mut(), "User-Agent");
+        }
     }
-    let policy = if document && !outer_cache {
+    let policy = if document.is_some() && !outer_cache {
         PRIVATE_NO_STORE
     } else if probe || response.status().is_server_error() {
         "no-store"

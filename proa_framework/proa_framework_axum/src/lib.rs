@@ -524,19 +524,32 @@ impl FrameworkBuilder {
         self
     }
 
-    pub fn with_dynamic_routes(mut self, router: Router) -> Self {
+    /// Set the application's Axum router, including [Pages](PageRoutes) and
+    /// ordinary handlers. Combine multiple routers with [`Router::merge`]
+    /// first. Calling this method again replaces the previous router.
+    ///
+    /// Use [`with_static_service`](Self::with_static_service) to mount a
+    /// separate service under `/static`.
+    pub fn with_routes(mut self, router: Router) -> Self {
         self.dynamic_router = Some(router);
         self
     }
 
+    /// Original spelling of [`with_routes`](Self::with_routes).
+    #[doc(hidden)]
+    pub fn with_dynamic_routes(self, router: Router) -> Self {
+        self.with_routes(router)
+    }
+
+    /// Install both parts returned by [`router_from_spec`].
+    /// For a router built with [`PageRoutes`], use [`with_routes`](Self::with_routes).
     pub fn with_dynamic_routes_and_metadata(
         mut self,
         router: Router,
         metadata: Arc<HashMap<String, ComputedRouteMeta>>,
     ) -> Self {
-        self.dynamic_router = Some(router);
         self.computed_metadata = Some(metadata);
-        self
+        self.with_routes(router)
     }
 
     pub fn build(self) -> Router {

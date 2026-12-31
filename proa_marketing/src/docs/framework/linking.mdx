@@ -176,7 +176,7 @@ The browser checks whether a new path belongs to a Page. It sends `HEAD /_proa/v
 
 For a Page, the browser requests the destination with `X-Proa-Client: layout`. The server still renders the Page for this request. The response is private and may omit parts the browser already has. [Configure a CDN](/docs/framework/page-caching#caching-static-pages) to bypass these requests, preserve `Server-Timing: proa-layout` on eligible HTML responses and forward the `X-Proa-*` headers. If the module cannot see the server signal or the browser lacks the necessary APIs, the links work as document visits.
 
-`FrameworkBuilder` installs this support. Merge your routers before calling `.with_dynamic_routes(...)` on one builder. Combining two finished applications at the same URL prefix creates overlapping framework routes. If you mount Proa by hand, call `context.wrap(routes)` once on the combined router, where `context` is your `RouteContextLayer`. Installing only `.layer(context)` leaves links as document visits. Reserve `/_proa/visit`, `/_proa/navigation.*.js` and the internal child paths `.proa-layout` and `.proa-layout-catchall`.
+`FrameworkBuilder` installs this support. Merge your routers before calling `.with_routes(...)` on one builder. Combining two finished applications at the same URL prefix creates overlapping framework routes. If you mount Proa by hand, call `context.wrap(routes)` once on the combined router, where `context` is your `RouteContextLayer`. Installing only `.layer(context)` leaves links as document visits. Reserve `/_proa/visit`, `/_proa/navigation.*.js` and the internal child paths `.proa-layout` and `.proa-layout-catchall`.
 
 ### Skipping the route check for a known menu
 

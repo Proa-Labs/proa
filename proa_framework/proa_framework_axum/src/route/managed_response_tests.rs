@@ -936,33 +936,44 @@ impl WebRender for DeferredPage {
     }
 }
 #[tokio::test]
-async fn ignored_deferred_metadata_error_terminates_the_actual_ooo_body() {
-    let route = CoreRouteResponse::ssr_stream(DeferredPage)
-        .with_render_mode(proa_core::RenderMode::ChunkedOutOfOrder)
-        .with_head(proa_core::HeadConfig::default());
-    let response = route
-        .into_stream_framework_response(&Default::default())
-        .unwrap();
-    let response =
-        prepare_deferred_framework_stream(framework_response_to_axum(response), executor()).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let mut stream = response.into_body().into_data_stream();
-    let mut bytes = Vec::new();
-    let mut failed = false;
-    while let Some(chunk) = stream.next().await {
-        match chunk {
-            Ok(chunk) => bytes.extend_from_slice(&chunk),
-            Err(_) => {
-                failed = true;
-                break;
+async fn ignored_deferred_metadata_error_terminates_the_body_after_the_ready_prefix() {
+    for mode in [
+        proa_core::RenderMode::ChunkedInOrder,
+        proa_core::RenderMode::ChunkedOutOfOrder,
+    ] {
+        let route = CoreRouteResponse::ssr_stream(DeferredPage)
+            .with_render_mode(mode)
+            .with_head(proa_core::HeadConfig::default());
+        let response = route
+            .into_stream_framework_response(&Default::default())
+            .unwrap();
+        let response =
+            prepare_deferred_framework_stream(framework_response_to_axum(response), executor())
+                .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut stream = response.into_body().into_data_stream();
+        let mut bytes = Vec::new();
+        let mut failed = false;
+        while let Some(chunk) = stream.next().await {
+            match chunk {
+                Ok(chunk) => bytes.extend_from_slice(&chunk),
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
             }
         }
+        assert!(
+            failed,
+            "detached failures must not disappear after initial root finalization"
+        );
+        let html = String::from_utf8(bytes).unwrap();
+        assert!(
+            html.contains("<body>"),
+            "discarded a committed prefix in {mode:?}: {html}"
+        );
+        assert!(!html.contains("must not publish"));
     }
-    assert!(
-        failed,
-        "detached failures must not disappear after initial root finalization"
-    );
-    assert!(!String::from_utf8_lossy(&bytes).contains("must not publish"));
 }
 
 #[tokio::test]

@@ -401,7 +401,7 @@ async fn builder_uses_one_origin_and_mount_for_both_documents() {
         .with_base_path(BasePath::new("/apps/demo").unwrap())
         .with_sitemap(entries("/apps/demo"))
         .with_robots(robots())
-        .with_dynamic_routes(Router::new().route("/pricing", get(|| async { "pricing" })))
+        .with_routes(Router::new().route("/pricing", get(|| async { "pricing" })))
         .try_build()
         .unwrap();
 

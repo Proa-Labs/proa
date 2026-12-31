@@ -77,7 +77,7 @@ Apply this layer to the built router. A [Page router](/docs/framework/page-route
 
 ```rust filename="src/main.rs"
 let app = proa::axum::FrameworkBuilder::new()
-    .with_dynamic_routes(app::routes())
+    .with_routes(app::routes())
     .try_build()?
     .layer(trace);
 ```

@@ -848,3 +848,76 @@ fn public_prefix_reaches_send_buffered_and_streaming_responses() {
         assert!(!html.contains(r#"src="/rsjs"#));
     }
 }
+
+#[test]
+fn in_order_recovery_drops_failed_seeds_without_losing_sibling_artifacts() {
+    struct Seeded(bool);
+
+    impl WebRender for Seeded {
+        fn render(
+            self,
+            cx: &mut WebContext,
+        ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+            RenderOutcome::pending(async move {
+                let name = if self.0 {
+                    "state.kept"
+                } else {
+                    "state.discarded"
+                };
+                let _scope = cx.rsjs_shared_state_enter(
+                    name,
+                    "schema",
+                    "State",
+                    &[],
+                    std::rc::Rc::new(7u32),
+                    r#"{"value":7}"#.to_owned(),
+                )?;
+                cx.rsjs_shared_state_acquire::<u32>(name, "schema", "State", "Child")?;
+                if self.0 {
+                    QueryDeferredChild.render(cx).resolve().await
+                } else {
+                    cx.rsjs_query_seed_json(r#"["discarded"]"#, r#"{"key":["discarded"]}"#);
+                    LeakingFailedChild.render(cx).resolve().await
+                }
+            })
+        }
+    }
+
+    let route = RouteResponse::ssr_stream(proa_macros::html! {
+        <main>
+            {Suspense::new(proa_macros::html! {
+                {ErrorBoundary::new(Suspense::new(Seeded(false), LoadingFallback), RecoveryFallback)}
+                {Suspense::new(Seeded(true), LoadingFallback)}
+            }, LoadingFallback)}
+            {Suspense::new(SuccessfulDeferredChild, LoadingFallback)}
+        </main>
+    }).with_render_mode(RenderMode::ChunkedInOrder);
+    let html = finalize_stream(route, &FrameworkRequestContext::default()).concat();
+    assert!(!html.contains("discarded"), "{html}");
+    assert!(!html.contains(LEAK_ISLAND_ID));
+    assert_exactly_once(&html, "state.kept");
+    assert_exactly_once(&html, r#"id="rsjs-query-seed-table""#);
+    for id in [CHILD_ISLAND_ID, QUERY_ISLAND_ID, RECOVERY_ISLAND_ID] {
+        assert_exactly_once(&html, &format!(r#"src="/rsjs/island/{id}.js""#));
+    }
+}
+
+#[test]
+fn nested_in_order_send_children_merge_their_assets_once() {
+    use proa_macros::html_send;
+    let route = RouteResponse::ssr_stream_send(html_send! {
+        <main>
+            {Suspense::new(html_send! {
+                {Suspense::new(SendPrefixChild, ())}
+                {Suspense::new(SendPrefixChild, ())}
+            }, ())}
+        </main>
+    })
+    .with_render_mode(RenderMode::ChunkedInOrder);
+    let chunks = finalize_stream(route, &FrameworkRequestContext::default());
+    let html = chunks.concat();
+    assert_eq!(html.matches(r#"href="/child""#).count(), 2);
+    let tail = html.split_once("</main>").unwrap().1;
+    assert_exactly_once(tail, r#"src="/rsjs-runtime-query.js""#);
+    assert_exactly_once(tail, r#"src="/rsjs/island/framework_auto_query.js""#);
+}

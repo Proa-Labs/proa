@@ -17,7 +17,7 @@ let routes: Router = Router::new()
     .route("/healthz", get(healthz));
 ```
 
-Pass `routes` to `FrameworkBuilder::with_dynamic_routes`. The [Page router](/docs/framework/page-router) renders `SearchPage` inside `SiteLayout`. Both methods on `/api/search` go straight to their handlers.
+Pass `routes` to `FrameworkBuilder::with_routes`. The [Page router](/docs/framework/page-router) renders `SearchPage` inside `SiteLayout`. Both methods on `/api/search` go straight to their handlers.
 
 ## Registering an endpoint
 
@@ -249,7 +249,7 @@ async fn health_check_returns_ok() -> Result<(), FrameworkBuildError> {
     let router = Router::new().route("/healthz", get(healthz));
 
     let app = FrameworkBuilder::new()
-        .with_dynamic_routes(router)
+        .with_routes(router)
         .try_build()?;
 
     let response = app

@@ -418,7 +418,7 @@ pub(super) fn framework_response_to_axum(response: FrameworkResponse) -> Respons
     *axum_response.headers_mut() = headers;
     axum_response
         .extensions_mut()
-        .insert(super::cdn_cache::FrameworkDocument);
+        .insert(super::cdn_cache::FrameworkDocument::default());
     axum_response
 }
 

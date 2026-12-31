@@ -16,7 +16,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     })?;
     let app = FrameworkBuilder::new()
         .with_head(head)
-        .with_dynamic_routes(routes(Site::demo()))
+        .with_routes(routes(Site::demo()))
         .try_build()?;
 
     let listener = TcpListener::bind("127.0.0.1:3000").await?;

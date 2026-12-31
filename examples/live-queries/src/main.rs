@@ -144,7 +144,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     let app = FrameworkBuilder::new()
         .with_head(proa::HeadConfig::default())
-        .with_dynamic_routes(routes)
+        .with_routes(routes)
         .try_build()?;
     let port = std::env::var("PORT").unwrap_or_else(|_| "5562".into());
     let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}")).await?;

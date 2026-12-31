@@ -77,7 +77,7 @@ layout!(Outer, outer);
 layout!(Inner, inner);
 
 fn app(routes: Router) -> Router {
-    FrameworkBuilder::new().with_dynamic_routes(routes).build()
+    FrameworkBuilder::new().with_routes(routes).build()
 }
 
 async fn send(app: &Router, path: &str, accept: &str) -> Response {
@@ -152,7 +152,7 @@ async fn the_markdown_link_works_wherever_the_app_is_mounted() {
             .nest("/area", area);
         FrameworkBuilder::new()
             .with_base_path(BasePath::new(base).unwrap())
-            .with_dynamic_routes(routes)
+            .with_routes(routes)
             .build()
     };
     let outer = Router::new;
@@ -1425,7 +1425,7 @@ async fn navigation_module_respects_mount_nonce_and_http_method() {
         FrameworkBuilder::new()
             .with_strict_csp()
             .with_base_path(BasePath::new("/prefix").unwrap())
-            .with_dynamic_routes(Router::new().page_html("/", Leaf("Index")).layout(Inner))
+            .with_routes(Router::new().page_html("/", Leaf("Index")).layout(Inner))
             .build()
     };
     for (app, mount) in [
@@ -1615,6 +1615,7 @@ async fn a_layout_that_refuses_a_request_refuses_every_representation() {
 #[derive(Clone, Default)]
 struct Store {
     lookups: Arc<AtomicUsize>,
+    rendezvous: Option<Arc<Barrier>>,
 }
 
 impl DataLoader for Store {
@@ -1625,6 +1626,9 @@ impl DataLoader for Store {
         self.lookups.fetch_add(1, Ordering::SeqCst);
         let slow = request.key().to_string().contains("slow");
         async move {
+            if let Some(gate) = &self.rendezvous {
+                gate.wait().await;
+            }
             if slow {
                 tokio::time::sleep(Duration::from_millis(150)).await;
             }
@@ -1646,6 +1650,299 @@ impl PageState for AppState {
     type Loader = DataResolver<Store>;
     fn loader(&self, _: &Parts) -> Arc<Self::Loader> {
         DataResolver::request_scope(Arc::clone(&self.store))
+    }
+}
+
+#[derive(Clone)]
+struct Catalog;
+
+const PANEL_KEYS: [&str; 2] = ["first", "second"];
+
+struct Panel(&'static str);
+
+impl<L: DataLoader> WebRender<L> for Panel {
+    fn render(
+        self,
+        cx: &mut WebContext<L>,
+    ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+        RenderOutcome::pending(async move {
+            let value = cx
+                .load_typed::<String>(LoadKey::named("panel", self.0))
+                .await?;
+            WebRenderSync::render(
+                html_sync! {
+                    <p data-panel={self.0}>{value.as_str()}</p>
+                },
+                cx,
+            )
+        })
+    }
+}
+
+impl<L: DataLoader + 'static> WebRender<L> for Catalog {
+    fn render(
+        self,
+        cx: &mut WebContext<L>,
+    ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+        html! {
+            <main data-catalog>
+                {for key in PANEL_KEYS {
+                    html! {
+                        {Suspense::new(Panel(key), html_sync! {
+                            <p data-loading />
+                        })}
+                    }
+                }}
+            </main>
+        }
+        .render(cx)
+    }
+}
+
+impl<L: DataLoader> MdRenderSync<L> for Catalog {
+    fn render_md(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        // A name-only list lets us detect HTML loads started before negotiation.
+        MdRenderSync::render_md(
+            md_sync! { r###"
+                {for key in PANEL_KEYS { md_sync! { "- {key}\n" } }}
+                "###
+            },
+            cx,
+        )
+    }
+}
+
+struct CatalogLayout<C>(C);
+
+impl<L: DataLoader + 'static, C: WebRender<L>> WebRender<L> for CatalogLayout<C> {
+    fn render(
+        self,
+        cx: &mut WebContext<L>,
+    ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+        // A layout section uses the same data as the Page's first panel.
+        html! {
+            {self.0}
+            <footer>
+                {Suspense::new(Panel("first"), html_sync! {
+                    <p data-loading />
+                })}
+            </footer>
+        }
+        .render(cx)
+    }
+}
+
+fn catalog_routes() -> Router<AppState> {
+    Router::new()
+        .page("/catalog", Catalog)
+        .page_html("/html", Catalog)
+        .layout(CatalogLayout)
+}
+
+fn varies_on(response: &Response, field: &str) -> bool {
+    response.headers().get_all(header::VARY).iter().any(|h| {
+        h.to_str()
+            .unwrap()
+            .split(',')
+            .any(|value| value.trim().eq_ignore_ascii_case(field))
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn layout_pages_stream_the_same_sections_for_browsers_and_fetchers() {
+    // Both different keys must enter the loader before either may return.
+    // The repeated key should join the first request even while it is pending.
+    let store = Arc::new(Store {
+        rendezvous: Some(Arc::new(Barrier::new(2))),
+        ..Store::default()
+    });
+    let app = app(catalog_routes().with_state(AppState {
+        store: store.clone(),
+    }));
+    for (path, agent, ordered) in [
+        ("/catalog", "curl/8.7.1", true),
+        ("/catalog", CHROME, false),
+        ("/html", "GPTBot/1.4", true),
+        ("/html", "unknown/1", false),
+    ] {
+        store.lookups.store(0, Ordering::SeqCst);
+        let body = tokio::time::timeout(Duration::from_secs(5), async {
+            let response = fetch(&app, path, agent, Some("*/*")).await;
+            assert_eq!(response.status(), 200);
+            assert!(varies_on(&response, "User-Agent"), "{agent} {path}");
+            assert_eq!(varies_on(&response, "Accept"), path == "/catalog");
+            text(response).await
+        })
+        .await
+        .expect("independent sections waited for one another");
+        assert_eq!(store.lookups.load(Ordering::SeqCst), 2);
+        assert!(body.contains("data-proa-navigation="));
+        assert_eq!(body.contains("data-loading"), !ordered, "{agent}");
+        assert_eq!(body.contains(proa_stream::inline_runtime_tag()), !ordered);
+        assert_eq!(body.contains("proa-tpl-"), !ordered);
+        if ordered {
+            let panels = body
+                .split("data-panel=\"")
+                .skip(1)
+                .map(|tail| tail.split('"').next().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(panels, ["first", "second", "first"]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn layout_pages_choose_markdown_before_html_delivery_and_keep_client_visits() {
+    let store = Arc::new(Store::default());
+    let app = app(catalog_routes().with_state(AppState {
+        store: store.clone(),
+    }));
+    for (path, agent, accept, markdown) in [
+        ("/catalog", "curl/8.7.1", "text/markdown", true),
+        ("/catalog", "GPTBot/1.4", "text/markdown, text/html", true),
+        ("/catalog", CHATGPT, "*/*", true),
+        ("/catalog.md", "curl/8.7.1", "text/html", true),
+        ("/catalog", CHATGPT, "text/markdown;q=0, */*", false),
+        ("/catalog", "Claude-User", "text/html", false),
+        (
+            "/catalog",
+            "GPTBot/1.4",
+            "text/html, text/markdown;q=0.3",
+            false,
+        ),
+        ("/html", CHATGPT, "text/markdown", false),
+    ] {
+        store.lookups.store(0, Ordering::SeqCst);
+        let response = fetch(&app, path, agent, Some(accept)).await;
+        assert_eq!(is_markdown(&response), markdown, "{agent} {path} {accept}");
+        let body = text(response).await;
+        assert!(!body.contains("data-loading"));
+        assert_eq!(body.contains("data-panel="), !markdown);
+        if markdown {
+            assert_eq!(body.trim(), "- first\n- second");
+        }
+        assert_eq!(
+            store.lookups.load(Ordering::SeqCst),
+            if markdown { 0 } else { 2 }
+        );
+    }
+    for (kind, accept) in [("layout", "*/*"), ("1", "text/markdown")] {
+        let request = Request::get("/catalog")
+            .header("x-proa-client", kind)
+            .header(header::USER_AGENT, CHATGPT)
+            .header(header::ACCEPT, accept)
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert!(!varies_on(&response, "User-Agent"));
+        let payload: serde_json::Value = serde_json::from_str(&text(response).await).unwrap();
+        assert!(payload["html"].as_str().unwrap().contains("data-panel="));
+    }
+}
+
+#[tokio::test]
+async fn layout_pages_respect_accept_across_field_lines() {
+    let app = app(catalog_routes().with_state(AppState {
+        store: Arc::new(Store::default()),
+    }));
+    for (value, markdown) in [("text/markdown;q=0", false), ("text/markdown", true)] {
+        let request = Request::get("/catalog")
+            .header(header::USER_AGENT, CHATGPT)
+            .header(header::ACCEPT, "*/*")
+            .header(header::ACCEPT, value)
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(is_markdown(&response), markdown);
+        assert_eq!(text(response).await.contains("data-panel="), !markdown);
+    }
+}
+
+#[tokio::test]
+async fn layout_pages_can_require_ordered_html_for_one_section() {
+    let routes = Router::new()
+        .nest("/manual", catalog_routes())
+        .stream_in_order()
+        .page_html("/automatic", Catalog)
+        .layout(Inner)
+        .with_state(AppState {
+            store: Arc::new(Store::default()),
+        });
+    let app = app(routes);
+    for (path, ordered) in [
+        ("/manual/catalog", true),
+        ("/manual/html", true),
+        ("/automatic", false),
+    ] {
+        let response = fetch(&app, path, CHROME, Some(BROWSER_ACCEPT)).await;
+        assert_eq!(varies_on(&response, "User-Agent"), !ordered);
+        let body = text(response).await;
+        assert!(body.contains("data-proa-navigation="));
+        assert_eq!(body.contains("data-panel="), ordered);
+        assert_eq!(body.contains("data-loading"), !ordered);
+    }
+    for (agent, accept) in [(CHROME, "text/markdown"), (CHATGPT, "*/*")] {
+        assert!(is_markdown(
+            &fetch(&app, "/manual/catalog", agent, Some(accept)).await
+        ));
+    }
+}
+
+#[tokio::test]
+async fn layout_pages_keep_negotiation_fields_after_middleware_replaces_vary() {
+    let routes = catalog_routes()
+        .with_state(AppState {
+            store: Arc::new(Store::default()),
+        })
+        .layer(axum::middleware::map_response(
+            |mut response: Response| async move {
+                response
+                    .headers_mut()
+                    .insert(header::VARY, HeaderValue::from_static("Origin"));
+                response
+            },
+        ));
+    let app = app(routes);
+    for (path, accept, varies_by_agent) in [
+        ("/catalog", "text/html", true),
+        ("/catalog", "text/markdown", false),
+        ("/html", "text/html", true),
+        ("/catalog.md", "text/html", false),
+    ] {
+        let response = fetch(&app, path, "curl/8", Some(accept)).await;
+        assert!(varies_on(&response, "Origin"));
+        assert_eq!(varies_on(&response, "User-Agent"), varies_by_agent);
+        assert_eq!(
+            varies_on(&response, "X-Proa-Client"),
+            path != "/catalog.md",
+            "{path} {accept}"
+        );
+        assert_eq!(
+            varies_on(&response, "Accept"),
+            path == "/catalog",
+            "{path} {accept}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn layout_pages_share_the_same_ordered_html_in_the_page_cache() {
+    let routes = catalog_routes().with_state(AppState {
+        store: Arc::new(Store::default()),
+    });
+    let cache = || PageCacheLayer::new("test");
+    for app in [
+        app(routes.clone().layer(cache())),
+        app(routes).layer(cache()),
+    ] {
+        for (agent, expect) in [(CHROME, "MISS"), ("curl/8.7.1", "HIT")] {
+            let response = fetch(&app, "/catalog", agent, Some("*/*")).await;
+            assert_eq!(response.headers()["x-proa-page-cache"], expect);
+            assert!(!varies_on(&response, "User-Agent"));
+            let body = text(response).await;
+            assert!(body.contains("data-panel="));
+            assert!(!body.contains("data-loading"));
+        }
     }
 }
 
@@ -1853,7 +2150,7 @@ async fn the_document_has_a_default_and_can_be_replaced() {
     let app = FrameworkBuilder::new()
         .with_head(head)
         .with_strict_csp()
-        .with_dynamic_routes(pages())
+        .with_routes(pages())
         .build();
     let response = send(&app, "/", "text/html").await;
     assert!(response.headers()[header::CONTENT_SECURITY_POLICY]
@@ -1956,7 +2253,7 @@ async fn route_url_fills_captures_from_the_request() {
         );
     let app = FrameworkBuilder::new()
         .with_base_path(BasePath::new("/tenant").unwrap())
-        .with_dynamic_routes(routes)
+        .with_routes(routes)
         .build();
     for (path, href) in [
         ("/w/a%26b", "/tenant/w/a%26b/billing"),
@@ -1993,7 +2290,7 @@ async fn route_url_fills_captures_from_the_request() {
     let mounted = FrameworkBuilder::new()
         .with_base_path(BasePath::new("/tenant").unwrap())
         .with_head(HeadConfig::default().with_urls(urls))
-        .with_dynamic_routes(Router::new().page_html("/w/{org}", Canonical))
+        .with_routes(Router::new().page_html("/w/{org}", Canonical))
         .build();
     let (_, body) = html(&mounted, "/w/a%26b").await;
     assert!(

@@ -10,6 +10,7 @@ license-file.workspace = true
 
 [dependencies]
 axum = { workspace = true }
+base64 = { workspace = true }
 bytes = { workspace = true }
 futures = { workspace = true }
 # For old button implementation comparison

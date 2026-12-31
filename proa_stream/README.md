@@ -4,8 +4,8 @@ Concurrent data loading and streaming server-side rendering for Proa.
 
 `proa_stream` sits between the render traits in `proa_core` and an HTTP
 adapter. It provides request-scoped load deduplication, explicit `Suspense`
-boundaries, in-order Markdown streaming, and out-of-order HTML boundary
-framing. It does not own routing, sockets, or an HTTP runtime.
+boundaries, in-order Markdown streaming, and both in-order and out-of-order
+HTML delivery. It does not own routing, sockets, or an HTTP runtime.
 
 ```text
 proa_core                      components, render contexts, load keys
@@ -17,18 +17,19 @@ proa_framework_core           framework-neutral response contracts
 proa_framework_axum           Axum and Tokio transport adapter
 ```
 
-Application code normally uses this crate through
-`proa_framework_axum::RouteResponse`. Authors of another framework adapter can
+Applications use `Suspense` inside Pages registered with
+`proa_framework_axum::PageRoutes`. Authors of another framework adapter can
 drive the lower-level APIs directly.
 
 ## What it provides
 
-- `Suspense<C, Fb>` renders useful fallback HTML in the shell and resolves the
-  child behind a streaming boundary.
+- `Suspense<C, Fb>` schedules independent children concurrently in both HTML
+  streaming modes. Out-of-order streams show fallbacks and swap in completed
+  sections. In-order streams send resolved HTML in document order.
 - `DataResolver<L>` shares repeated same-key loads for one request. It is a
   single-flight and memoization layer, not a cross-request cache.
-- `PreparedLoader<L>` starts known loads before an in-order render reaches
-  them, preserving concurrent data fetching without reordering output.
+- `PreparedLoader<L>` can start known loads before the render reaches them
+  when an ambient Tokio runtime is available with `rt-tokio`.
 - `CollectLoadKeys` gives route values an explicit way to declare those known
   preload keys.
 - Out-of-order drivers schedule independent boundaries, honor priority and
@@ -41,8 +42,23 @@ drive the lower-level APIs directly.
 
 ## Application quick start
 
-Wrap independently slow content in `Suspense`, then return a streaming route
-response:
+Use the ordinary Page router. Here `ProductPage` takes a path extractor
+and renders both HTML and Markdown. For HTML alone, use `.page_html()`.
+
+```rust,ignore
+use axum::Router;
+use proa_framework_axum::PageRoutes;
+
+Router::new()
+    .page("/products/{id}", ProductPage)
+    .layout(Shop)
+    .with_state(state)
+```
+
+The router chooses Markdown before HTML delivery. Browsers receive swaps,
+while `curl` and recognized crawlers receive complete sections in document
+order. Add `.stream_in_order()` after `.layout(Shop)` for browsers too.
+Wrap each independently slow part in `Suspense` inside the Page:
 
 ```rust,ignore
 use proa_macros::{html, html_sync};
@@ -63,21 +79,21 @@ html! {
 }
 ```
 
-At the route boundary, install one request-scoped resolver around the
-application loader:
+When using a loader, install one resolver per request in your router state:
 
 ```rust,ignore
 use std::sync::Arc;
-
-use proa_framework_axum::RouteResponse;
+use axum::http::request::Parts;
+use proa_framework_axum::PageState;
 use proa_stream::DataResolver;
 
-let loader = DataResolver::request_scope(Arc::clone(&state.loader));
+impl PageState for AppState {
+    type Loader = DataResolver<AppLoader>;
 
-RouteResponse::ssr_stream_with_loader(
-    ProductPage { product_id },
-    loader,
-)
+    fn loader(&self, _: &Parts) -> Arc<Self::Loader> {
+        DataResolver::request_scope(Arc::clone(&self.loader))
+    }
+}
 ```
 
 Components request data through their `WebContext`:
@@ -125,10 +141,24 @@ The timeout options are deliberately ignored by in-order and buffered modes:
 canceling after inline bytes have been emitted could leave partial markup on
 the wire.
 
-## In-order preloading
+## In-order HTML and optional preloading
 
-In-order output cannot pass a slow boundary, so start predictable loads before
-rendering. `CollectLoadKeys` keeps that discovery explicit:
+After head publication the framework drives local and `Send` HTML streams
+through the same boundary schedulers as out-of-order HTML. Each child renders
+into its own buffer. In-order streams publish the ready prefix of the document,
+including nested sections, without any swap markup. Lookahead slows when
+unpublished siblings or their queued bytes fill the window. Dropping the
+response drops its scheduled work. Standalone chunk sinks and Markdown keep
+their inline behavior.
+
+Each child inherits the request loader and a snapshot of ordinary context
+values. Use `DataResolver::request_scope` once per request for typed loaders.
+The framework's `_dyn` constructors install a resolver automatically. Different
+keys can load concurrently, and repeated keys share a single fetch.
+
+No key list is needed for sibling concurrency. When the handler already knows
+a key for a section behind another await, `CollectLoadKeys` lets it start
+that load before reaching the section.
 
 ```rust,ignore
 use proa_core::LoadKey;

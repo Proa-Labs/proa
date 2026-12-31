@@ -610,9 +610,8 @@ fn bench_framework_request(c: &mut Criterion) {
         *req.headers_mut() = fixture.headers().clone();
         req
     };
-    let builder = |route| {
-        FrameworkBuilder::new().with_dynamic_routes(Router::new().route("/bench/{tenant}", route))
-    };
+    let builder =
+        |route| FrameworkBuilder::new().with_routes(Router::new().route("/bench/{tenant}", route));
     let page = get(|| async { RouteResponse::ssr_sync(RequestAwarePage) });
     let plain = builder(get(|| async { StatusCode::NO_CONTENT })).build();
     let ssr = builder(page.clone()).build();

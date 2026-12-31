@@ -145,7 +145,7 @@ fn shop_router<L: DataLoader + 'static>(
     );
     Ok(FrameworkBuilder::new()
         .with_head(head)
-        .with_dynamic_routes(routes)
+        .with_routes(routes)
         .build())
 }
 

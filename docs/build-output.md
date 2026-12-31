@@ -251,7 +251,7 @@ async fn home() -> RouteResponse {
 
 fn app() -> Result<Router, FrameworkBuildError> {
     FrameworkBuilder::new()
-        .with_dynamic_routes(Router::new().route("/", get(home)))
+        .with_routes(Router::new().route("/", get(home)))
         .try_build()
 }
 ```

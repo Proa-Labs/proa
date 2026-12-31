@@ -5,11 +5,11 @@ description: Plan, emit, and activate the exact RSJS assets a response rendered.
 
 Proa ships RSJS runtime code only for the interactive owners a response actually rendered. `FrameworkBuilder` serves the hashed modules automatically under `/_proa/immutable/rsjs/`:
 
-```rust filename="src/app.rs"
+```rust filename="src/app/mod.rs"
 use proa::axum::FrameworkBuilder;
 
 let app = FrameworkBuilder::new()
-    .with_dynamic_routes_and_metadata(routes, metadata)
+    .with_routes(routes)
     .try_build()?;
 ```
 
@@ -55,11 +55,11 @@ from your page code.
 
 `FrameworkBuilder` serves the linked assets automatically:
 
-```rust filename="src/app.rs"
+```rust filename="src/app/mod.rs"
 use proa::axum::FrameworkBuilder;
 
 let app = FrameworkBuilder::new()
-    .with_dynamic_routes_and_metadata(routes, metadata)
+    .with_routes(routes)
     .try_build()?;
 ```
 

@@ -162,7 +162,7 @@ What each directory holds:
 |---|---|
 | `src/lib.rs` | The module tree. The site is a library crate, so `src/main.rs` and every target under `tests/` import one compiled copy of the application. Declare each new top-level module here. |
 | `src/main.rs` | Process startup: configuration, the database pool, and serving the router. It declares no modules. |
-| `src/app/mod.rs` | Maps URLs to pages and endpoints. Look here to see which pages share a layout. |
+| `src/app/mod.rs` | Maps URLs to Pages and endpoints, groups Pages under `.layout()` and passes the router to [`FrameworkBuilder::with_routes`](/docs/framework/page-router#start-the-server). |
 | `src/app/home.rs` | Renders the home page and sets its metadata in `render_head`. Markdown-enabled presets also render Markdown here. |
 | `src/app/layout.rs` | The shared header in the guided starter. Blank sites skip it. |
 | `src/app/document.rs` | The outer `<html>`, head outlet, stylesheet and body. |

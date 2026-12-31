@@ -151,7 +151,7 @@ RSJS embeds its runtimes and generated module sources in the linked binary.
 use proa::axum::FrameworkBuilder;
 
 let app = FrameworkBuilder::new()
-    .with_dynamic_routes_and_metadata(routes, metadata)
+    .with_routes(routes)
     .try_build()?;
 ```
 

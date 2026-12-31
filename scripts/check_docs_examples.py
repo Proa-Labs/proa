@@ -145,7 +145,18 @@ def check_page_router(workspace, files, pages, env):
     if released.get("source") != "registry+https://github.com/rust-lang/crates.io-index":
         raise ValueError("Expected the Page router guide to use proa from crates.io")
     print(f"Checking {', '.join(sorted(pages))} with proa {released['version']} and the checkout", flush=True)
+    # Follow the guide's one-line substitution only for the two releases
+    # that have PageRoutes but predate FrameworkBuilder::with_routes.
+    main = files["src/main.rs"]
+    if released["version"] in {"0.4.6", "0.4.7"}:
+        current = ".with_routes(app::routes())"
+        legacy = ".with_dynamic_routes(app::routes())"
+        guide = (DOCS / "framework/page-router.mdx").read_text()
+        if main.count(current) != 1 or f"`{legacy}`" not in guide:
+            raise ValueError("Missing Page router guide substitution for Proa 0.4.6 and 0.4.7")
+        (project / "src/main.rs").write_text(main.replace(current, legacy))
     subprocess.run(["cargo", "check", "--locked"], cwd=project, env=env, check=True)
+    (project / "src/main.rs").write_text(main)
 
     # Switch only the temporary project to the checkout. A [patch] could
     # silently leave the published crate in use on a new minor version.
@@ -162,7 +173,7 @@ def main():
     router_setups = []
     router_files = {}
     walkthroughs = {"shop": {}, "formats": {}}
-    server_data = {"data/loader", "data/product", "components/product_page", "endpoints/products"}
+    server_data = {"data/loader", "data/product", "components/product_page", "app/products"}
     groups = {name: defaultdict(list) for name in ("doc-islands", "doc-queries", "doc-framework")}
     for page in sorted(DOCS.rglob("*.mdx")):
         for language, attrs, body in CODE.findall(page.read_text()):
@@ -221,7 +232,7 @@ def main():
         if missing := expected.difference(groups[group]):
             raise ValueError(f"{group} missing checked examples: {sorted(missing)}")
 
-    # The Axum handler and the browser query share the guide's Product definition.
+    # The Page and the browser query share the guide's Product definition.
     groups["doc-queries"]["data/product"] = groups["doc-framework"]["data/product"]
     libraries = f'proa = {{ path = {json.dumps(str(ROOT / "proa"))} }}\n'
     readme_deps = libraries + "".join(

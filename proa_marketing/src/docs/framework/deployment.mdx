@@ -143,7 +143,7 @@ let base_path = BasePath::new(
 let app = FrameworkBuilder::new()
     .with_base_path(base_path) // <-- new: set the public URL prefix
     .with_static_service(static_router)
-    .with_dynamic_routes(router)
+    .with_routes(router)
     .try_build()?;
 ```
 

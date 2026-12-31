@@ -9,7 +9,7 @@ Proa's opinionated model lets components declare data by stable identity while o
 ## Server Data Pipeline
 
 Follow a product request through four files, from its stable key to the rendered page.
-The endpoint uses Axum and the product model uses Serde for JSON. In a new Cargo
+The example serves `/products/sku_1`. The router uses Axum and the product model uses Serde for JSON. In a new Cargo
 project, add these dependencies first.
 
 ```bash
@@ -83,16 +83,15 @@ pub fn recommendations_key(id: &str) -> LoadKey {
 ```rust check="components/product_page"
 use std::future::Future;
 
+use axum::extract::Path;
 use proa::{
-    DataLoader, RenderOutcome, WebContext, WebRender, WriteError,
+    html, md_sync, DataLoader, MdRenderSync, RenderOutcome,
+    WebContext, WebRender, WriteError,
 };
-use proa::html;
 
 use crate::data::product::{product_key, Product};
 
-pub struct ProductPage {
-    pub id: &'static str,
-}
+pub struct ProductPage(pub Path<String>);
 
 impl<L: DataLoader> WebRender<L> for ProductPage {
     fn render(
@@ -100,7 +99,8 @@ impl<L: DataLoader> WebRender<L> for ProductPage {
         cx: &mut WebContext<L>,
     ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
         RenderOutcome::pending(async move {
-            let product: Product = cx.load_json(product_key(self.id)).await?;
+            let Self(Path(id)) = self;
+            let product: Product = cx.load_json(product_key(&id)).await?;
 
             html! {
                 <main>
@@ -114,28 +114,73 @@ impl<L: DataLoader> WebRender<L> for ProductPage {
         })
     }
 }
+
+impl<L: DataLoader> proa::MdRender<L> for ProductPage {
+    fn render_md(
+        self,
+        cx: &mut WebContext<L>,
+    ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+        RenderOutcome::pending(async move {
+            let Self(Path(id)) = self;
+            let product: Product = cx.load_json(product_key(&id)).await?;
+            MdRenderSync::render_md(
+                md_sync! { r###"
+                    # {product.title.as_str()}
+
+                    {product.price_cents} cents
+                    "###
+                },
+                cx,
+            )
+        })
+    }
+}
 ```
 
 </CodeFile>
 
-<CodeFile name="src/endpoints/products.rs">
+<CodeFile name="src/app/products.rs">
 
-```rust check="endpoints/products"
-use std::sync::Arc;
-
-use proa::axum::RouteResponse;
+```rust check="app/products"
+use std::{future::Future, sync::Arc};
+use axum::{http::request::Parts, Router};
+use proa::axum::{PageRoutes, PageState};
 use proa::stream::DataResolver;
+use proa::{html, DataLoader, RenderOutcome, WebContext, WebRender, WriteError};
 
-use crate::{
-    components::product_page::ProductPage,
-    data::loader::AppLoader,
-};
+use crate::{components::product_page::ProductPage, data::loader::AppLoader};
 
-pub async fn product_handler() -> impl axum::response::IntoResponse {
-    let app_loader = Arc::new(AppLoader {});
-    let loader = DataResolver::request_scope(app_loader);
+#[derive(Clone)]
+struct Store(Arc<AppLoader>);
 
-    RouteResponse::ssr_async_with_loader(ProductPage { id: "sku_1" }, loader).await
+impl PageState for Store {
+    type Loader = DataResolver<AppLoader>;
+
+    fn loader(&self, _: &Parts) -> Arc<Self::Loader> {
+        DataResolver::request_scope(self.0.clone())
+    }
+}
+
+struct Shop<C>(C);
+
+impl<L: DataLoader, C: WebRender<L>> WebRender<L> for Shop<C> {
+    fn render(
+        self,
+        cx: &mut WebContext<L>,
+    ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+        html! {
+            <header>"Trail Shop"</header>
+            {self.0}
+        }
+        .render(cx)
+    }
+}
+
+pub fn routes() -> Router {
+    Router::new()
+        .page("/products/{id}", ProductPage)
+        .layout(Shop)
+        .with_state(Store(Arc::new(AppLoader {})))
 }
 ```
 
@@ -164,7 +209,7 @@ The model draws from [Haxl's](https://simonmar.github.io/bib/papers/haxl-icfp14.
 
 A later request loads the resource again unless the `DataLoader` adds cross-request caching with `StandardDataLoader` or a custom shared cache. `LoadHints` can direct cache policies supported by that loader. Components request values through `WebContext` from inside `WebRender`. See [Data caching](/docs/framework/caching).
 
-Pages registered with `.page()` get their loader from [`PageState`](/docs/framework/page-router#load-data-and-check-access). The handlers on this page pass one to `RouteResponse` directly.
+The [page router](/docs/framework/page-router#load-data-and-check-access) calls `PageState::loader` once per request. The store shares the application loader across requests. Each request gets a fresh resolver, shared by its layout, Page and `Suspense` sections.
 
 ## Continue The Data Into The Browser
 
@@ -362,31 +407,25 @@ Use a process-local cache only when that matches your deployment model. For hori
 
 ## Streaming Slow Sections
 
-Use `RouteResponse::ssr_stream_with_loader` and `Suspense` when a page has a fast shell plus independent slow sections. `RouteResponse::ssr_with_loader` streams a `WebRender` page the same way.
+Use the same `.page(...).layout(...)` registration above. Give each slow section its own `Suspense` boundary in the Page's `html!` block.
 
 ```rust
-use proa::{html, html_sync};
-use proa::stream::Suspense;
-
-pub async fn product_handler() -> impl axum::response::IntoResponse {
-    let loader = DataResolver::request_scope(Arc::new(AppLoader {}));
-
-    RouteResponse::ssr_stream_with_loader(
-        html! {
-            <main>
-                <h1>"Product"</h1>
-                {Suspense::new(
-                    Recommendations { product_id: "sku_1" },
-                    html_sync! { <section>"Loading recommendations"</section> },
-                )}
-            </main>
-        },
-        loader,
-    )
+html! {
+    <main>
+        <h1>{product.title.as_str()}</h1>
+        {Suspense::new(Reviews { id: id.clone() }, html_sync! {
+            <p>"Loading reviews"</p>
+        })}
+        {Suspense::new(Recommendations { product_id: id }, html_sync! {
+            <p>"Loading recommendations"</p>
+        })}
+    </main>
 }
 ```
 
-The fallback renders into the shell immediately. The child renders when its future completes. Streaming responses default to out-of-order chunked rendering.
+Use `L: DataLoader + 'static` on the Page so each section can finish after the parent returns. Both sections can call `cx.load_typed(...)` directly. With the `PageState` above, two sections requesting the same key share a single underlying load, even when the first call is still pending.
+
+Browsers can show recommendations while reviews are loading. For `curl` and recognized crawlers, in-order delivery sends their resolved HTML in template order. Both modes start independent sections together. A parent that awaits the product first still delays both sections. See the [streaming timeline](/docs/core/streaming-ssr#in-order-and-out-of-order).
 
 Out-of-order boundaries can opt into scheduling metadata:
 
@@ -436,37 +475,11 @@ Markdown `Suspense` boundaries preserve document order. The fallback is an HTML 
 
 ## Preload Known Keys
 
-If you already know which keys a streamed route will need, start them before the component tree reaches each boundary.
+Independent HTML `Suspense` siblings need no preload list. A preload can help if you already know a key for work hidden behind another await. For example, if the handler knows the product ID but the page must wait for a category lookup before it can create the recommendations section, the handler can start loading recommendations early.
 
-On the typed path, wrap the loader explicitly:
+Eager preloads require the `rt-tokio` feature and an active Tokio runtime. On a runtime-neutral build, prepared loads start when polled. Both builds support concurrent sibling rendering.
 
-```rust
-use std::sync::Arc;
-
-use proa::LoadKey;
-use proa::stream::{DataResolver, PreparedLoader};
-
-let app_loader = Arc::new(AppLoader {});
-let resolver = DataResolver::request_scope(app_loader);
-let loader = Arc::new(PreparedLoader::new_typed(
-    resolver,
-    [
-        LoadKey::named("product", "sku_1"),
-        LoadKey::named("recommendations", "sku_1"),
-    ],
-));
-
-RouteResponse::ssr_stream_with_loader(ProductPage { id: "sku_1" }, loader)
-```
-
-On the dyn path, use the response helper:
-
-```rust
-RouteResponse::ssr_stream_with_loader_dyn(ProductPage { id: "sku_1" }, loader)
-    .with_preload_keys([LoadKey::named("product", "sku_1")])
-```
-
-Use `with_preload_requests(...)` when a preload needs cache hints.
+For this uncommon case, `PreparedLoader::new_typed(resolver, keys)` can start known requests before the render reaches them. Only start work the visitor may access. If the key comes from a Page extractor, wait for that extractor to succeed. The router calls `PageState::loader` before it runs the Page’s extractors.
 
 ## Pipeline CPU-Bound Work
 

@@ -92,10 +92,7 @@ use axum::Router;
 use proa::axum::FrameworkBuilder;
 
 pub fn build_app(config: RuntimeConfig) -> anyhow::Result<Router> {
-    let (routes, metadata) = build_routes();
-
-    let mut builder = FrameworkBuilder::new()
-        .with_dynamic_routes_and_metadata(routes, metadata);
+    let mut builder = FrameworkBuilder::new().with_routes(routes());
 
     if let Some(origin) = config.trusted_origin.as_deref() {
         builder = builder.with_trusted_origin(origin);

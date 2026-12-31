@@ -484,6 +484,9 @@ pub fn populate(
 
     for (path, source) in SOURCE_FILES {
         let mut content = render_source(source, &ident);
+        if *path == "src/app/mod.rs" {
+            content = super::router_source(content, &super::super::scaffold_version("proa"));
+        }
         if *path == "proa.lock.json" {
             // Keep ORIGIN's source-installed catalog while recording the same
             // capabilities that page generation reads for the other presets.

@@ -179,6 +179,22 @@ async fn fetch(app: &Router, path: &str) -> (StatusCode, axum::http::HeaderMap, 
 }
 
 #[tokio::test]
+async fn both_route_builder_spellings_set_the_same_router() {
+    for install in [
+        FrameworkBuilder::with_routes,
+        FrameworkBuilder::with_dynamic_routes,
+    ] {
+        let builder = FrameworkBuilder::new()
+            .with_routes(Router::new().route("/first", get(|| async { StatusCode::OK })));
+        let routes = Router::new().route("/second", get(|| async { StatusCode::NO_CONTENT }));
+        let app = install(builder, routes).try_build().unwrap();
+
+        assert_eq!(fetch(&app, "/first").await.0, StatusCode::NOT_FOUND);
+        assert_eq!(fetch(&app, "/second").await.0, StatusCode::NO_CONTENT);
+    }
+}
+
+#[tokio::test]
 async fn nested_page_urls_redirects_and_framework_links_follow_startup_prefix() {
     for prefix in ["", "/", "/apps/demo", "/apps/demo/"] {
         let app = app(prefix);
@@ -364,7 +380,7 @@ async fn streamed_shell_arrives_before_late_island_with_prefixed_deferred_loader
     let app = FrameworkBuilder::new()
         .with_base_path(base)
         .with_public_assets(assets)
-        .with_dynamic_routes(router)
+        .with_routes(router)
         .build();
     let response = tokio::time::timeout(
         Duration::from_secs(2),

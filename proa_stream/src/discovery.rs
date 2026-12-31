@@ -3,12 +3,15 @@
 
 use proa_core::LoadKey;
 
-/// Explicit request-shape discovery surface for `ChunkedInOrder` pre-send.
+/// Optional early loading for keys known before a section can render.
+///
+/// Framework HTML streams already schedule independent `Suspense` siblings
+/// concurrently. Declare keys here only to get a head start on those loads.
 ///
 /// Implement this on route roots or helper page structs when the load keys are
 /// knowable from already-selected request state. The collected keys can then be
-/// passed to `RouteResponse::with_preload_keys(...)` so the in-order driver can
-/// start them before render begins.
+/// passed to `RouteResponse::with_preload_keys(...)` on a dynamic loader.
+/// Eager loading requires `rt-tokio` and an active Tokio runtime.
 pub trait CollectLoadKeys {
     /// Append every known render-path key to `target`.
     fn collect_load_keys(&self, target: &mut Vec<LoadKey>);
