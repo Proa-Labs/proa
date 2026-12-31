@@ -991,9 +991,7 @@ mod tests {
                 .with_base_path(base.clone())
                 .with_public_assets(assets)
                 .with_strict_csp()
-                .with_dynamic_routes(
-                    Router::new().route("/", get(|| async { RouteResponse::ssr(Page) })),
-                )
+                .with_routes(Router::new().route("/", get(|| async { RouteResponse::ssr(Page) })))
                 .build();
             async move {
                 let response = app
@@ -1147,9 +1145,7 @@ mod tests {
 
         // Default builder: linked RSJS modules are served and hashed URLs are
         // linked automatically without calling `with_rsjs_assets()`.
-        let default_app = FrameworkBuilder::new()
-            .with_dynamic_routes(routes())
-            .build();
+        let default_app = FrameworkBuilder::new().with_routes(routes()).build();
         let (status, html) = fetch(default_app.clone(), "/".into()).await;
         assert_eq!(status, StatusCode::OK);
         let runtime_url = html
@@ -1170,7 +1166,7 @@ mod tests {
         // paths for custom adapters.
         let opted_out = FrameworkBuilder::new()
             .without_rsjs_assets()
-            .with_dynamic_routes(routes())
+            .with_routes(routes())
             .build();
         let (status, html) = fetch(opted_out.clone(), "/".into()).await;
         assert_eq!(status, StatusCode::OK);
@@ -1183,7 +1179,7 @@ mod tests {
         let reenabled = FrameworkBuilder::new()
             .without_rsjs_assets()
             .with_rsjs_assets()
-            .with_dynamic_routes(routes())
+            .with_routes(routes())
             .build();
         let (status, html) = fetch(reenabled, "/".into()).await;
         assert_eq!(status, StatusCode::OK);

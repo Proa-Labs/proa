@@ -89,9 +89,7 @@ fn axum_route_response_renders_without_a_server_or_runtime() {
 async fn static_render_matches_the_document_the_router_serves() {
     let app = FrameworkBuilder::new()
         .with_head(HeadConfig::default())
-        .with_dynamic_routes(
-            Router::new().route("/", get(|| async { RouteResponse::ssr(document()) })),
-        )
+        .with_routes(Router::new().route("/", get(|| async { RouteResponse::ssr(document()) })))
         .build();
     let response = app
         .oneshot(Request::get("/").body(Body::empty()).unwrap())

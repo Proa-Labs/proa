@@ -449,7 +449,7 @@ async fn body_limit_preserves_route_overrides_and_cross_origin_rejections() {
         .route("/default", echo.clone())
         .route("/larger", echo.layer(DefaultBodyLimit::max(8)));
     let app = FrameworkBuilder::new()
-        .with_dynamic_routes(routes)
+        .with_routes(routes)
         .with_body_limit(4)
         .with_strict_csp()
         .build();
@@ -476,7 +476,7 @@ async fn body_limit_preserves_route_overrides_and_cross_origin_rejections() {
 #[tokio::test(start_paused = true)]
 async fn navigation_shares_the_global_limit_and_times_out_only_after_admission() {
     let app = FrameworkBuilder::new()
-        .with_dynamic_routes(Router::new().route("/busy", get(std::future::pending::<()>)))
+        .with_routes(Router::new().route("/busy", get(std::future::pending::<()>)))
         .with_concurrency_limit(1)
         .with_request_timeout(Duration::from_secs(1))
         .with_catch_panic(true)
@@ -515,7 +515,7 @@ async fn slow_body_outlives_the_response_deadline_and_the_global_permit() {
         }))
     });
     let app = FrameworkBuilder::new()
-        .with_dynamic_routes(Router::new().route("/stream", stream))
+        .with_routes(Router::new().route("/stream", stream))
         .with_catch_panic(true)
         .with_concurrency_limit(1)
         .with_request_timeout(Duration::from_secs(1))

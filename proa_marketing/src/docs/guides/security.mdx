@@ -15,7 +15,7 @@ html_sync! { <p>{user_input}</p> }
 // 3. FrameworkBuilder applies headers, CSRF protection, 1 MiB cap, and 30s timeout by default
 let app = FrameworkBuilder::new()
     .with_strict_csp() // opt-in per-request nonce CSP
-    .with_dynamic_routes(routes)
+    .with_routes(routes)
     .try_build()?;
 ```
 

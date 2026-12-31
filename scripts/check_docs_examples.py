@@ -145,7 +145,18 @@ def check_page_router(workspace, files, pages, env):
     if released.get("source") != "registry+https://github.com/rust-lang/crates.io-index":
         raise ValueError("Expected the Page router guide to use proa from crates.io")
     print(f"Checking {', '.join(sorted(pages))} with proa {released['version']} and the checkout", flush=True)
+    # Follow the guide's one-line substitution only for the two releases
+    # that have PageRoutes but predate FrameworkBuilder::with_routes.
+    main = files["src/main.rs"]
+    if released["version"] in {"0.4.6", "0.4.7"}:
+        current = ".with_routes(app::routes())"
+        legacy = ".with_dynamic_routes(app::routes())"
+        guide = (DOCS / "framework/page-router.mdx").read_text()
+        if main.count(current) != 1 or f"`{legacy}`" not in guide:
+            raise ValueError("Missing Page router guide substitution for Proa 0.4.6 and 0.4.7")
+        (project / "src/main.rs").write_text(main.replace(current, legacy))
     subprocess.run(["cargo", "check", "--locked"], cwd=project, env=env, check=True)
+    (project / "src/main.rs").write_text(main)
 
     # Switch only the temporary project to the checkout. A [patch] could
     # silently leave the published crate in use on a new minor version.

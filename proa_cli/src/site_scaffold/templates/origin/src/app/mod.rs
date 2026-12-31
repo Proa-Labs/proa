@@ -49,7 +49,7 @@ pub fn router(state: AppState, base_path: BasePath) -> Result<Router, FrameworkB
     };
     let app = FrameworkBuilder::new()
         .with_base_path(base_path)
-        .with_dynamic_routes(router)
+        .with_routes(router)
         .try_build()?;
     Ok(app.layer(TraceLayer::new_for_http()))
 }

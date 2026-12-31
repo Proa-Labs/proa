@@ -60,7 +60,7 @@ let head = HeadConfig::default()
 
 let site = FrameworkBuilder::new()
     .with_head(head)
-    .with_dynamic_routes(app::routes())
+    .with_routes(app::routes())
     .try_build()?;
 ```
 
@@ -178,7 +178,7 @@ let head = HeadConfig::default()
 
 let app = FrameworkBuilder::new()
     .with_head(head)
-    .with_dynamic_routes(app::routes())
+    .with_routes(app::routes())
     .try_build()?;
 ```
 

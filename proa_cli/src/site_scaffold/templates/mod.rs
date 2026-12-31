@@ -24,6 +24,30 @@ const CLI_DISTRIBUTION_VERSION: &str = match option_env!("PROA_CLI_DISTRIBUTION_
     None => env!("CARGO_PKG_VERSION"),
 };
 
+// A CLI built from this checkout can still generate a site targeting the
+// published 0.4.7. Stop emitting the fallback as soon as release-plz raises
+// the scaffold's minimum. Rust prefers the inherent method on newer installs.
+fn router_source(mut source: String, proa: &str) -> String {
+    if proa == "0.4.7" {
+        source.push_str(
+            r#"
+// Remove this fallback once your minimum Proa version is newer than 0.4.7.
+#[allow(dead_code)]
+trait RoutesCompat {
+    fn with_routes(self, routes: Router) -> Self;
+}
+
+impl RoutesCompat for FrameworkBuilder {
+    fn with_routes(self, routes: Router) -> Self {
+        FrameworkBuilder::with_dynamic_routes(self, routes)
+    }
+}
+"#,
+        );
+    }
+    source
+}
+
 pub fn populate(
     plan: &mut SitePlan,
     package: &str,
@@ -65,7 +89,13 @@ pub fn populate(
 
     plan.write("src/lib.rs", app::lib_rs(has_database))?;
     plan.write("src/main.rs", app::main_rs(&crate_ident, has_database))?;
-    plan.write("src/app/mod.rs", app::router_rs(selection.markdown, blank))?;
+    plan.write(
+        "src/app/mod.rs",
+        router_source(
+            app::router_rs(selection.markdown, blank),
+            &super::scaffold_version("proa"),
+        ),
+    )?;
     plan.write("src/app/state.rs", app::app_state(has_database))?;
     plan.write("src/config.rs", app::config_rs(package, has_database))?;
     plan.write("src/error.rs", app::error_rs())?;
@@ -923,6 +953,13 @@ CMD ["/app/app"]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_old_scaffold_requirement_needs_the_routes_fallback() {
+        let source = app::router_rs(true, false);
+        assert!(router_source(source.clone(), "0.4.7").contains("impl RoutesCompat"));
+        assert_eq!(router_source(source.clone(), "0.4.8"), source);
+    }
 
     #[test]
     fn standalone_manifests_use_crates_io_without_git_credentials() {

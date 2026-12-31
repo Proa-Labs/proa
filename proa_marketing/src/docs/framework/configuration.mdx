@@ -2,7 +2,7 @@
 title: Runtime configuration (FrameworkBuilder)
 sidebar_title: "Runtime: FrameworkBuilder"
 description: Configure the running server with FrameworkBuilder, security defaults, static mounts, and response behavior.
-keywords: [FrameworkBuilder, "FrameworkBuilder configuration", "runtime configuration", "server configuration", with_base_path, try_build]
+keywords: [FrameworkBuilder, "FrameworkBuilder configuration", "runtime configuration", "server configuration", with_routes, with_base_path, try_build]
 ---
 
 `FrameworkBuilder` turns routes, static services, and hardening layers into the Axum router you run in production. It configures the running server from your application's Rust code. The CLI's build, dev, and asset settings live in `proa.config.rs` instead; see [Project configuration](/docs/framework/project-config).
@@ -12,28 +12,28 @@ Use this page when you need the complete setup surface in one place. Use [Routin
 ## Minimal FrameworkBuilder Setup
 
 ```rust
-use axum::{routing::get, Router};
+use axum::Router;
 use proa::{HeadConfig, HeadUrlPolicy};
-use proa::axum::{FrameworkBuilder, RouteResponse};
-use crate::app::{document::RootDocument, home::HomePage};
+use proa::axum::{FrameworkBuilder, PageRoutes};
+use crate::app::{document::SiteDocument, home::HomePage};
 
-async fn home() -> RouteResponse {
-    RouteResponse::ssr(RootDocument { children: HomePage })
-}
-
-let routes = Router::new().route("/", get(home));
+let routes = Router::new()
+    .page_html("/", HomePage)
+    .document(SiteDocument);
 let head = HeadConfig::default()
     .with_urls(HeadUrlPolicy::new("https://example.com", "/")?);
 
 let app = FrameworkBuilder::new()
     .with_head(head)
-    .with_dynamic_routes(routes)
+    .with_routes(routes)
     .try_build()?;
 ```
 
-This handler builds its document by hand, so `RootDocument` declares `ROLE = LAYOUT` and contains the head outlet. `HomePage` declares `ROLE = PAGE`. The [Page router](/docs/framework/layouts-and-pages) supplies these roles automatically. Replace the public origin with trusted application configuration.
+The [Page router](/docs/framework/page-router#start-the-server) renders `HomePage` inside `SiteDocument` and handles streaming. Use `.page()` if the Page also serves Markdown. Read the public origin from trusted application configuration.
 
-Use `with_dynamic_routes` for an ordinary Axum router. Route specifications are optional: use `with_dynamic_routes_and_metadata` when you also need their route-mode or other specification metadata. Legacy route titles do not populate the managed head; use `render_head` or app-wide defaults.
+Pass your Pages and ordinary Axum handlers to `.with_routes(routes)`. If you have several routers, combine them with `Router::merge` or `Router::nest` first. Calling `.with_routes()` twice replaces the first router.
+
+For [route specifications](/docs/framework/routing), pass both outputs of `router_from_spec` to `with_dynamic_routes_and_metadata` to preserve route policies. Set page titles through `render_head` or app-wide defaults.
 
 The builder returns an Axum router; bind a TCP listener and pass both to `proa::axum::serve()` to run it. See [the complete application example](/docs/framework/sitemaps#run-an-application) for route setup, discovery endpoints, and server startup.
 
@@ -52,8 +52,8 @@ The builder returns an Axum router; bind a TCP listener and pass both to `proa::
 | [`.without_rsjs_assets()`](#frameworkbuilder-base-paths-and-rsjs-assets) | Disable automatic RSJS serving when the app serves its own copies at the canonical paths. |
 | [`.with_public_assets(assets)`](/docs/framework/static-assets#managed-public-assets) | Supply a loaded `PublicAssets` catalog explicitly instead of the one from `PROA_PUBLIC_ASSETS` or beside the executable. |
 | `.with_static_service(router)` | Mount a router under `/static`. |
-| `.with_dynamic_routes(router)` | Merge an Axum router, including one with Pages registered through `.page()`. |
-| `.with_dynamic_routes_and_metadata(router, metadata)` | Merge Proa route specs plus computed route metadata. |
+| `.with_routes(router)` | Set the app router for Pages and handlers. |
+| `.with_dynamic_routes_and_metadata(router, metadata)` | Set the router and computed metadata from route specifications. |
 | `.with_body_limit(bytes)` | Override the global request body cap. |
 | `.with_cross_origin_protection(bool)` | Toggle browser cross-origin unsafe request protection. |
 | `.with_trusted_origin(origin)` | Add an exact trusted origin such as `https://admin.example.com`. |
@@ -89,7 +89,7 @@ use proa::axum::{BasePath, FrameworkBuilder};
 
 let app = FrameworkBuilder::new()
     .with_base_path(BasePath::new("/apps/demo")?)
-    .with_dynamic_routes_and_metadata(routes, metadata)
+    .with_routes(routes)
     .try_build()?;
 ```
 
@@ -146,6 +146,8 @@ let app = FrameworkBuilder::new()
 For public directories, keep untrusted writers out of the served tree. `ServeDir` rejects `..` traversal, but deployments should still treat symlinks and generated files deliberately.
 
 ## RouteResponse Quick Reference
+
+Use these constructors when writing a custom response handler. Pages registered with `.page()` or `.page_html()` handle this step for you.
 
 | Constructor | Use it for |
 |-------------|------------|

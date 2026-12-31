@@ -57,7 +57,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .with_page_cache(PageCacheLayer::for_current_build()?);
     let app = FrameworkBuilder::new()
-        .with_dynamic_routes(Router::new().merge(route.into_router()))
+        .with_routes(Router::new().merge(route.into_router()))
         .build();
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;

@@ -165,7 +165,7 @@ async fn page_owned_cache_survives_endpoint_replacement_and_router_merge() {
     let pages = axum::Router::new()
         .merge(cached.into_router())
         .merge(uncached.into_router());
-    let app = FrameworkBuilder::new().with_dynamic_routes(pages).build();
+    let app = FrameworkBuilder::new().with_routes(pages).build();
 
     for expected in ["MISS", "HIT"] {
         let response = app
@@ -221,7 +221,7 @@ async fn nested_page_refresh_preserves_metadata_and_does_not_cache_siblings() {
         .with_metadata(&BaseMetadata)
         .with_page_cache(PageCacheLayer::new("unused-layout-policy"));
     let app = FrameworkBuilder::new()
-        .with_dynamic_routes(axum::Router::new().merge(parent.into_router()))
+        .with_routes(axum::Router::new().merge(parent.into_router()))
         .build();
     let fetch = || {
         app.clone().oneshot(

@@ -228,7 +228,7 @@ use std::time::Duration;
 use proa_framework_axum::FrameworkBuilder;
 
 let app = FrameworkBuilder::new()
-    .with_dynamic_routes(my_router())
+    .with_routes(my_router())
     .with_static_service(proa_framework_axum::standalone_static_router("dist"))
     .build();
 

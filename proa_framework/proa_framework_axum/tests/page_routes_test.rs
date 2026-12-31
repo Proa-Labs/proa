@@ -77,7 +77,7 @@ layout!(Outer, outer);
 layout!(Inner, inner);
 
 fn app(routes: Router) -> Router {
-    FrameworkBuilder::new().with_dynamic_routes(routes).build()
+    FrameworkBuilder::new().with_routes(routes).build()
 }
 
 async fn send(app: &Router, path: &str, accept: &str) -> Response {
@@ -152,7 +152,7 @@ async fn the_markdown_link_works_wherever_the_app_is_mounted() {
             .nest("/area", area);
         FrameworkBuilder::new()
             .with_base_path(BasePath::new(base).unwrap())
-            .with_dynamic_routes(routes)
+            .with_routes(routes)
             .build()
     };
     let outer = Router::new;
@@ -1425,7 +1425,7 @@ async fn navigation_module_respects_mount_nonce_and_http_method() {
         FrameworkBuilder::new()
             .with_strict_csp()
             .with_base_path(BasePath::new("/prefix").unwrap())
-            .with_dynamic_routes(Router::new().page_html("/", Leaf("Index")).layout(Inner))
+            .with_routes(Router::new().page_html("/", Leaf("Index")).layout(Inner))
             .build()
     };
     for (app, mount) in [
@@ -2150,7 +2150,7 @@ async fn the_document_has_a_default_and_can_be_replaced() {
     let app = FrameworkBuilder::new()
         .with_head(head)
         .with_strict_csp()
-        .with_dynamic_routes(pages())
+        .with_routes(pages())
         .build();
     let response = send(&app, "/", "text/html").await;
     assert!(response.headers()[header::CONTENT_SECURITY_POLICY]
@@ -2253,7 +2253,7 @@ async fn route_url_fills_captures_from_the_request() {
         );
     let app = FrameworkBuilder::new()
         .with_base_path(BasePath::new("/tenant").unwrap())
-        .with_dynamic_routes(routes)
+        .with_routes(routes)
         .build();
     for (path, href) in [
         ("/w/a%26b", "/tenant/w/a%26b/billing"),
@@ -2290,7 +2290,7 @@ async fn route_url_fills_captures_from_the_request() {
     let mounted = FrameworkBuilder::new()
         .with_base_path(BasePath::new("/tenant").unwrap())
         .with_head(HeadConfig::default().with_urls(urls))
-        .with_dynamic_routes(Router::new().page_html("/w/{org}", Canonical))
+        .with_routes(Router::new().page_html("/w/{org}", Canonical))
         .build();
     let (_, body) = html(&mounted, "/w/a%26b").await;
     assert!(

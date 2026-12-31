@@ -1,7 +1,7 @@
 ---
 title: Page router
 description: Register Pages on an Axum router, share a layout across a section, and serve HTML and Markdown from one component.
-keywords: [PageRoutes, "src/app", ".page()", ".page_html()", ".layout()", ".document()", Outlet, PageState, Shell, route_url, "app router", SPA, "client-side navigation", "persistent layouts", "partial rendering", without_layout_navigation, stream_in_order, Suspense]
+keywords: [PageRoutes, with_routes, "src/app", ".page()", ".page_html()", ".layout()", ".document()", Outlet, PageState, Shell, route_url, "app router", SPA, "client-side navigation", "persistent layouts", "partial rendering", without_layout_navigation, stream_in_order, Suspense]
 ---
 
 Suppose a project has a web page and a Markdown version. If you add a navigation bar, every project page should pick it up. If you restrict access, the same rule needs to protect both versions. With `PageRoutes`, you register the project once and put the shared behavior on the router that owns it.
@@ -204,7 +204,7 @@ impl<C: WebRender> WebRender for SiteDocument<C> {
 
 ## Start the server
 
-Mount the router with `FrameworkBuilder`. Use `.with_head(...)` when the site needs shared [metadata defaults](/docs/framework/metadata) or a URL policy for canonical links.
+Pass the router to `FrameworkBuilder::with_routes`. The registered Pages handle rendering and streaming automatically. Use `.with_head(...)` when the site needs shared [metadata defaults](/docs/framework/metadata) or a URL policy for canonical links.
 
 ```rust filename="src/main.rs" check="main"
 mod app;
@@ -215,13 +215,15 @@ use tokio::net::TcpListener;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let site = FrameworkBuilder::new()
-        .with_dynamic_routes(app::routes())
+        .with_routes(app::routes())
         .try_build()?;
     let listener = TcpListener::bind("127.0.0.1:3000").await?;
     axum::serve(listener, site).await?;
     Ok(())
 }
 ```
+
+On Proa 0.4.6 or 0.4.7, use `.with_dynamic_routes(app::routes())` in place of `.with_routes(app::routes())`. Both names install the same router, so existing apps can keep the older spelling when they upgrade.
 
 From the `projects` directory, start the server.
 

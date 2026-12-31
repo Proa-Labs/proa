@@ -63,9 +63,7 @@ async fn builder_mounts_the_published_catalog_from_the_environment() {
 
     if let Ok(expected) = std::env::var(EXPECTED) {
         let built = FrameworkBuilder::new()
-            .with_dynamic_routes(
-                Router::new().route("/", get(|| async { RouteResponse::ssr(Logo) })),
-            )
+            .with_routes(Router::new().route("/", get(|| async { RouteResponse::ssr(Logo) })))
             .with_base_path(BasePath::new(BASE).unwrap())
             .try_build();
         if expected == "invalid" {
@@ -425,7 +423,7 @@ async fn request_urls_and_shared_page_cache_follow_the_active_catalog() {
             .with_base_path(base.clone())
             .with_rsjs_assets()
             .with_public_assets(assets)
-            .with_dynamic_routes(routes)
+            .with_routes(routes)
             .build()
     };
     f.write("image.png", b"old");
@@ -782,7 +780,7 @@ async fn live_page_cache_and_request_extension_follow_one_generation() {
     .into_router();
     let app = FrameworkBuilder::new()
         .with_public_assets(assets.clone())
-        .with_dynamic_routes(routes)
+        .with_routes(routes)
         .build();
 
     let old = assets.current();
@@ -878,9 +876,7 @@ async fn managed_head_resolves_catalog_urls_once_under_a_deployment_mount() {
                 HeadConfig::default()
                     .with_urls(HeadUrlPolicy::new("https://shop.example", mount_arg).unwrap()),
             )
-            .with_dynamic_routes(
-                Router::new().route("/", get(|| async { RouteResponse::ssr(Page) })),
-            )
+            .with_routes(Router::new().route("/", get(|| async { RouteResponse::ssr(Page) })))
             .build();
         let response = app
             .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
