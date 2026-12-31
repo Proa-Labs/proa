@@ -911,6 +911,37 @@ fn comment_markers_inside_strings_do_not_disable_formatting() {
 }
 
 #[test]
+fn format_summary_keeps_its_identity_and_matches_the_report() {
+    use std::any::TypeId;
+
+    // A type alias would accept the same field pattern but remove the
+    // standalone struct from the published API.
+    assert_ne!(
+        TypeId::of::<FormatSummary>(),
+        TypeId::of::<FormatResult<Vec<Diagnostic>>>()
+    );
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("sample.rs");
+    std::fs::write(&path, r#"fn demo() { html_sync! {<p>"Hello"</p>} }"#).unwrap();
+    let files = std::slice::from_ref(&path);
+    let FormatSummary {
+        changed,
+        diagnostics,
+        diffs,
+    } = format_files_with_options(files, true, true).unwrap();
+    let report = format_files_with_source(files, true, true).unwrap();
+    assert_eq!(changed.len(), 1);
+    assert_eq!(changed, report.changed);
+    assert_eq!(diffs, report.diffs);
+    assert!(!diagnostics.is_empty());
+    assert_eq!(
+        serde_json::to_value(&diagnostics).unwrap(),
+        serde_json::to_value(report.diagnostics.diagnostics()).unwrap()
+    );
+}
+
+#[test]
 fn format_diagnostics_retain_the_original_file_and_keep_metadata_private() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("sample.rs");
