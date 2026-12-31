@@ -19,18 +19,18 @@ use futures::future::{BoxFuture, LocalBoxFuture};
 use proa_core::{
     managed_head::ProviderGuard, to_md_async, web::base_path::encode_path_segment, AppUrl,
     BoxedWebRender, ComponentRole, DataLoader, HeadConfig, MdRender, MdRenderSync, NoLoader,
-    RenderOutcome, RouteParam, SyncHeadOperation, WebContext, WebRender, WebRenderSync, WriteBuf,
-    WriteError,
+    RenderMode, RenderOutcome, RouteParam, SyncHeadOperation, WebContext, WebRender, WebRenderSync,
+    WriteBuf, WriteError,
 };
-use proa_framework_core::{navigation as visit, VisitKind};
+use proa_framework_core::{navigation as visit, PageAgent, VisitKind};
 use proa_macros::html;
 
-use super::cdn_cache::MayStore;
+use super::cdn_cache::{CacheableStream, FrameworkDocument, MayStore};
 use super::context::ROUTE_CONTEXT;
 use super::navigation;
 use super::page_cache::downstream_policy;
 use super::representation::{
-    advertise_markdown, asks_for_markdown, markdown_page, reading_agent_accepts_markdown,
+    advertise_markdown, markdown_page, markdown_preference, MarkdownPreference,
 };
 use super::RouteResponse;
 
@@ -134,15 +134,22 @@ pub trait PageRoutes<S: PageState>: Sized {
     /// outside the cache.
     ///
     /// A `WebRenderSync` Page is sent once it is complete, so an error in it is
-    /// a 500. A `WebRender` Page streams: an error after its head cuts the
-    /// response short.
+    /// a 500. A `WebRender` Page streams. An error after its head cuts the
+    /// response short. Once the response head is ready, independent
+    /// Suspense sections can load concurrently. For an in-order visit,
+    /// a layout section before its `Outlet` may still run inline while
+    /// Proa waits for the Page's metadata.
+    ///
+    /// Browsers receive fallbacks and swaps. Recognized crawlers, link
+    /// previews and tools like `curl` receive the resolved HTML in document
+    /// order. See [`PageAgent`] and [`stream_in_order`](Self::stream_in_order).
     ///
     /// `/about` also serves `/about.md`. An index, or a path that ends in a
     /// capture, serves `index.md` below it. The canonical URL links to it, and
     /// also answers with Markdown when `Accept` names `text/markdown` and does not
     /// rank HTML higher, or when an AI product is fetching the page for a person
     /// (`Claude-User`, `ChatGPT-User`) and `Accept` allows it. Search and training
-    /// crawlers get HTML.
+    /// crawlers get HTML unless they request Markdown.
     ///
     /// Panics at startup if the path ends in a wildcard such as `{*path}`, since
     /// no Markdown URL can follow it. Use [`page_html`](Self::page_html) there.
@@ -152,7 +159,8 @@ pub trait PageRoutes<S: PageState>: Sized {
         F::Page: MarkdownPage<S::Loader, Md>,
         Args: FromRequestParts<S> + Send + 'static;
 
-    /// Serve a Page as HTML only.
+    /// Serve a Page as HTML only, with the same automatic Suspense
+    /// delivery as [`page`](Self::page).
     ///
     /// Omit `ROLE` or keep an existing `PAGE` declaration. Registering
     /// a component that explicitly declares `LAYOUT` is a build error.
@@ -213,6 +221,14 @@ pub trait PageRoutes<S: PageState>: Sized {
         F: PageLayout<S::Loader, Args>,
         Args: FromRequestParts<S> + Send + 'static;
 
+    /// Send streamed HTML in document order to every visitor of the Pages
+    /// registered so far, including nested routers. For example, use this
+    /// for a section that must be readable with JavaScript disabled even
+    /// in a browser. Suspense sections still load concurrently.
+    ///
+    /// Markdown, layout visits and ordinary Axum handlers are unaffected.
+    fn stream_in_order(self) -> Self;
+
     /// Keep the Pages registered so far server-only. They render the same
     /// layouts without outlet markers or a navigation module. This does not
     /// disable RSJS islands or change Markdown.
@@ -246,9 +262,9 @@ impl<S: PageState> PageRoutes<S> for Router<S> {
                   OriginalUri(uri): OriginalUri,
                   args: Args| async move {
                 let page = page.build(args);
-                match format {
-                    Format::Html => {
-                        let mut response = shell.respond(page).await;
+                let mut response = match format {
+                    Format::Html(delivery) => {
+                        let mut response = shell.respond(page, delivery).await;
                         advertise_markdown(response.headers_mut(), &uri, suffix);
                         response
                     }
@@ -258,7 +274,11 @@ impl<S: PageState> PageRoutes<S> for Router<S> {
                         downstream_policy(response.headers_mut(), "private, no-store");
                         response
                     }
+                };
+                if let Some(document) = response.extensions_mut().get_mut::<FrameworkDocument>() {
+                    document.vary_accept = true;
                 }
+                response
             },
         );
         let markdown = get(move |shell: Shell<S::Loader>, args: Args| async move {
@@ -276,9 +296,11 @@ impl<S: PageState> PageRoutes<S> for Router<S> {
     {
         navigation::register(self, path).route(
             path,
-            get(move |shell: Shell<S::Loader>, args: Args| async move {
-                shell.respond(page.build(args)).await
-            }),
+            get(
+                move |delivery: HtmlDelivery, shell: Shell<S::Loader>, args: Args| async move {
+                    shell.respond(page.build(args), delivery).await
+                },
+            ),
         )
     }
 
@@ -288,6 +310,10 @@ impl<S: PageState> PageRoutes<S> for Router<S> {
         Args: FromRequestParts<S> + Send + 'static,
     {
         with_frame(self, Slot::Layout, layout)
+    }
+
+    fn stream_in_order(self) -> Self {
+        self.layer(axum::Extension(ForceInOrder))
     }
 
     fn without_layout_navigation(self) -> Self {
@@ -303,11 +329,35 @@ impl<S: PageState> PageRoutes<S> for Router<S> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ForceInOrder;
+
+/// Capture the hint before user extractors can consume request headers.
+/// The client protocol and a cacheable stream each have a fixed format.
+enum HtmlDelivery {
+    Client,
+    Document { agent: PageAgent, forced: bool },
+}
+
+impl<S: Sync> FromRequestParts<S> for HtmlDelivery {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Infallible> {
+        if VisitKind::from_headers(&parts.headers).is_client() {
+            return Ok(Self::Client);
+        }
+        Ok(Self::Document {
+            agent: PageAgent::from_headers(&parts.headers),
+            forced: parts.extensions.get::<ForceInOrder>().is_some(),
+        })
+    }
+}
+
 /// What a client gets at a Page's canonical URL. The handler extracts this first:
 /// a request that refuses storage must not wait, or make others wait, for a page
 /// cache while its other extractors run.
 enum Format {
-    Html,
+    Html(HtmlDelivery),
     Markdown,
     /// Shared caches do not key on `User-Agent`. This must reach none of them, or
     /// a browser could get it.
@@ -317,14 +367,18 @@ enum Format {
 impl<S: Sync> FromRequestParts<S> for Format {
     type Rejection = Infallible;
 
-    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Infallible> {
-        Ok(if asks_for_markdown(&parts.headers) {
-            Self::Markdown
-        } else if reading_agent_accepts_markdown(&parts.headers) {
-            refuse_storage(parts);
-            Self::MarkdownForAgent
-        } else {
-            Self::Html
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Infallible> {
+        let delivery = HtmlDelivery::from_request_parts(parts, state).await?;
+        let HtmlDelivery::Document { agent, .. } = delivery else {
+            return Ok(Self::Html(delivery));
+        };
+        Ok(match markdown_preference(&parts.headers) {
+            MarkdownPreference::Preferred | MarkdownPreference::Tied => Self::Markdown,
+            MarkdownPreference::Implicit if agent == PageAgent::Reader => {
+                refuse_storage(parts);
+                Self::MarkdownForAgent
+            }
+            _ => Self::Html(delivery),
         })
     }
 }
@@ -535,8 +589,8 @@ where
                     })
                 })
                 .unwrap_or(false);
-        let requested = VisitKind::from_headers(&parts.headers) == VisitKind::Layout
-            && parts.headers.contains_key("x-proa-cache");
+        let layout_visit = VisitKind::from_headers(&parts.headers) == VisitKind::Layout;
+        let requested = layout_visit && parts.headers.contains_key("x-proa-cache");
         let cache = parts
             .extensions
             .get::<visit::PublicLayoutCache>()
@@ -548,7 +602,7 @@ where
             });
         // Reject an incompatible client visit before either the layout or
         // the Page can fetch data. A document visit runs every extractor.
-        if VisitKind::from_headers(&parts.headers) == VisitKind::Layout
+        if layout_visit
             && (!navigation
                 || (requested && cache.is_none())
                 || !visit::matches_shell(
@@ -653,17 +707,31 @@ impl<L: DataLoader + 'static> Shell<L> {
             .with_layout_cache(self.cache)
     }
 
-    async fn respond<P, Kind>(self, page: P) -> Response
+    async fn respond<P, Kind>(self, page: P, delivery: HtmlDelivery) -> Response
     where
         P: RenderPage<L, Kind>,
     {
         let navigation = self.navigation;
         let cache = self.cache;
         let response = self.render(page);
-        let mut response = if P::STREAMS {
-            response.await
-        } else {
+        let mut response = if !P::STREAMS {
             response.buffered().await
+        } else if let HtmlDelivery::Document { agent, forced } = delivery {
+            let mut html = if forced || agent.prefers_in_order() {
+                response.with_render_mode(RenderMode::ChunkedInOrder).await
+            } else {
+                response.await
+            };
+            // Page caches already render in order for every visitor. Keep
+            // that single entry shareable without varying on raw UA strings.
+            if !forced && html.extensions().get::<CacheableStream>().is_none() {
+                if let Some(document) = html.extensions_mut().get_mut::<FrameworkDocument>() {
+                    document.vary_agent = true;
+                }
+            }
+            html
+        } else {
+            response.await
         };
         if navigation {
             visit::mark_page(&mut response);

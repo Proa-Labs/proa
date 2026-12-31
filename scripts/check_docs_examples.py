@@ -162,7 +162,7 @@ def main():
     router_setups = []
     router_files = {}
     walkthroughs = {"shop": {}, "formats": {}}
-    server_data = {"data/loader", "data/product", "components/product_page", "endpoints/products"}
+    server_data = {"data/loader", "data/product", "components/product_page", "app/products"}
     groups = {name: defaultdict(list) for name in ("doc-islands", "doc-queries", "doc-framework")}
     for page in sorted(DOCS.rglob("*.mdx")):
         for language, attrs, body in CODE.findall(page.read_text()):
@@ -221,7 +221,7 @@ def main():
         if missing := expected.difference(groups[group]):
             raise ValueError(f"{group} missing checked examples: {sorted(missing)}")
 
-    # The Axum handler and the browser query share the guide's Product definition.
+    # The Page and the browser query share the guide's Product definition.
     groups["doc-queries"]["data/product"] = groups["doc-framework"]["data/product"]
     libraries = f'proa = {{ path = {json.dumps(str(ROOT / "proa"))} }}\n'
     readme_deps = libraries + "".join(

@@ -3,13 +3,25 @@ title: Route responses
 description: Return synchronous, buffered async, or streaming SSR.
 ---
 
-Handlers return `RouteResponse` when they want Proa's framework finalizer to render a component and finalize the document.
+For a Page, use the [page router](/docs/framework/page-router). It takes care of HTML streaming, layout navigation and Markdown negotiation. A custom Axum handler can return `RouteResponse` to have Proa render its component and finalize the document.
 
 Use ordinary Axum responses for JSON APIs, form handlers, early status codes, redirects, and handler-level errors. See [Route handlers](/docs/framework/route-handlers) for endpoint patterns and [Status, redirects, and errors](/docs/framework/errors) for 404 pages, response headers, streaming constraints, and public error bodies.
 
 ## Streaming SSR
 
-Return `RouteResponse::ssr(page)` from a handler. A page that implements `WebRender` streams out of order by default. Wrap a slow child in `Suspense` to send the shell and fallback while the child is still loading.
+A `WebRender` Page streams automatically. Register the Page with `.page()` for HTML and Markdown or `.page_html()` for HTML alone.
+
+```rust
+Router::new()
+    .page("/products/{id}", ProductPage)
+    .layout(Shop)
+```
+
+For [`Suspense` sections](/docs/core/streaming-ssr), browsers receive fallbacks and swaps. Tools such as `curl` receive resolved HTML in document order. Add `.stream_in_order()` after `.layout(Shop)` to use in-order HTML for the whole section. A synchronous `WebRenderSync` Page is sent once it is complete.
+
+### Custom handlers
+
+In a custom handler, `RouteResponse::ssr(page)` streams a `WebRender` component out of order by default. Wrap a slow child in `Suspense` to send the shell and fallback while the child is still loading.
 
 ```rust
 use proa::axum::RouteResponse;
@@ -21,7 +33,7 @@ pub async fn handler() -> RouteResponse {
 
 Pass a typed loader to `RouteResponse::ssr_with_loader(page, loader)` for the same behavior. A managed document publishes its status and headers once the Page head is ready. Make those decisions in the handler or `render_head`. Work awaited by the handler or by the head hook delays the shell.
 
-New sites register Pages with `.page()` or `.page_html()` and need no handler. A `WebRender` Page streams, and a `WebRenderSync` Page is sent once it is complete. See [Page router](/docs/framework/page-router). In an older site with `src/routes.rs`, `proa generate page` still writes a handler that calls `RouteResponse::ssr_stream`.
+In an older site with `src/routes.rs`, `proa generate page` still writes a handler that calls `RouteResponse::ssr_stream`.
 
 Use `with_render_mode(RenderMode::ChunkedInOrder)` for HTML that arrives in document order. A cache policy can also select in-order delivery for cacheable requests. See [Page caching](/docs/framework/page-caching).
 

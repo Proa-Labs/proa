@@ -169,14 +169,20 @@ Router::new()
   an `Account` and the tuple constructor of `struct Billing(Account)` work.
 - A status or header set in `render_head` applies to HTML and Markdown.
 - A `WebRenderSync` Page is sent once it is complete, so an error is a 500. A
-  `WebRender` Page streams.
+  `WebRender` Page streams automatically. After head publication, independent
+  `Suspense` sections load together. Browsers see fallbacks and swaps. Tools
+  like `curl`, link previews and recognized crawlers receive resolved HTML in
+  document order. Use `.stream_in_order()` after `.layout(...)` for a section
+  that needs in-order HTML in browsers too.
 - `.page` answers `/billing` with Markdown when `Accept` asks for it, or when an
   AI product such as `Claude-User` or `ChatGPT-User` fetches the page for a
-  person. `/billing.md` is always Markdown. Search crawlers get HTML.
-- A CDN does not vary on `User-Agent`, so an agent that does not ask for Markdown
-  in `Accept` can get HTML the CDN already stored. That HTML links to
-  `/billing.md`. An agent's Markdown is never stored, so it cannot reach a
-  browser.
+  person and `Accept` allows it. `/billing.md` is always Markdown. Search
+  crawlers get HTML unless they explicitly request Markdown.
+- Honor `Vary: Accept` and `Vary: User-Agent` when caching automatic HTML
+  streams downstream. `PageCacheLayer` uses in-order HTML for every cacheable
+  stream, keeping one copy. A reader can get that cached HTML and follow its
+  link to `/billing.md`. Markdown selected implicitly for a reader is private
+  and never enters the cache.
 - `.page` requires `MdRenderSync` or `MdRender`. Use `.page_html` for a Page
   without Markdown.
 - `.layout` covers nested routers, and layouts stack. A layout can take an

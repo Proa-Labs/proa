@@ -1,28 +1,45 @@
 ---
 title: Streaming SSR
-description: Flush the page shell first and stream slow sections as they resolve.
+description: Load independent Suspense sections together and serve browsers, crawlers and curl from the same Page.
 keywords: [Suspense, streaming, in-order, out-of-order, concurrent loading]
 ---
 
-Streaming sends the parts of a page that are ready before the parts that are not. The reader sees the shell immediately; a slow section arrives when its data resolves.
+On a product page, a browser can show stock while reviews are still loading. A tool like `curl` needs the reviews and stock in the HTML it receives. The [page router](/docs/framework/page-router) handles both requests on the same URL.
+
+```rust filename="src/app/mod.rs"
+use axum::Router;
+use proa::axum::PageRoutes;
+
+pub fn routes() -> Router {
+    Router::new()
+        .page("/products/{id}", ProductPage)
+        .layout(Shop)
+}
+```
+
+Here `Shop` wraps the Page in shared navigation. `ProductPage` takes an Axum `Path<u32>` and implements both HTML and Markdown rendering. If you only render HTML, use `.page_html()`. Both registrations stream an async `WebRender` Page automatically.
 
 Wrap the slow part in `Suspense` and give it a fallback. A product page can
 show its heading while it waits for reviews.
 
 ```rust filename="src/app/product.rs"
 use std::future::Future;
+use axum::extract::Path;
 use proa::{html, html_sync, DataLoader, RenderOutcome, Suspense, WebContext, WebRender, WriteError};
+
+pub struct ProductPage(pub Path<u32>);
 
 impl<L: DataLoader + 'static> WebRender<L> for ProductPage {
     fn render(
         self,
         cx: &mut WebContext<L>,
     ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+        let Self(Path(id)) = self;
         html! {
             <main>
-                <h1>"Product "{self.id}</h1>
+                <h1>"Product "{id}</h1>
                 {Suspense::new(
-                    Reviews { id: self.id },
+                    Reviews { id },
                     html_sync! { <div class="skeleton" /> },
                 )}
             </main>
@@ -50,25 +67,30 @@ Streaming can reduce time to the first useful content while independent work con
 | Situation | Do this |
 |---|---|
 | One slow query, rest of the page is cheap | Wrap the slow section in `Suspense` |
-| Every section is slow | Fix the data layer first; streaming will not hide it |
-| The whole page is fast | Prefer a buffered response; streaming adds scheduling and framing work. |
-| The consumer does not execute JavaScript | Use buffered or in-order HTML so resolved content is available without swaps. |
+| Every section is slow | Look for slow queries or dependent requests first. |
+| The whole page is fast | A synchronous Page avoids scheduling and framing work. |
+| Everyone must be able to read the page without JavaScript | Use `.stream_in_order()` on that section. |
 
 With managed metadata enabled, Proa runs layout and Page head hooks before publishing the response head. Make status, cookie, redirect, and cache decisions in the handler or those hooks. Publication requires both the sealed Page metadata and the head outlet; body work streams afterward. Manual streaming documents commit headers before rendering begins. See [Metadata and streaming](/docs/framework/metadata#metadata-and-streaming) and [Status, redirects, and errors](/docs/framework/errors).
 
 ## Returning a streaming response
 
-Register the async Page with the [page router](/docs/framework/page-router).
-Streaming is the default for a `WebRender` root. In a custom handler,
-return the Page with `RouteResponse::ssr`.
+The router first checks whether to serve [authored Markdown](/docs/framework/content-negotiation#how-the-representation-is-chosen). For HTML it picks how to deliver `Suspense` sections.
 
-```rust filename="src/app/product.rs"
-use proa::axum::RouteResponse;
+| Request for `/products/42` | Response |
+|---|---|
+| Browser or unknown client | Out-of-order HTML. Ready sections can replace their fallbacks immediately. |
+| `curl`, `Wget`, a recognized crawler or link preview | In-order HTML. Each section appears in its place without a swap script. |
+| `Accept: text/markdown` on `.page()` | The Page’s Markdown, without the HTML layout. |
 
-RouteResponse::ssr(ProductPage { id })
+Try the same route twice with your server running.
+
+```bash
+curl -N http://localhost:3000/products/42
+curl -H 'Accept: text/markdown' http://localhost:3000/products/42
 ```
 
-The framework installs the stream recorder and the chunk flusher, then renders the root through them. [Route responses](/docs/framework/responses) covers the full set of constructors.
+A [layout visit](/docs/framework/linking#persistent-layouts) from an open page keeps the existing navigation protocol. A synchronous `WebRenderSync` Page still finishes before Proa sends it.
 
 ## In-order and out-of-order
 
@@ -132,18 +154,18 @@ In this example the client can read the complete HTML without running JavaScript
 | `priority` and `timeout` | Ignored | Honored |
 | Output equals the buffered render | Yes | Yes, after the swaps run |
 
-Out-of-order is the default for `ssr_stream`. Ask for the other one explicitly:
+### Require in-order HTML for a section
 
-```rust filename="src/app/product.rs"
-use proa::RenderMode;
+A browser with JavaScript disabled still sends its usual user agent. To make every visitor’s first HTML response readable without swaps, add one call after registering those Pages.
 
-RouteResponse::ssr(ProductPage { id })
-    .with_render_mode(RenderMode::ChunkedInOrder)
+```rust filename="src/app/mod.rs"
+Router::new()
+    .page("/products/{id}", ProductPage)
+    .layout(Shop)
+    .stream_in_order()
 ```
 
-Choose in-order when the reader must not depend on JavaScript, or when the response is consumed by something that reads bytes in order rather than executing a document. Choose out-of-order, the default, for a browser page where one section is much slower than the rest.
-
-For generated `text/markdown`, the choice does not arise: Markdown is always in-order, because a swap script cannot run in a text document. `proa::stream::render_md_in_order_to_flusher` drives it. See [Markdown rendering](/docs/core/markdown).
+This affects the Pages registered above the call, including nested routers. It leaves Markdown, browser layout visits and ordinary Axum handlers alone. For custom handlers, see [Route responses](/docs/framework/responses).
 
 ## Priority and timeouts
 
@@ -170,13 +192,9 @@ Both are out-of-order features. In-order, static, and Markdown renders ignore th
 
 ## Where the data comes from
 
-This page is about delivery. Getting the data into a boundary is [Data loading and streaming](/docs/framework/data-loading), and the two meet at one constructor:
+A section can call `cx.load_typed(...)` when it renders. Set up a [request-scoped loader](/docs/framework/data-loading#server-data-pipeline) once in `PageState::loader`. With `DataResolver::request_scope(app_loader)`, two sections asking for the same key share a single fetch, even if it is still running.
 
-```rust filename="src/app/product.rs"
-RouteResponse::ssr_stream_with_loader(ProductPage { id }, loader)
-```
-
-Each section can call `cx.load_typed(...)` when it renders. A shared `DataResolver` lets two sections asking for the same key join one fetch. The typed handler creates it with `DataResolver::request_scope(app_loader)`. The `_dyn` constructors install it automatically. You can skip `with_preload_keys` for independent siblings. Preloading can help when a key is known before Proa can reach its section.
+Independent sections need no preload list. If a parent awaits a category before creating a recommendations section, Proa can only discover that section after the await. Knowing the product ID earlier is one reason you might start the recommendations request in advance.
 
 ## What happens underneath
 
@@ -188,13 +206,13 @@ Three pieces cooperate, and you rarely name any of them directly:
 | `RenderBuffer` | Buffers boundary bytes in pages the context owns and recycles |
 | `StreamChunkFlusher` | Hands ordered chunks to the transport |
 
-Once the response head is ready, both HTML modes use the same scheduler. Each scheduled child has its own `RenderBuffer` and inherits the request loader. Treat siblings as independent. Pass shared inputs through props or the loader instead of relying on one child to change a later child's context.
+Once the response head is ready, both HTML modes use the same scheduler. In a layout, a section before the `Outlet` can run before Proa reaches the Page's metadata. On an in-order visit, that section runs inline until Proa can publish the head. Put independent slow work inside the Page when possible. Each scheduled child has its own `RenderBuffer` and inherits the request loader. Treat siblings as independent. Pass shared inputs through props or the loader instead of relying on one child to change a later child's context.
 
 In-order delivery sends the longest ready stretch of HTML, including nested sections. Proa slows down discovery of later siblings when too much output is waiting behind a slow section. Awaiting a value in the parent before declaring the next `Suspense` still delays discovery of that child.
 
 For manual checkpoint control without a page pool, `StreamingZeroCopyBuf` flushes complete parts and never half-written dynamic content. Normal routes should not manage checkpoints by hand.
 
-> **Good to know**: A streamed document without a cache policy is sent with `Cache-Control: private, no-store`. A route with a `PageCache` policy streams its `ssr_stream` document in order on cacheable requests, so the CDN stores the complete page without fallbacks; requests the cache bypasses keep the route's render mode. If you set cache headers on a streamed route yourself, set them before streaming begins, and check your proxy's buffering behavior: cached delivery need not preserve the origin's chunk timing. Loader caching remains useful on cache misses and private routes. See [Page caching](/docs/framework/page-caching).
+A streamed document defaults to `Cache-Control: private, no-store`. When [Page caching](/docs/framework/page-caching) can store a response, it requests in-order HTML so every visitor can use the same complete document. If you cache automatically selected streams yourself, preserve `Vary: User-Agent`. Proxies can buffer chunks and change when they arrive.
 
 ## Next steps
 

@@ -1,7 +1,7 @@
 ---
 title: Page router
 description: Register Pages on an Axum router, share a layout across a section, and serve HTML and Markdown from one component.
-keywords: [PageRoutes, "src/app", ".page()", ".page_html()", ".layout()", ".document()", Outlet, PageState, Shell, route_url, "app router", SPA, "client-side navigation", "persistent layouts", "partial rendering", without_layout_navigation]
+keywords: [PageRoutes, "src/app", ".page()", ".page_html()", ".layout()", ".document()", Outlet, PageState, Shell, route_url, "app router", SPA, "client-side navigation", "persistent layouts", "partial rendering", without_layout_navigation, stream_in_order, Suspense]
 ---
 
 Suppose a project has a web page and a Markdown version. If you add a navigation bar, every project page should pick it up. If you restrict access, the same rule needs to protect both versions. With `PageRoutes`, you register the project once and put the shared behavior on the router that owns it.
@@ -125,7 +125,11 @@ impl MdRenderSync for Project {
 }
 ```
 
-`.page_html` needs only an HTML renderer. `.page` also needs a Markdown renderer. A synchronous HTML Page finishes before the router sends the response. A `WebRender` Page can stream, so an error after the head has been sent can cut the stream short.
+`.page_html` needs only an HTML renderer. `.page` also needs a Markdown renderer. A synchronous HTML Page finishes before the router sends the response. A `WebRender` Page streams automatically. An error after the head has been sent can cut the stream short.
+
+When a Page uses [`Suspense`](/docs/core/streaming-ssr#in-order-and-out-of-order), independent sections load together. Browsers can display each section as soon as it finishes. For `curl`, recognized crawlers and link previews, the router sends resolved HTML in document order so the content is readable without JavaScript. Both `.page()` and `.page_html()` do this with the layout above.
+
+To give every visitor in a section in-order HTML, call `.stream_in_order()` after its `.layout()`. This keeps layout navigation and [Markdown negotiation](/docs/framework/content-negotiation#how-the-representation-is-chosen) intact.
 
 ## Share navigation with a layout
 
@@ -252,7 +256,7 @@ A Page constructor can take up to four Axum `FromRequestParts` extractors. A lay
 
 Put a shared access check in a layout extractor. Markdown runs the head hooks but skips the layout's HTML body. A page cache hit can skip a Page's own extractors and head hook. `PageCacheLayer` skips storage for Pages inside a layout that reads the request. Protect ordinary handlers with middleware when they share the same access rule.
 
-For stateful routers, implement `PageState` to choose a loader for each request. Register layouts before `.with_state(...)` and use the same state type on the routers that share a request-dependent layout. Use `route_url(cx, "/projects/{name}/settings")?` to build a link from the current capture.
+For stateful routers, implement [`PageState`](/docs/framework/data-loading#server-data-pipeline) to choose a loader for each request. Return `DataResolver::request_scope(...)` to share one fetch when the layout and Page need the same key. Register layouts before `.with_state(...)` and use the same state type on the routers that share a request-dependent layout. Use `route_url(cx, "/projects/{name}/settings")?` to build a link from the current capture.
 
 [Desk](https://github.com/Proa-Labs/proa/tree/main/examples/desk/src/app) shows a workspace layout that rejects an unknown account and shares one account lookup with its billing Page. Run `cargo run -p proa_desk` from the repository root.
 

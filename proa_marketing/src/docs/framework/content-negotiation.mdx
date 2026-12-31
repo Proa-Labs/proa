@@ -142,7 +142,23 @@ At the canonical URL, `.page()` selects explicitly requested Markdown when its q
 | `text/markdown;q=0, text/html;q=0.1` | HTML | HTML |
 | `*/*`, `text/*` or no header | HTML | HTML |
 
-`.page()` also recognizes reading clients such as `ChatGPT-User`. When the header permits Markdown without naming it explicitly, those clients can receive Markdown. Responses selected by user agent carry `Cache-Control: private, no-store`. Search crawlers with `*/*` receive HTML.
+### What a client receives
+
+The router chooses the representation first. For a streamed HTML Page, it then chooses how to send [`Suspense` sections](/docs/core/streaming-ssr#in-order-and-out-of-order). These examples use the same URL and layout.
+
+| `User-Agent` | `Accept` | `.page()` | `.page_html()` |
+| --- | --- | --- | --- |
+| Browser or unknown client | `*/*` | Out-of-order HTML | Out-of-order HTML |
+| `curl/8.7.1` | `*/*` | In-order HTML | In-order HTML |
+| `GPTBot/1.4` or `Googlebot/2.1` | `*/*` | In-order HTML | In-order HTML |
+| `GPTBot/1.4` | `text/markdown` | Markdown | In-order HTML |
+| `ChatGPT-User` or `Claude-User` | `*/*` | Markdown | In-order HTML |
+| `ChatGPT-User` | `text/html` | In-order HTML | In-order HTML |
+| `Claude-User` | `text/markdown;q=0, */*` | In-order HTML | In-order HTML |
+
+A recognized reader fetching a page for a person can receive Markdown when `Accept` is missing or allows it through a wildcard. Markdown chosen this way carries `Cache-Control: private, no-store`. A crawler such as `GPTBot` gets HTML unless it asks for Markdown. The user agent is a hint anyone can supply. Run the same access checks for every representation.
+
+In-order HTML contains the resolved sections in their original positions. A browser normally receives fallbacks followed by updates. `.stream_in_order()` makes HTML readable without running those updates for everyone in a section. Synchronous Pages stay buffered.
 
 ## Negotiate inside a handler
 
@@ -164,7 +180,7 @@ An explicit Markdown response contains the article itself. The HTTP `Link` heade
 
 ## Caching, before you ship it
 
-A shared cache must distinguish the negotiated responses. Preserve `Vary: Accept`, or normalize the representation in your cache key. If the CDN cannot distinguish variants, bypass the shared cache for the canonical URL and cache the public Markdown URL separately.
+A shared cache must distinguish the negotiated responses. Preserve `Vary: Accept` and any `Vary: User-Agent` on automatically selected HTML streams, or normalize those choices in your cache key. Proa’s page cache already requests in-order HTML for every cacheable stream. If the CDN cannot distinguish variants, bypass the shared cache for the canonical URL and cache the public Markdown URL separately.
 
 Bypass requests with `X-Proa-Client`. A [layout visit](/docs/framework/linking#persistent-layouts) requests a private response for an existing document. It may use JSON or the [compact format for public Pages](/docs/framework/linking#keeping-the-docs-sidebar-in-place). Serving it from a shared HTML cache would give the next visitor the wrong response.
 

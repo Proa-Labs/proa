@@ -17,8 +17,8 @@ proa_framework_core           framework-neutral response contracts
 proa_framework_axum           Axum and Tokio transport adapter
 ```
 
-Application code normally uses this crate through
-`proa_framework_axum::RouteResponse`. Authors of another framework adapter can
+Applications use `Suspense` inside Pages registered with
+`proa_framework_axum::PageRoutes`. Authors of another framework adapter can
 drive the lower-level APIs directly.
 
 ## What it provides
@@ -42,8 +42,23 @@ drive the lower-level APIs directly.
 
 ## Application quick start
 
-Wrap independently slow content in `Suspense`, then return a streaming route
-response:
+Use the ordinary Page router. Here `ProductPage` takes a path extractor
+and renders both HTML and Markdown. For HTML alone, use `.page_html()`.
+
+```rust,ignore
+use axum::Router;
+use proa_framework_axum::PageRoutes;
+
+Router::new()
+    .page("/products/{id}", ProductPage)
+    .layout(Shop)
+    .with_state(state)
+```
+
+The router chooses Markdown before HTML delivery. Browsers receive swaps,
+while `curl` and recognized crawlers receive complete sections in document
+order. Add `.stream_in_order()` after `.layout(Shop)` for browsers too.
+Wrap each independently slow part in `Suspense` inside the Page:
 
 ```rust,ignore
 use proa_macros::{html, html_sync};
@@ -64,21 +79,21 @@ html! {
 }
 ```
 
-At the route boundary, install one request-scoped resolver around the
-application loader:
+When using a loader, install one resolver per request in your router state:
 
 ```rust,ignore
 use std::sync::Arc;
-
-use proa_framework_axum::RouteResponse;
+use axum::http::request::Parts;
+use proa_framework_axum::PageState;
 use proa_stream::DataResolver;
 
-let loader = DataResolver::request_scope(Arc::clone(&state.loader));
+impl PageState for AppState {
+    type Loader = DataResolver<AppLoader>;
 
-RouteResponse::ssr_stream_with_loader(
-    ProductPage { product_id },
-    loader,
-)
+    fn loader(&self, _: &Parts) -> Arc<Self::Loader> {
+        DataResolver::request_scope(Arc::clone(&self.loader))
+    }
+}
 ```
 
 Components request data through their `WebContext`:
