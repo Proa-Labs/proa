@@ -152,9 +152,15 @@ button.origin-trace[data-button] { display: flex; align-items: center; border: 0
   [data-origin-atlas] > main :is(a, button, input, [tabindex], [id]) { scroll-margin-block: 1rem; }
   [data-site-header], [data-receipt] { position: relative; }
 
-  /* Make room for a two-line copy result at 320 × 320. A second scroll
-     area around the source pane would add another keyboard stop. */
-  [data-md-panel] > :is(:first-child, :last-child) { padding-block: 6px; }
+  /* At 400% zoom a 1280 × 1024 window leaves 320 × 256 CSS pixels.
+     Reserve room for a two-line copy result so the source stays the
+     only scroll area and the dialog gains no extra keyboard stop. */
+  [data-md-panel] {
+    max-height: calc(100vh - 1rem);
+    max-height: calc(100dvh - 1rem);
+  }
+  [data-md-panel] > :is(:first-child, :last-child) { padding-block: 4px; }
+  [data-md-panel] > [role="region"] { padding-block: 8px; }
 }
 
 /* Let text zoom stack columns too. At the atlas's normal 12px font size

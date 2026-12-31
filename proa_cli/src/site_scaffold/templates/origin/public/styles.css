@@ -2381,8 +2381,15 @@ button.origin-trace[data-button] {
   [data-site-header], [data-receipt] {
     position: relative;
   }
+  [data-md-panel] {
+    max-height: calc(100vh - 1rem);
+    max-height: calc(100dvh - 1rem);
+  }
   [data-md-panel] > :is(:first-child, :last-child) {
-    padding-block: 6px;
+    padding-block: 4px;
+  }
+  [data-md-panel] > [role="region"] {
+    padding-block: 8px;
   }
 }
 [data-origin-atlas] > main {
