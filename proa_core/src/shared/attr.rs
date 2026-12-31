@@ -794,9 +794,22 @@ attr_static_bytes! {
 /// Attribute representation with type-safe string and boolean variants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Attr<'a> {
-    Str { k: AttrKey, v: &'a str },
-    Bool { k: AttrKey, present: bool },
-    Data { name: &'a str, v: &'a str },
+    Str {
+        k: AttrKey,
+        v: &'a str,
+    },
+    /// For native HTML flags, `present` controls whether to emit the attribute.
+    /// For ARIA states accepting `true` and `false`, it gives the explicit value.
+    /// To leave a state [undefined](https://www.w3.org/TR/wai-aria-1.2/#aria-pressed),
+    /// omit the attribute from the element.
+    Bool {
+        k: AttrKey,
+        present: bool,
+    },
+    Data {
+        name: &'a str,
+        v: &'a str,
+    },
 }
 
 impl<'a> Attr<'a> {

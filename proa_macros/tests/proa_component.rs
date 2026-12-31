@@ -132,6 +132,33 @@ impl WriteShapeProbe {
     }
 }
 
+#[derive(ProaComponent)]
+#[component(tag = "button")]
+struct ToggleProbe {
+    #[component(bool_attr, attr_name = "aria-pressed")]
+    pressed: bool,
+    #[component(bool_attr, attr_name = "disabled")]
+    disabled: bool,
+}
+
+impl ToggleProbe {
+    fn classes(&self) -> ([&'static str; 0], usize) {
+        ([], 0)
+    }
+}
+
+#[test]
+fn derived_boolean_attributes_distinguish_aria_states_from_html_flags() {
+    let output = proa_core::render_to_string(ToggleProbe {
+        pressed: false,
+        disabled: true,
+    });
+    assert!(
+        output.contains(r#" aria-pressed="false" disabled"#),
+        "{output}"
+    );
+}
+
 #[derive(Default)]
 struct RecordingBuf {
     bytes: Vec<u8>,

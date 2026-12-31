@@ -260,6 +260,25 @@ In a listbox, the parent can handle arrow keys while focus moves between its opt
 
 An editable [combobox](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/) can keep focus on the input beside the popup. Proa recognizes a key handler there when `aria-controls` names the popup’s literal `id` in the same template and `aria-activedescendant` identifies the active item. The separate `a11y/listbox-control` hint also recognizes a shared Rust binding such as `aria-controls={popup_id}` and `id={popup_id}`. Two calls to `new_id()` may return different values. Verify the rendered IDs and keyboard behavior in the browser, especially across separate templates.
 
+### Boolean states in HTML templates
+
+A screen reader needs to distinguish a collapsed disclosure from a button that has nothing to expand. In Proa versions after 0.4.6, pass a Rust `bool` to [`aria-expanded`](https://www.w3.org/TR/wai-aria-1.2/#aria-expanded) in `html!` or `html_sync!`.
+
+```rust
+let open = false;
+let locked = false;
+
+html_sync! {
+    <button type="button" aria-expanded={open} disabled={locked}>"Details"</button>
+}
+```
+
+The button renders with `aria-expanded="false"`. The browser leaves it enabled because the native `disabled` attribute is absent. Set `open` to `true` and the button gets `aria-expanded="true"`. Your code still needs to show and hide the corresponding content.
+
+The same rule applies to ARIA states that accept both `true` and `false`, including `aria-checked`, `aria-pressed` and `aria-invalid`. Use a string for a third state such as `"mixed"`. When upgrading, use `[aria-expanded="true"]` for a CSS rule that should apply only while open. A selector like `[aria-expanded]` now matches both states. To omit an optional state entirely, pass `None::<&str>`.
+
+Boolean fields on derived components (`#[component(bool_attr, …)]`) and the `Attr::Bool` element builder follow the same rule. An ordinary button should omit `aria-pressed` altogether. A value of `false` means the button is a toggle that is currently off. For an optional state, use a regular `#[component(attr, …)]` field of type `Option<&str>` or leave the attribute out of the builder.
+
 ### Give readers time and control
 
 A shopper enlarges the page to read a delivery estimate. A viewport restriction can block zoom on some devices. A timed redirect can then take the shopper back to the cart before they finish reading.

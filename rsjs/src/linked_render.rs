@@ -81,6 +81,21 @@ impl<T: AttrValue> AttrValue for LinkedMarkerAttr<T> {
         }
     }
 
+    // Delegate the whole attribute so name-dependent rendering (including
+    // explicit ARIA states) survives the occurrence check.
+    #[inline(always)]
+    fn render_attr<B: WriteBuf, L: DataLoader>(
+        &self,
+        name_prefix: &'static str,
+        name_bool: &'static str,
+        cx: &mut WebContext<L, B>,
+    ) -> Result<(), WriteError> {
+        match self.value.as_ref() {
+            Some(value) => value.render_attr(name_prefix, name_bool, cx),
+            None => Ok(()),
+        }
+    }
+
     #[inline(always)]
     fn render_url_attr<B: WriteBuf, L: DataLoader>(
         &self,
@@ -925,6 +940,23 @@ mod tests {
         } else {
             assert_eq!(result.unwrap(), br#" href="""#);
         }
+    }
+
+    #[test]
+    fn linked_aria_states_only_render_for_the_owner() {
+        let mut output = Vec::new();
+        let mut cx = WebContext::with_buffer(&mut output);
+        LinkedMarkerAttr::new(&ROOT_SITE, false)
+            .render_attr(" aria-expanded=\"", " aria-expanded", &mut cx)
+            .unwrap();
+        LinkedMarkerAttr::new(&ROOT_SITE, true)
+            .render_attr(" aria-invalid=\"", " aria-invalid", &mut cx)
+            .unwrap();
+        LinkedMarkerAttr::new(&SERVER_SITE, true)
+            .render_attr(" aria-busy=\"", " aria-busy", &mut cx)
+            .unwrap();
+        drop(cx);
+        assert_eq!(output, br#" aria-expanded="false" aria-invalid="true""#);
     }
 
     #[test]

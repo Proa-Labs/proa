@@ -23,6 +23,15 @@ fn xml_sync_static_uses_xml_escaping() {
 }
 
 #[test]
+fn xml_boolean_attributes_keep_xml_semantics_even_for_aria_names() {
+    let active = true;
+    let output = render_to_string(xml_sync! {
+        <Item aria-expanded={active} aria-hidden={!active} />
+    });
+    assert_eq!(output, r#"<Item aria-expanded=""/>"#);
+}
+
+#[test]
 fn xml_sync_dynamic_text_and_attrs_use_xml_policy() {
     let label = "A\u{00A0}&<";
     let attr = "x\u{00A0}\"&";
