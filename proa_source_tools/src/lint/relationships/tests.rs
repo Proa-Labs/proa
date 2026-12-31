@@ -98,6 +98,37 @@ fn known_owners_need_an_item_of_one_matching_kind() {
 }
 
 #[test]
+fn role_children_review_respects_css_order_and_priority() {
+    for css in [
+        "display:none;display:block",
+        "visibility:hidden;visibility:visible",
+        "display:flex!important;display:none",
+        "font-family:'text;display:none;';display:flex",
+    ] {
+        assert_eq!(
+            codes(&format!(
+                r#"<div role="list" style="{css}"><button>"Toggle"</button></div>"#
+            )),
+            [CHILDREN],
+            "{css}"
+        );
+    }
+    for css in [
+        "display:none!important;display:block",
+        "display:var(--mode)",
+        "visibility:collapse",
+    ] {
+        assert!(
+            codes(&format!(
+                r#"<div role="list" style="{css}"><button>"Toggle"</button></div>"#
+            ))
+            .is_empty(),
+            "{css}"
+        );
+    }
+}
+
+#[test]
 fn implicit_semantics_presentation_and_valid_groups_are_respected() {
     for source in [
         r#"<ul><li role="listitem">"Fares"</li></ul>"#,

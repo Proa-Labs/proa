@@ -27,6 +27,7 @@ use crate::source::{
 };
 
 mod accessibility;
+use accessibility::ListboxId;
 mod asset_urls;
 mod async_templates;
 pub mod content;
@@ -4388,7 +4389,7 @@ fn lint_template_accessibility(
             || listbox.has_active_descendant
             || listbox
                 .id
-                .as_deref()
+                .as_ref()
                 .is_some_and(|id| controlled_ids.contains(id))
         {
             continue;
@@ -4424,7 +4425,7 @@ fn lint_template_accessibility(
 
 struct ListboxAccessibility {
     span: proc_macro2::Span,
-    id: Option<String>,
+    id: Option<ListboxId>,
     focusable: bool,
     has_active_descendant: bool,
 }
@@ -4432,7 +4433,7 @@ struct ListboxAccessibility {
 fn collect_accessibility(
     node: &Node,
     listboxes: &mut Vec<ListboxAccessibility>,
-    controlled_ids: &mut HashSet<String>,
+    controlled_ids: &mut HashSet<ListboxId>,
     scope: &mut accessibility::ContentScope,
     emit: &mut impl FnMut(proc_macro2::Span, &'static str, &str, &str),
 ) {
@@ -4442,8 +4443,15 @@ fn collect_accessibility(
             // Visibility affects content hints, not controller discovery.
             let mut children = scope.enter(el);
             children.review(el, &mut *emit);
-            if let Some(id) = static_attr_value(el, "aria-controls") {
-                controlled_ids.extend(id.split_ascii_whitespace().map(str::to_owned));
+            match ListboxId::from_attribute(el, "aria-controls") {
+                Some(ListboxId::Literal(ids)) => controlled_ids.extend(
+                    ids.split_ascii_whitespace()
+                        .map(|id| ListboxId::Literal(id.to_owned())),
+                ),
+                Some(id) => {
+                    controlled_ids.insert(id);
+                }
+                None => {}
             }
 
             if static_attr_value(el, "role")
@@ -4454,7 +4462,7 @@ fn collect_accessibility(
             {
                 listboxes.push(ListboxAccessibility {
                     span: el.name.span(),
-                    id: static_attr_value(el, "id"),
+                    id: ListboxId::from_attribute(el, "id"),
                     focusable: children.listbox_has_focus_target(*scope, el),
                     has_active_descendant: static_attr_value(el, "aria-activedescendant").is_some(),
                 });

@@ -15,6 +15,71 @@ fn hints(markup: &str) -> Vec<Diagnostic> {
 }
 
 #[test]
+fn conflicting_image_signals_are_for_review_not_a_blanket_prohibition() {
+    let body = r#"<img alt="" aria-label="Logo" />
+        <IMG ALT="" ARIA-LABELLEDBY="name" /><span hidden id="name">"Logo"</span>
+        <img alt="" /><img alt="Logo" aria-label="Logo" />
+        <img alt="" aria-label={label} />
+        <img alt="" aria-hidden="true" aria-label="Logo" />
+        <img alt="" role="img" aria-label="Logo" />
+        <img alt={alt} aria-label="Logo" />
+        <img alt="" aria-labelledby="blank" /><span id="blank"></span>
+        <img alt="" aria-label=" " />
+        <img alt="" aria-labelledby="maybe"/><span id="maybe">{label}</span>
+        <img alt="" aria-labelledby="mixed"/><span id="mixed">"First"</span><span id="mixed"></span>
+        <img alt="" aria-labelledby="other"/>
+        <img alt="" aria-labelledby="named"/><span id="named" aria-label={text}></span>
+        <img alt="" _a11y_ok aria-label="Logo" />
+        <img alt="" title="Divider" aria-labelledby="name"/>
+        <img alt="" aria-label={fallback} aria-labelledby="name"/>
+        <img alt="" title="Fallback" aria-labelledby="blank"/>"#;
+    for name in ["html", "html_sync", "xml", "xml_sync"] {
+        let source = format!("fn example() {{ {name}! {{ {body} }}; }}");
+        let findings = lint_file(Path::new("test.rs"), &source);
+        let lines: Vec<_> = findings
+            .iter()
+            .filter(|d| d.code == "a11y/decorative-image-name")
+            .map(|d| (d.line, d.severity))
+            .collect();
+        if name.starts_with("html") {
+            assert_eq!(
+                lines,
+                [1, 2, 15, 16].map(|line| (line, Severity::Info)),
+                "{name}"
+            );
+            assert_eq!(
+                findings
+                    .iter()
+                    .filter(|d| d.code == LABEL && d.line == 8)
+                    .count(),
+                1
+            );
+        } else {
+            assert!(lines.is_empty());
+        }
+    }
+}
+
+#[test]
+fn label_sources_use_the_winning_visibility_and_preserve_hidden_reference_text() {
+    let source = r#"
+        <span id="blank"></span>
+        <span id="text" style="display:none">"Announcement"</span>
+        <button style="display:none; display:flex" aria-labelledby="blank"><svg><PATH /></svg></button>
+        <object data="clip.mp4" style="font-family:';display:none;'; display:block"></object>
+        <div style="visibility:hidden">
+            <button aria-labelledby="blank"/>
+            <button style="visibility:visible" aria-labelledby="blank"/>
+        </div>
+        <div style="display:none"><button style="display:block" aria-labelledby="blank"/></div>
+        <button style="display:none !important;display:block" aria-labelledby="blank"/>
+        <button aria-labelledby="text"/>
+    "#;
+    let lines: Vec<_> = hints(source).iter().map(|d| (d.line, d.code)).collect();
+    assert_eq!(lines, [(4, LABEL), (5, OBJECT), (8, LABEL)]);
+}
+
+#[test]
 fn empty_id_references_point_to_the_attribute_in_html_only() {
     let body = r#"<select aria-labelledby="country"><option>"UK"</option></select><span hidden id="country">" "</span>"#;
     for name in ["html", "html_sync", "xml", "xml_sync"] {
