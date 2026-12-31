@@ -4,14 +4,8 @@
 //! A read-through bridge in front of the proa-cli GitHub Releases.
 //!
 //! The archives themselves are published by `.github/workflows/release-cli.yml`
-//! and never move. `Proa-Labs/proa` is private today, so those asset URLs 404
-//! for everyone without repository access and the installers cannot fetch them.
-//! This module serves the same bytes from proa.so with server-side credentials.
-//!
-//! The repository is going public, and GitHub Releases stays the permanent
-//! home. That transition is a configuration change, not a rewrite: drop
-//! `PROA_RELEASE_TOKEN` and the bridge switches from streaming bytes to a 302
-//! straight at github.com, with the same routes and the same URLs.
+//! and never move. Public downloads redirect to GitHub. A private repository
+//! can use `PROA_RELEASE_TOKEN` to stream those bytes through proa.so instead.
 //!
 //! Both modes resolve the release through the GitHub API first, because that is
 //! what makes the filename check a whitelist against real data rather than a
@@ -34,7 +28,7 @@
 use std::collections::HashMap;
 use std::env;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 
 use axum::body::Body;
 use axum::extract::{Path, State};
@@ -45,6 +39,7 @@ use axum::Router;
 use futures::StreamExt as _;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, RwLock};
+use tokio::time::Instant;
 
 /// Repository that publishes the releases. Overridable so a staging deployment
 /// can point at a fork without a rebuild.
@@ -93,6 +88,10 @@ const UNAVAILABLE_BODY: &str =
 
 const RELEASE_TTL: Duration = Duration::from_secs(300);
 
+/// A public release may outlive its normal TTL for one GitHub quota window
+/// at most. Measure from the last successful lookup, never from a failed retry.
+const PUBLIC_STABLE_MAX_AGE: Duration = Duration::from_secs(60 * 60);
+
 /// Main is a moving channel. Refresh the release list frequently enough that a
 /// completed merge becomes installable promptly without turning every download
 /// into a GitHub API call.
@@ -130,9 +129,9 @@ const METADATA_TIMEOUT: Duration = Duration::from_secs(15);
 /// How the bytes reach the client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DownloadMode {
-    /// Today: stream through proa.so with server-side credentials.
+    /// Stream through proa.so with server-side credentials.
     Proxy,
-    /// After the repository opens: 302 to github.com and hold no token at all.
+    /// Redirect to the public release on github.com.
     Redirect,
 }
 
@@ -553,14 +552,15 @@ fn browser_download_url(web: &str, repo: &str, tag: &str, filename: &str) -> Str
     format!("{web}/{repo}/releases/download/{tag}/{filename}")
 }
 
-/// Two outcomes, both boring. No variant carries a message, which is what makes
-/// it impossible for a credential to reach a client through an error.
+/// Keep upstream details out of the public error responses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 enum BridgeError {
     #[error("no matching proa-cli release or asset")]
     NotFound,
     #[error("the upstream release host is unavailable")]
     Unavailable,
+    #[error("the release metadata quota is exhausted")]
+    RateLimited,
 }
 
 /// What a GitHub response means to us, before any of it is trusted.
@@ -599,6 +599,18 @@ fn classify_status(status: StatusCode, headers: &HeaderMap) -> UpstreamStatus {
         return UpstreamStatus::RateLimited;
     }
     UpstreamStatus::Failed
+}
+
+/// [GitHub's rate limit guidance](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#handle-rate-limit-errors-appropriately)
+/// specifies an epoch timestamp for the reset and seconds for Retry-After.
+/// Bound untrusted delays before converting them into a monotonic deadline.
+fn quota_delay(headers: &HeaderMap, epoch_seconds: u64) -> Duration {
+    let seconds = |name: &str| headers.get(name)?.to_str().ok()?.trim().parse::<u64>().ok();
+    let until_reset = seconds("x-ratelimit-reset")
+        .unwrap_or_default()
+        .saturating_sub(epoch_seconds);
+    let wait = until_reset.max(seconds("retry-after").unwrap_or_default());
+    Duration::from_secs(if wait == 0 { 60 } else { wait.min(3600) })
 }
 
 /// Only ever a `&'static str` reaches a log line, so no request detail and no
@@ -683,6 +695,8 @@ fn list_is_fresh(entry: &ListEntry, now: Instant, complete_ttl: Duration) -> boo
 struct ReleaseCache {
     /// The release list, which answers almost every request on its own.
     list: RwLock<Option<ListEntry>>,
+    /// List and per-tag metadata requests share GitHub's API quota.
+    quota_reset: RwLock<Option<Instant>>,
     /// Per-tag results, only ever populated for versions older than the list.
     entries: RwLock<HashMap<String, CacheEntry>>,
 }
@@ -810,6 +824,15 @@ impl DownloadBridge {
         &self,
         url: &str,
     ) -> Result<Option<T>, BridgeError> {
+        if self
+            .cache
+            .quota_reset
+            .read()
+            .await
+            .is_some_and(|until| Instant::now() < until)
+        {
+            return Err(BridgeError::RateLimited);
+        }
         let request = self
             .client()?
             .get(url)
@@ -833,8 +856,15 @@ impl DownloadBridge {
             UpstreamStatus::Ok => {}
             UpstreamStatus::Missing => return Ok(None),
             UpstreamStatus::RateLimited => {
-                tracing::warn!(url, "github api rate limit exhausted");
-                return Err(BridgeError::Unavailable);
+                let now = SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs();
+                let delay = quota_delay(response.headers(), now);
+                let mut reset = self.cache.quota_reset.write().await;
+                *reset = (*reset).max(Some(Instant::now() + delay));
+                tracing::warn!(url, ?delay, "github api rate limit exhausted");
+                return Err(BridgeError::RateLimited);
             }
             UpstreamStatus::Failed => {
                 tracing::warn!(
@@ -904,6 +934,48 @@ impl DownloadBridge {
             .store_list_at(Arc::clone(&releases), truncated, Instant::now())
             .await;
         Ok((releases, truncated))
+    }
+
+    /// Only the public stable routes may use a recently verified list during
+    /// quota exhaustion. A missing entry cannot prove absence in a newer list,
+    /// so return a retryable 503 on a miss. Never refresh the cache timestamp.
+    async fn cached_public_stable(&self, asset: Option<(&str, &str)>) -> Response {
+        let unavailable = || error_response(BridgeError::RateLimited);
+        if self.config.mode != DownloadMode::Redirect || self.config.token.is_some() {
+            return unavailable();
+        }
+        let Some((releases, _)) = self
+            .cache
+            .list_at(Instant::now(), PUBLIC_STABLE_MAX_AGE)
+            .await
+        else {
+            return unavailable();
+        };
+        let Some(release) = select_latest_release(&releases) else {
+            return unavailable();
+        };
+        let Some(version) = version_from_tag(&release.tag_name).filter(|v| !v.contains('-')) else {
+            return unavailable();
+        };
+        let mut response = match asset {
+            None => latest_response(release),
+            Some((requested, name)) => {
+                let Some(file) = release.asset(name).filter(|_| requested == version) else {
+                    return unavailable();
+                };
+                redirect_response(&browser_download_url(
+                    &self.endpoints.web,
+                    &self.config.repo,
+                    &release.tag_name,
+                    &file.name,
+                ))
+            }
+        };
+        // A browser or CDN must not extend the age limit after API recovery.
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        response
     }
 
     /// Only for versions older than the cached list page. Guarded by admission
@@ -1091,7 +1163,7 @@ fn archive_headers() -> [(HeaderName, &'static str); 3] {
 }
 
 /// 302 rather than 307 or 308: the installers follow it with a plain GET, and
-/// this is the mode the bridge lands in permanently once the repository opens.
+/// public installations use this mode by default.
 fn redirect_response(location: &str) -> Response {
     let Ok(location) = HeaderValue::from_str(location) else {
         tracing::error!("release download URL is not a valid header value");
@@ -1170,7 +1242,7 @@ fn error_response(error: BridgeError) -> Response {
             NOT_FOUND_BODY,
         )
             .into_response(),
-        BridgeError::Unavailable => (
+        BridgeError::Unavailable | BridgeError::RateLimited => (
             StatusCode::SERVICE_UNAVAILABLE,
             [
                 (header::CONTENT_TYPE, JSON_CONTENT_TYPE),
@@ -1192,6 +1264,7 @@ async fn latest_handler(State(bridge): State<Arc<DownloadBridge>>) -> Response {
             Some(release) => latest_response(release),
             None => error_response(BridgeError::NotFound),
         },
+        Err(BridgeError::RateLimited) => bridge.cached_public_stable(None).await,
         Err(error) => error_response(error),
     }
 }
@@ -1215,6 +1288,11 @@ async fn asset_handler(
     }
     match bridge.asset(&version, &filename, RELEASE_TTL).await {
         Ok(response) => response,
+        Err(BridgeError::RateLimited) => {
+            bridge
+                .cached_public_stable(Some((&version, &filename)))
+                .await
+        }
         Err(error) => error_response(error),
     }
 }
@@ -1977,7 +2055,11 @@ mod tests {
 
     #[test]
     fn errors_are_never_a_500() {
-        for error in [BridgeError::NotFound, BridgeError::Unavailable] {
+        for error in [
+            BridgeError::NotFound,
+            BridgeError::Unavailable,
+            BridgeError::RateLimited,
+        ] {
             let status = error_response(error).status();
             assert!(
                 matches!(
@@ -2308,7 +2390,7 @@ mod tests {
     // api.github.com, which is the only way to assert what the bridge sends
     // upstream and what it lets back out.
 
-    use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
     use std::sync::Mutex;
 
     /// How the stand-in GitHub should answer. Every field is read under a lock
@@ -2320,6 +2402,7 @@ mod tests {
         /// The Authorization header value seen on each request, if any.
         auth: Mutex<Vec<Option<String>>>,
         list_status: AtomicU16,
+        exhausted: AtomicBool,
         list_body: Mutex<String>,
         tag_status: AtomicU16,
         tag_body: Mutex<String>,
@@ -2407,7 +2490,15 @@ mod tests {
                         let status =
                             StatusCode::from_u16(up.list_status.load(Ordering::SeqCst)).unwrap();
                         let body = up.list_body.lock().unwrap().clone();
-                        (status, [(header::CONTENT_TYPE, "application/json")], body)
+                        let mut response =
+                            (status, [(header::CONTENT_TYPE, "application/json")], body)
+                                .into_response();
+                        if up.exhausted.load(Ordering::SeqCst) {
+                            response
+                                .headers_mut()
+                                .insert("x-ratelimit-remaining", HeaderValue::from_static("0"));
+                        }
+                        response
                     },
                 ),
             )
@@ -2471,6 +2562,191 @@ mod tests {
             .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
             .await
             .unwrap()
+    }
+
+    // Advance the clock between requests. Backdating a monotonic timestamp can
+    // underflow on a freshly booted runner, particularly on Windows.
+    async fn elapse(duration: Duration) {
+        tokio::time::pause();
+        tokio::time::advance(duration).await;
+        tokio::time::resume();
+    }
+
+    #[tokio::test]
+    async fn rate_limited_public_installer_can_finish_from_a_recent_stable_list() {
+        let upstream = Upstream::new();
+        let endpoints = spawn_upstream(Arc::clone(&upstream)).await;
+        let bridge = Arc::new(
+            DownloadBridge::new(BridgeConfig::resolve(None, None, None), build_client())
+                .with_endpoints(Endpoints {
+                    web: GITHUB_WEB.to_string(),
+                    ..endpoints
+                }),
+        );
+        let router = router_with(Arc::clone(&bridge));
+        let latest = "/downloads/cli/latest.json";
+        upstream.with_releases(&[released("0.2.7"), main_released("0.2.8", MAIN_SHA)]);
+        let fresh = live_get(&router, latest).await;
+        assert_eq!(fresh.status(), StatusCode::OK);
+        let body = body_of(fresh).await;
+        let original = bridge.cache.list.read().await.as_ref().unwrap().stored_at;
+        elapse(Duration::from_secs(45 * 60)).await;
+        upstream.list_status.store(403, Ordering::SeqCst);
+        upstream.exhausted.store(true, Ordering::SeqCst);
+
+        let responses = futures::future::join_all((0..8).map(|_| live_get(&router, latest))).await;
+        for response in responses {
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            assert_eq!(body_of(response).await, body);
+        }
+        for suffix in REQUIRED_RELEASE_ASSET_SUFFIXES {
+            let name = format!("proa-cli-0.2.7-{suffix}");
+            let response = live_get(&router, &format!("/downloads/cli/0.2.7/{name}")).await;
+            assert_eq!(response.status(), StatusCode::FOUND);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            assert_eq!(
+                response.headers()[header::LOCATION],
+                format!(
+                    "https://github.com/Proa-Labs/proa/releases/download/proa-cli-v0.2.7/{name}"
+                )
+            );
+        }
+        for path in [
+            "/downloads/cli/main/latest.json",
+            &format!("/downloads/cli/main/0.2.8-main.{MAIN_SHA}/proa-cli-0.2.8-main.{MAIN_SHA}-SHA256SUMS"),
+            "/downloads/cli/0.2.7/unknown.tar.gz",
+            "/downloads/cli/0.2.8/proa-cli-0.2.8-SHA256SUMS",
+        ] {
+            assert_eq!(live_get(&router, path).await.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        }
+        assert_eq!(
+            upstream.api_hits(),
+            2,
+            "one initial load and one rate limit"
+        );
+        assert_eq!(
+            bridge.cache.list.read().await.as_ref().unwrap().stored_at,
+            original
+        );
+    }
+
+    #[test]
+    fn metadata_quota_wait_honors_both_headers_with_a_bound() {
+        let mut headers = headers_with("x-ratelimit-reset", "1300");
+        assert_eq!(quota_delay(&headers, 1000), Duration::from_secs(300));
+        headers.insert(header::RETRY_AFTER, HeaderValue::from_static("420"));
+        assert_eq!(quota_delay(&headers, 1000), Duration::from_secs(420));
+        assert_eq!(quota_delay(&headers, 1500), Duration::from_secs(420));
+        headers.remove(header::RETRY_AFTER);
+        assert_eq!(quota_delay(&headers, 1500), Duration::from_secs(60));
+        for value in ["", "not a time", "-1", "18446744073709551616"] {
+            let headers = headers_with("x-ratelimit-reset", value);
+            assert_eq!(quota_delay(&headers, 1000), Duration::from_secs(60));
+        }
+        let headers = headers_with("x-ratelimit-reset", "18446744073709551615");
+        assert_eq!(quota_delay(&headers, 1000), Duration::from_secs(3600));
+    }
+
+    #[tokio::test]
+    async fn public_quota_fallback_never_extends_age_or_hides_recovery() {
+        let upstream = Upstream::new();
+        let endpoints = spawn_upstream(Arc::clone(&upstream)).await;
+        let bridge = Arc::new(
+            DownloadBridge::new(BridgeConfig::resolve(None, None, None), build_client())
+                .with_endpoints(endpoints),
+        );
+        let router = router_with(Arc::clone(&bridge));
+        let latest = "/downloads/cli/latest.json";
+        let expired = Instant::now();
+        elapse(PUBLIC_STABLE_MAX_AGE - RELEASE_TTL).await;
+        let recent = Instant::now();
+        elapse(RELEASE_TTL).await;
+        upstream.list_status.store(429, Ordering::SeqCst);
+        upstream.exhausted.store(true, Ordering::SeqCst);
+        assert_eq!(
+            live_get(&router, latest).await.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        let mut draft = released("0.2.7");
+        draft.draft = true;
+        let mut prerelease = released("0.2.7");
+        prerelease.prerelease = true;
+        let mut incomplete = released("0.2.7");
+        incomplete.assets.pop();
+        for (entry, stored_at) in [
+            (released("0.2.7"), expired),
+            (draft, recent),
+            (prerelease, recent),
+            (main_released("0.2.7", MAIN_SHA), recent),
+            (incomplete, recent),
+            (released("0.2.7-rc.1"), recent),
+        ] {
+            bridge
+                .cache
+                .store_list_at(Arc::new(vec![entry]), false, stored_at)
+                .await;
+            for uri in [latest, "/downloads/cli/0.2.7/proa-cli-0.2.7-SHA256SUMS"] {
+                let resp = live_get(&router, uri).await;
+                assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+                assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-store");
+            }
+        }
+        assert_eq!(upstream.api_hits(), 1);
+        upstream.list_status.store(200, Ordering::SeqCst);
+        upstream.exhausted.store(false, Ordering::SeqCst);
+        upstream.with_releases(&[released("0.2.8")]);
+        elapse(Duration::from_secs(60)).await;
+        let response = live_get(&router, latest).await;
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            METADATA_CACHE_CONTROL
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body_of(response).await).unwrap()["version"],
+            "0.2.8"
+        );
+        assert_eq!(upstream.api_hits(), 2);
+    }
+
+    #[tokio::test]
+    async fn no_public_fallback_for_credentials_or_unrelated_errors() {
+        let upstream = Upstream::new();
+        let endpoints = spawn_upstream(Arc::clone(&upstream)).await;
+        for (token, mode, status, exhausted) in [
+            (Some(TOKEN), "proxy", 403, true),
+            (Some(TOKEN), "redirect", 403, true),
+            (None, "redirect", 403, false),
+            (None, "redirect", 429, false),
+            (None, "redirect", 401, true),
+            (None, "redirect", 502, true),
+        ] {
+            upstream.list_status.store(status, Ordering::SeqCst);
+            upstream.exhausted.store(exhausted, Ordering::SeqCst);
+            let config =
+                BridgeConfig::resolve(None, token.map(str::to_string), Some(mode.to_string()));
+            let bridge = Arc::new(
+                DownloadBridge::new(config, build_client()).with_endpoints(endpoints.clone()),
+            );
+            bridge
+                .cache
+                .store_list_at(Arc::new(vec![released("0.2.7")]), false, Instant::now())
+                .await;
+            elapse(RELEASE_TTL).await;
+            let router = router_with(bridge);
+            for uri in [
+                "/downloads/cli/latest.json",
+                "/downloads/cli/0.2.7/proa-cli-0.2.7-SHA256SUMS",
+            ] {
+                let response = live_get(&router, uri).await;
+                assert_eq!(
+                    response.status(),
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "{status} {mode} {uri}"
+                );
+                assert_eq!(body_of(response).await, UNAVAILABLE_BODY);
+            }
+        }
     }
 
     #[tokio::test]
