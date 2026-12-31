@@ -762,6 +762,25 @@ fn disabled_fieldsets_exempt_the_first_legend_and_leave_other_focus_targets_alon
 }
 
 #[test]
+fn audio_without_controls_does_not_make_its_fallback_keyboard_reachable() {
+    for source in [
+        r#"<audio aria-hidden="true"><a href="/clip">"Save"</a></audio>"#,
+        r#"<div aria-hidden="true"><AUDIO><span><button>"Play"</button></span></AUDIO></div>"#,
+    ] {
+        assert!(hints(source).is_empty(), "{source}");
+    }
+    for source in [
+        r#"<audio aria-hidden="true" tabindex="0"><a href="/clip">"Save"</a></audio>"#,
+        r#"<audio controls><a aria-hidden="true" href="/clip">"Save"</a></audio>"#,
+        r#"<audio controls={player}><a aria-hidden="true" href="/clip">"Save"</a></audio>"#,
+        r#"<video><a aria-hidden="true" href="/clip">"Save"</a></video>"#,
+        r#"<div aria-hidden="true"><audio></audio><a href="/clip">"Save"</a></div>"#,
+    ] {
+        assert_eq!(hints(source), ["a11y/hidden-focus"], "{source}");
+    }
+}
+
+#[test]
 fn hidden_focus_and_opt_out_have_local_scope_and_respect_the_budget() {
     assert_eq!(
         hints(

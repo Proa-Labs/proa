@@ -8,6 +8,7 @@
 use super::{attr_name, Attribute, Element, Node};
 use proa_dsl::consolidate::accessibility::{
     first_labelable, first_recognized_role, presentational_image, static_labelable,
+    InlineVisibility,
 };
 use proc_macro2::Span;
 use std::cell::OnceCell;
@@ -67,10 +68,11 @@ fn empty_source(el: &Element, visible_only: bool) -> bool {
     // from child markup or attributes and keep ID references conservative.
     let shape = visible_only
         && el.children.is_empty()
-        && matches!(
-            tag,
-            "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon"
-        );
+        && [
+            "path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
+        ]
+        .iter()
+        .any(|name| tag.eq_ignore_ascii_case(name));
     (wrapper || shape)
         && [
             "aria-label",
@@ -131,16 +133,23 @@ fn possible_label(el: &Element) -> bool {
                 .any(|key| text(attr(el, key))))
 }
 
+#[derive(PartialEq, Eq)]
+enum LabelContent {
+    Empty,
+    Text,
+    Unknown,
+}
+
 #[derive(Default)]
 struct Sources {
-    empty: HashMap<String, bool>,
+    content: HashMap<String, LabelContent>,
     labels: HashSet<String>,
     dynamic_label: bool,
 }
 
 /// [Accessible Name 1.2 §4.3.2](https://www.w3.org/TR/accname-1.2/#computation-steps)
 /// includes directly referenced hidden labels. Never skip a source just
-/// because it is hidden. Record only obvious empty text containers.
+/// because it is hidden. Distinguish literal text from an unresolved slot.
 /// Controls, images and Rust slots may contribute their own text.
 /// Duplicate IDs and references outside the template remain unknown.
 fn index(nodes: &[Node], ids: &mut Sources) {
@@ -162,11 +171,21 @@ fn index(nodes: &[Node], ids: &mut Sources) {
                     }
                 }
                 if let Some(Attribute::Static { value, .. }) = attr(el, "id") {
-                    let empty = empty_source(el, false);
-                    ids.empty
+                    let content = if empty_source(el, false) {
+                        LabelContent::Empty
+                    } else if el
+                        .children
+                        .iter()
+                        .any(|n| matches!(n, Node::Text(t) if !t.value().trim().is_empty()))
+                    {
+                        LabelContent::Text
+                    } else {
+                        LabelContent::Unknown
+                    };
+                    ids.content
                         .entry(value.value())
-                        .and_modify(|v| *v = false)
-                        .or_insert(empty);
+                        .and_modify(|v| *v = LabelContent::Unknown)
+                        .or_insert(content);
                 }
                 index(&el.children, ids);
             }
@@ -267,81 +286,104 @@ fn needs_label(el: &Element, tag: &str, wrapped: bool, ids: &Sources) -> bool {
     }
 }
 
+/// [ACT 46ca7f](https://www.w3.org/WAI/standards-guidelines/act/rules/46ca7f/)
+/// covers decorative content exposed by an ARIA name. An alternative
+/// [image naming method](https://www.w3.org/TR/html-aria/#el-img)
+/// can be intentional. Ask which behavior was intended, without
+/// rejecting valid HTML or guessing the result of dynamic values.
+fn image_conflict(span: Span, report: &mut impl FnMut(Span, &'static str, &str, &str)) {
+    report(
+        span,
+        "a11y/decorative-image-name",
+        "this image combines an empty alt with an ARIA name",
+        "Check the rendered name. For decoration, remove the naming attribute. For meaningful images, describe their purpose in alt (WCAG 1.1.1).",
+    );
+}
+
 pub(super) fn check(nodes: &[Node], report: &mut impl FnMut(Span, &'static str, &str, &str)) {
     // Only build a map if an actual literal reference needs resolving.
     let ids = OnceCell::new();
-    walk(nodes, None, false, &mut |el, wrapped| {
-        let tag = el.name.as_markup_str();
-        let reference = attr(el, "aria-labelledby");
-        if reference.is_none() && !tag.eq_ignore_ascii_case("object") {
-            return;
-        }
-        if text(attr(el, "aria-label")) || text(attr(el, "title")) {
-            return;
-        }
-        if let Some(Attribute::Static { value, .. }) = reference {
-            let labels = value.value();
-            if !labels.trim_ascii().is_empty() {
-                let ids = ids.get_or_init(|| {
-                    let mut map = Sources::default();
-                    index(nodes, &mut map);
-                    map
-                });
-                if labels
-                    .split_ascii_whitespace()
-                    .all(|id| ids.empty.get(id) == Some(&true))
-                    && needs_label(el, &tag.to_ascii_lowercase(), wrapped, ids)
-                {
-                    report(value.span(), "a11y/empty-label-reference",
-                        "aria-labelledby points only to empty text elements",
-                        "Add text to a referenced label or point to the text that names this element. Check the rendered name after loading (WCAG 1.3.1, 4.1.2).");
+    walk(
+        nodes,
+        None,
+        false,
+        InlineVisibility::Visible,
+        &mut |el, wrapped| {
+            let tag = el.name.as_markup_str();
+            let reference = attr(el, "aria-labelledby");
+            let decorative =
+                tag.eq_ignore_ascii_case("img") && is(el, "alt", "") && attr(el, "role").is_none();
+            if decorative {
+                if let Some(Attribute::Static { value, .. }) = attr(el, "aria-label") {
+                    if !value.value().trim().is_empty() {
+                        image_conflict(value.span(), report);
+                        return;
+                    }
                 }
+            }
+            if reference.is_none() && !tag.eq_ignore_ascii_case("object") {
                 return;
             }
-        }
-        if tag.eq_ignore_ascii_case("object") && !text(reference) && media_object(el) {
-            report(el.name.span(), "a11y/object-name",
+            let fallback = text(attr(el, "aria-label")) || text(attr(el, "title"));
+            if fallback && !decorative {
+                return;
+            }
+            if let Some(Attribute::Static { value, .. }) = reference {
+                let labels = value.value();
+                if !labels.trim_ascii().is_empty() {
+                    let ids = ids.get_or_init(|| {
+                        let mut map = Sources::default();
+                        index(nodes, &mut map);
+                        map
+                    });
+                    if !fallback
+                        && labels
+                            .split_ascii_whitespace()
+                            .all(|id| ids.content.get(id) == Some(&LabelContent::Empty))
+                        && needs_label(el, &tag.to_ascii_lowercase(), wrapped, ids)
+                    {
+                        report(value.span(), "a11y/empty-label-reference",
+                        "aria-labelledby points only to empty text elements",
+                        "Add text to a referenced label or point to the text that names this element. Check the rendered name after loading (WCAG 1.3.1, 4.1.2).");
+                    } else if decorative
+                        && labels
+                            .split_ascii_whitespace()
+                            .any(|id| ids.content.get(id) == Some(&LabelContent::Text))
+                    {
+                        image_conflict(value.span(), report);
+                    }
+                    return;
+                }
+            }
+            if tag.eq_ignore_ascii_case("object") && !text(reference) && media_object(el) {
+                report(el.name.span(), "a11y/object-name",
                 "this object may embed media without an accessible name",
                 "Name the embedded media with aria-labelledby, aria-label or title. Check the loaded resource as well as its fallback (WCAG 1.1.1).");
-        }
-    });
-}
-
-fn hidden_by_style(el: &Element) -> bool {
-    match attr(el, "style") {
-        Some(Attribute::Static { value, .. }) => value
-            .value()
-            .to_ascii_lowercase()
-            .split(';')
-            .filter_map(|declaration| declaration.split_once(':'))
-            .any(|(key, val)| {
-                matches!(key.trim(), "display" | "visibility")
-                    && ["none", "hidden", "collapse"]
-                        .iter()
-                        .any(|v| val.trim_start().starts_with(v))
-            }),
-        _ => false,
-    }
+            }
+        },
+    );
 }
 
 fn walk(
     nodes: &[Node],
     target: Option<&Element>,
     in_label: bool,
+    parent: InlineVisibility,
     check: &mut impl FnMut(&Element, bool),
 ) {
     for node in nodes {
         match node {
-            Node::Fragment(children) => walk(children, target, in_label, check),
+            Node::Fragment(children) => walk(children, target, in_label, parent, check),
             Node::Element(el) => {
                 let tag = el.name.as_markup_str();
                 let label = tag.eq_ignore_ascii_case("label");
+                let visibility = parent.resolve(el);
                 // A separate HTML error already explains nested labels.
                 if (label && in_label)
                     || ["template", "script", "style", "noscript"]
                         .iter()
                         .any(|t| tag.eq_ignore_ascii_case(t))
-                    || hidden_by_style(el)
+                    || visibility == InlineVisibility::DisplayNone
                     || ["hidden", "inert"].iter().any(|key| {
                         matches!(
                             attr(el, key),
@@ -354,7 +396,8 @@ fn walk(
                 }
                 // A dynamic style or visibility flag on an outer page wrapper
                 // does not remove the need to name controls when shown.
-                if attr(el, "-a11y-ok").is_none()
+                if visibility == InlineVisibility::Visible
+                    && attr(el, "-a11y-ok").is_none()
                     && !["style", "hidden", "inert", "aria-hidden"]
                         .iter()
                         .any(|key| matches!(attr(el, key), Some(Attribute::Dynamic { .. })))
@@ -372,7 +415,7 @@ fn walk(
                 } else {
                     target
                 };
-                walk(&el.children, target, in_label || label, check);
+                walk(&el.children, target, in_label || label, visibility, check);
             }
             _ => {}
         }

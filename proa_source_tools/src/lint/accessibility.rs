@@ -7,7 +7,62 @@
 use super::{attr_name, Attribute, Element, Node};
 use proa_dsl::consolidate::accessibility::{editable, has_roving_option, Fieldset};
 use proc_macro2::Span;
+use quote::ToTokens;
 use std::collections::HashMap;
+use syn::Expr;
+
+/// [ARIA controls](https://www.w3.org/TR/wai-aria-1.2/#aria-controls)
+/// can name more than one ID. Keep literal IDs separate from Rust bindings
+/// with the same spelling. The latter are evidence of a shared reference,
+/// not proof that an ID will render.
+#[derive(Eq, PartialEq, Hash)]
+pub(super) enum ListboxId {
+    Literal(String),
+    Binding(String),
+}
+
+impl ListboxId {
+    pub(super) fn from_attribute(el: &Element, key: &str) -> Option<Self> {
+        let attr = el
+            .attrs
+            .iter()
+            .find(|attr| attr_name(attr).as_markup_str().eq_ignore_ascii_case(key))?;
+        match attr {
+            Attribute::Static { value, .. } => Some(Self::Literal(value.value())),
+            Attribute::Dynamic { value, .. } => {
+                let mut expr = value.as_ref();
+                // server_attr forwards the same value during SSR. Do not
+                // equate calls in general: new_id() can change each time.
+                if let Expr::Call(call) = expr {
+                    let Expr::Path(path) = call.func.as_ref() else {
+                        return None;
+                    };
+                    let segments = &path.path.segments;
+                    let forwards = match segments.len() {
+                        2 => segments[0].ident == "rsjs",
+                        3 => segments[0].ident == "proa" && segments[1].ident == "rsjs",
+                        _ => false,
+                    };
+                    if !forwards
+                        || segments.last()?.ident != "server_attr"
+                        || call.args.len() != 1
+                        || path.qself.is_some()
+                    {
+                        return None;
+                    }
+                    expr = call.args.first()?;
+                }
+                let mut base = expr;
+                while let Expr::Field(field) = base {
+                    base = &field.base;
+                }
+                matches!(base, Expr::Path(path) if path.path.get_ident().is_some())
+                    .then(|| Self::Binding(expr.to_token_stream().to_string()))
+            }
+            _ => None,
+        }
+    }
+}
 
 /// [WCAG 2.2 relative luminance](https://www.w3.org/TR/WCAG22/#dfn-relative-luminance)
 /// for opaque sRGB #RGB / #RRGGBB literals.
@@ -109,6 +164,7 @@ fn review_captions(el: &Element) -> bool {
 pub(super) struct ContentScope {
     hidden: bool,
     inert: bool,
+    inactive_control: bool,
     form: Fieldset,
     editable: bool,
 }
@@ -138,8 +194,20 @@ impl ContentScope {
                 tag.eq_ignore_ascii_case("fieldset") && present("disabled"),
             )
         };
+        // [Disabled fieldsets](https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#concept-fe-disabled)
+        // disable controls outside their first legend. The [contrast
+        // exception](https://www.w3.org/TR/WCAG22/#contrast-minimum) covers
+        // text inside the control, but not neighboring links or instructions.
+        let inactive_control = self.inactive_control
+            || ([
+                "button", "input", "select", "textarea", "option", "optgroup",
+            ]
+            .iter()
+            .any(|t| tag.eq_ignore_ascii_case(t))
+                && (form.controls_disabled() || present("disabled")));
         Self {
             form,
+            inactive_control,
             editable: !template && editable(el, self.editable),
             hidden: self.hidden || template || present("hidden"),
             inert: self.inert || present("inert"),
@@ -176,9 +244,12 @@ impl ContentScope {
             return;
         }
         if let Some(Attribute::Static { value, .. }) = attribute(el, "style") {
-            inline_style(el, &value.value(), |code, message, help| {
-                hint(value.span(), code, message, help)
-            });
+            inline_style(
+                el,
+                &value.value(),
+                self.inactive_control,
+                |code, message, help| hint(value.span(), code, message, help),
+            );
         }
     }
 }
@@ -237,11 +308,13 @@ fn review_spacing(style: &HashMap<&str, &str>, mut hint: impl FnMut(&'static str
 
 /// [SC 2.5.8](https://www.w3.org/TR/WCAG22/#target-size-minimum) has
 /// spacing, equivalent control, inline, user-agent and essential exceptions.
-fn inline_style(el: &Element, style: &str, mut hint: impl FnMut(&'static str, &str, &str)) {
-    if el.attrs.iter().any(|attr| {
-        let name = attr_name(attr).as_markup_str();
-        name.eq_ignore_ascii_case("disabled") || name.eq_ignore_ascii_case("class")
-    }) {
+fn inline_style(
+    el: &Element,
+    style: &str,
+    inactive: bool,
+    mut hint: impl FnMut(&'static str, &str, &str),
+) {
+    if attribute(el, "class").is_some() {
         return;
     }
     let css = style.to_ascii_lowercase();
@@ -282,14 +355,17 @@ fn inline_style(el: &Element, style: &str, mut hint: impl FnMut(&'static str, &s
         return;
     }
 
-    if el
+    let has_text = el
         .children
         .iter()
-        .any(|n| matches!(n, Node::Text(t) if !t.value().trim().is_empty()))
-    {
-        if has_spacing {
-            review_spacing(&declarations, &mut hint);
-        }
+        .any(|n| matches!(n, Node::Text(t) if !t.value().trim().is_empty()));
+    if has_text && has_spacing {
+        review_spacing(&declarations, &mut hint);
+    }
+    if inactive {
+        return;
+    }
+    if has_text {
         if let Some(minimum) = low_contrast(&declarations) {
             hint("a11y/text-contrast",
                 &format!("inline colors fall below {minimum}:1 contrast"),

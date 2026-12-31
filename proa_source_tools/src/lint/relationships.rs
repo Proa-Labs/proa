@@ -8,6 +8,7 @@
 //! Never turn an inferred missing relationship into a compiler error.
 
 use super::{attr_name, Attribute, Element, Node};
+use proa_dsl::consolidate::accessibility::InlineVisibility;
 use proc_macro2::Span;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -128,22 +129,20 @@ fn semantics(el: &Element, parent: Option<&str>) -> Semantics {
         let Some(css) = literal(style) else {
             return Unknown;
         };
-        let css = css.to_ascii_lowercase();
+        if InlineVisibility::Visible.resolve(el) != InlineVisibility::Visible {
+            return Deferred;
+        }
         for declaration in css.split(';') {
             let Some((property, value)) = declaration.split_once(':') else {
                 continue;
             };
-            if matches!(property.trim(), "display" | "visibility") {
-                let value = value.trim_start();
-                if ["none", "hidden", "collapse"]
-                    .iter()
-                    .any(|s| value.starts_with(s))
-                {
-                    return Deferred;
-                }
-                if value.contains('(') {
-                    return Unknown;
-                }
+            // A CSS variable can still change which roles are exposed.
+            let property = property.trim();
+            if value.contains('(')
+                && (property.eq_ignore_ascii_case("display")
+                    || property.eq_ignore_ascii_case("visibility"))
+            {
+                return Unknown;
             }
         }
     }
