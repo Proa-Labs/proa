@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.8](https://github.com/Proa-Labs/proa/compare/proa_macros-v0.4.7...proa_macros-v0.4.8) - 2027-01-01
+
+### Compatibility
+
+The macros ship with Proa 0.4.8. The syntax for HTML and Markdown templates
+is unchanged.
+
 ## [0.4.7](https://github.com/Proa-Labs/proa/compare/proa_macros-v0.4.6...proa_macros-v0.4.7) - 2026-12-31
 
 ### Other

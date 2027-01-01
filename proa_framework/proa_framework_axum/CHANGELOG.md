@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.8](https://github.com/Proa-Labs/proa/compare/proa_framework_axum-v0.4.7...proa_framework_axum-v0.4.8) - 2027-01-01
+
+### Choose how a Page reaches the reader
+
+A browser can show a loading message and replace it when the result
+arrives. Under `Accept: */*`, `curl` and recognized crawlers such as
+`Googlebot` now see the result in place. On `.page()`, `ChatGPT-User` and
+`Claude-User` can get the authored Markdown when the request allows it.
+Use `.page_html()` for HTML alone.
+
+```rust
+let routes = Router::new()
+    .page("/", CatalogPage)
+    .page("/products/{id}", ProductPage)
+    .layout(Shop);
+
+let app = FrameworkBuilder::new().with_routes(routes).try_build()?;
+```
+
+For a section that must also work with browser JavaScript off, call
+`.stream_in_order()` after registering the Pages. This applies to HTML
+document requests for those Pages. It leaves Markdown, shared-layout
+visits and ordinary Axum handlers alone.
+
+Use `.with_routes()` for a router containing Pages, ordinary handlers or
+both. The existing `.with_dynamic_routes()` spelling still works. Custom
+`PageRoutes` implementations do not need to add `stream_in_order`. The
+option is available to Axum routers and types that can convert to and
+from them.
+
 ## [0.4.7](https://github.com/Proa-Labs/proa/compare/proa_framework_axum-v0.4.6...proa_framework_axum-v0.4.7) - 2026-12-31
 
 ### Other
