@@ -42,6 +42,38 @@ fn check_estimates(headers: &HeaderMap, page: &proa_docs::DocPage) {
     }
 }
 
+fn check_article_boundary(html: &str, page: &proa_docs::DocPage) {
+    let path = page.route_path;
+    let start = "<!--email_off-->";
+    let end = "<!--/email_off-->";
+    assert_eq!(html.matches(start).count(), 1, "{path}");
+    assert_eq!(html.matches(end).count(), 1, "{path}");
+    let (_, rest) = html.split_once(start).unwrap();
+    let (article, _) = rest.split_once(end).unwrap();
+    assert_eq!(article, page.article_html, "{path}");
+}
+
+#[tokio::test]
+async fn install_commands_are_protected_in_html_for_clients_without_javascript() {
+    let app = crate::app();
+    for path in [
+        "/docs/framework/page-router",
+        "/docs/framework/data-loading",
+        "/docs/api",
+    ] {
+        let page = docs::docs().page_for_path(path).unwrap();
+        for agent in ["curl/8.0", "GPTBot/1.4"] {
+            let response = get(&app, path, "*/*", agent).await;
+            assert_eq!(response.status(), StatusCode::OK, "{path} {agent}");
+            assert_eq!(
+                response.headers()[header::CONTENT_TYPE],
+                "text/html; charset=utf-8"
+            );
+            check_article_boundary(&text(response).await, page);
+        }
+    }
+}
+
 #[tokio::test]
 async fn every_compiled_page_keeps_its_public_urls_body_and_token_counts() {
     let app = crate::app();
@@ -55,6 +87,12 @@ async fn every_compiled_page_keeps_its_public_urls_body_and_token_counts() {
             .starts_with(&format!("<{}>;", page.markdown_path)));
         check_estimates(response.headers(), page);
         let html = text(response).await;
+        if docs::docs().page_for_path(page.route_path).is_some() {
+            check_article_boundary(&html, page);
+        } else {
+            assert!(!html.contains("<!--email_off-->"), "{}", page.route_path);
+            assert!(!html.contains("<!--/email_off-->"), "{}", page.route_path);
+        }
         assert_eq!(html.matches("<title>").count(), 1, "{}", page.route_path);
         assert_eq!(
             html.matches("rel=\"canonical\"").count(),
@@ -203,7 +241,7 @@ async fn layout_visits_reuse_only_the_contents_of_both_sidebar_wrappers() {
         let payload: serde_json::Value = serde_json::from_str(&text(response).await).unwrap();
         assert_eq!(payload["title"], page.title);
         let html = payload["html"].as_str().unwrap();
-        assert!(html.contains(page.article_html));
+        check_article_boundary(html, page);
         assert!(html.contains(&format!(
             r#"data-docs-markdown-src="{}""#,
             page.markdown_path
@@ -222,16 +260,24 @@ async fn layout_visits_reuse_only_the_contents_of_both_sidebar_wrappers() {
             .published()
             .get(rsjs::manifest::RUNTIME_PATH)
             .unwrap();
-        let script = format!(r#"<script type="module" src="/{}""#, runtime.path);
+        let has_runtime = |markup: &str| {
+            markup
+                .split(r#"<script type="module" src="/"#)
+                .skip(1)
+                .any(|src| {
+                    src.split_once('"')
+                        .is_some_and(|(url, _)| url == runtime.path.as_ref())
+                })
+        };
         if client == "layout" {
             let assets = payload["assets"].as_str().unwrap();
-            assert!(assets.contains(&script));
-            assert!(!html.contains(&script));
+            assert!(has_runtime(assets));
+            assert!(!has_runtime(html));
             assert!(!assets.contains("data-proa-navigation"));
             assert!(html.contains("data-proa-navigation"));
         } else {
             assert!(payload.get("assets").is_none());
-            assert!(html.contains(&script));
+            assert!(has_runtime(html));
         }
     }
 }

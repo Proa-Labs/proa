@@ -30,7 +30,15 @@ pub(super) struct DocsArticleContent {
 
 impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for DocsArticleContent {
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
-        StaticRaw(self.page.article_html).render(cx)
+        // Cloudflare mistakes package versions like axum@0.8 for email addresses.
+        // Limit its opt-out to the compiled article so readers need no decoder.
+        // https://developers.cloudflare.com/waf/tools/scrape-shield/email-address-obfuscation/
+        html_sync! {
+            {StaticRaw("<!--email_off-->")}
+            {StaticRaw(self.page.article_html)}
+            {StaticRaw("<!--/email_off-->")}
+        }
+        .render(cx)
     }
 }
 
