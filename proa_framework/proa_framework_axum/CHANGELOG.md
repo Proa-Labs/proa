@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.8](https://github.com/Proa-Labs/proa/compare/proa_framework_axum-v0.4.7...proa_framework_axum-v0.4.8) - 2027-01-01
+
+### Fixed
+
+- *(axum)* keep streaming optional for existing PageRoutes implementations
+
+### Other
+
+- Use FrameworkBuilder::with_routes in CLI starters and examples
+- Choose Suspense delivery on Page routes with shared layouts
+- Schedule Suspense siblings concurrently for in-order HTML
+
 ## [0.4.7](https://github.com/Proa-Labs/proa/compare/proa_framework_axum-v0.4.6...proa_framework_axum-v0.4.7) - 2026-12-31
 
 ### Other
