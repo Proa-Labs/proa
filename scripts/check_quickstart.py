@@ -37,6 +37,17 @@ def home_source(project: Path) -> Path:
     return app if app.exists() else project / "src/pages/home.rs"
 
 
+def install_documented_test(project: Path) -> None:
+    # Older CLI versions supported by the scheduled check predate app::router.
+    if home_source(project).parent.name != "app":
+        return
+    guide = (ROOT / "proa_marketing/src/docs/guides/testing.mdx").read_text(encoding="utf-8")
+    (source,) = re.findall(r'^```rust filename="tests/home\.rs"\n(.*?)^```[ \t]*$', guide, re.M | re.S)
+    # Keep the generated suite intact. The normal linked test run picks up both.
+    with (project / "tests/home.rs").open("x", encoding="utf-8") as target:
+        target.write(source)
+
+
 def apply_documented_edits(project: Path, guide: str, cli: Path,
                            environment: dict[str, str]) -> dict[str, str]:
     setup = guide.split("## 2. Create A Site\n", 1)[1].split("## 3. Run The Server", 1)[0]
@@ -179,6 +190,7 @@ def main() -> None:
     run([str(cli), "new", "site", str(project), "--yes", "--no-git", "--offline"], work, environment)
     guide = (ROOT / "proa_marketing/src/docs/index.mdx").read_text(encoding="utf-8")
     copy = apply_documented_edits(project, guide, cli, environment)
+    install_documented_test(project)
     for command in (["fmt", "--check", "--verify", "src"], ["lint", "src", "--deny", "warnings"],
                     ["site", "check"]):
         run([str(cli), *command], project, environment)
