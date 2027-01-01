@@ -9,9 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.3.8](https://github.com/Proa-Labs/proa/compare/proa_docs-v0.3.7...proa_docs-v0.3.8) - 2027-01-01
 
-### Other
+### Compatibility
 
-- updated the following local packages: proa_core, proa_macros
+Uses `proa_core` and `proa_macros` 0.4.8. Existing documentation pages need
+no changes.
 
 ## [0.3.7](https://github.com/Proa-Labs/proa/compare/proa_docs-v0.3.6...proa_docs-v0.3.7) - 2026-12-31
 

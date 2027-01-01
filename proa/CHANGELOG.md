@@ -7,6 +7,35 @@ with exceptions to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) ca
 
 ## [Unreleased]
 
+## [0.4.8](https://github.com/Proa-Labs/proa/compare/proa-v0.4.7...proa-v0.4.8) - 2027-01-01
+
+### Read streamed pages without running JavaScript
+
+A product page might show `Loading price` while it waits for a database.
+A browser can replace that message when the price arrives. A reader like
+`curl` cannot run the replacement script. It now gets the actual price
+where the placeholder would have been.
+
+```rust
+let routes = Router::new()
+    .page("/", CatalogPage)
+    .page("/products/{id}", ProductPage)
+    .layout(Shop);
+
+let app = FrameworkBuilder::new().with_routes(routes).try_build()?;
+```
+
+Existing Page routes pick the delivery mode automatically. With
+`Accept: */*`, browsers can show sections as they finish, while `curl` and
+recognized crawlers such as `GPTBot` get HTML in document order. Independent
+Suspense sections can load concurrently in either mode. A request for
+`text/markdown` still gets the Markdown you wrote for `.page()`.
+
+To deliver HTML in document order even to browsers with JavaScript off,
+add `.stream_in_order()` after `.layout(Shop)` for those routes. This does
+not change Markdown or shared-layout visits. Existing `.with_dynamic_routes()`
+calls and custom `PageRoutes` implementations continue to work.
+
 ## [0.4.7](https://github.com/Proa-Labs/proa/compare/proa-v0.4.6...proa-v0.4.7) - 2026-12-31
 
 ### A collapsed button now announces its state

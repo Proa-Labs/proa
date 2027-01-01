@@ -9,9 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.4.8](https://github.com/Proa-Labs/proa/compare/proa_core-v0.4.7...proa_core-v0.4.8) - 2027-01-01
 
-### Other
+### Streaming
 
-- Schedule Suspense siblings concurrently for in-order HTML
+The renderer can give each Suspense section its own position in an
+ordered stream. Later sections can start work while an earlier one is
+waiting. Existing render components need no changes.
 
 ## [0.4.7](https://github.com/Proa-Labs/proa/compare/proa_core-v0.4.6...proa_core-v0.4.7) - 2026-12-31
 

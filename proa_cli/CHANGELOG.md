@@ -9,15 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.2.8](https://github.com/Proa-Labs/proa/compare/proa-cli-v0.2.7...proa-cli-v0.2.8) - 2027-01-01
 
-### Fixed
+### Start a site with the new router
 
-- *(cli)* keep one keyboard scroll area for ORIGIN at 400% zoom
-- *(cli)* keep ORIGIN routes keyboard accessible and report clipboard results
-- *(cli)* name the ORIGIN dialog and keep keyboard controls in view
+All five starters target Proa 0.4.8. The generated `src/app/mod.rs` passes
+the router to `FrameworkBuilder` with `.with_routes(router)`. Apps that
+already use `.with_dynamic_routes(router)` can keep it.
 
-### Other
+```sh
+proa new site storefront --template minimal
+```
 
-- Use FrameworkBuilder::with_routes in CLI starters and examples
+### Use the ORIGIN starter with a keyboard
+
+The Markdown dialog has an accessible name. Its controls stay reachable
+at high zoom, with one scroll area at 400%. Copying Markdown or a command
+reports success or explains how to copy it manually.
 
 ## [0.2.7](https://github.com/Proa-Labs/proa/compare/proa-cli-v0.2.6...proa-cli-v0.2.7) - 2026-12-31
 
