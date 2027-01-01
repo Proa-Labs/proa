@@ -184,6 +184,22 @@ pub(crate) fn stream_factory(
 
 #[derive(Default)]
 pub(crate) struct BufferedHead(Arc<std::sync::Mutex<Vec<Bytes>>>);
+
+// Managed head publication supplies the prefix. A layout visit can retain
+// ordered Suspense chunks in the same queue until finish appends the tail.
+impl proa_core::StreamChunkFlusher for BufferedHead {
+    fn flush_chunk(&self, chunk: Vec<u8>) -> Result<(), proa_core::WriteError> {
+        self.0.lock().unwrap().push(Bytes::from(chunk));
+        Ok(())
+    }
+}
+
+impl proa_core::SendStreamChunkFlusher for BufferedHead {
+    fn flush_chunk(&self, chunk: Vec<u8>) -> Result<(), proa_core::WriteError> {
+        proa_core::StreamChunkFlusher::flush_chunk(self, chunk)
+    }
+}
+
 impl BufferedHead {
     pub fn finish(self, tail: proa_core::RenderBuffer) -> Result<Vec<u8>, proa_core::WriteError> {
         use proa_core::WriteBuf;
