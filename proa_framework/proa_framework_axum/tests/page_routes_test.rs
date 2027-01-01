@@ -1858,6 +1858,57 @@ async fn layout_pages_respect_accept_across_field_lines() {
     }
 }
 
+// A route inventory implements the original PageRoutes API without owning an
+// Axum router. Adding a streaming option must not make that implementation fail.
+#[tokio::test]
+async fn page_registration_works_with_and_without_an_http_transport() {
+    #[derive(Default)]
+    struct Inventory(Vec<String>);
+
+    impl<S: PageState> PageRoutes<S> for Inventory {
+        fn page<F, Args, Kind, Md: 'static>(mut self, path: &str, _: F) -> Self
+        where
+            F: proa_framework_axum::PageSource<S::Loader, Args, Kind>,
+            F::Page: proa_framework_axum::MarkdownPage<S::Loader, Md>,
+            Args: FromRequestParts<S> + Send + 'static,
+        {
+            self.0.push(path.into());
+            self
+        }
+
+        fn page_html<F, Args, Kind>(mut self, path: &str, _: F) -> Self {
+            self.0.push(path.into());
+            self
+        }
+
+        fn layout<F, Args>(self, _: F) -> Self {
+            self
+        }
+
+        fn without_layout_navigation(self) -> Self {
+            self
+        }
+
+        fn document<F, Args>(self, _: F) -> Self {
+            self
+        }
+    }
+
+    fn register<R: PageRoutes<()>>(routes: R) -> R {
+        routes
+            .page("/", Leaf("Home"))
+            .page_html("/settings", Leaf("Settings"))
+            .layout(Inner)
+    }
+
+    let Inventory(paths) = register(Inventory::default());
+    assert_eq!(paths, ["/", "/settings"]);
+    let server = app(register(Router::new()).stream_in_order());
+    for path in paths {
+        assert_eq!(html(&server, &path).await.0, 200);
+    }
+}
+
 #[tokio::test]
 async fn layout_pages_can_require_ordered_html_for_one_section() {
     let routes = Router::new()
