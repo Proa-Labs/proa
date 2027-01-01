@@ -18,6 +18,9 @@ importers:
       '@orama/stemmers':
         specifier: 3.1.18
         version: 3.1.18
+      axe-core:
+        specifier: 4.14.1
+        version: 4.14.1
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
@@ -188,6 +191,10 @@ packages:
     resolution: {integrity: sha512-xXs5fpiUvBs4jJZtnayJmUSomdxxiwwwvTbAzPHSyI6geLM7bxXHgpVlYz4JeMBycHX8bHF7j9m7F35BxhuZ8g==}
     engines: {node: '>= 20.0.0'}
 
+  axe-core@4.14.1:
+    resolution: {integrity: sha512-FHfa+lmNjQZfJz1q8wKqIDwC6DExcHt/pkjNQb09a3NPjCKg2rhu5qb2S4r76ASyFNNtuFooJpZe37OgudVGtQ==}
+    engines: {node: '>=4'}
+
   esbuild@0.28.2:
     resolution: {integrity: sha512-HKVLS8dvII+xoKW9kmqxbRKrnWEXfJJr/FZhhJmiqIB0e053QNYFqOBouTMO/k5sID4MvCiUCvv8b9M4h32wIA==}
     engines: {node: '>=18'}
@@ -291,6 +298,8 @@ snapshots:
   '@orama/orama@3.1.18': {}
 
   '@orama/stemmers@3.1.18': {}
+
+  axe-core@4.14.1: {}
 
   esbuild@0.28.2:
     optionalDependencies:

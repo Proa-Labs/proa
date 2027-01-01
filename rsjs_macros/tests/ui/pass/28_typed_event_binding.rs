@@ -36,7 +36,7 @@ impl<L: proa_core::DataLoader, B: WriteBuf> WebRenderSync<L, B> for TypedEvents 
                 on_document_click={on_document_click()}
                 on_window_resize={on_window_resize()}
             >
-                <input ref={input} on_input={on_input()} />
+                <input aria-label="Text" ref={input} on_input={on_input()} />
                 <button on_click={on_click(7_u32)}>"Save"</button>
                 <span>{value.get()}</span>
                 <span>{aria_label.get()}</span>

@@ -218,35 +218,35 @@ impl<L: ::proa_core::DataLoader, B: WriteBuf> WebRenderSync<L, B> for HomeTopBar
                             <span class="text-[30px] font-semibold leading-none tracking-[-0.02em]">"airbnb"</span>
                         </a>
 
-                        <nav class="hidden md:flex items-center justify-center gap-8 lg:gap-10" role="tablist" aria-label="Search modes">
-                            <button class="home-mode-tab active" type="button">
+                        <ul class="hidden md:flex items-center justify-center gap-8 lg:gap-10" aria-label="Search modes">
+                            <li class="home-mode-tab active" aria-current="true">
                                 <span class="home-mode-icon">
                                     <img src={HOUSE_POSTER} alt="" class="home-mode-media" loading="eager" fetchpriority="low"/>
                                 </span>
                                 <span>"Homes"</span>
-                            </button>
-                            <button class="home-mode-tab" type="button">
+                            </li>
+                            <li class="home-mode-tab">
                                 <span class="home-mode-icon relative">
                                     <img src={BALLOON_POSTER} alt="" class="home-mode-media" loading="eager" fetchpriority="low"/>
                                     <span class="home-mode-badge">"NEW"</span>
                                 </span>
                                 <span>"Experiences"</span>
-                            </button>
-                            <button class="home-mode-tab" type="button">
+                            </li>
+                            <li class="home-mode-tab">
                                 <span class="home-mode-icon relative">
                                     <img src={SERVICE_POSTER} alt="" class="home-mode-media" loading="eager" fetchpriority="low"/>
                                     <span class="home-mode-badge">"NEW"</span>
                                 </span>
                                 <span>"Services"</span>
-                            </button>
-                        </nav>
+                            </li>
+                        </ul>
 
                         <div class="flex items-center justify-end gap-2 md:gap-3">
                             <a href="/showcase/airbnb/proa" class="hidden rounded-full px-4 py-3 text-sm font-semibold hover:bg-[var(--air-soft)] lg:block">"Become a host"</a>
                             <button class="hidden md:flex h-10 w-10 items-center justify-center rounded-full hover:bg-[var(--air-soft)]" aria-label="Language">
                                 {StaticRaw(shared::GLOBE_SVG)}
                             </button>
-                            <button class="air-search-pill flex items-center gap-3 rounded-full border border-[var(--air-line)] bg-white pl-3 pr-2.5 py-1.5">
+                            <button aria-label="Account menu" class="air-search-pill flex items-center gap-3 rounded-full border border-[var(--air-line)] bg-white pl-3 pr-2.5 py-1.5">
                                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><line x1="6" y1="9" x2="26" y2="9"/><line x1="6" y1="16" x2="26" y2="16"/><line x1="6" y1="23" x2="26" y2="23"/></svg>
                                 <div class="flex h-8 w-8 items-center justify-center rounded-full bg-[#6A6A6A] text-white">
                                     <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12 12c2.209 0 4-1.791 4-4S14.209 4 12 4s-4 1.791-4 4 1.791 4 4 4zm0 2c-2.673 0-8 1.327-8 3.963V20h16v-2.037C20 15.327 14.673 14 12 14z"/></svg>
@@ -359,14 +359,14 @@ impl<L: ::proa_core::DataLoader, B: WriteBuf> WebRenderSync<L, B> for RailCard {
                 let price = listing.price_per_night * 2;
                 WebRenderSync::render(
                     html_sync! {
-                    <a href="/showcase/airbnb/proa/listing" class="home-rail-card group">
+                    <div class="home-rail-card group">
                         <div class="air-card-image relative aspect-[1.03/1] bg-[var(--air-soft)]">
                             <img src={listing.image} alt={listing.title} class="h-full w-full object-cover" loading="lazy" fetchpriority="low"/>
                             <span class="absolute left-3 top-3 rounded-full bg-white/95 px-3 py-1 text-xs font-semibold text-[#222] shadow-sm">"Guest favorite"</span>
-                            <button class="heart-btn absolute right-3 top-3" aria-label="Save to favorites">{StaticRaw(shared::HEART_SVG)}</button>
+                            <button class="heart-btn absolute right-3 top-3" aria-label="Save to favorites" aria-pressed="false">{StaticRaw(shared::HEART_SVG)}</button>
                         </div>
                         <div class="mt-3">
-                            <p class="truncate text-[17px] font-medium leading-5 text-[#222]">{listing.title}</p>
+                            <p class="truncate text-[17px] font-medium leading-5 text-[#222]"><a href="/showcase/airbnb/proa/listing" class="air-card-link">{listing.title}</a></p>
                             <p class="mt-1 text-[15px] leading-5 text-[var(--air-muted)]">{listing.property_type}</p>
                             <p class="flex items-center gap-1 text-[15px] leading-5 text-[var(--air-muted)]">
                                 <span>"$"{price}" for 2 nights"</span>
@@ -374,7 +374,7 @@ impl<L: ::proa_core::DataLoader, B: WriteBuf> WebRenderSync<L, B> for RailCard {
                                 <span>{listing.rating}</span>
                             </p>
                         </div>
-                    </a>
+                    </div>
                     },
                     cx,
                 )
@@ -383,14 +383,14 @@ impl<L: ::proa_core::DataLoader, B: WriteBuf> WebRenderSync<L, B> for RailCard {
                 let price = listing.price_per_night / 2 + 42;
                 WebRenderSync::render(
                     html_sync! {
-                    <a href="/showcase/airbnb/proa/search" class="home-rail-card group">
+                    <div class="home-rail-card group">
                         <div class="air-card-image relative aspect-[1.03/1] bg-[var(--air-soft)]">
                             <img src={listing.image} alt={listing.title} class="h-full w-full object-cover" loading="lazy" fetchpriority="low"/>
                             <span class="absolute left-3 top-3 rounded-full bg-white/95 px-3 py-1 text-xs font-semibold text-[#222] shadow-sm">"Most loved"</span>
-                            <button class="heart-btn absolute right-3 top-3" aria-label="Save to favorites">{StaticRaw(shared::HEART_SVG)}</button>
+                            <button class="heart-btn absolute right-3 top-3" aria-label="Save to favorites" aria-pressed="false">{StaticRaw(shared::HEART_SVG)}</button>
                         </div>
                         <div class="mt-3">
-                            <p class="truncate text-[17px] font-medium leading-5 text-[#222]">"Design walk inspired by "{listing.location}</p>
+                            <p class="truncate text-[17px] font-medium leading-5 text-[#222]"><a href="/showcase/airbnb/proa/search" class="air-card-link">"Design walk inspired by "{listing.location}</a></p>
                             <p class="mt-1 text-[15px] leading-5 text-[var(--air-muted)]">"Hosted experience"</p>
                             <p class="flex items-center gap-1 text-[15px] leading-5 text-[var(--air-muted)]">
                                 <span>"From $"{price}" per guest"</span>
@@ -398,7 +398,7 @@ impl<L: ::proa_core::DataLoader, B: WriteBuf> WebRenderSync<L, B> for RailCard {
                                 <span>"4.95"</span>
                             </p>
                         </div>
-                    </a>
+                    </div>
                     },
                     cx,
                 )
@@ -407,14 +407,14 @@ impl<L: ::proa_core::DataLoader, B: WriteBuf> WebRenderSync<L, B> for RailCard {
                 let price = listing.price_per_night / 2 + 65;
                 WebRenderSync::render(
                     html_sync! {
-                    <a href="/showcase/airbnb/proa/search" class="home-rail-card group">
+                    <div class="home-rail-card group">
                         <div class="air-card-image relative aspect-[1.03/1] bg-[var(--air-soft)]">
                             <img src={listing.image} alt={listing.title} class="h-full w-full object-cover" loading="lazy" fetchpriority="low"/>
                             <span class="absolute left-3 top-3 rounded-full bg-white/95 px-3 py-1 text-xs font-semibold text-[#222] shadow-sm">"Top rated"</span>
-                            <button class="heart-btn absolute right-3 top-3" aria-label="Save to favorites">{StaticRaw(shared::HEART_SVG)}</button>
+                            <button class="heart-btn absolute right-3 top-3" aria-label="Save to favorites" aria-pressed="false">{StaticRaw(shared::HEART_SVG)}</button>
                         </div>
                         <div class="mt-3">
-                            <p class="truncate text-[17px] font-medium leading-5 text-[#222]">"Private service for "{listing.title}</p>
+                            <p class="truncate text-[17px] font-medium leading-5 text-[#222]"><a href="/showcase/airbnb/proa/search" class="air-card-link">"Private service for "{listing.title}</a></p>
                             <p class="mt-1 text-[15px] leading-5 text-[var(--air-muted)]">"Professional service"</p>
                             <p class="flex items-center gap-1 text-[15px] leading-5 text-[var(--air-muted)]">
                                 <span>"From $"{price}" per visit"</span>
@@ -422,7 +422,7 @@ impl<L: ::proa_core::DataLoader, B: WriteBuf> WebRenderSync<L, B> for RailCard {
                                 <span>"5.0"</span>
                             </p>
                         </div>
-                    </a>
+                    </div>
                     },
                     cx,
                 )
@@ -643,6 +643,28 @@ mod tests {
                 Ok(())
             })
         }
+    }
+
+    #[test]
+    fn static_search_modes_describe_the_current_mode_without_promising_tabs() {
+        let page = render_sync();
+        let header = page.split_once("</header>").unwrap().0;
+        assert!(!header.contains("role=\"tablist\""));
+        let modes = header
+            .split_once("<ul ")
+            .unwrap()
+            .1
+            .split_once("</ul>")
+            .unwrap()
+            .0;
+        assert_eq!(modes.matches("<li ").count(), 3);
+        assert_eq!(modes.matches("aria-current=\"true\"").count(), 1);
+        let current = modes
+            .split("<li ")
+            .find(|item| item.contains("aria-current=\"true\""))
+            .unwrap();
+        assert!(current.contains("class=\"home-mode-tab active\""));
+        assert!(!modes.contains("<button"));
     }
 
     #[test]

@@ -14,7 +14,7 @@ reaches the browser.
 
 ```rust check="signals_counter" filename="src/components/counter.rs"
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
-use rsjs::{event_handler, rsjs, signal};
+use proa::rsjs::{self, event_handler, rsjs, signal};
 
 pub struct Counter;
 

@@ -38,7 +38,21 @@ proa = { version = "0.4", features = ["axum"] }
 
 Import common types and macros from `proa::`, loaders from `proa::stream`, and
 Axum integration from `proa::axum`. Enable `actions` for action data and derives.
-RSJS and build-time font dependencies retain their own package versions.
+Proa includes RSJS by default. Import the items your island uses from
+`proa::rsjs`. For example, an island that uses `#[rsjs]`, `signal(...)` and
+`rsjs::event_handler(...)` needs this import.
+
+```rust
+use proa::rsjs::{self, rsjs, signal};
+```
+
+The `self` entry brings the module into scope for `rsjs::` paths. In a nested
+module that only uses qualified paths like `#[rsjs::client]`, add
+`use proa::rsjs;` inside that module. After migrating every module, remove
+the direct `rsjs` dependency and run `proa check`. If you disabled Proa's
+default features, enable its `rsjs` feature first.
+
+Build-time font dependencies retain their own package versions.
 Direct implementation-crate dependencies remain supported for advanced uses.
 
 The [Page router](/docs/framework/layouts-and-pages#how-the-router-assigns-roles)

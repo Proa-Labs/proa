@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.4](https://github.com/Proa-Labs/proa/compare/proa_dsl-v0.2.3...proa_dsl-v0.2.4) - 2026-12-31
+
+### Other
+
+- Refine accessibility checks for shared IDs, image names and disabled controls
+- Recognize native listbox options and check hover actions on media players
+- Respect inline CSS and native option tab stops in keyboard checks
+- Match wrapping labels to their actual controls and catch unnamed icons
+- Catch competing table header IDs and report cycles independently of scope
+- Preserve keyboard handling through grouped option labels
+- Recognize generated options and share keyboard checks on option labels
+- Require a visible focus target when a list handles keys for its options
+- Share focus checks for hidden controls, editors and listbox options
+- Distinguish combobox values and decorative icons from accessible names
+- Catch nested Tab stops and flag mouse-only actions and unreachable keys
+- Check image button alternatives and flag empty label references
+- Keep glyphs and alignment marks in MathML when detecting page titles
+- Respect ordered role fallbacks when checking tables and header cells
+- Keep text-only fallback content out of page title inference
+- Check table header references, scope and simple column associations
+- Check page and passage language tags offline and flag missing page titles
+- Clarify published and draft ARIA guidance for explicit form and table roles
+- Check ARIA roles, names and states and label the showcase panels
+- Flag zoom restrictions, reading deadlines and media without usable controls
+- Show Proa diagnostics at the offending source and preserve multiple template errors
+- Respect delegated keyboard controls and let readers skip repeated navigation
+- Check editor and fieldset focus correctly and link the accessibility standards
+- Catch unnamed controls and keyboard gaps in Proa templates
+- Clear workspace and starter Clippy warnings and enforce both feature sets in CI
+
 ## [0.2.3](https://github.com/Proa-Labs/proa/compare/proa_dsl-v0.2.2...proa_dsl-v0.2.3) - 2026-12-25
 
 ### Breaking changes

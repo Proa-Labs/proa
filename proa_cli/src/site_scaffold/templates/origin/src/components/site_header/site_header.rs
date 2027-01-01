@@ -1,8 +1,8 @@
 // Copyright Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+use proa::rsjs::{self, rsjs};
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
-use rsjs::{rsjs, signal};
 
 use super::recipe::base;
 
@@ -102,6 +102,8 @@ impl<L: DataLoader> proa::WebRender<L> for HeaderToolsBoundary {
     }
 }
 
+const MARKDOWN_TITLE_ID: &str = "md-overlay--title";
+
 /// Header tools: the markdown overlay is the vendored proa-ui Dialog (the
 /// runtime in proa-free.js handles open, close, focus, and escape) and the
 /// theme switch is the vendored ThemeToggle. The document body is optional:
@@ -123,10 +125,11 @@ impl<L: DataLoader> WebRenderSync<L> for HeaderTools {
                         default_open: false,
                         id: Some("md-overlay"),
                         trigger: Some(crate::components::DialogTrigger {
-                            class: Some("hv-bg-ink gap-[8px]! border-0! rounded-none! shadow-none! h-auto! [font-family:inherit] bg-brand! text-bg! hover:text-bg! font-semibold! text-[10px]! tracking-[0.12em] uppercase py-[4px]! px-[10px]!"),
+                            class: Some("hover:bg-ink! gap-[8px]! border-0! rounded-none! shadow-none! h-auto! [font-family:inherit] bg-brand! text-bg! hover:text-bg! font-semibold! text-[10px]! tracking-[0.12em] uppercase py-[4px]! px-[10px]!"),
                             children: Some("Markdown"),
                         }),
                         content: Some(crate::components::DialogContent {
+                            labelled_by: Some(MARKDOWN_TITLE_ID),
                             size: None,
                             class: Some("w-[min(1040px,calc(100vw_-_44px))]! max-w-none! gap-0! rounded-none! bg-bg2! border-line-strong! text-ink p-0!"),
                             show_close: false,
@@ -149,6 +152,10 @@ impl<L: DataLoader> WebRenderSync<L> for HeaderTools {
 
 /// The overlay's body: header row with the GET link and close, then either
 /// the markdown document or a loading note while the dossier streams.
+///
+/// Keep all actions and the scroll area in sequential focus order even
+/// when WebKit skips native controls. The modal cycles between the first
+/// and last stops ([WCAG 2.2 SC 2.1.1](https://www.w3.org/WAI/WCAG22/Understanding/keyboard.html)).
 struct MarkdownOverlayBody {
     md_route: String,
     document: Option<(String, String)>,
@@ -162,14 +169,19 @@ impl<L: DataLoader> WebRenderSync<L> for MarkdownOverlayBody {
         };
         WebRenderSync::render(
             proa::html_sync! {
-                <div>
-                    <div class="flex items-center justify-between gap-[20px] py-[13px] px-[18px] border-b border-line">
-                        <div class="flex items-baseline gap-[16px]">
-                            <span class="text-[10px] tracking-[0.18em] text-ink4 uppercase">
+                <div data-md-panel>
+                    <div class="flex flex-wrap items-center justify-between gap-[10px] py-[13px] px-[18px] border-b border-line">
+                        <div class="flex flex-wrap items-baseline gap-x-[16px] gap-y-[4px]">
+                            <h2
+                                id={MARKDOWN_TITLE_ID}
+                                data-dialog-title
+                                class="text-[10px] tracking-[0.18em] text-ink4 uppercase"
+                            >
                                 "Machine-readable version"
-                            </span>
+                            </h2>
                             <a
                                 href={self.md_route.as_str()}
+                                tabindex="0"
                                 target="_blank"
                                 rel="noopener"
                                 class="hv-cyan text-[13px] text-brand"
@@ -178,19 +190,29 @@ impl<L: DataLoader> WebRenderSync<L> for MarkdownOverlayBody {
                                 {self.md_route.as_str()}
                             </a>
                         </div>
-                        <div class="flex items-center gap-[10px] text-[10px] tracking-[0.14em] uppercase">
+                        <div class="flex flex-wrap items-center gap-[10px] text-[10px] tracking-[0.14em] uppercase">
                             <span class="text-ink4">{md_bytes}</span>
                             {md_text.map(|text| CopyMarkdown {
                                 // proa-perf-ok: seeds the island's clipboard signal once per request.
                                 md_text: text.to_string(),
                             })}
-                            {crate::components::DialogClose {
-                                class: Some("hv-bg-red bg-ink border-0 [font-family:inherit] text-bg py-[5px] px-[12px] font-semibold text-[10px] tracking-[0.14em] uppercase"),
-                                children: Some("Close"),
+                            {crate::components::DialogCloseButton {
+                                class: Some("hover:bg-red! bg-ink! border-0! rounded-none! h-auto! [font-family:inherit] text-bg! py-[5px]! px-[12px]! font-semibold text-[10px]! tracking-[0.14em] uppercase"),
+                                ..crate::components::DialogCloseButton::text("Close")
                             }}
                         </div>
                     </div>
-                    <div class="overflow-y-auto max-h-[calc(100vh_-_240px)] pt-[24px] px-[26px] pb-[40px]">
+                    <span
+                        role="status"
+                        data-md-status
+                        class="min-h-[1.5em] px-[18px] text-[11px] text-ink2"
+                    ></span>
+                    <div
+                        role="region"
+                        aria-label="Markdown source"
+                        tabindex="0"
+                        class="overflow-y-auto pt-[8px] px-[26px] pb-[40px]"
+                    >
                         {match md_text {
                             Some(text) => proa::html_sync! {
                                 <pre
@@ -203,14 +225,14 @@ impl<L: DataLoader> WebRenderSync<L> for MarkdownOverlayBody {
                             None => proa::html_sync! {
                                 <pre
                                     data-md-text
-                                    class="m-0 font-mono text-[12px] leading-[1.75] text-ink4 whitespace-pre-wrap animate-[org-pulse_1.6s_ease-in-out_infinite]"
+                                    class="m-0 font-mono text-[12px] leading-[1.75] text-ink4 whitespace-pre-wrap"
                                 >
                                     "Rendering the markdown document…"
                                 </pre>
                             },
                         }}
                     </div>
-                    <div class="flex items-center gap-[20px] py-[11px] px-[18px] border-t border-line text-[10px] tracking-[0.1em] text-ink4 uppercase">
+                    <div class="flex flex-wrap items-center gap-x-[20px] py-[11px] px-[18px] border-t border-line text-[10px] tracking-[0.1em] text-ink4 uppercase">
                         <span>"Same components, text output"</span>
                         <span class="text-cyan">"0 KB client javascript"</span>
                         <span>"one render pass, no scraper"</span>
@@ -222,7 +244,9 @@ impl<L: DataLoader> WebRenderSync<L> for MarkdownOverlayBody {
     }
 }
 
-/// Clipboard needs a typed browser API, so the copy button stays an island.
+/// The island supplies the Markdown verbatim. The dialog keeps a status
+/// region mounted to announce the result without moving keyboard focus
+/// ([WCAG 2.2 SC 4.1.3](https://www.w3.org/WAI/WCAG22/Understanding/status-messages.html)).
 struct CopyMarkdown {
     md_text: String,
 }
@@ -232,22 +256,73 @@ struct CopyMarkdown {
 #[rsjs(component, client)]
 impl<L: DataLoader> WebRenderSync<L> for CopyMarkdown {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let md = signal(self.md_text.clone());
-        let copied = signal(false);
+        let md = rsjs::signal(self.md_text.clone());
         proa::html_sync! {
             <button
                 type="button"
                 class="hv-cyan border border-line-strong bg-transparent [font-family:inherit] py-[5px] px-[12px] cursor-pointer text-ink text-[10px] tracking-[0.14em] uppercase"
                 data-md-copy
-                on_click={|_| { rsjs::clipboard::write_text(md.get()); copied.set(true); }}
+                tabindex="0"
+                on_click={|_| rsjs::document::dispatch_event_with_detail("origin:copy-markdown", md.get())}
             >
-                {if copied.get() { proa::html_sync! {
-                    <span>"Copied"</span>
-                } } else { proa::html_sync! {
-                    <span>"Copy"</span>
-                } }}
+                "Copy"
+                <span class="sr-only">" Markdown"</span>
             </button>
         }
         .render(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn markdown_dialog_has_a_heading_and_keyboard_controls_before_and_after_loading() {
+        for document in [None, Some(("# Example".to_owned(), "9 B".to_owned()))] {
+            let ready = document.is_some();
+            let mut cx = WebContext::new();
+            HeaderTools {
+                md_route: "/site/example.org.md".to_owned(),
+                document,
+            }
+            .render(&mut cx)
+            .unwrap();
+
+            let html = cx.into_output().into_string();
+            let tag = |attr: &str| {
+                html.split('<')
+                    .filter_map(|part| part.split_once('>'))
+                    .find(|(tag, _)| {
+                        tag.split_whitespace()
+                            .any(|a| a.split('=').next() == Some(attr))
+                    })
+                    .unwrap_or_else(|| panic!("missing {attr}"))
+            };
+            let (dialog, _) = tag("data-dialog-content");
+            let (title, text) = tag("data-dialog-title");
+            assert!(title.starts_with("h2 "));
+            assert!(!text.trim().is_empty());
+            assert!(title.contains(&format!("id=\"{MARKDOWN_TITLE_ID}\"")));
+            assert!(dialog.contains(&format!("aria-labelledby=\"{MARKDOWN_TITLE_ID}\"")));
+
+            for attr in ["data-dialog-trigger", "data-dialog-close"] {
+                let (button, _) = tag(attr);
+                assert!(button.starts_with("button "));
+                assert!(button.contains("type=\"button\""));
+                assert!(button.contains("tabindex=\"0\""));
+            }
+            let (status, message) = tag("data-md-status");
+            assert!(status.contains("role=\"status\""));
+            assert!(message.is_empty());
+            assert_eq!(html.contains("data-md-copy"), ready);
+            if ready {
+                assert!(tag("data-md-copy").0.contains("tabindex=\"0\""));
+            }
+            assert!(tag("href").0.contains("tabindex=\"0\""));
+            let (region, _) = tag("aria-label");
+            assert!(region.contains("role=\"region\""));
+            assert!(region.contains("tabindex=\"0\""));
+        }
     }
 }

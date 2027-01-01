@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.4](https://github.com/Proa-Labs/proa/compare/proa_build-v0.3.3...proa_build-v0.3.4) - 2026-12-31
+
+### Other
+
+- Show Proa diagnostics at the offending source and preserve multiple template errors
+
 ## [0.3.3](https://github.com/Proa-Labs/proa/compare/proa_build-v0.3.2...proa_build-v0.3.3) - 2026-12-28
 
 ### Other

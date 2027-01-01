@@ -51,7 +51,7 @@ pub fn router(pool: SqlitePool) -> Result<Router, Box<dyn std::error::Error>> {
     let routes = Router::new()
         .route("/products/{id}", get(product))
         .with_state(pool);
-    Ok(FrameworkBuilder::new().with_dynamic_routes(routes).try_build()?)
+    Ok(FrameworkBuilder::new().with_routes(routes).try_build()?)
 }
 ```
 
@@ -137,7 +137,7 @@ let loader = Arc::new(AppLoader { db });
 let router = Router::new().route("/products/{id}", get(product));
 
 let app = FrameworkBuilder::new()
-    .with_dynamic_routes(router)
+    .with_routes(router)
     .try_build()?
     .layer(Extension(loader));
 ```

@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.8](https://github.com/Proa-Labs/proa/compare/proa_stream-v0.4.7...proa_stream-v0.4.8) - 2027-01-01
+
+### Run independent Suspense sections together
+
+If a page asks for the price first and stock second, both requests can
+start before the price is ready. In-order HTML still puts the price
+before stock. Both delivery modes use the same scheduler. Within a
+request, the data resolver shares a pending or completed load for the
+same key. Ordered delivery limits how much work can run ahead of a
+slow section.
+
+## [0.4.7](https://github.com/Proa-Labs/proa/compare/proa_stream-v0.4.6...proa_stream-v0.4.7) - 2026-12-31
+
+### Compatibility
+
+This release uses `proa_core` 0.4.7. The streaming and Suspense APIs are
+unchanged.
+
 ## [0.4.5](https://github.com/Proa-Labs/proa/compare/proa_stream-v0.4.4...proa_stream-v0.4.5) - 2026-12-25
 
 ### Other

@@ -728,26 +728,24 @@ fn run_case(
     stream.set_nodelay(true)?;
     stream.write_all(&header(workload.total_len, warmup, requests))?;
 
-    let stats;
-    let wall;
-    match strategy {
+    let (stats, wall) = match strategy {
         Strategy::Flat => {
             let mut output = Vec::with_capacity(workload.total_len);
             flat_phase(&mut stream, workload, &mut output, warmup)?;
             read_control(&mut stream, (workload.total_len * warmup) as u64)?;
             let started = Instant::now();
-            stats = flat_phase(&mut stream, workload, &mut output, requests)?;
+            let stats = flat_phase(&mut stream, workload, &mut output, requests)?;
             read_control(&mut stream, (workload.total_len * requests) as u64)?;
-            wall = started.elapsed();
+            (stats, started.elapsed())
         }
         Strategy::Chained { max_iov } => {
             let mut output = RenderBuffer::new();
             chained_phase(&mut stream, workload, &mut output, warmup, max_iov)?;
             read_control(&mut stream, (workload.total_len * warmup) as u64)?;
             let started = Instant::now();
-            stats = chained_phase(&mut stream, workload, &mut output, requests, max_iov)?;
+            let stats = chained_phase(&mut stream, workload, &mut output, requests, max_iov)?;
             read_control(&mut stream, (workload.total_len * requests) as u64)?;
-            wall = started.elapsed();
+            (stats, started.elapsed())
         }
         Strategy::Hybrid { threshold, max_iov } => {
             let mut output =
@@ -755,11 +753,11 @@ fn run_case(
             hybrid_phase(&mut stream, workload, &mut output, warmup, max_iov)?;
             read_control(&mut stream, (workload.total_len * warmup) as u64)?;
             let started = Instant::now();
-            stats = hybrid_phase(&mut stream, workload, &mut output, requests, max_iov)?;
+            let stats = hybrid_phase(&mut stream, workload, &mut output, requests, max_iov)?;
             read_control(&mut stream, (workload.total_len * requests) as u64)?;
-            wall = started.elapsed();
+            (stats, started.elapsed())
         }
-    }
+    };
     Ok((stats, wall))
 }
 

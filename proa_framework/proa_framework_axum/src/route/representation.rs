@@ -8,7 +8,7 @@ use super::response::{
     multi_thread_runtime, RouteResponseFuture,
 };
 use axum::http::{
-    header::{ACCEPT, CONTENT_LENGTH, LINK, USER_AGENT, VARY},
+    header::{ACCEPT, CONTENT_LENGTH, LINK, VARY},
     HeaderMap, HeaderValue, StatusCode, Uri,
 };
 use axum::response::IntoResponse;
@@ -339,73 +339,47 @@ where
 }
 
 fn prefers_markdown(headers: &HeaderMap) -> bool {
-    named_markdown_quality(headers).is_some_and(|(markdown, html)| markdown > html)
+    matches!(markdown_preference(headers), MarkdownPreference::Preferred)
 }
 
-/// The rule for `PageRoutes::page`: a client that names `text/markdown` gets it
-/// unless it ranks HTML higher. Coding agents send
-/// `text/markdown, text/html, */*`, which is a tie; browsers never name it.
-pub(super) fn asks_for_markdown(headers: &HeaderMap) -> bool {
-    named_markdown_quality(headers).is_some_and(|(markdown, html)| markdown >= html)
+pub(super) enum MarkdownPreference {
+    Preferred,
+    /// `.page()` accepts a tie. The explicit negotiation helpers do not.
+    Tied,
+    /// No named Markdown range. A reading agent may use a wildcard.
+    Implicit,
+    Html,
 }
 
-/// The Markdown and HTML qualities, when `Accept` names `text/markdown`.
-fn named_markdown_quality(headers: &HeaderMap) -> Option<(u16, u16)> {
-    let value = headers.get(ACCEPT)?.to_str().ok()?;
-    let ranges: Vec<MediaRange<'_>> = value.split(',').filter_map(MediaRange::parse).collect();
-    ranges
-        .iter()
-        .any(|range| range.specificity("text", "markdown") == Some(2) && range.quality > 0)
-        .then(|| {
-            (
-                quality_for(&ranges, "text", "markdown"),
-                quality_for(&ranges, "text", "html"),
-            )
-        })
-}
-
-/// Products that fetch a page to read it because a person asked, from their
-/// vendors' documentation or source (checked December 2026). The exception is
-/// `GoogleAgent-URLContext`, Gemini CLI's default fetcher, which is known only
-/// from observed requests. Search and training crawlers are left out so that
-/// they index the HTML, and so are agents that operate a page in a browser,
-/// which need it.
-const READING_AGENTS: [&str; 7] = [
-    "ChatGPT-User",
-    "Claude-User",
-    "Google-Gemini-CLI",
-    "Google-GeminiNotebook",
-    "GoogleAgent-URLContext",
-    "MistralAI-User",
-    "Perplexity-User",
-];
-
-pub(super) fn is_reading_agent(headers: &HeaderMap) -> bool {
-    headers
-        .get(USER_AGENT)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| READING_AGENTS.iter().any(|agent| value.contains(agent)))
-}
-
-/// Whether to send Markdown to an agent whose `Accept` did not name it. `Accept`
-/// must still allow it.
-pub(super) fn reading_agent_accepts_markdown(headers: &HeaderMap) -> bool {
-    if !is_reading_agent(headers) {
-        return false;
+/// Combine all [Accept fields](https://www.rfc-editor.org/rfc/rfc9110#section-5.2)
+/// in one pass. More [specific ranges](https://www.rfc-editor.org/rfc/rfc9110#section-12.5.1)
+/// take precedence, including `text/markdown;q=0` after a wildcard.
+pub(super) fn markdown_preference(headers: &HeaderMap) -> MarkdownPreference {
+    if !headers.contains_key(ACCEPT) {
+        return MarkdownPreference::Implicit;
     }
-    let Some(value) = headers.get(ACCEPT) else {
-        return true;
-    };
-    let ranges: Vec<MediaRange<'_>> = value
-        .to_str()
-        .unwrap_or_default()
-        .split(',')
-        .filter_map(MediaRange::parse)
-        .collect();
-    let explicit = ranges
-        .iter()
-        .any(|range| range.specificity("text", "markdown") == Some(2));
-    !explicit && quality_for(&ranges, "text", "markdown") > 0
+    let mut markdown = (0, 0);
+    let mut html = (0, 0);
+    for field in headers.get_all(ACCEPT) {
+        let Ok(value) = field.to_str() else {
+            return MarkdownPreference::Html;
+        };
+        for range in value.split(',').filter_map(MediaRange::parse) {
+            if let Some(rank) = range.specificity("text", "markdown") {
+                markdown = markdown.max((rank, range.quality));
+            }
+            if let Some(rank) = range.specificity("text", "html") {
+                html = html.max((rank, range.quality));
+            }
+        }
+    }
+    match markdown {
+        (_, 0) => MarkdownPreference::Html,
+        (2, q) if q > html.1 => MarkdownPreference::Preferred,
+        (2, q) if q == html.1 => MarkdownPreference::Tied,
+        (2, _) => MarkdownPreference::Html,
+        _ => MarkdownPreference::Implicit,
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -456,19 +430,6 @@ impl<'a> MediaRange<'a> {
     }
 }
 
-fn quality_for(ranges: &[MediaRange<'_>], ty: &str, subtype: &str) -> u16 {
-    ranges
-        .iter()
-        .filter_map(|range| {
-            range
-                .specificity(ty, subtype)
-                .map(|specificity| (specificity, range.quality))
-        })
-        .max_by_key(|(specificity, quality)| (*specificity, *quality))
-        .map(|(_, quality)| quality)
-        .unwrap_or(0)
-}
-
 fn parse_quality(raw: &str) -> Option<u16> {
     if raw == "0" {
         return Some(0);
@@ -496,14 +457,20 @@ fn parse_quality(raw: &str) -> Option<u16> {
 }
 
 fn merge_accept_vary(headers: &mut HeaderMap) {
+    merge_vary(headers, "Accept");
+}
+
+/// Keep existing fields and wildcards, including across multiple Vary lines.
+/// See [RFC 9110 §12.5.5](https://www.rfc-editor.org/rfc/rfc9110#section-12.5.5).
+pub(super) fn merge_vary(headers: &mut HeaderMap, field: &'static str) {
     let already_varies = headers.get_all(VARY).iter().any(|value| {
         value.to_str().is_ok_and(|text| {
             text.split(',')
-                .any(|token| token.trim() == "*" || token.trim().eq_ignore_ascii_case("accept"))
+                .any(|token| token.trim() == "*" || token.trim().eq_ignore_ascii_case(field))
         })
     });
     if !already_varies {
-        headers.append(VARY, HeaderValue::from_static("Accept"));
+        headers.append(VARY, HeaderValue::from_static(field));
     }
 }
 
@@ -822,15 +789,10 @@ mod shared_context_tests {
         loads: AtomicUsize,
     }
     impl DataLoader for Loader {
-        fn load(
-            &self,
-            _: &LoadRequest,
-        ) -> impl Future<Output = Result<LoadValue, LoadError>> + Send {
-            async move {
-                tokio::task::yield_now().await;
-                self.loads.fetch_add(1, Ordering::Relaxed);
-                Ok(LoadValue::arc(Arc::new(String::from("*loaded*"))))
-            }
+        async fn load(&self, _: &LoadRequest) -> Result<LoadValue, LoadError> {
+            tokio::task::yield_now().await;
+            self.loads.fetch_add(1, Ordering::Relaxed);
+            Ok(LoadValue::arc(Arc::new(String::from("*loaded*"))))
         }
     }
 

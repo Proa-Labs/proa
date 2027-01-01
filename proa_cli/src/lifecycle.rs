@@ -4239,35 +4239,22 @@ fn run_project_check(root: &Path, config: &ProjectConfig) -> Result<()> {
 
     let src = root.join("src");
     if src.exists() {
-        let paths = vec![src];
-        let format_summary = crate::fmt::format_paths_with_options(&paths, true, true)?;
-        for diagnostic in &format_summary.diagnostics {
-            eprint!("{diagnostic}");
-        }
+        let files = crate::source::find_rust_files(&[src])?;
+        let format_summary = crate::fmt::format_files_with_source(&files, true, true)?;
+        crate::output::print_report(&format_summary.diagnostics, |_| true);
         if !format_summary.changed.is_empty() {
-            for path in &format_summary.changed {
-                eprintln!("{}: Proa macro formatting differs", path.display());
-            }
             bail!("Proa formatting check failed");
         }
-        if format_summary
-            .diagnostics
-            .iter()
-            .any(|diag| diag.severity == Severity::Error)
-        {
+        if format_summary.has_errors() {
             bail!("Proa formatting failed");
         }
 
-        let diagnostics = crate::lint::lint_paths(&paths, crate::lint::LintOptions::default())?;
-        for diagnostic in &diagnostics {
-            if diagnostic.severity.rank() >= Severity::Warning.rank() {
-                eprint!("{diagnostic}");
-            }
-        }
-        if diagnostics
-            .iter()
-            .any(|diag| matches!(diag.severity, Severity::Error | Severity::Warning))
-        {
+        let report =
+            crate::lint::lint_files_with_source(&files, crate::lint::LintOptions::default())?;
+        let blocking = crate::output::print_report(&report, |diag| {
+            diag.severity.rank() >= Severity::Warning.rank()
+        });
+        if blocking > 0 {
             bail!("Proa check failed");
         }
     }

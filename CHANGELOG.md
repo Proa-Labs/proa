@@ -6,6 +6,32 @@ For release highlights and upgrade steps, see the [Proa 0.4.0 overview](docs/rel
 
 ## Unreleased
 
+## 0.4.8
+
+- A browser can show a product price as soon as it arrives. A reader like
+  `curl` now gets that price in the HTML without running JavaScript.
+  Independent Suspense sections can load together in either case.
+- `FrameworkBuilder::with_routes` accepts Pages and ordinary Axum handlers.
+  The older `with_dynamic_routes` spelling still works. Custom `PageRoutes`
+  implementations need no changes.
+- CLI 0.2.8 uses `.with_routes()` in all five starters and improves keyboard
+  access to the ORIGIN starter's Markdown dialog.
+
+See the [two-route example](proa/CHANGELOG.md) and [CLI notes](proa_cli/CHANGELOG.md).
+
+## 0.4.7
+
+- HTML templates render Rust booleans as `"true"` or `"false"` for ARIA
+  attributes that accept both values. To style an open menu, use
+  `[aria-expanded="true"]` instead of checking for the attribute alone.
+- CLI 0.2.7 underlines the source of each finding. It adds checks for
+  keyboard access, labels, images, document language and table headers.
+- The Axum adapter prepares handlers at startup to reduce allocations
+  on each request.
+
+See the [upgrade notes](proa/CHANGELOG.md) and the
+[accessibility guide](https://proa.so/docs/guides/accessibility).
+
 ## 0.4.6
 
 - CLI 0.2.6 creates sites with the [page router](https://proa.so/docs/framework/page-router)

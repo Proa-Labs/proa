@@ -5,14 +5,18 @@ use std::fmt::Write as _;
 
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
 use proa::html_sync;
-use rsjs::{rsjs, signal};
+use proa::rsjs::{self, rsjs};
 
+use super::recipe::base;
 use crate::model::RESOLVED;
 
 /// The "Across the internet" narrated feed, the raw route tape behind it, and
-/// the rate rail. The row engines are progressive client behavior in
-/// origin.js; the controls are the `TapeControls` rsjs island, which talks to
-/// the engine through document events.
+/// the rate rail. The `FilterControls` and `PauseControl` islands send
+/// document events to the WebSocket and replay engine in `origin.js`.
+///
+/// Pause covers the clock, counters and charts as well as incoming rows.
+/// See [WCAG 2.2 SC 2.2.2](https://www.w3.org/WAI/WCAG22/Understanding/pause-stop-hide.html).
+/// Both tables use [column headers, technique H63](https://www.w3.org/WAI/WCAG22/Techniques/html/H63).
 pub struct LiveWire;
 
 impl<L: DataLoader> WebRenderSync<L> for LiveWire {
@@ -34,12 +38,14 @@ impl<L: DataLoader> WebRenderSync<L> for LiveWire {
                             </span>
                         </div>
                         <div class="flex items-center gap-[14px] text-[10px] tracking-[0.12em] uppercase">
-                            <span class="flex items-center gap-[7px] shrink-0 whitespace-nowrap text-ink3">
+                            <span class="flex min-w-0 items-center gap-[7px] text-ink3">
                                 <span
                                     data-feed-dot
                                     class="shrink-0 w-[6px] h-[6px] bg-ink3 animate-[org-pulse_1.6s_ease-in-out_infinite]"
                                 ></span>
-                                <span data-feed-status>"Connecting to RIS Live…"</span>
+                                <span data-feed-status role="status">
+                                    "Connecting to RIS Live…"
+                                </span>
                             </span>
                             <span
                                 data-clock
@@ -50,7 +56,27 @@ impl<L: DataLoader> WebRenderSync<L> for LiveWire {
                             {PauseControl}
                         </div>
                     </div>
-                    <div data-events></div>
+                    <template data-event-template>
+                        <div class="flex items-baseline gap-[12px] py-[14px] px-[22px] border-b border-line-faint">
+                            <span class="h-[6px] w-[6px] shrink-0 rounded-full -translate-y-[2px] bg-[var(--tone)]"></span>
+                            <div class="min-w-0 flex-1">
+                                <div data-headline class="text-[13px] text-ink"></div>
+                                <div
+                                    data-explanation
+                                    class="text-[11px] leading-[1.6] text-ink3 mt-[4px] max-w-[78ch]"
+                                ></div>
+                                <div data-raw class="text-[10px] text-ink5 mt-[6px]"></div>
+                            </div>
+                            <span data-time class="text-[10px] text-ink4 shrink-0"></span>
+                        </div>
+                    </template>
+                    <div
+                        data-events
+                        role="region"
+                        aria-label="Recent route changes"
+                        tabindex="0"
+                        class="h-[clamp(12rem,40vh,20rem)] overflow-auto"
+                    ></div>
                     <div
                         id="feed"
                         data-island="LiveRouteTape"
@@ -69,17 +95,26 @@ impl<L: DataLoader> WebRenderSync<L> for LiveWire {
                             {FilterControls}
                         </div>
                         <div
-                            data-tape-header
-                            class="grid grid-cols-[84px_30px_112px_50px_minmax(0,1fr)_52px] gap-x-[12px] box-border py-[8px] px-[22px] text-[9px] tracking-[0.16em] text-ink4 uppercase border-t border-b border-line bg-bg2"
+                            data-tape-scroll
+                            role="region"
+                            aria-label="Route updates"
+                            tabindex="0"
+                            class="h-[340px] overflow-auto"
                         >
-                            <div>"Time"</div>
-                            <div>"Type"</div>
-                            <div>"Address range"</div>
-                            <div>"Origin"</div>
-                            <div>"Route"</div>
-                            <div class="text-right">"Seen at"</div>
+                            <table aria-label="Latest routes">
+                                <thead data-tape-header>
+                                    <tr>
+                                        <th scope="col">"Time"</th>
+                                        <th scope="col">"Type"</th>
+                                        <th scope="col">"Address range"</th>
+                                        <th scope="col">"Origin"</th>
+                                        <th scope="col">"Route"</th>
+                                        <th scope="col">"Seen at"</th>
+                                    </tr>
+                                </thead>
+                                <tbody data-tape></tbody>
+                            </table>
                         </div>
-                        <div data-tape class="h-[340px] overflow-hidden"></div>
                     </div>
                 </div>
                 <aside>
@@ -181,29 +216,43 @@ struct FilterControls;
 #[rsjs(component, client)]
 impl<L: DataLoader> WebRenderSync<L> for FilterControls {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        // Keep the visible filter and its accessible state on the same signal.
+        // https://www.w3.org/TR/wai-aria-1.2/#aria-pressed
+        let selected = rsjs::signal(0_u32);
         html_sync! {
-            <span data-tape-controls class="flex items-center gap-[8px]">
+            <span
+                data-tape-controls
+                role="group"
+                aria-label="Filter route updates"
+                class="flex flex-wrap items-center gap-[8px]"
+            >
                 <button
                     type="button"
                     data-tape-filter="all"
-                    on_click={|_| rsjs::document::dispatch_event_with_detail("origin:filter", "all")}
-                    class="border border-ink bg-transparent [font-family:inherit] text-ink py-[5px] px-[12px] text-[10px] tracking-[0.14em] uppercase cursor-pointer"
+                    tabindex="0"
+                    aria-pressed={selected.get() == 0_u32}
+                    on_click={|_| { selected.set(0_u32); rsjs::document::dispatch_event_with_detail("origin:filter", "all"); }}
+                    class={base::FILTER}
                 >
                     "All"
                 </button>
                 <button
                     type="button"
                     data-tape-filter="new"
-                    on_click={|_| rsjs::document::dispatch_event_with_detail("origin:filter", "new")}
-                    class="border border-line-soft bg-transparent [font-family:inherit] text-ink3 py-[5px] px-[12px] text-[10px] tracking-[0.14em] uppercase cursor-pointer"
+                    tabindex="0"
+                    aria-pressed={selected.get() == 1_u32}
+                    on_click={|_| { selected.set(1_u32); rsjs::document::dispatch_event_with_detail("origin:filter", "new"); }}
+                    class={base::FILTER}
                 >
                     "New"
                 </button>
                 <button
                     type="button"
                     data-tape-filter="removed"
-                    on_click={|_| rsjs::document::dispatch_event_with_detail("origin:filter", "removed")}
-                    class="border border-line-soft bg-transparent [font-family:inherit] text-ink3 py-[5px] px-[12px] text-[10px] tracking-[0.14em] uppercase cursor-pointer"
+                    tabindex="0"
+                    aria-pressed={selected.get() == 2_u32}
+                    on_click={|_| { selected.set(2_u32); rsjs::document::dispatch_event_with_detail("origin:filter", "removed"); }}
+                    class={base::FILTER}
                 >
                     "Removed"
                 </button>
@@ -219,12 +268,13 @@ struct PauseControl;
 #[rsjs(component, client)]
 impl<L: DataLoader> WebRenderSync<L> for PauseControl {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let paused = signal(false);
+        let paused = rsjs::signal(false);
         html_sync! {
             <button
                 type="button"
                 class="hv-cyan border border-line-strong bg-transparent [font-family:inherit] py-[4px] px-[11px] tracking-[0.14em] cursor-pointer text-ink text-[10px] uppercase"
                 data-feed-pause
+                tabindex="0"
                 on_click={|_| { paused.update(|p| !p); rsjs::document::dispatch_event_with_detail("origin:pause", "toggle"); }}
             >
                 {if paused.get() { html_sync! {
@@ -300,4 +350,33 @@ fn spark_styles() -> Vec<String> {
             "flex: 1; height: 6%; background: var(--cyan, #3DE1E8); opacity: 0.25;".to_string()
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn route_filters_and_scrollers_are_accessible_before_client_startup() {
+        let mut cx = WebContext::new();
+        LiveWire.render(&mut cx).unwrap();
+        let html = cx.into_output().into_string();
+        let tags = || html.split('<').filter_map(|part| part.split_once('>').map(|(tag, _)| tag));
+        for hook in ["data-events", "data-tape-scroll"] {
+            let region = tags().find(|tag| tag.contains(hook)).unwrap();
+            assert!(region.contains("role=\"region\""));
+            assert!(region.contains("aria-label="));
+            assert!(region.contains("tabindex=\"0\""));
+        }
+        assert_eq!(tags().filter(|tag| tag.contains("scope=\"col\"")).count(), 6);
+        let filters: Vec<_> = tags().filter(|tag| tag.contains("data-tape-filter=")).collect();
+        assert_eq!(filters.len(), 3);
+        for filter in filters {
+            if filter.contains("data-tape-filter=\"all\"") {
+                assert!(filter.contains("aria-pressed=\"true\""));
+            } else {
+                assert!(filter.contains("aria-pressed=\"false\""));
+            }
+        }
+    }
 }

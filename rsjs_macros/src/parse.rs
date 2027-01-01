@@ -475,6 +475,7 @@ fn inherent_component_migration_error(item: &ItemImpl) -> syn::Error {
     let self_ty = item.self_ty.to_token_stream().to_string();
     syn::Error::new(
         item.span(),
+        // proa-perf-ok: this compile-time diagnostic displays Rust type parameters.
         format!(
             "`#[rsjs(component)]` now requires a real Proa render-trait impl; \
              inherent `fn render(self)` shorthand has been removed\n\
@@ -1012,6 +1013,14 @@ fn block_contains_await(block: &Block) -> bool {
     f.found
 }
 
+/// The outer guard in a match arm is part of the pattern in Syn 3.
+pub(crate) fn match_arm_parts(arm: &syn::Arm) -> (&syn::Pat, Option<&syn::PatGuard>) {
+    match &arm.pat {
+        syn::Pat::Guard(guard) => (&guard.pat, Some(guard)),
+        pat => (pat, None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1384,13 +1393,5 @@ mod tests {
             msg.contains("reserved for future client-only"),
             "got: {msg}"
         );
-    }
-}
-
-/// The outer guard in a match arm is part of the pattern in Syn 3.
-pub(crate) fn match_arm_parts(arm: &syn::Arm) -> (&syn::Pat, Option<&syn::PatGuard>) {
-    match &arm.pat {
-        syn::Pat::Guard(guard) => (&guard.pat, Some(guard)),
-        pat => (pat, None),
     }
 }

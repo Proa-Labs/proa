@@ -133,7 +133,7 @@ use proa::axum::FrameworkBuilder;
 
 // Inside async main, before binding the listener:
 let app = FrameworkBuilder::new()
-    .with_dynamic_routes(app::routes())
+    .with_routes(app::routes())
     .with_base_path(base_path)
     .with_public_origin(&origin)?
     .with_sitemaps(sitemap::generate_sitemaps(&db).await?)

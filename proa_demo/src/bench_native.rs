@@ -48,7 +48,6 @@ impl CountingBuf {
 }
 
 #[allow(unsafe_code)]
-
 impl WriteBuf for CountingBuf {
     fn capacity(&self) -> usize {
         self.inner.capacity()

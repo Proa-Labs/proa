@@ -96,7 +96,7 @@ fn app(spec: bool, streaming: bool) -> Router {
             HeadConfig::default()
                 .with_urls(HeadUrlPolicy::new("https://shop.example", "/").unwrap()),
         )
-        .with_dynamic_routes(routes)
+        .with_routes(routes)
         .build()
 }
 #[tokio::test]
@@ -252,7 +252,7 @@ async fn robots_file_and_page_directives_are_independent_in_buffered_and_streame
     let app = FrameworkBuilder::new()
         .with_head(head)
         .with_robots(RobotsTxt::new().disallow("/admin/").unwrap())
-        .with_dynamic_routes(
+        .with_routes(
             Router::new()
                 .route(
                     "/search/{slug}",

@@ -11,8 +11,8 @@ use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::{Attribute as SynAttribute, Item, Path as SynPath};
 
-use crate::diagnostic::{Diagnostic, Severity};
-use crate::lint::{parse_invocation, validate_markdown_invocation};
+use crate::diagnostic::{frames, Diagnostic, DiagnosticReport, Severity};
+use crate::lint::{parse_error_diag, parse_invocation, validate_markdown_invocation};
 use crate::source::{
     display_path, find_macros, find_rust_files, MacroDialect, MacroInvocation, SourceMap,
 };
@@ -20,12 +20,37 @@ use crate::source::{
 const INDENT_WIDTH: usize = 4;
 const INLINE_WIDTH: usize = 100;
 
+// A type alias removes the published struct even if the fields still match.
+// https://doc.rust-lang.org/cargo/reference/semver.html#item-remove
+/// Result of [`format_files_with_options`] or [`format_paths_with_options`].
+///
+/// Use [`format_files_with_source`] for terminal excerpts from the original files.
 #[derive(Debug, Default)]
 pub struct FormatSummary {
     pub changed: Vec<PathBuf>,
     pub diagnostics: Vec<Diagnostic>,
     /// Unified diffs for changed files, populated in check mode.
     pub diffs: Vec<(PathBuf, String)>,
+}
+
+/// Formatting result with terminal excerpts, captured before rewriting files.
+pub type FormatReport = FormatResult<DiagnosticReport>;
+
+#[derive(Debug, Default)]
+pub struct FormatResult<D> {
+    pub changed: Vec<PathBuf>,
+    pub diagnostics: D,
+    /// Unified diffs for changed files, populated in check mode.
+    pub diffs: Vec<(PathBuf, String)>,
+}
+
+impl FormatReport {
+    pub fn has_errors(&self) -> bool {
+        self.diagnostics
+            .diagnostics()
+            .iter()
+            .any(|d| d.severity == Severity::Error)
+    }
 }
 
 pub fn format_paths_with_options(
@@ -42,32 +67,51 @@ pub fn format_files_with_options(
     check: bool,
     verify: bool,
 ) -> Result<FormatSummary> {
-    let mut summary = FormatSummary::default();
+    let report = format_files(files, check, verify, false)?;
+    Ok(FormatSummary {
+        changed: report.changed,
+        diffs: report.diffs,
+        diagnostics: report.diagnostics.into_diagnostics(),
+    })
+}
+
+/// As [`format_files_with_options`], with human-readable excerpts from the
+/// original file. Formatting diagnostics always refer to pre-rewrite input.
+pub fn format_files_with_source(
+    files: &[PathBuf],
+    check: bool,
+    verify: bool,
+) -> Result<FormatReport> {
+    format_files(files, check, verify, true)
+}
+
+fn format_files(
+    files: &[PathBuf],
+    check: bool,
+    verify: bool,
+    show_source: bool,
+) -> Result<FormatReport> {
+    let mut summary = FormatReport::default();
     let mut pending_writes = Vec::new();
     for path in files {
         let source = std::fs::read_to_string(path)
             .with_context(|| format!("failed to read {}", path.display()))?;
-        let mut formatted = format_file(path, &source)?;
-        if verify {
-            formatted.diagnostics.extend(verify_render_preserving(
-                path,
-                &source,
-                &formatted.output,
-            ));
+        let (mut formatted, first_change) = format_with_spans(path, &source);
+        // Invalid input already blocks all writes. A second verification
+        // failure for the same syntax error would obscure the repair site.
+        if verify && formatted.diagnostics.is_empty() {
+            formatted
+                .diagnostics
+                .extend(verify_with_spans(path, &source, &formatted.output));
         }
-        let has_errors = formatted
-            .diagnostics
-            .iter()
-            .any(|diag| diag.severity == Severity::Error);
-
-        if formatted.output != source && !has_errors {
-            summary.changed.push(display_path(path));
+        if let Some(inv) = first_change.filter(|_| formatted.diagnostics.is_empty()) {
+            let display = display_path(path);
+            summary.changed.push(display.clone());
             if check {
-                summary.diagnostics.push(
-                    Diagnostic::new(
-                        display_path(path),
-                        1,
-                        1,
+                formatted.diagnostics.push(
+                    Diagnostic::at_macro(
+                        &display,
+                        &inv,
                         Severity::Warning,
                         "format",
                         "Proa macro formatting differs",
@@ -76,20 +120,18 @@ pub fn format_files_with_options(
                 );
                 summary
                     .diffs
-                    .push((display_path(path), unified_diff(&source, &formatted.output)));
+                    .push((display, unified_diff(&source, &formatted.output)));
             } else {
                 pending_writes.push((path, formatted.output));
             }
         }
-
-        summary.diagnostics.extend(formatted.diagnostics);
+        summary.diagnostics.append_file(
+            formatted.diagnostics,
+            show_source.then_some(source.as_str()),
+        );
     }
 
-    let has_errors = summary
-        .diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic.severity == Severity::Error);
-    if !check && !has_errors {
+    if !check && !summary.has_errors() {
         for (path, output) in pending_writes {
             std::fs::write(path, output)
                 .with_context(|| format!("failed to write {}", path.display()))?;
@@ -107,52 +149,46 @@ fn unified_diff(original: &str, formatted: &str) -> String {
 }
 
 pub fn format_file(path: &Path, source: &str) -> Result<FormattedFile> {
+    let (mut file, _) = format_with_spans(path, source);
+    frames::discard(&mut file.diagnostics);
+    Ok(file)
+}
+
+fn format_with_spans(path: &Path, source: &str) -> (FormattedFile, Option<MacroInvocation>) {
     let display = display_path(path);
-    let invocations = find_macros(source);
     let mut output = source.to_owned();
     let mut diagnostics = Vec::new();
+    let mut first_change = None;
     let rsjs_ranges = rsjs_line_ranges(source);
 
-    for inv in invocations.iter().rev() {
-        if inv.dialect == MacroDialect::Md {
-            if let Err(err) = validate_markdown_invocation(source, inv) {
-                diagnostics.push(Diagnostic::new(
-                    &display,
-                    inv.name_line,
-                    inv.name_column + 1,
-                    Severity::Error,
-                    "parse/template",
-                    format!("failed to parse {}! macro body: {err}", inv.name),
-                ));
-                continue;
-            }
-            let body = inv.body(source);
-            let formatted = format_md_body(inv, body);
-            output.replace_range(inv.body_start..inv.body_end, &formatted);
-            continue;
-        }
-        match parse_invocation(source, inv) {
-            Ok(root) => {
-                let body = inv.body(source);
+    // Replace from the end so byte offsets stay valid. Report from the top.
+    for inv in find_macros(source).into_iter().rev() {
+        let body = inv.body(source);
+        let result = if inv.dialect == MacroDialect::Md {
+            validate_markdown_invocation(source, &inv).map(|_| format_md_body(&inv, body))
+        } else {
+            parse_invocation(source, &inv).map(|root| {
                 let preserve_legacy_names = line_in_ranges(inv.name_line, &rsjs_ranges);
-                let formatted = format_macro_body(inv, body, &root, preserve_legacy_names);
+                format_macro_body(&inv, body, &root, preserve_legacy_names)
+            })
+        };
+        match result {
+            Ok(formatted) if formatted != body => {
                 output.replace_range(inv.body_start..inv.body_end, &formatted);
+                first_change = Some(inv);
             }
-            Err(err) => diagnostics.push(Diagnostic::new(
-                &display,
-                inv.name_line,
-                inv.name_column + 1,
-                Severity::Error,
-                "parse",
-                format!("failed to parse {}! macro body: {err}", inv.name),
-            )),
+            Ok(_) => {}
+            Err(err) => diagnostics.push(parse_error_diag(&display, &inv, err)),
         }
     }
-
-    Ok(FormattedFile {
-        output,
-        diagnostics,
-    })
+    diagnostics.reverse();
+    (
+        FormattedFile {
+            output,
+            diagnostics,
+        },
+        first_change,
+    )
 }
 
 /// Verify formatting is render-preserving: every macro body in the
@@ -160,6 +196,12 @@ pub fn format_file(path: &Path, source: &str) -> Result<FormattedFile> {
 /// Differences mean the formatter changed semantics, not just layout, and
 /// the write is refused.
 pub fn verify_render_preserving(path: &Path, original: &str, formatted: &str) -> Vec<Diagnostic> {
+    let mut diagnostics = verify_with_spans(path, original, formatted);
+    frames::discard(&mut diagnostics);
+    diagnostics
+}
+
+fn verify_with_spans(path: &Path, original: &str, formatted: &str) -> Vec<Diagnostic> {
     let display = display_path(path);
     let mut diagnostics = Vec::new();
     let before = find_macros(original);
@@ -167,10 +209,11 @@ pub fn verify_render_preserving(path: &Path, original: &str, formatted: &str) ->
     let before_rsjs_ranges = rsjs_line_ranges(original);
     let after_rsjs_ranges = rsjs_line_ranges(formatted);
     if before.len() != after.len() {
+        // This is a file-level invariant. No particular macro can be blamed.
         diagnostics.push(Diagnostic::new(
             &display,
-            1,
-            1,
+            0,
+            0,
             Severity::Error,
             "format/verify",
             format!(
@@ -186,10 +229,9 @@ pub fn verify_render_preserving(path: &Path, original: &str, formatted: &str) ->
             if validate_markdown_invocation(original, inv_before).is_err()
                 || validate_markdown_invocation(formatted, inv_after).is_err()
             {
-                diagnostics.push(Diagnostic::new(
+                diagnostics.push(Diagnostic::at_macro(
                     &display,
-                    inv_before.name_line,
-                    inv_before.name_column + 1,
+                    inv_before,
                     Severity::Error,
                     "format/verify",
                     "cannot verify an invalid Markdown template",
@@ -202,13 +244,12 @@ pub fn verify_render_preserving(path: &Path, original: &str, formatted: &str) ->
             let text_after = md_render_text(formatted, inv_after);
             if text_before != text_after {
                 diagnostics.push(
-                    Diagnostic::new(
+                    Diagnostic::at_macro(
                         &display,
-                        inv_before.name_line,
-                        inv_before.name_column + 1,
+                        inv_before,
                         Severity::Error,
                         "format/verify",
-                        "formatting would change rendered Markdown".to_owned(),
+                        "formatting would change rendered Markdown",
                     )
                     .with_help("this is a formatter bug; the file was not rewritten"),
                 );
@@ -226,10 +267,9 @@ pub fn verify_render_preserving(path: &Path, original: &str, formatted: &str) ->
                 // that is corrupted output and must block the write, not be
                 // skipped like a pre-existing parse error.
                 diagnostics.push(
-                    Diagnostic::new(
+                    Diagnostic::at_macro(
                         &display,
-                        inv_before.name_line,
-                        inv_before.name_column + 1,
+                        inv_before,
                         Severity::Error,
                         "format/verify",
                         format!("formatted output no longer parses: {err}"),
@@ -243,10 +283,9 @@ pub fn verify_render_preserving(path: &Path, original: &str, formatted: &str) ->
             || line_in_ranges(inv_after.name_line, &after_rsjs_ranges);
         if let Err(why) = nodes_equal(&root_before.nodes, &root_after.nodes, allow_legacy_names) {
             diagnostics.push(
-                Diagnostic::new(
+                Diagnostic::at_macro(
                     &display,
-                    inv_before.name_line,
-                    inv_before.name_column + 1,
+                    inv_before,
                     Severity::Error,
                     "format/verify",
                     format!("formatting would change rendered output: {why}"),
@@ -339,39 +378,6 @@ fn path_ends(path: &SynPath, suffix: &[&str]) -> bool {
 
 fn line_in_ranges(line: usize, ranges: &[RangeInclusive<usize>]) -> bool {
     ranges.iter().any(|range| range.contains(&line))
-}
-
-pub(crate) fn html_void_element(tag: &str) -> bool {
-    matches!(
-        tag,
-        "area"
-            | "base"
-            | "br"
-            | "col"
-            | "embed"
-            | "hr"
-            | "img"
-            | "input"
-            | "link"
-            | "meta"
-            | "source"
-            | "track"
-            | "wbr"
-            | "path"
-            | "circle"
-            | "ellipse"
-            | "line"
-            | "polygon"
-            | "polyline"
-            | "rect"
-            | "stop"
-            | "use"
-            | "image"
-            | "animate"
-            | "animateMotion"
-            | "animateTransform"
-            | "set"
-    )
 }
 
 fn nodes_equal(
@@ -479,9 +485,10 @@ fn element_equal(
     if !markup_names_equal(&a.name, &b.name, allow_legacy_names) {
         return Err(format!("tag changed ({} -> {})", tag_a, b.tag_str()));
     }
-    // Self-closing form only matters for non-void elements in the HTML
-    // dialect, where `<div/>` emits an unclosed `<div>`.
-    if !html_void_element(&tag_a)
+    // Preserve the authored empty-element form even when HTML emits the
+    // same bytes. XML and template-tree consumers can observe the difference.
+    if !proa_dsl::parse::is_html_void_element(&tag_a)
+        && !proa_dsl::parse::is_svg_leaf(&tag_a)
         && (a.self_closing != b.self_closing)
         && (a.children.is_empty() || b.children.is_empty())
     {

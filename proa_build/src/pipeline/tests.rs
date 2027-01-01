@@ -513,3 +513,49 @@ fn fixture_final_output(
         cargo_artifacts: vec![FinalCargoArtifactReport::from(root)],
     }
 }
+
+#[test]
+fn snippets_require_a_unique_unchanged_source_and_an_anchor_in_the_component() {
+    use crate::abi_adapter::UnsupportedClientShape;
+    use crate::build::{descriptor_source_dependency_content_hash, DescriptorSourceDependency};
+
+    let temp = TempDir::new().unwrap();
+    let source = "const HIDDEN: i32 = 1;\nmod page {\n#[rsjs(component)]\nimpl Render for Row {\n    fn render() {}\n}\n}";
+    let input = |name| {
+        let absolute_path = temp.path().join(name);
+        fs::write(&absolute_path, source).unwrap();
+        DescriptorSourceDependency {
+            content_hash: descriptor_source_dependency_content_hash(&absolute_path).unwrap(),
+            absolute_path,
+        }
+    };
+    let point = |line, inputs: &[DescriptorSourceDependency]| {
+        let mut shape = UnsupportedClientShape {
+            construct: "unsupported call".to_owned(),
+            help: "use a signal".to_owned(),
+            source_file: None,
+            source_anchor: Some(rsjs_ir::SourceAnchor {
+                start_line: line,
+                start_column: 8,
+            }),
+            source_point: None,
+        };
+        attach_source_points("Row", std::slice::from_mut(&mut shape), inputs, temp.path());
+        shape
+    };
+    let first = input("a.rs");
+    let second = input("b.rs");
+    let one = std::slice::from_ref(&first);
+    assert!(point(5, one).source_point.is_some());
+    let foreign = point(1, one);
+    assert_eq!(foreign.source_file.as_deref(), Some(Path::new("a.rs")));
+    assert!(foreign.source_anchor.is_none());
+    assert!(foreign.source_point.is_none());
+    assert!(point(5, &[first.clone(), second]).source_file.is_none());
+
+    fs::write(&first.absolute_path, source.replace("render()", "other()")).unwrap();
+    let stale = point(5, one);
+    assert_eq!(stale.source_file.as_deref(), Some(Path::new("a.rs")));
+    assert_eq!(stale.source_anchor.unwrap().start_line, 5);
+    assert!(stale.source_point.is_none());
+}

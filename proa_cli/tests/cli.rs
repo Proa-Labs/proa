@@ -900,8 +900,81 @@ fn fmt_check_exits_nonzero_and_prints_diff_on_drift() {
         "expected a unified diff on stdout:\n{}",
         stdout(&output)
     );
-    assert!(stderr(&output).contains("Proa macro formatting differs"));
+    let message = stderr(&output);
+    assert_eq!(message.matches("Proa macro formatting differs").count(), 1);
+    assert!(message.contains("warning[format]:"));
+    assert!(message.contains("--> page.rs:"));
+    assert!(message.contains("^^^^^^^^^"));
+    assert!(message.contains("= help:"));
     assert!(!stderr(&output).contains('✓'));
+}
+
+#[test]
+fn check_and_fmt_report_each_invalid_template_once_in_source_order() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = r#"fn page() {
+    let _ = html_sync! { <p>"A"</span> }; let _ = html! { <h2>"B"</h3> };
+    let _ = md_sync! { "Hello {name" };
+}"#;
+    let file = temp.path().join("page.rs");
+    fs::write(&file, source).unwrap();
+    for args in [
+        &["check", "page.rs"][..],
+        &["lint", "page.rs"],
+        &["fmt", "--check", "--verify", "page.rs"],
+        &["fmt", "page.rs"],
+    ] {
+        let output = proa(args, temp.path());
+        let message = stderr(&output);
+        assert!(!output.status.success());
+        assert_eq!(
+            message.matches("error[parse/template]").count(),
+            3,
+            "{args:?}: {message}"
+        );
+        assert!(!message.contains("format/verify"), "{message}");
+        let mut blocks = message.split("\n\n");
+        for (line, name) in [(2, "span"), (2, "h3"), (3, "\"Hello {name\"")] {
+            let text = source.lines().nth(line - 1).unwrap();
+            let column = text.find(name).unwrap() + 1;
+            let block = blocks.next().unwrap();
+            assert!(
+                block.contains(&format!("--> page.rs:{line}:{column}\n")),
+                "{message}"
+            );
+            assert!(block.contains(&format!("\n{line} | {text}\n")));
+            assert!(
+                block.contains(&format!(
+                    "\n  | {}{}",
+                    " ".repeat(column - 1),
+                    "^".repeat(name.len())
+                )),
+                "{message}"
+            );
+        }
+        assert!(message.contains("expected `</h2>`, found `</h3>`"));
+        assert_eq!(fs::read_to_string(&file).unwrap(), source);
+    }
+}
+
+#[test]
+fn check_prefers_specific_format_help_and_keeps_failures_in_skipped_test_code() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(temp.path().join("page.rs"), NONCANONICAL_SOURCE).unwrap();
+    fs::write(
+        temp.path().join("tests.rs"),
+        "fn f() { html_sync! {<p></span>} }",
+    )
+    .unwrap();
+    let output = proa(&["check", "page.rs", "tests.rs"], temp.path());
+    let text = stderr(&output);
+    assert!(!output.status.success());
+    assert_eq!(text.matches("error[parse/template]").count(), 1, "{text}");
+    assert_eq!(text.matches("warning[format").count(), 1, "{text}");
+    assert!(!text.contains("info[format/macro-body]"), "{text}");
+    assert!(text.contains("--> tests.rs:1:"));
+    assert!(text.contains("--> page.rs:"));
+    assert!(!text.contains("page.rs:1:1:"));
 }
 
 #[test]
@@ -1009,6 +1082,129 @@ fn lint_never_prints_a_clean_summary_when_warnings_exist() {
     let hidden = proa(&["lint", "page.rs", "--min-severity", "error"], temp.path());
     assert!(hidden.status.success());
     assert!(!stderr(&hidden).contains('✓'));
+}
+
+#[test]
+fn lint_frames_distinguish_a_warning_and_an_error_on_the_same_line() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = r#"#[rsjs(component, client)]
+impl<L: DataLoader> WebRenderSync<L> for Actions {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let open = rsjs::signal(false);
+
+        html_sync! {
+            <ul>
+                <li>"Menu"</li>
+                <li>"Settings"</li>
+                <button type="button" on_click={open.set(true)}>"Show filters"</button>
+            </ul>
+        }
+        .render(cx)
+    }
+}
+"#;
+    fs::write(temp.path().join("actions.rs"), source).unwrap();
+    let run = |args: &[&str]| proa(args, temp.path());
+    let output = run(&["lint", "actions.rs"]);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let text = stderr(&output);
+    let line = source.lines().nth(9).unwrap();
+    for (heading, column, token) in [
+        ("warning[html/invalid-nesting]", 18, "button"),
+        ("error[slot/invalid-expression]", 49, "open.set(true)"),
+    ] {
+        let block = text
+            .split("\n\n")
+            .find(|b| b.starts_with(heading))
+            .unwrap_or_else(|| panic!("{text}"));
+        assert!(
+            block.contains(&format!(
+                "  --> actions.rs:10:{column}\n   |\n10 | {line}\n   | {}{}\n   |\n   = help: ",
+                " ".repeat(column - 1),
+                "^".repeat(token.len())
+            )),
+            "{block}"
+        );
+    }
+    let checked = run(&["check", "actions.rs"]);
+    assert!(!checked.status.success());
+    assert_eq!(
+        stderr(&checked).split("Error: Proa check failed").next(),
+        text.split("Error: Proa lint failed").next()
+    );
+    let filtered = run(&["lint", "actions.rs", "--min-severity", "error"]);
+    assert!(!filtered.status.success());
+    assert_eq!(stderr(&filtered).matches("--> actions.rs:").count(), 1);
+    assert!(!stderr(&filtered).contains("warning["));
+
+    let json = run(&["lint", "actions.rs", "--json"]);
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["column"], 18);
+    assert_eq!(rows[1]["column"], 49);
+    assert!(rows.iter().all(|row| row.get("labels").is_none()));
+    let github = run(&["lint", "actions.rs", "--github"]);
+    assert!(stdout(&github)
+        .contains("::error file=actions.rs,line=10,col=49,title=slot/invalid-expression::"));
+    for machine in [&json, &github] {
+        assert!(!machine.status.success());
+        assert!(!stdout(machine).contains(line.trim()));
+        assert!(!stderr(machine).contains("-->"));
+    }
+
+    let multiline = source.replace(
+        "open.set(true)",
+        "open.set(   \n                    true,\n                )",
+    );
+    fs::write(temp.path().join("actions.rs"), multiline).unwrap();
+    let output = run(&["lint", "actions.rs", "--min-severity", "error"]);
+    assert!(!output.status.success());
+    let text = stderr(&output);
+    assert!(text.contains("--> actions.rs:10:49"));
+    let marker = text.lines().find(|s| s.contains('^')).unwrap();
+    assert_eq!(
+        marker,
+        format!("   | {}{}", " ".repeat(48), "^".repeat("open.set(".len()))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn lint_keeps_a_selected_symlink_name_with_its_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = r#"fn f() { html_sync! { <ul><button>"Run"</button></ul> } }"#;
+    fs::write(temp.path().join("real.rs"), source).unwrap();
+    std::os::unix::fs::symlink("real.rs", temp.path().join("alias.rs")).unwrap();
+    let output = proa(&["lint", "alias.rs"], temp.path());
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stderr(&output);
+    assert!(text.contains(&format!(
+        "--> alias.rs:1:{}",
+        source.find("button").unwrap() + 1
+    )));
+    assert!(text.contains(&format!("1 | {source}")));
+    assert!(!text.contains("real.rs"));
+}
+
+#[test]
+fn lint_bounds_excerpts_without_changing_large_source_columns() {
+    let temp = tempfile::tempdir().unwrap();
+    let line = r#"fn f() { let _ = "PADDING"; html_sync! { <ul><button>"x"</button></ul> } }"#
+        .replace("PADDING", &"a".repeat(70_000));
+    let column = line.find("button").unwrap() + 1;
+    fs::write(temp.path().join("long.rs"), line).unwrap();
+    let output = proa(&["lint", "long.rs"], temp.path());
+    let text = stderr(&output);
+    assert!(output.status.success());
+    assert!(text.contains(&format!("--> long.rs:1:{column}")));
+    assert!(text.len() < 1000);
+    let snippet = text.lines().find(|s| s.starts_with("1 |")).unwrap();
+    let carets = text.lines().find(|s| s.ends_with("^^^^^^")).unwrap();
+    assert_eq!(
+        snippet.split_once("button").unwrap().0.chars().count(),
+        carets.find('^').unwrap()
+    );
 }
 
 #[test]
@@ -1253,6 +1449,116 @@ fn completions_generate_for_zsh() {
     let output = proa(&["completions", "zsh"], temp.path());
     assert!(output.status.success());
     assert!(stdout(&output).contains("#compdef proa"));
+}
+
+#[test]
+fn check_staged_with_an_empty_selection_ignores_unselected_failures() {
+    let temp = tempfile::tempdir().unwrap();
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(temp.path())
+        .status()
+        .unwrap()
+        .success());
+    fs::create_dir(temp.path().join("src")).unwrap();
+    fs::write(
+        temp.path().join("src/lib.rs"),
+        r#"use proa::{html_sync, md_sync, WebRenderSync, MdRenderSync};
+struct Card { title: String }
+impl WebRenderSync for Card {
+    fn render(self, cx: &mut Cx) -> Result {
+        html_sync! {
+            <p>{self.title}</p>
+        }
+        .render(cx)
+    }
+}
+impl MdRenderSync for Card {
+    fn render_md(self, cx: &mut Cx) -> Result {
+        md_sync! { "Missing" }.render_md(cx)
+    }
+}
+"#,
+    )
+    .unwrap();
+    let all = proa(&["check", "src"], temp.path());
+    assert!(!all.status.success());
+    assert!(
+        stderr(&all).contains("render/content-coverage"),
+        "{}",
+        stderr(&all)
+    );
+    let staged = proa(&["check", "--staged"], temp.path());
+    assert!(staged.status.success(), "{}", stderr(&staged));
+    assert!(staged.stdout.is_empty() && staged.stderr.is_empty());
+}
+
+#[test]
+fn head_and_content_spans_stay_out_of_machine_diagnostics() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = r#"use proa::{WebRenderSync, html_sync};
+struct Page;
+#[proa_macros::content(require="markdown")]
+impl WebRenderSync for Page {
+    const ROLE: ComponentRole = ComponentRole::COMPONENT;
+    fn render_head(&self, cx: &mut Cx) -> Result { Ok(()) }
+    fn render(self, cx: &mut Cx) -> Result {
+        html_sync! {
+            <p>"Example"</p>
+        }
+        .render(cx)
+    }
+}
+"#;
+    fs::write(temp.path().join("page.rs"), source).unwrap();
+    let plain = proa(&["lint", "page.rs"], temp.path());
+    let text = stderr(&plain);
+    let machine = proa(&["lint", "page.rs", "--json"], temp.path());
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&machine.stdout).unwrap();
+    for (code, token) in [
+        ("render/head-role-required", "render_head"),
+        ("render/content-policy-invalid", "require"),
+    ] {
+        let row = rows
+            .iter()
+            .find(|row| row["code"] == code)
+            .unwrap_or_else(|| panic!("{rows:?}"));
+        assert!(row.get("labels").is_none());
+        let pos = row["column"].as_u64().unwrap() as usize;
+        let line = row["line"].as_u64().unwrap() as usize;
+        assert!(
+            text.contains(&format!("--> page.rs:{line}:{pos}")),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!(
+                "| {}{}",
+                " ".repeat(pos - 1),
+                "^".repeat(token.len())
+            )),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn unresolved_render_trait_points_to_the_trait_in_text_and_json() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = "use proa::*;\nstruct Page;\nimpl WebRenderSync for Page {}\n";
+    fs::write(temp.path().join("page.rs"), source).unwrap();
+    let machine = proa(&["lint", "page.rs", "--json"], temp.path());
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&machine.stdout).unwrap();
+    let row = rows
+        .iter()
+        .find(|row| row["code"] == "render/content-coverage-unchecked")
+        .unwrap();
+    assert_eq!(row["line"], 3);
+    assert_eq!(row["column"], 6);
+    assert!(row.get("labels").is_none());
+
+    let text = stderr(&proa(&["lint", "page.rs"], temp.path()));
+    assert!(text.contains("--> page.rs:3:6"), "{text}");
+    assert!(text.contains("|      ^^^^^^^^^^^^^\n"), "{text}");
 }
 
 #[test]

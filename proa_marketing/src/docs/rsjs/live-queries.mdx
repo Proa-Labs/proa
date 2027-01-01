@@ -11,9 +11,11 @@ one server-sent events (SSE) connection.
 Add `.refetch_on_sse(cx.url("/api/events"))` to the options on a
 [query](/docs/rsjs/queries-mutations). Keep the URL that reads the cart.
 
+The cart examples use Serde to encode and decode JSON. If needed, add it with `cargo add serde --features derive`.
+
 ```rust check="live_count" filename="src/components/count.rs"
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
-use rsjs::rsjs;
+use proa::rsjs::{self, rsjs};
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Cart {
@@ -206,7 +208,7 @@ mutation is pending.
 ```rust check="live_receipt" filename="src/components/receipt.rs"
 use std::future::Future;
 use proa::{DataLoader, RenderOutcome, WebContext, WebRender, WriteError};
-use rsjs::{event_handler, rsjs};
+use proa::rsjs::{self, event_handler, rsjs};
 
 pub struct Receipt;
 

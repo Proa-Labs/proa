@@ -616,7 +616,11 @@ fn main() {
     assert!(!failed_link.status.success());
     let message = String::from_utf8_lossy(&failed_link.stderr).replace('\\', "/");
     assert!(
-        message.contains(&format!("src/main.rs:{}:{column}:", line + 1))
+        message.contains(&format!("--> src/main.rs:{}:{column}", line + 1))
+            && message.contains(&format!("{} | {binding}", line + 1))
+            && message.contains(&format!("| {}^", " ".repeat(column - 1)))
+            && message.contains("error[rsjs/unsupported-shape]:")
+            && message.contains("= help:")
             && message.contains("signal `items`")
             && message.contains("no client type")
             && !message.contains("CargoUnitId(["),
@@ -676,7 +680,11 @@ fn main() {
     let message = String::from_utf8_lossy(&failed.stderr).replace('\\', "/");
     assert!(
         !failed.status.success()
-            && message.contains(&format!("src/main.rs:{}:{column}:", line + 1))
+            && message.contains(&format!("--> src/main.rs:{}:{column}", line + 1))
+            && message.contains(&format!("{} | {binding}", line + 1))
+            && message.contains(&format!("| {}^", " ".repeat(column - 1)))
+            && message.contains("error[rsjs/unsupported-shape]:")
+            && message.contains("= help:")
             && message.contains("signal `amount`")
             && message.contains("let amount: rsjs::Signal<T>")
             && !message.contains("HelperArgument")

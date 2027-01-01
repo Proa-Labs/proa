@@ -300,7 +300,7 @@ async fn framework_default_cache_policy_for_raw_responses() {
             get(|| async { (StatusCode::BAD_GATEWAY, [(CACHE_CONTROL, "private")]) }),
         );
     let app = proa_framework_axum::FrameworkBuilder::new()
-        .with_dynamic_routes(routes)
+        .with_routes(routes)
         .try_build()
         .unwrap();
     for (uri, expected) in [

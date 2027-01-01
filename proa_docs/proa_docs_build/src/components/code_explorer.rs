@@ -180,7 +180,10 @@ fn render_paths(html: &mut String, files: &[String]) {
 
     html.push_str("<div class=\"proa-docs-explorer-paths\">");
     for file in files {
-        html.push_str("<div class=\"proa-docs-explorer-path\" aria-label=\"File: ");
+        // The implicit generic role of a div prohibits naming. Expose the
+        // path segments as a group with the complete file name instead.
+        // https://www.w3.org/TR/wai-aria-1.2/#generic
+        html.push_str("<div class=\"proa-docs-explorer-path\" role=\"group\" aria-label=\"File: ");
         escape_attr(file, html);
         html.push_str("\">");
         for (index, segment) in file.split('/').enumerate() {
@@ -225,7 +228,7 @@ mod tests {
         assert!(html.contains("<span class=\"proa-docs-explorer-file-name\">mod.rs</span>"));
         assert!(html.contains("class=\"proa-docs-explorer-paths\""));
         assert!(html.contains(
-            "class=\"proa-docs-explorer-path\" aria-label=\"File: src/data/products.rs\""
+            "class=\"proa-docs-explorer-path\" role=\"group\" aria-label=\"File: src/data/products.rs\""
         ));
         assert!(html.contains(">src</span>"));
         assert!(html.contains(

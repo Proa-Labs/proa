@@ -364,6 +364,8 @@ fn expand_rsjs(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
             .collect();
     let analysis = analyze::analyze(&parsed)?;
     let analyze::AnalysisOutput {
+        accessibility_warnings,
+        element_spans,
         mut island,
         hir_sidecar,
         signal_initializers,
@@ -836,6 +838,7 @@ fn expand_rsjs(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
         &signal_initializers,
         &shared_state_initializers,
         emit_rust::ServerSources {
+            element_spans: Some(&element_spans),
             queries: &query_initializers,
             helpers: &direct_helper_edges,
             memos: &memo_sources,
@@ -950,6 +953,12 @@ fn expand_rsjs(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
     // completions, workspace rust-analyzer config ignores the `rsjs` attribute
     // macro so the analyzer can use its tolerant parser on the original body.
     let mut out = impl_tokens;
+    if !accessibility_warnings.is_empty() {
+        let warnings = accessibility_warnings
+            .iter()
+            .map(|warning| warning.into_tokens());
+        out.extend(quote! { const _: () = { #(#warnings)* }; });
+    }
     out.extend(component_abi_tokens);
     out.extend(component_payload_tokens);
     out.extend(component_edge_tokens);
@@ -4995,6 +5004,181 @@ mod tests {
                 "expected {rejected} not to match"
             );
         }
+    }
+
+    #[test]
+    fn rsjs_reports_click_only_controls_before_replacing_their_handlers() {
+        let out = expand_rsjs(
+            quote! { component, client },
+            quote! {
+                impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for KeyboardProbe {
+                    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+                        let labels = ["Today", "Tomorrow"];
+                        let open = rsjs::signal(false);
+                        html_sync! {
+                            <section>
+                                <button on_click={|_| open.set(true)}>"Open"</button>
+                                <div aria-hidden="true" on_click={|_| open.set(false)} />
+                                <fieldset disabled>
+                                    <legend><div on_click={|_| open.set(true)}><button>"Edit"</button></div></legend>
+                                    <div on_click={|_| open.set(true)}><button>"Current"</button></div>
+                                </fieldset>
+                                <div inert><span on_click={|_| open.set(false)}>"Backdrop"</span></div>
+                                <ul role="listbox" tabindex="0" aria-label="City"
+                                    aria-activedescendant="city" on_keydown={|_| open.set(true)}>
+                                    <li role="option" id="city" aria-selected="true"
+                                        on_click={|_| open.set(true)}>"New York"</li>
+                                </ul>
+                                <input role="combobox" aria-label="Place" aria-expanded="true"
+                                    aria-controls="places" aria-activedescendant="paris"
+                                    on_keydown={|_| open.set(true)} />
+                                <ul id="places" role="listbox" aria-label="Places">
+                                    <li role="option" id="paris" aria-selected="true"
+                                        on_click={|_| open.set(true)}>"Paris"</li>
+                                </ul>
+                                <table role="grid" aria-label="Date" on_keydown={|_| open.set(true)}>
+                                    <tbody><tr>
+                                        <td tabindex="0" on_click={|_| open.set(true)}>"13"</td>
+                                    </tr></tbody>
+                                </table>
+                                <table role="grid" aria-label="Month" on_keydown={|_| open.set(true)}
+                                    on_click={|_| open.set(true)}>
+                                    <tbody><tr><td tabindex="0">"April"</td></tr></tbody>
+                                </table>
+                                <input role="combobox" aria-label="Animal" aria-expanded="true"
+                                    aria-controls="pets" aria-activedescendant="otter"
+                                    disabled={open.get()} on_keydown={|_| open.set(true)} />
+                                <ul id="pets" role="listbox" aria-label="Pets" on_click={|_| open.set(true)}>
+                                    <li role="option" id="otter" aria-selected="true">"Otter"</li>
+                                </ul>
+                                <span on_click={|_| open.set(false)}>"Close"</span>
+                                {if open.get() {
+                                    html_sync! { <span on_click={|_| open.set(false)}>"Hide"</span> }
+                                } else {
+                                    html_sync! { <button on_click={|_| open.set(true)}>"Show"</button> }
+                                }}
+                                {for label in labels {
+                                    html_sync! { <div on_click={|_| open.set(true)}>{rsjs::server_only(label)}</div> }
+                                }}
+                            </section>
+                        }
+                        .render(cx)
+                    }
+                }
+            },
+        )
+        .unwrap()
+        .to_string();
+        assert_eq!(out.matches("a11y/click-keyboard").count(), 4, "{out}");
+        assert!(out.contains("WCAG 2.1.1"));
+    }
+
+    #[test]
+    fn keyboard_checks_use_inline_visibility_before_replacing_handlers() {
+        let out = expand_rsjs(
+            quote! { component, client },
+            quote! {
+                impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Plans {
+                    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+                        let editing = rsjs::signal(false);
+                        html_sync! {
+                            <section>
+                                <div style="display:none; color:var(--ink)">
+                                    <span on_click={|_| editing.set(true)}>"Edit"</span>
+                                </div>
+                                <div style="visibility:hidden">
+                                    <span on_click={|_| editing.set(false)}>"Cancel"</span>
+                                    <span style="visibility:visible" on_click={|_| editing.set(true)}>
+                                        "Start editing"
+                                    </span>
+                                </div>
+                            </section>
+                        }
+                        .render(cx)
+                    }
+                }
+            },
+        )
+        .unwrap()
+        .to_string();
+        assert_eq!(out.matches("a11y/click-keyboard").count(), 1, "{out}");
+    }
+
+    #[test]
+    fn keyboard_checks_preserve_the_first_legend_in_each_alternative() {
+        let out = expand_rsjs(
+            quote! { component, client },
+            quote! {
+                impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Plans {
+                    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+                        let editing = rsjs::signal(false);
+                        html_sync! {
+                            <fieldset disabled>
+                                {if editing.get() {
+                                    html_sync! {
+                                        <legend>
+                                            <div on_click={|_| editing.set(false)}><button>"Done"</button></div>
+                                        </legend>
+                                    }
+                                } else {
+                                    html_sync! {
+                                        <legend>
+                                            <div on_click={|_| editing.set(true)}><button>"Edit"</button></div>
+                                        </legend>
+                                    }
+                                }}
+                            </fieldset>
+                        }
+                        .render(cx)
+                    }
+                }
+            },
+        )
+        .unwrap()
+        .to_string();
+        assert!(!out.contains("a11y/click-keyboard"), "{out}");
+    }
+
+    #[test]
+    fn keyboard_controllers_are_scoped_to_their_rsjs_branch() {
+        let out = expand_rsjs(
+            quote! { component, client },
+            quote! {
+                impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for CitySearch {
+                    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+                        let open = rsjs::signal(false);
+                        html_sync! {
+                            <div>
+                                {if open.get() {
+                                    html_sync! {
+                                        <div>
+                                            <input role="combobox" aria-expanded="true" aria-label="City"
+                                                aria-controls="cities" aria-activedescendant="city"
+                                                on_keydown={|_| open.set(false)} />
+                                            <ul id="cities" role="listbox" aria-label="Cities">
+                                                <li role="option" id="city" aria-selected="true"
+                                                    on_click={|_| open.set(false)}>"Paris"</li>
+                                            </ul>
+                                        </div>
+                                    }
+                                } else {
+                                    html_sync! {
+                                        <ul id="cities" role="listbox" aria-label="Cities">
+                                            <li role="option" aria-selected="true"
+                                                on_click={|_| open.set(true)}>"London"</li>
+                                        </ul>
+                                    }
+                                }}
+                            </div>
+                        }
+                        .render(cx)
+                    }
+                }
+            },
+        )
+        .unwrap()
+        .to_string();
+        assert_eq!(out.matches("a11y/click-keyboard").count(), 1, "{out}");
     }
 
     #[test]

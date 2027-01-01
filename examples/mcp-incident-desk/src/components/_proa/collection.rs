@@ -112,21 +112,10 @@ impl<'a, T: ListCollectionItem> ListCollection<'a, T> {
             return None;
         }
 
-        for candidate in (index + 1)..self.items.len() {
-            if !self.items[candidate].disabled() {
-                return Some((candidate, &self.items[candidate]));
-            }
-        }
-
-        if wrap {
-            for candidate in 0..index {
-                if !self.items[candidate].disabled() {
-                    return Some((candidate, &self.items[candidate]));
-                }
-            }
-        }
-
-        None
+        let items = self.items.iter().enumerate();
+        let after = items.clone().skip(index + 1);
+        let before = items.take(if wrap { index } else { 0 });
+        after.chain(before).find(|(_, item)| !item.disabled())
     }
 
     /// Find the previous enabled item before `index`.

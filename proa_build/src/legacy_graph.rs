@@ -113,6 +113,8 @@ pub struct UnsupportedClientShape {
     /// the component, when the descriptor records them. A descriptor carries
     /// no file path.
     pub source_anchor: Option<SourceAnchor>,
+    /// Bounded, terminal-safe evidence, attached only after linking fails.
+    pub(crate) source_point: Option<crate::diagnostic::SourcePoint>,
 }
 
 impl UnsupportedClientShape {
@@ -120,6 +122,7 @@ impl UnsupportedClientShape {
         Self {
             construct: construct.into(),
             source_file: None,
+            source_point: None,
             help: help.into(),
             source_anchor: None,
         }

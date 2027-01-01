@@ -7,6 +7,7 @@ use crate::{
     render::{WebContext, WebRenderSync},
     shared::{
         attr::{has_dangerous_url_scheme, Attr, AttrKey},
+        attr_value::AttrValue,
         escape::escape_attr_value_for_dialect,
         tag::Tag,
         write_buf::{WriteBuf, WriteError},
@@ -220,9 +221,7 @@ fn write_attr<B: WriteBuf, L: DataLoader>(
             cx.out.extend_static_str("\"")?;
         }
         Attr::Bool { k, present } => {
-            if *present {
-                cx.out.extend_static_str(k.attr_bare_str())?;
-            }
+            present.render_attr(k.attr_open_str(), k.attr_bare_str(), cx)?;
         }
         Attr::Data { name, v } => {
             cx.out.extend_static_str(" ")?;
@@ -239,6 +238,23 @@ fn write_attr<B: WriteBuf, L: DataLoader>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boolean_aria_states_keep_their_value_in_dynamic_elements() {
+        let mut cx = WebContext::new();
+        for (k, present) in [
+            (AttrKey::AriaExpanded, false),
+            (AttrKey::AriaBusy, true),
+            (AttrKey::Hidden, false),
+            (AttrKey::Disabled, true),
+        ] {
+            write_attr(&mut cx, &Attr::Bool { k, present }).unwrap();
+        }
+        assert_eq!(
+            cx.into_output().into_string(),
+            r#" aria-expanded="false" aria-busy="true" disabled"#
+        );
+    }
 
     #[test]
     fn merged_rel_escapes_values_and_matches_complete_tokens() {

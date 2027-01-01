@@ -506,7 +506,6 @@ impl ScatteredBuf {
 }
 
 #[allow(unsafe_code)]
-
 impl WriteBuf for ScatteredBuf {
     #[inline(always)]
     fn capacity(&self) -> usize {

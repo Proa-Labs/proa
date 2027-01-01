@@ -5,23 +5,19 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 use std::future::Future;
 use std::io::Write as _;
-use std::pin::Pin;
 use std::time::Instant;
 
 use base64::{encoded_len, engine::general_purpose::STANDARD};
 use futures::future::{AbortHandle, Abortable};
-use futures::stream::{FuturesUnordered, StreamExt};
-use futures::FutureExt;
+use proa_core::render::stream::{PendingBoundaryFuture, SendPendingBoundaryFuture};
 use proa_core::{
     CspNonce, PendingBoundary, Priority, RenderArtifacts, RenderBuffer, RenderedBoundary,
     SendPendingBoundary, SendRenderedBoundary, WebContext, WebRenderSync, WriteBuf, WriteError,
 };
 use tracing::error;
 
+use super::scheduler::BoundaryScheduler;
 use crate::StreamContext;
-
-type ScheduledBoundaryFuture =
-    Pin<Box<dyn Future<Output = FinishedBoundary<RenderedBoundary>> + 'static>>;
 
 struct ScheduledBoundary {
     priority: Priority,
@@ -149,12 +145,6 @@ fn deadline_is_current(
         .is_some_and(|boundary| boundary.deadline == Some(deadline))
 }
 
-struct FinishedBoundary<R> {
-    id: u64,
-    priority: Priority,
-    result: Result<Result<R, WriteError>, futures::future::Aborted>,
-}
-
 /// One observable out-of-order scheduling event.
 pub enum BoundaryEvent<R = RenderedBoundary> {
     /// A boundary future finished, successfully or with a render error.
@@ -174,21 +164,18 @@ pub enum BoundaryEvent<R = RenderedBoundary> {
 /// runtime adapters can inspect [`Self::next_deadline`] and call
 /// [`Self::expire`] with their own clock.
 pub struct OutOfOrderBoundaryDriver {
-    in_flight: FuturesUnordered<ScheduledBoundaryFuture>,
+    in_flight: BoundaryScheduler<(u8, u64), Abortable<PendingBoundaryFuture>>,
     scheduled: BTreeMap<u64, ScheduledBoundary>,
     ready: VecDeque<BoundaryEvent>,
     deadlines: DeadlineIndex,
 }
-
-type SendScheduledBoundaryFuture =
-    Pin<Box<dyn Future<Output = FinishedBoundary<SendRenderedBoundary>> + Send + 'static>>;
 
 /// Send-capable boundary scheduler used by direct framework streams.
 ///
 /// Its state is structurally separate from [`OutOfOrderBoundaryDriver`] so a
 /// local future can never enter the direct path through type erasure.
 pub struct SendOutOfOrderBoundaryDriver {
-    in_flight: FuturesUnordered<SendScheduledBoundaryFuture>,
+    in_flight: BoundaryScheduler<(u8, u64), Abortable<SendPendingBoundaryFuture>>,
     scheduled: BTreeMap<u64, ScheduledBoundary>,
     ready: VecDeque<BoundaryEvent<SendRenderedBoundary>>,
     deadlines: DeadlineIndex,
@@ -203,7 +190,7 @@ impl Default for SendOutOfOrderBoundaryDriver {
 impl SendOutOfOrderBoundaryDriver {
     pub fn new() -> Self {
         Self {
-            in_flight: FuturesUnordered::new(),
+            in_flight: BoundaryScheduler::new(),
             scheduled: BTreeMap::new(),
             ready: VecDeque::new(),
             deadlines: DeadlineIndex::new(),
@@ -232,13 +219,10 @@ impl SendOutOfOrderBoundaryDriver {
         if let Some(deadline) = deadline {
             self.deadlines.insert(deadline, id, &self.scheduled);
         }
-        self.in_flight.push(Box::pin(async move {
-            FinishedBoundary {
-                id,
-                priority,
-                result: Abortable::new(future, registration).await,
-            }
-        }));
+        self.in_flight.push(
+            (priority_rank(priority), id),
+            Abortable::new(future, registration),
+        );
     }
 
     pub fn extend<I>(&mut self, boundaries: I, now: Instant)
@@ -286,21 +270,14 @@ impl SendOutOfOrderBoundaryDriver {
         }
 
         loop {
-            let first = self.in_flight.next().await?;
-            let mut finished = vec![first];
-            while let Some(Some(next)) = self.in_flight.next().now_or_never() {
-                finished.push(next);
-            }
-            finished.sort_by_key(|boundary| (priority_rank(boundary.priority), boundary.id));
-            for boundary in finished {
-                let Ok(rendered) = boundary.result else {
+            for ((_, id), result) in self.in_flight.next_batch().await? {
+                let Ok(rendered) = result else {
+                    // Expiry already emitted the timeout event.
                     continue;
                 };
-                if self.scheduled.remove(&boundary.id).is_some() {
-                    self.ready.push_back(BoundaryEvent::Finished {
-                        id: boundary.id,
-                        rendered,
-                    });
+                if self.scheduled.remove(&id).is_some() {
+                    self.ready
+                        .push_back(BoundaryEvent::Finished { id, rendered });
                 }
             }
             if let Some(event) = self.ready.pop_front() {
@@ -391,7 +368,7 @@ impl Default for OutOfOrderBoundaryDriver {
 impl OutOfOrderBoundaryDriver {
     pub fn new() -> Self {
         Self {
-            in_flight: FuturesUnordered::new(),
+            in_flight: BoundaryScheduler::new(),
             scheduled: BTreeMap::new(),
             ready: VecDeque::new(),
             deadlines: DeadlineIndex::new(),
@@ -427,13 +404,10 @@ impl OutOfOrderBoundaryDriver {
         if let Some(deadline) = deadline {
             self.deadlines.insert(deadline, id, &self.scheduled);
         }
-        self.in_flight.push(Box::pin(async move {
-            FinishedBoundary {
-                id,
-                priority,
-                result: Abortable::new(future, registration).await,
-            }
-        }));
+        self.in_flight.push(
+            (priority_rank(priority), id),
+            Abortable::new(future, registration),
+        );
     }
 
     pub fn extend<I>(&mut self, boundaries: I, now: Instant)
@@ -490,26 +464,16 @@ impl OutOfOrderBoundaryDriver {
         }
 
         loop {
-            let first = self.in_flight.next().await?;
-            let mut finished = vec![first];
-            while let Some(Some(next)) = self.in_flight.next().now_or_never() {
-                finished.push(next);
-            }
-            finished.sort_by_key(|boundary| (priority_rank(boundary.priority), boundary.id));
-
-            for boundary in finished {
-                let Ok(rendered) = boundary.result else {
-                    // `expire` already emitted the timeout event.
+            for ((_, id), result) in self.in_flight.next_batch().await? {
+                let Ok(rendered) = result else {
+                    // Expiry already emitted the timeout event.
                     continue;
                 };
-                if self.scheduled.remove(&boundary.id).is_some() {
-                    self.ready.push_back(BoundaryEvent::Finished {
-                        id: boundary.id,
-                        rendered,
-                    });
+                if self.scheduled.remove(&id).is_some() {
+                    self.ready
+                        .push_back(BoundaryEvent::Finished { id, rendered });
                 }
             }
-
             if let Some(event) = self.ready.pop_front() {
                 return Some(event);
             }
@@ -911,6 +875,7 @@ pub fn append_boundary_timeout_chunk(out: &mut Vec<u8>, id: u64) {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::pin::Pin;
     use std::rc::Rc;
     use std::task::{Context, Poll};
     use std::time::Duration;

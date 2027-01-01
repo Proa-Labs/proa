@@ -494,6 +494,47 @@ fn test_bool_attribute_false() {
 }
 
 #[test]
+fn aria_boolean_states_are_values_even_when_false() {
+    for expanded in [true, false] {
+        let output = proa_core::render_to_string(html_sync! {
+            <button aria-expanded={expanded} disabled={!expanded}>"Details"</button>
+        });
+        let expected = if expanded {
+            r#"<button aria-expanded="true">Details</button>"#
+        } else {
+            r#"<button aria-expanded="false" disabled>Details</button>"#
+        };
+        assert_eq!(output, expected);
+    }
+}
+
+#[test]
+fn optional_and_mixed_aria_values_are_preserved() {
+    let optional = None::<&str>;
+    let mixed = "mixed";
+    let output = proa_core::render_to_string(html_sync! {
+        <button aria-expanded={optional} aria-pressed={mixed}>"Select all"</button>
+    });
+    assert_eq!(
+        output,
+        r#"<button aria-pressed="mixed">Select all</button>"#
+    );
+}
+
+#[tokio::test]
+async fn aria_boolean_states_survive_async_rendering() {
+    let invalid = true;
+    let output = proa_core::render_to_string_async(proa_macros::html! {
+        <input aria-label="Email" aria_invalid={invalid} aria-required={!invalid} />
+    })
+    .await;
+    assert!(
+        output.contains(r#" aria-invalid="true" aria-required="false""#),
+        "{output}"
+    );
+}
+
+#[test]
 fn test_binary_expr_dynamic_bool_attribute() {
     let mut out = Vec::new();
     let mut cx = Ctx::with_buffer(&mut out);

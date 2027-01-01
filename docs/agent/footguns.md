@@ -20,11 +20,11 @@ working server code to guess at a linker constraint.
 This is a linked browser-code generation compatibility error. Rust type
 checking can succeed before the compiler has the complete cross-component
 graph. The message names the Rust-resolved component when identity is
-available, then lists each unsupported construct with a `help:` line saying
-what to write instead. An entry starts with `file:line:col` when the build
-knows the defining file, or with `line L, column C` in that file when it knows
-only the position. An entry without a position is found through the component
-path.
+available. Each `error[rsjs/unsupported-shape]` has its own `help:` line.
+Follow `--> file:line:col` to the expression. A single caret marks its start
+when the source still matches the build. A `line L, column C` note gives the
+position if the linker cannot identify a unique file. Use the component path
+when the diagnostic has no position.
 
 Run `proa lint <component-source.rs>` while editing, then run a whole-project
 `proa check` to exercise linking. Source lint cannot prove every linked
@@ -130,7 +130,7 @@ on_document_click={|event: rsjs::MouseEvent| {
 **Fix:** parameterize the event with the exact global target:
 
 ```rust
-use rsjs::web::dom;
+use proa::rsjs::{self, web::dom};
 
 on_document_click={|event: rsjs::MouseEvent<dom::Document>| {
     if event.closest_attr("data-menu-id") == "main" {

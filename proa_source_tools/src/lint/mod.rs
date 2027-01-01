@@ -26,12 +26,18 @@ use crate::source::{
     display_path, file_line_column_for_body_span, find_macros, MacroDialect, MacroInvocation,
 };
 
+mod accessibility;
+use accessibility::ListboxId;
 mod asset_urls;
 mod async_templates;
 pub mod content;
+use crate::diagnostic::frames;
+mod focus;
 mod head_lifecycle;
+mod label_sources;
 pub mod live;
 mod predicates;
+mod relationships;
 mod route_paths;
 mod rsjs_strategy;
 mod scope;
@@ -40,6 +46,7 @@ mod suppression;
 #[cfg(test)]
 mod tests;
 
+pub use crate::diagnostic::DiagnosticReport as LintReport;
 pub(crate) use predicates::*;
 pub use rsjs_strategy::*;
 pub(crate) use scope::*;
@@ -92,6 +99,7 @@ pub fn lint_file_with_options(path: &Path, source: &str, options: LintOptions) -
     ));
     dedupe_diagnostics(&mut diagnostics);
     link_docs(&mut diagnostics);
+    frames::discard(&mut diagnostics);
     diagnostics
 }
 
@@ -188,6 +196,7 @@ fn lint_file_with_cache(
                     lint_indentation(&display, inv, root, &mut diagnostics);
                 }
                 lint_template_accessibility(&display, inv, root, &suppressions, &mut diagnostics);
+                focus::check(&display, inv, root, &suppressions, &mut diagnostics);
                 lint_perf(
                     &display,
                     inv,
@@ -305,6 +314,11 @@ pub fn lint_paths(paths: &[std::path::PathBuf], options: LintOptions) -> Result<
     lint_files(&crate::source::find_rust_files(paths)?, options)
 }
 
+/// Discover and lint paths with source excerpts for terminal output.
+pub fn lint_paths_with_source(paths: &[PathBuf], options: LintOptions) -> Result<LintReport> {
+    lint_files_with_source(&crate::source::find_rust_files(paths)?, options)
+}
+
 /// How many of `files` lint checks. Test code counts only with `include_tests`.
 pub fn checked_file_count(files: &[std::path::PathBuf], include_tests: bool) -> usize {
     files
@@ -315,10 +329,24 @@ pub fn checked_file_count(files: &[std::path::PathBuf], include_tests: bool) -> 
 
 /// Lint an already discovered file list. An empty list checks no files.
 pub fn lint_files(files: &[std::path::PathBuf], options: LintOptions) -> Result<Vec<Diagnostic>> {
+    Ok(lint_files_impl(files, options, false)?.into_diagnostics())
+}
+
+/// Lint selected files and retain the authored source for terminal diagnostics.
+/// Use [`lint_files`] for the original structured diagnostic format.
+pub fn lint_files_with_source(files: &[PathBuf], options: LintOptions) -> Result<LintReport> {
+    lint_files_impl(files, options, true)
+}
+
+fn lint_files_impl(
+    files: &[PathBuf],
+    options: LintOptions,
+    show_source: bool,
+) -> Result<LintReport> {
     use rayon::prelude::*;
 
     if files.is_empty() {
-        return Ok(Vec::new());
+        return Ok(LintReport::default());
     }
     // The sidecar cache is loaded once and shared read-only across workers;
     // loading it per file would re-read and re-parse every sidecar JSON for
@@ -328,16 +356,25 @@ pub fn lint_files(files: &[std::path::PathBuf], options: LintOptions) -> Result<
         .as_ref()
         .map(RsjsStrategyCache::load);
 
-    // Files lint independently; par_iter + collect preserves input order, so
-    // output stays deterministic regardless of worker scheduling.
+    // The parallel and cross-file passes must see the same bytes as the
+    // terminal. Discovery includes the selected files and their counterparts.
+    let sources = content::snapshot_sources(files, &options.content)?;
+    let indexed: HashMap<_, _> = sources
+        .iter()
+        .map(|(p, s)| (p.as_path(), s.as_str()))
+        .collect();
+    let paths: Vec<_> = files.iter().map(|p| content::absolute(p)).collect();
+    // Parallel collection preserves selection order.
     let per_file: Vec<Result<Vec<Diagnostic>>> = files
         .par_iter()
-        .map(|path| {
-            let source = std::fs::read_to_string(path)
+        .zip(&paths)
+        .map(|(path, absolute)| {
+            let source = indexed
+                .get(absolute.as_path())
                 .with_context(|| format!("failed to read {}", path.display()))?;
             Ok(lint_file_with_cache(
                 path,
-                &source,
+                source,
                 options.include_tests,
                 rsjs_strategy_cache.as_ref(),
             ))
@@ -348,9 +385,7 @@ pub fn lint_files(files: &[std::path::PathBuf], options: LintOptions) -> Result<
     for result in per_file {
         diagnostics.extend(result?);
     }
-    let sources = content::snapshot_sources(files, &options.content)?;
-    let reporting: std::collections::BTreeSet<_> =
-        files.iter().map(|p| content::absolute(p)).collect();
+    let reporting = paths.iter().cloned().collect();
     let parsed = parse_sources(&sources);
     let parsed: Vec<_> = parsed.iter().map(Option::as_ref).collect();
     diagnostics.extend(content::lint_parsed(
@@ -374,7 +409,22 @@ pub fn lint_files(files: &[std::path::PathBuf], options: LintOptions) -> Result<
     ));
     dedupe_diagnostics(&mut diagnostics);
     link_docs(&mut diagnostics);
-    Ok(diagnostics)
+    if show_source && !diagnostics.is_empty() {
+        // Resolve displayed aliases against the original selection. Reopening
+        // or recanonicalizing a symlink here could show a different file.
+        let mut displayed = HashMap::new();
+        for (path, absolute) in files.iter().zip(&paths) {
+            let source = indexed[absolute.as_path()];
+            displayed.insert(absolute.clone(), source);
+            displayed.insert(display_path(path), source);
+            displayed.insert(display_path(absolute), source);
+        }
+        Ok(LintReport::with_source(diagnostics, |path| {
+            displayed.get(path).copied()
+        }))
+    } else {
+        Ok(LintReport::plain(diagnostics))
+    }
 }
 
 /// Parse cross-file lint sources once, on the calling thread. `syn` trees are
@@ -403,12 +453,11 @@ fn lint_format_canonicalization(
         if inv.dialect == MacroDialect::Md {
             let body = inv.body(source);
             if crate::fmt::format_md_body(inv, body) != body {
-                push_source_diag_with_severity(
+                push_macro_diag(
                     path,
                     diagnostics,
                     suppressions,
-                    inv.name_line,
-                    inv.name_column + 1,
+                    inv,
                     Severity::Warning,
                     "format/markdown-layout",
                     "raw Markdown template indentation is not canonical",
@@ -424,12 +473,11 @@ fn lint_format_canonicalization(
         let preserve_legacy_names = line_in_ranges(inv.name_line, &rsjs_ranges);
         let formatted = crate::fmt::format_macro_body(inv, body, root, preserve_legacy_names);
         if formatted != body {
-            push_source_diag_with_severity(
+            push_macro_diag(
                 path,
                 diagnostics,
                 suppressions,
-                inv.name_line,
-                inv.name_column + 1,
+                inv,
                 Severity::Info,
                 "format/macro-body",
                 "Proa macro body is not in canonical formatter layout",
@@ -442,12 +490,11 @@ fn lint_format_canonicalization(
                 root,
                 preserve_legacy_names,
             ) {
-                push_source_diag_with_severity(
+                push_macro_diag(
                     path,
                     diagnostics,
                     suppressions,
-                    inv.name_line,
-                    inv.name_column + 1,
+                    inv,
                     Severity::Warning,
                     "format/rust-expression-layout",
                     "Rust expressions inside Proa markup are not in canonical layout",
@@ -456,12 +503,11 @@ fn lint_format_canonicalization(
             }
 
             if macro_body_has_attr_spacing(body) {
-                push_source_diag_with_severity(
+                push_macro_diag(
                     path,
                     diagnostics,
                     suppressions,
-                    inv.name_line,
-                    inv.name_column + 1,
+                    inv,
                     Severity::Warning,
                     "format/attrs",
                     "Proa markup uses Rust-style token spacing",
@@ -470,12 +516,11 @@ fn lint_format_canonicalization(
             }
 
             if macro_body_has_noncanonical_self_closing(body) {
-                push_source_diag_with_severity(
+                push_macro_diag(
                     path,
                     diagnostics,
                     suppressions,
-                    inv.name_line,
-                    inv.name_column + 1,
+                    inv,
                     Severity::Info,
                     "format/self-closing",
                     "self-closing tag spacing is not canonical",
@@ -2678,11 +2723,7 @@ impl RsjsNamedClientLocalUsageCollector<'_> {
 }
 
 fn parse_rsjs_template_macro(mac: &syn::Macro) -> Option<HtmlRoot> {
-    let dialect = match mac.path.segments.last()?.ident.to_string().as_str() {
-        "html" | "html_sync" => MacroDialect::Html,
-        "xml" | "xml_sync" => MacroDialect::Xml,
-        _ => return None,
-    };
+    let dialect = markup_macro_dialect(&mac.path)?;
     parse_markup_tokens(dialect, mac.tokens.clone()).ok()
 }
 
@@ -4033,7 +4074,7 @@ pub(crate) fn parse_markup_tokens(
     }
 }
 
-fn parse_error_diag(path: &Path, inv: &MacroInvocation, err: syn::Error) -> Diagnostic {
+pub(crate) fn parse_error_diag(path: &Path, inv: &MacroInvocation, err: syn::Error) -> Diagnostic {
     let pos =
         file_line_column_for_body_span(inv, err.span()).unwrap_or(crate::source::LineColumn {
             line: inv.name_line,
@@ -4047,6 +4088,7 @@ fn parse_error_diag(path: &Path, inv: &MacroInvocation, err: syn::Error) -> Diag
         "parse/template",
         format!("failed to parse {}! macro body: {err}", inv.name),
     )
+    .with_source_span(err.span())
 }
 
 fn lint_indentation(
@@ -4139,6 +4181,7 @@ fn validate_child_indentation(
                             child = child_el.tag_str()
                         ),
                     )
+                    .with_source_span(child_el.name.span())
                     .with_help(
                         "run `cargo proa fmt` or indent nested markup deeper than its parent",
                     ),
@@ -4281,6 +4324,11 @@ fn lint_node_perf(
     }
 }
 
+/// Report the HTML compiler's hints and check for a possible
+/// [listbox controller](https://www.w3.org/WAI/ARIA/apg/patterns/listbox/).
+/// Focus can stay on a controller using [aria-activedescendant](https://www.w3.org/TR/wai-aria-1.2/#aria-activedescendant).
+/// Verify actual [keyboard operation (WCAG 2.1.1)](https://www.w3.org/TR/WCAG22/#keyboard)
+/// in the browser, especially across template boundaries.
 fn lint_template_accessibility(
     path: &Path,
     inv: &MacroInvocation,
@@ -4288,18 +4336,60 @@ fn lint_template_accessibility(
     suppressions: &SuppressionComments,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
+    if inv.dialect != MacroDialect::Html {
+        return;
+    }
+    let mut emit = |span, code, message: &str, help: &str| {
+        push_expr_diag_with_severity(
+            path,
+            SpanOrigin::Macro(inv),
+            diagnostics,
+            suppressions,
+            span,
+            Severity::Info,
+            code,
+            message,
+            help,
+        );
+    };
+    let _ = proa_dsl::consolidate::accessibility::visit(root, |finding| {
+        emit(finding.span, finding.code, finding.message, finding.help);
+        std::ops::ControlFlow::Continue(())
+    });
+    label_sources::check(&root.nodes, &mut emit);
     let mut listboxes = Vec::new();
     let mut controlled_ids = HashSet::new();
+    let mut scope = accessibility::ContentScope::default();
     for node in &root.nodes {
-        collect_listbox_accessibility(node, &mut listboxes, &mut controlled_ids);
+        collect_accessibility(
+            node,
+            &mut listboxes,
+            &mut controlled_ids,
+            &mut scope,
+            &mut emit,
+        );
     }
+
+    relationships::check(&root.nodes, |span, code, message, help| {
+        push_expr_diag_with_severity(
+            path,
+            SpanOrigin::Macro(inv),
+            diagnostics,
+            suppressions,
+            span,
+            Severity::Info,
+            code,
+            message,
+            help,
+        );
+    });
 
     for listbox in listboxes {
         if listbox.focusable
             || listbox.has_active_descendant
             || listbox
                 .id
-                .as_deref()
+                .as_ref()
                 .is_some_and(|id| controlled_ids.contains(id))
         {
             continue;
@@ -4314,46 +4404,77 @@ fn lint_template_accessibility(
             Severity::Info,
             "a11y/listbox-control",
             "`role=\"listbox\"` is not statically associated with a keyboard controller",
-            "add `aria-controls` on the input/button that controls this listbox, or make the listbox itself focusable with keyboard handling",
+            "Use aria-controls on the controlling input or button, or handle keys on the listbox with focus on the listbox or an option (WCAG 2.1.1).",
+        );
+    }
+
+    if let Some(span) = accessibility::missing_title(&root.nodes) {
+        push_expr_diag_with_severity(
+            path,
+            SpanOrigin::Macro(inv),
+            diagnostics,
+            suppressions,
+            span,
+            Severity::Info,
+            "a11y/missing-title",
+            "this document appears to be missing a <title>",
+            "For a standalone page, add a descriptive <title> in <head> to identify the browser tab (WCAG 2.4.2).",
         );
     }
 }
 
 struct ListboxAccessibility {
     span: proc_macro2::Span,
-    id: Option<String>,
+    id: Option<ListboxId>,
     focusable: bool,
     has_active_descendant: bool,
 }
 
-fn collect_listbox_accessibility(
+fn collect_accessibility(
     node: &Node,
     listboxes: &mut Vec<ListboxAccessibility>,
-    controlled_ids: &mut HashSet<String>,
+    controlled_ids: &mut HashSet<ListboxId>,
+    scope: &mut accessibility::ContentScope,
+    emit: &mut impl FnMut(proc_macro2::Span, &'static str, &str, &str),
 ) {
     match node {
         Node::Element(el) => {
-            if let Some(id) = static_attr_value(el, "aria-controls") {
-                controlled_ids.insert(id);
+            // A listbox or its controller may start hidden and open on demand.
+            // Visibility affects content hints, not controller discovery.
+            let mut children = scope.enter(el);
+            children.review(el, &mut *emit);
+            match ListboxId::from_attribute(el, "aria-controls") {
+                Some(ListboxId::Literal(ids)) => controlled_ids.extend(
+                    ids.split_ascii_whitespace()
+                        .map(|id| ListboxId::Literal(id.to_owned())),
+                ),
+                Some(id) => {
+                    controlled_ids.insert(id);
+                }
+                None => {}
             }
 
-            if static_attr_value(el, "role").as_deref() == Some("listbox") {
+            if static_attr_value(el, "role")
+                .as_deref()
+                .and_then(proa_dsl::consolidate::accessibility::first_recognized_role)
+                == Some("listbox")
+                && !bool_attr_present(el, "_a11y_ok")
+            {
                 listboxes.push(ListboxAccessibility {
                     span: el.name.span(),
-                    id: static_attr_value(el, "id"),
-                    focusable: static_attr_value(el, "tabindex").is_some()
-                        || bool_attr_present(el, "tabindex"),
+                    id: ListboxId::from_attribute(el, "id"),
+                    focusable: children.listbox_has_focus_target(*scope, el),
                     has_active_descendant: static_attr_value(el, "aria-activedescendant").is_some(),
                 });
             }
 
             for child in &el.children {
-                collect_listbox_accessibility(child, listboxes, controlled_ids);
+                collect_accessibility(child, listboxes, controlled_ids, &mut children, emit);
             }
         }
         Node::Fragment(children) => {
             for child in children {
-                collect_listbox_accessibility(child, listboxes, controlled_ids);
+                collect_accessibility(child, listboxes, controlled_ids, scope, emit);
             }
         }
         Node::Text(_) | Node::Block(_) | Node::Doctype(_) | Node::XmlDeclaration(_) => {}
@@ -4382,6 +4503,21 @@ fn lint_element_correctness(
         );
     }
 
+    if inv.dialect == MacroDialect::Html {
+        if let Some(finding) = proa_dsl::consolidate::accessibility::language(el) {
+            push_expr_diag_with_severity(
+                path,
+                SpanOrigin::Macro(inv),
+                diagnostics,
+                suppressions,
+                finding.span,
+                Severity::Info,
+                finding.code,
+                finding.message,
+                finding.help,
+            );
+        }
+    }
     let mut seen = HashSet::new();
     for attr in &el.attrs {
         let name = attr_name(attr);
@@ -6009,8 +6145,26 @@ fn push_expr_diag_with_severity(
         return;
     }
     diagnostics.push(
-        Diagnostic::new(path, pos.line, pos.column + 1, severity, code, message).with_help(help),
+        Diagnostic::new(path, pos.line, pos.column + 1, severity, code, message)
+            .with_source_span(span)
+            .with_help(help),
     );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_macro_diag(
+    path: &Path,
+    diagnostics: &mut Vec<Diagnostic>,
+    suppressions: &SuppressionComments,
+    inv: &MacroInvocation,
+    severity: Severity,
+    code: &'static str,
+    message: &str,
+    help: &str,
+) {
+    if !suppressions.is_suppressed(inv.name_line, code) {
+        diagnostics.push(Diagnostic::at_macro(path, inv, severity, code, message).with_help(help));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

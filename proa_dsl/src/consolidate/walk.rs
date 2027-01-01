@@ -175,20 +175,7 @@ fn walk_element<S: ConsolidationSink>(
         }
     }
 
-    if (dialect == MarkupDialect::Xml && el.self_closing)
-        || (dialect == MarkupDialect::Html && super::is_svg_void_element(tag.as_str()))
-    {
-        static_run.push_str("/>");
-        return;
-    }
-
-    static_run.push('>');
-    if super::emits_textarea_newline(&tag, el, dialect) {
-        static_run.push('\n');
-    }
-
-    // Children (if not self-closing)
-    if !el.self_closing {
+    if super::finish_start_tag(el, &tag, dialect, static_run) {
         // `<script>` / `<style>` are raw-text elements. When they contain
         // dynamic children, switch the runtime content mode so interpolated
         // text is escaped with the raw-text sentinel masking (`</script`,

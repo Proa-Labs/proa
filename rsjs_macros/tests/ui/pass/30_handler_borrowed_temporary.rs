@@ -8,10 +8,13 @@ impl<L: proa_core::DataLoader, B: WriteBuf> WebRenderSync<L, B> for HandlerBorro
     fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
         let query = rsjs::signal(String::new());
         proa_macros::html_sync! {
-            <input on_input={|event: rsjs::InputEvent<rsjs::web::dom::HtmlInputElement>| {
-                let next = event.value().trim();
-                query.set(next);
-            }} />
+            <input
+                aria-label="Text"
+                on_input={|event: rsjs::InputEvent<rsjs::web::dom::HtmlInputElement>| {
+                    let next = event.value().trim();
+                    query.set(next);
+                }}
+            />
         }
         .render(cx)
     }

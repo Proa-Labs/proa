@@ -1002,7 +1002,14 @@ impl<L: DataLoader> proa::WebRender<L> for RangesPane {
                             <div>"Ownership"</div>
                             <div class="text-right">"Observed"</div>
                         </div>
-                        <div class="max-h-[420px] overflow-y-auto">{RangeRows { rows: &rows }}</div>
+                        <div
+                            role="region"
+                            aria-label="Announced ranges"
+                            tabindex="0"
+                            class="max-h-[420px] overflow-y-auto"
+                        >
+                            {RangeRows { rows: &rows }}
+                        </div>
                     </div>
                 },
                 cx,
@@ -1137,7 +1144,12 @@ impl<L: DataLoader> proa::WebRender<L> for CarriersPane {
                             }}
                             <span class={base::PANE_COUNT}>{count.as_str()}</span>
                         </div>
-                        <div class="max-h-[420px] overflow-y-auto">
+                        <div
+                            role="region"
+                            aria-label="Network neighbours"
+                            tabindex="0"
+                            class="max-h-[420px] overflow-y-auto"
+                        >
                             {CarrierRows { rows: &rows }}
                         </div>
                     </div>

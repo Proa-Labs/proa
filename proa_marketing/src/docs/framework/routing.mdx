@@ -137,7 +137,7 @@ use proa::axum::FrameworkBuilder;
 // In main, before binding the listener.
 
 let site = FrameworkBuilder::new()
-    .with_dynamic_routes(app::routes())
+    .with_routes(app::routes())
     .try_build()?;
 ```
 

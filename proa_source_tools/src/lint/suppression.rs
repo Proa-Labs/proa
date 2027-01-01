@@ -46,14 +46,17 @@ impl SuppressionComments {
                 .strip_prefix(':')
                 .is_some_and(|reason| !reason.trim().is_empty());
 
+            // String matches return byte offsets, but diagnostics and editor
+            // ranges count Unicode scalars.
+            let column = line[..comment_start + marker].chars().count() + 1;
             if has_reason && is_scope {
-                scope_markers.push((line_no, comment_start + marker + 1));
+                scope_markers.push((line_no, column));
             } else if has_reason {
                 lines.insert(line_no);
             } else {
                 invalid.push(InvalidSuppression {
                     line: line_no,
-                    column: comment_start + marker + 1,
+                    column,
                 });
             }
         }
@@ -171,6 +174,7 @@ impl SuppressionComments {
                     "perf/invalid-suppression",
                     "proa-perf-ok suppression comments must include a reason",
                 )
+                .with_source_end(0, invalid.column + "proa-perf-ok".len())
                 .with_help(
                     "write `// proa-perf-ok: reason` on the same or previous line, or `// proa-perf-ok(scope): reason` directly above an item",
                 ),
@@ -189,6 +193,7 @@ impl SuppressionComments {
                     "perf/invalid-suppression",
                     "proa-perf-ok(scope) must be placed directly above a fn/impl/struct item",
                 )
+                .with_source_end(0, *column + "proa-perf-ok(scope)".len())
                 .with_help("move the comment to the line above the item it should cover"),
             );
         }

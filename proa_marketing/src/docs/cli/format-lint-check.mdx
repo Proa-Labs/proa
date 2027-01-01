@@ -3,7 +3,7 @@ title: proa fmt / lint / check
 description: Format macro bodies, run lints, and gate CI.
 ---
 
-`rustfmt` formats Rust syntax, but it does not understand Proa template macro bodies. Use `proa fmt` for the inside of `html!`, `html_sync!`, `xml!`, `xml_sync!`, `md!`, and `md_sync!`.
+Use `rustfmt` for Rust syntax and `proa fmt` for the inside of `html!`, `html_sync!`, `html_send!`, `xml!`, `xml_sync!`, `md!`, and `md_sync!`. Support for `html_send!` in `proa fmt` and `proa lint` was added after `proa-cli` 0.2.6.
 
 ## Format
 
@@ -18,7 +18,9 @@ proa fmt --check --verify src
 | `--verify` | Reparse formatted output and verify the template tree stayed structurally identical. Always on when writing; this flag adds the pass to `--check` runs. |
 | `--no-verify` | Skip the render-preserving verification before rewriting files. |
 
-Use `--check --verify` in CI and before large render-path changes.
+Use `--check --verify` in CI and before large render-path changes. For each
+file that needs formatting, `proa fmt --check` highlights the first macro that
+would change on stderr. The unified diff on stdout shows all the edits.
 
 For multiline raw Markdown templates, the formatter removes excess common source indentation and places the closing macro brace on its own line at the invocation's indentation:
 
@@ -43,6 +45,33 @@ proa lint --github --changed --base origin/main
 ```
 
 The linter checks template formatting, accessibility-sensitive markup, render-path performance, component composition, content coverage across render targets, and `rsjs` slot restrictions.
+
+### Reading lint output
+
+Two problems can share a line. In this RSJS component, a button sits directly inside a `<ul>` and the `on_click` attribute contains a direct call to `open.set(true)`. Run `proa lint src` to see which part of the line each check highlights.
+
+```text
+warning[html/invalid-nesting]: statically visible HTML nesting is invalid or suspicious
+  --> src/lib.rs:12:18
+   |
+12 |                 <button type="button" on_click={open.set(true)}>"Show filters"</button>
+   |                  ^^^^^^
+   |
+   = help: move the child to a valid parent or split the parent element before rendering this child
+
+error[slot/invalid-expression]: RSJS event-handler attributes require a closure or handler ref call
+  --> src/lib.rs:12:49
+   |
+12 |                 <button type="button" on_click={open.set(true)}>"Show filters"</button>
+   |                                                 ^^^^^^^^^^^^^^
+   |
+   = help: use `on_click={|_| ...}` or `on_click={handler(payload)}`
+Error: Proa lint failed
+```
+
+Wrap the button in an `<li>` to fix the warning. Use `on_click={|_| open.set(true)}` to run the action when the button is pressed. The handler error makes this command fail even without `--deny warnings`.
+
+The same lint messages appear during `proa check` and the source checks before a build. Use `proa lint --min-severity info` to include [accessibility hints](/docs/guides/accessibility). For scripts, use `--json` so you can read the diagnostic code and location directly.
 
 ### Managed public assets
 
@@ -250,29 +279,33 @@ Diagnostics name the component and missing contribution, show source frames for
 both views, and suggest a repair at the correct location. Omissions are explicit
 author decisions; the linter never inserts them automatically.
 
-For example, removing the `omit!` line from the complete product above reports:
+Remove the `omit!` line from the product example above and run
+`proa lint src/components/product.rs`. The arrow points to the Markdown view.
+The second location shows where the image appears in HTML.
 
 ```text
 error[render/content-coverage]: `Product<'_>`'s Markdown view does not render `self.image` from its HTML view
   --> src/components/product.rs:23:9
-    |
- 22 |     fn render_md(self, cx: &mut WebContext) -> Result<(), WriteError> {
- 23 |         md_sync! { r###"# {self.title}"### }.render_md(cx)
-    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this view does not render the contribution
- 24 |     }
- 25 | }
-    |
+   |
+22 |     fn render_md(self, cx: &mut WebContext) -> Result<(), WriteError> {
+23 |         md_sync! { r###"# {self.title}"### }.render_md(cx)
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this view does not render the contribution
+24 |     }
+25 | }
+   |
   ::: src/components/product.rs:14:27
-    |
- 13 |                 <h1>{self.title}</h1>
- 14 |                 <img src={self.image} alt="" />
-    |                           ---------- `self.image` rendered in HTML
- 15 |             </article>
- 16 |         }
-    |
+   |
+13 |                 <h1>{self.title}</h1>
+14 |                 <img src={self.image} alt="" />
+   |                           ---------- `self.image` rendered in HTML
+15 |             </article>
+16 |         }
+   |
+   = note: for more information, see https://proa.so/docs/cli/format-lint-check#content-coverage
    = help: render `self.image` in the Markdown view
    = help: to omit it intentionally, add this inside the render method before its template
            proa::omit!(self.image);
+Error: Proa lint failed
 ```
 
 | Diagnostic | Meaning and repair |
@@ -356,6 +389,19 @@ Use suppressions for intentional low-level cases only. Prefer restructuring the 
 proa check src
 proa check --changed --base origin/main
 proa check --staged
+```
+
+If the formatter and linter find the same broken template, `proa check`
+shows one error at the offending token. Here, change `</h3>` to `</h2>`.
+
+```console
+$ proa check src/page.rs
+error[parse/template]: failed to parse html_sync! macro body: mismatched closing tag: expected `</h2>`, found `</h3>`
+ --> src/page.rs:9:30
+  |
+9 |                 <h2>"Hello"</h3>
+  |                              ^^
+Error: Proa check failed
 ```
 
 With explicit paths or Git selection, `check` runs only those source checks. Run with no file selection, it scans the project's `src` and then also runs the linked RSJS Cargo check of the whole project. The Cargo flags (`-p`, `--bin`, `--profile`, `--target`, `--features`, `--all-features`, `--no-default-features`, `--locked`, `--offline`) select the one exact target the linked check compiles; in a multi-package workspace pass `-p` or `--bin` explicitly. Pass `--source-only` to run only the formatter and lints; Cargo flags cannot be combined with file selection or `--source-only`.

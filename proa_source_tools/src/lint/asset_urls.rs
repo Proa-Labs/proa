@@ -1731,14 +1731,12 @@ impl FileAssetChecker<'_> {
     /// not copy them, hash them, or list them for a static host, so a
     /// deployment has to carry them by hand.
     fn unmanaged_static(&mut self, span: proc_macro2::Span, what: &str) {
-        let position = span.start();
-        push_source_diag_with_severity(
+        push_expr_diag(
             self.path,
+            SpanOrigin::File,
             self.diagnostics,
             self.suppressions.get(),
-            position.line,
-            position.column + 1,
-            Severity::Warning,
+            span,
             "asset/unmanaged-static",
             &format!("`{what}` serves files the build output does not contain"),
             "move the files into `public/` and link them with `cx.url(\"public/…\")`, so `proa build` bundles them and a static host can serve them; for files that only exist at run time, such as uploads, keep this and end the line with `// proa-perf-ok: <reason>`",

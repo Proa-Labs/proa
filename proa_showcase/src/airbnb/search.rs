@@ -180,7 +180,7 @@ pub fn render_into<B: proa_core::WriteBuf, L: ::proa_core::DataLoader>(
                             "hidden"
                         };
                         html_sync! {
-                            <a href="/showcase/airbnb/proa/listing" class="search-result-card group grid grid-cols-1 gap-5 rounded-[20px] py-6 transition-colors md:grid-cols-[315px_minmax(0,1fr)]" data-map-index={i}>
+                            <div class="search-result-card group grid grid-cols-1 gap-5 rounded-[20px] py-6 transition-colors md:grid-cols-[315px_minmax(0,1fr)]" data-map-index={i}>
                                 <div class="air-card-image relative md:h-[212px]">
                                     {AirImage {
                                         id: None,
@@ -192,7 +192,7 @@ pub fn render_into<B: proa_core::WriteBuf, L: ::proa_core::DataLoader>(
                                         fallback_src: None,
                                     }}
                                     <span class={badge_class}>{badge_text}</span>
-                                    <button class="heart-btn absolute right-3 top-3" aria-label="Save to favorites">
+                                    <button class="heart-btn absolute right-3 top-3" aria-label="Save to favorites" aria-pressed="false">
                                         {StaticRaw(shared::HEART_SVG)}
                                     </button>
                                 </div>
@@ -206,7 +206,7 @@ pub fn render_into<B: proa_core::WriteBuf, L: ::proa_core::DataLoader>(
                                             {listing.baths}" bath"{if listing.baths != 1 { "s" } else { "" }}
                                         </p>
                                         <h3 class="mt-2 text-[22px] font-medium leading-7 tracking-[-0.02em] text-[#222]">
-                                            {listing.title}
+                                            <a href="/showcase/airbnb/proa/listing" class="air-card-link">{listing.title}</a>
                                         </h3>
                                         <div class="my-4 h-px w-10 bg-[var(--air-line)]"></div>
                                         <p class="text-[15px] leading-5 text-[var(--air-muted)]">{listing.location}</p>
@@ -227,7 +227,7 @@ pub fn render_into<B: proa_core::WriteBuf, L: ::proa_core::DataLoader>(
                                         </p>
                                     </div>
                                 </div>
-                            </a>
+                            </div>
                         }.render(cx);
                     }}
                 </div>

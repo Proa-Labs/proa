@@ -164,7 +164,7 @@ The Page router, shop and content negotiation examples share the setup commands 
 
 Main deploys the guides before the crates are published. Both builds must pass so readers can run the examples during that interval. Publish new APIs before using them in the shared examples. If a breaking change needs different code, keep a versioned example for the published API and check the new example separately until the release is available.
 
-Fences with `check="name"` are compiled together as a module. The RSJS examples also go through descriptor generation and final linking. Use the same name across fences that form one example.
+Fences with `check="name"` are compiled together as a module. The basic islands compile with only `proa` and its default features. The data and query examples also use `serde` for JSON. Only the standalone `rsjs` README example gets a direct `rsjs` dependency. The RSJS examples go through descriptor generation and final linking. Use the same name across fences that form one example.
 
 ## Quickstart acceptance
 

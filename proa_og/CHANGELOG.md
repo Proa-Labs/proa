@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1](https://github.com/Proa-Labs/proa/compare/proa_og-v0.2.0...proa_og-v0.2.1) - 2026-12-31
+
+### Other
+
+- Clear workspace and starter Clippy warnings and enforce both feature sets in CI
+
 ## [0.2.0](https://github.com/Proa-Labs/proa/compare/proa_og-v0.1.4...proa_og-v0.2.0) - 2026-12-25
 
 ### Breaking changes

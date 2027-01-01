@@ -514,6 +514,8 @@ mod tests {
             assert!(report.errors.is_empty(), "{template}: {:?}", report.errors);
             let router = std::fs::read_to_string(root.join("src/app/mod.rs")).unwrap();
             assert!(router.contains("PageRoutes"), "{template}");
+            assert!(router.contains(".with_routes(router)"), "{template}");
+            assert!(!router.contains(".with_dynamic_routes("), "{template}");
             assert!(router.contains(".document("), "{template}");
             assert_eq!(
                 router.contains(".page_html("),

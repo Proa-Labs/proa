@@ -241,6 +241,9 @@ linkedTest('layout-navigation', async ({ page, files }) => {
     assert.equal(await page.locator('input').inputValue(), '');
     await click('reload');
     await visible('reload');
+    // A full reload can show the heading before the navigation module runs.
+    // Let it install the listener before duringVisit expects a layout fetch.
+    await page.waitForLoadState('load');
     assert.deepEqual(documents, ['home', 'other', 'reload']);
     assert.ok(!visits.includes('reload'));
     assert.ok(!checks.includes('/page/reload'));

@@ -59,7 +59,7 @@ pub fn default_targets() -> Vec<TargetDescriptor> {
             .map(|s| format!("proa_core::{s}"))
             .into(),
             methods: vec!["render".into(), "render_send".into()],
-            templates: ["html", "html_sync"]
+            templates: crate::source::HTML_MACROS
                 .map(|s| format!("proa_macros::{s}"))
                 .into(),
             adapters: [
@@ -877,8 +877,8 @@ pub(super) fn lint_sources(
     lint_parsed(sources, &parsed, reporting, include_tests, options)
 }
 
-/// [`lint_sources`] over files already parsed on this thread, so the content
-/// and asset-URL passes share one parse.
+/// Lint the files returned by [`super::parse_sources`] so the content
+/// and asset URL passes share one parse.
 pub(super) fn lint_parsed(
     sources: &[(PathBuf, String)],
     parsed: &[Option<&syn::File>],

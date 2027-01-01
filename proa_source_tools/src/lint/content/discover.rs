@@ -144,8 +144,8 @@ fn canonical_facade_path(path: String) -> String {
     let first = rest.split("::").next().unwrap_or("");
     let package = match first {
         "Suspense" | "DataResolver" => "proa_stream",
-        "html" | "html_sync" | "html_send" | "html_hot_sync" | "xml" | "xml_sync" | "md"
-        | "md_sync" | "omit" | "content" => "proa_macros",
+        "html_hot_sync" | "omit" | "content" => "proa_macros",
+        name if crate::source::macro_dialect(name).is_some() => "proa_macros",
         _ => "proa_core",
     };
     format!("{package}::{rest}")
@@ -724,14 +724,17 @@ fn policy(
         range = Some(span_range(&context.path, attr.span()));
         match attr.parse_args::<ContentPolicy>() {
             Ok(value) => result = value,
-            Err(err) => diagnostics.push(Diagnostic::new(
-                &context.path,
-                err.span().start().line,
-                err.span().start().column + 1,
-                Severity::Error,
-                "render/content-policy-invalid",
-                err.to_string(),
-            )),
+            Err(err) => diagnostics.push(
+                Diagnostic::new(
+                    &context.path,
+                    err.span().start().line,
+                    err.span().start().column + 1,
+                    Severity::Error,
+                    "render/content-policy-invalid",
+                    err.to_string(),
+                )
+                .with_source_span(err.span()),
+            ),
         }
     }
     (result, range)
@@ -802,10 +805,8 @@ pub(super) fn lint_parsed(
                 let Some((trait_path, _)) = &item.trait_ else {
                     let (_, range) = policy(&item.attrs, &resolver, context, &mut diagnostics);
                     if let Some(range) = range {
-                        diagnostics.push(Diagnostic::new(
-                            &range.path,
-                            range.line,
-                            range.column,
+                        diagnostics.push(Diagnostic::at_range(
+                            &range,
                             Severity::Error,
                             "render/content-policy-invalid",
                             "content policy belongs on a registered render trait impl",
@@ -1192,10 +1193,8 @@ pub(super) fn lint_parsed(
             if let Item::Fn(function) = item {
                 let (_, range) = policy(&function.attrs, &resolver, &context, &mut diagnostics);
                 if let Some(range) = range {
-                    diagnostics.push(Diagnostic::new(
-                        &range.path,
-                        range.line,
-                        range.column,
+                    diagnostics.push(Diagnostic::at_range(
+                        &range,
                         Severity::Error,
                         "render/content-policy-invalid",
                         "content policy belongs on a render impl or its entry method",
@@ -1209,10 +1208,8 @@ pub(super) fn lint_parsed(
                 let Some((trait_path, _)) = &item.trait_ else {
                     let (_, range) = policy(&item.attrs, &resolver, &context, &mut diagnostics);
                     if let Some(range) = range {
-                        diagnostics.push(Diagnostic::new(
-                            &range.path,
-                            range.line,
-                            range.column,
+                        diagnostics.push(Diagnostic::at_range(
+                            &range,
                             Severity::Error,
                             "render/content-policy-invalid",
                             "content policy belongs on a registered render trait impl",
@@ -1241,10 +1238,8 @@ pub(super) fn lint_parsed(
                         })
                     {
                         diagnostics.push(
-                            Diagnostic::new(
-                                &context.path,
-                                item.span().start().line,
-                                1,
+                            Diagnostic::at_range(
+                                &span_range(&context.path, trait_path.span()),
                                 Severity::Warning,
                                 "render/content-coverage-unchecked",
                                 "render trait identity is hidden by a glob import",
@@ -1256,10 +1251,8 @@ pub(super) fn lint_parsed(
                     }
                     if impl_range.is_some() {
                         diagnostics.push(
-                            Diagnostic::new(
-                                &context.path,
-                                item.span().start().line,
-                                1,
+                            Diagnostic::at_range(
+                                &span_range(&context.path, trait_path.span()),
                                 Severity::Warning,
                                 "render/content-coverage-unchecked",
                                 "content policy is attached to an unregistered render trait",
@@ -1274,11 +1267,9 @@ pub(super) fn lint_parsed(
                         let (mut method_policy, method_range) =
                             policy(&method.attrs, &resolver, &context, &mut diagnostics);
                         if !target.methods.contains(&method.sig.ident.to_string()) {
-                            if method_range.is_some() {
-                                diagnostics.push(Diagnostic::new(
-                                    &context.path,
-                                    method.span().start().line,
-                                    1,
+                            if let Some(range) = method_range {
+                                diagnostics.push(Diagnostic::at_range(
+                                    &range,
                                     Severity::Error,
                                     "render/content-policy-invalid",
                                     "content policy belongs on a registered render entry method",
@@ -1315,7 +1306,15 @@ pub(super) fn lint_parsed(
                                         .get(&(context.crate_id.clone(), tokens(&item.self_ty)))
                                         .is_some_and(|targets| targets.len() > 1))
                             {
-                                diagnostics.push(Diagnostic::new(&context.path,item.span().start().line,1,Severity::Warning,"render/content-coverage-unchecked","render component identity is not resolved (blanket impl, alias, or imported type)").with_help("use a locally declared component or explicit registered source identity"));
+                                diagnostics.push(
+                                    Diagnostic::at_range(
+                                        &span_range(&context.path, item.self_ty.span()),
+                                        Severity::Warning,
+                                        "render/content-coverage-unchecked",
+                                        "render component identity is not resolved (blanket impl, alias, or imported type)",
+                                    )
+                                    .with_help("use a locally declared component or explicit registered source identity"),
+                                );
                             }
                             continue;
                         };

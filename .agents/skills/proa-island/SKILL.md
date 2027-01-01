@@ -125,7 +125,7 @@ For a downstream repository, run its own documented workspace commands.
 ```rust
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
 use proa::html_sync;
-use rsjs::{event_handler, rsjs, signal};
+use proa::rsjs::{self, event_handler, rsjs, signal};
 
 pub struct Counter {
     pub initial: i64,

@@ -1138,6 +1138,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for Header<'_> {
                     </a>
                     <div
                         class="diff-summary"
+                        role="group"
                         aria-label={text!("Lines changed: {} additions and {} deletions", self.additions, self.deletions)}
                     >
                         <span class="add">"+"{self.additions}</span>
@@ -1253,10 +1254,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for ReviewToolbar<'_> {
                     <span class="toolbar-muted sr-only">{self.line_count}" rendered rows"</span>
                 </div>
                 <div class="toolbar-right">
-                    <div
-                        class="viewed-progress"
-                        aria-label={text!("{} of {} files viewed", self.props.viewed_file_count, self.file_count)}
-                    >
+                    <div class="viewed-progress">
                         <svg aria-hidden="true" viewBox="0 0 16 16">
                             <circle
                                 cx="8"
@@ -1568,7 +1566,11 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for FileSection<'_> {
                             <path d="M7.25 2.5 5.5 4.25l1.06 1.06.44-.44v2.38H4.62l.44-.44L4 5.75 2.25 7.5 4 9.25l1.06-1.06-.44-.44H7v2.38l-.44-.44L5.5 10.75l1.75 1.75L9 10.75 7.94 9.69l-.44.44V7.75h2.38l-.44.44 1.06 1.06 1.75-1.75-1.75-1.75-1.06 1.06.44.44H7.5V4.87l.44.44L9 4.25 7.25 2.5Z" />
                         </svg>
                     </span>
-                    <div class="file-change-map" aria-label={text!("{} changed lines", changed)}>
+                    <div
+                        class="file-change-map"
+                        role="img"
+                        aria-label={text!("{} changed lines", changed)}
+                    >
                         <span class="file-change-count">{changed}</span>
                         <span class="file-change-bars" aria-hidden="true">
                             {for idx in 0..5 {
@@ -1729,6 +1731,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for HunkRow {
                 <td class="hunk-control" colspan="2">
                     <button
                         type="button"
+                        aria-label="Expand hidden lines"
                         data-pr-action="expand-hunk"
                         data-file-index={self.file_idx}
                     >
@@ -1888,6 +1891,7 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for RenderedDiffLine<'_> {
                     <td class="hunk-control" colspan="2">
                         <button
                             type="button"
+                            aria-label="Expand hidden lines"
                             data-pr-action="expand-hunk"
                             data-file-index={self.file_idx}
                         >

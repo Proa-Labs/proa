@@ -6,15 +6,19 @@
 use crate::data::{routes, site};
 
 use crate::utils::{document::SiteUrl, site_url::public_site_url};
-use proa_core::{RequestContext, TryIntoHeadUrl, WriteError};
+use proa_core::{
+    DataLoader, RequestContext, TryIntoHeadUrl, UnsafeRaw, WebContext, WebRenderSync, WriteBuf,
+    WriteError,
+};
+use proa_macros::html_sync;
 use serde::Serialize;
 
-pub(super) fn document(request: &RequestContext) -> Result<String, WriteError> {
+pub(super) fn document(request: &RequestContext) -> Result<JsonLd, WriteError> {
     serialize(public_site_url(), request)
 }
 
 /// Serialize metadata for the requested public documentation page.
-pub(super) fn for_documentation(path: &str) -> Option<String> {
+pub(super) fn for_documentation(path: &str) -> Option<JsonLd> {
     if path != routes::DOCS && !path.starts_with("/docs/") {
         return None;
     }
@@ -242,7 +246,7 @@ struct Breadcrumb<'a> {
     item: SiteUrl<'a>,
 }
 
-fn documentation(origin: &str, page: &proa_docs::DocPage) -> String {
+fn documentation(origin: &str, page: &proa_docs::DocPage) -> JsonLd {
     let url = |path| SiteUrl { origin, path };
     let mut breadcrumbs = vec![Breadcrumb {
         kind: "ListItem",
@@ -293,7 +297,7 @@ fn documentation(origin: &str, page: &proa_docs::DocPage) -> String {
     })
 }
 
-fn serialize(origin: &str, request: &RequestContext) -> Result<String, WriteError> {
+fn serialize(origin: &str, request: &RequestContext) -> Result<JsonLd, WriteError> {
     let url = |path| SiteUrl { origin, path };
     let (chart_title, charts) = crate::app::home::benchmark_charts();
     let logo = request.url(super::APPLE_TOUCH_ICON_PATH);
@@ -381,13 +385,27 @@ fn serialize(origin: &str, request: &RequestContext) -> Result<String, WriteErro
     Ok(script_safe(&document))
 }
 
-fn script_safe(document: &impl Serialize) -> String {
+/// Only this module can construct the script body, via `script_safe`.
+pub(super) struct JsonLd(String);
+
+impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for JsonLd {
+    fn render(self, cx: &mut WebContext<L, B>) -> Result<(), WriteError> {
+        html_sync! {
+            // proa-perf-ok: script_safe escapes <, > and & before rendering this JSON-LD.
+            <script type="application/ld+json">{UnsafeRaw(&self.0)}</script>
+        }
+        .render(cx)
+    }
+}
+
+fn script_safe(document: &impl Serialize) -> JsonLd {
     // JSON escaping alone does not protect the surrounding HTML script element.
-    serde_json::to_string(document)
+    let json = serde_json::to_string(document)
         .expect("serialize site structured data")
         .replace('<', "\\u003c")
         .replace('>', "\\u003e")
-        .replace('&', "\\u0026")
+        .replace('&', "\\u0026");
+    JsonLd(json)
 }
 
 #[cfg(test)]
@@ -395,9 +413,15 @@ mod tests {
     #[test]
     fn runtime_urls_are_json_escaped_and_script_safe() {
         let origin = "https://preview.example/\"</script>&";
-        let data = super::serialize(origin, &crate::static_assets::request()).unwrap();
+        let component = super::serialize(origin, &crate::static_assets::request()).unwrap();
+        let html = proa_core::render_to_string(component);
+        let data = html
+            .strip_prefix(r#"<script type="application/ld+json">"#)
+            .unwrap()
+            .strip_suffix("</script>")
+            .unwrap();
         assert!(!data.contains(['<', '>', '&']));
-        let parsed: serde_json::Value = serde_json::from_str(&data).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(data).unwrap();
         assert_eq!(parsed["@graph"][0]["url"], format!("{origin}/"));
     }
 }

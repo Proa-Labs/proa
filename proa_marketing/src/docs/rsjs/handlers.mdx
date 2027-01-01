@@ -26,7 +26,7 @@ For production components, declare a named typed `event_handler(...)` before the
 
 ```rust check="shipping" filename="src/components/shipping_picker.rs"
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
-use rsjs::{elem, rsjs, signal};
+use proa::rsjs::{self, elem, rsjs, signal};
 
 pub struct ShippingPicker;
 
@@ -65,7 +65,7 @@ let query = signal(String::new());
 
 html_sync! {
     <div>
-        <input on_input={rsjs::debounce(|event| query.set(event.value()), 300)} />
+        <input aria-label="Search" on_input={rsjs::debounce(|event| query.set(event.value()), 300)} />
         <output>{query.get()}</output>
     </div>
 }
@@ -108,7 +108,7 @@ intervals and cancels pending debounced calls. For server polling, use
 Event generics describe the handler's `currentTarget`, not the raw bubbling target. Use `rsjs::elem` markers for element-specific helpers. Document handlers use `rsjs::web::dom::Document`; window handlers use `rsjs::web::dom::Window`.
 
 ```rust filename="src/components/search_filters.rs"
-use rsjs::elem;
+use proa::rsjs::{self, elem};
 
 let query = signal(String::new());
 let enabled = signal(false);
@@ -127,8 +127,11 @@ let update_enabled = rsjs::event_handler(
 
 html_sync! {
     <div>
-        <input type="search" value={query.get()} on_input={update_query()} />
-        <input type="checkbox" checked={enabled.get()} on_change={update_enabled()} />
+        <input type="search" aria-label="Search" value={query.get()} on_input={update_query()} />
+        <label>
+            <input type="checkbox" checked={enabled.get()} on_change={update_enabled()} />
+            "Enabled"
+        </label>
     </div>
 }
 ```
@@ -179,7 +182,7 @@ Use `rsjs::Handler<T>` when a reusable child owns markup but notifies state its 
 
 ```rust check="handlers_search_input" filename="src/components/search_input.rs"
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
-use rsjs::rsjs;
+use proa::rsjs::{self, rsjs};
 
 pub struct SearchInput {
     pub value: String,
@@ -196,7 +199,7 @@ impl<L: DataLoader> WebRenderSync<L> for SearchInput {
         );
 
         proa::html_sync! {
-            <input value={self.value} on_input={on_input()} />
+            <input aria-label="Search" value={self.value} on_input={on_input()} />
         }
         .render(cx)
     }

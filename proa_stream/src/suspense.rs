@@ -22,8 +22,9 @@ use crate::context::{LocalBoundaryBranch, SendBoundaryBranch};
 /// that become ready in the same driver turn, and timeout cancels a stalled
 /// boundary while leaving its shell fallback in place.
 ///
-/// Buffered/static HTML, in-order HTML, and Markdown always preserve document
-/// order and render the child inline. They intentionally ignore both
+/// Buffered/static HTML, in-order HTML, and Markdown preserve document order.
+/// Framework in-order HTML drivers schedule siblings concurrently and publish
+/// resolved HTML inline. They intentionally ignore both
 /// scheduling options: reordering would violate their wire contract, while
 /// cancelling an in-order child after it has flushed could leave partial
 /// markup on the wire.
@@ -81,8 +82,8 @@ impl<L: DataLoader> Drop for RestoreMarkdownBoundaryOnDrop<'_, L> {
 
 /// Standard-writer `Suspense` implementation.
 ///
-/// In-order rendering flushes and reuses the parent `RenderBuffer` on the same
-/// context after managed head publication (or immediately in manual mode).
+/// After managed head publication, a framework in-order sink schedules
+/// independent children. Standalone sinks keep using the parent buffer.
 /// Before publication, use buffered rendering: a held flush does not empty the
 /// writer, so streaming cleanup must not clear the retained document prefix.
 /// Out-of-order rendering gives each detached boundary its own owned
@@ -105,6 +106,54 @@ macro_rules! boundary_try {
             Err(error) => boundary_return!($cx, Err(error)),
         }
     }};
+}
+
+// Inline and scheduled children use the same error recovery and artifact
+// checkpoints. A nested flush makes earlier output irrevocable in either path.
+async fn render_in_order_child<L: DataLoader + 'static, C: WebRender<L>>(
+    cx: &mut WebContext<L>,
+    child: C,
+    detached: bool,
+) -> Result<(), WriteError> {
+    let mut seed_checkpoint = cx.rsjs_shared_state_seed_checkpoint();
+    let mut artifact_checkpoint = cx.rsjs_artifact_checkpoint();
+    let mut result = proa_core::render_in_context_async(cx, child).await;
+    if result.is_err() {
+        let mut fallbacks = cx.boundary_error_fallback_stack();
+        while let Err(err) = &result {
+            if !err.is_boundary_catchable() {
+                break;
+            }
+            let Some(fallback) = fallbacks.pop() else {
+                error!(
+                    ?err,
+                    mode = RenderMode::ChunkedInOrder.as_str(),
+                    "streaming boundary failed without error boundary"
+                );
+                break;
+            };
+            cx.out.clear();
+            cx.rsjs_shared_state_rollback_seeds(seed_checkpoint);
+            cx.rsjs_artifact_rollback(artifact_checkpoint);
+            error!(
+                ?err,
+                mode = RenderMode::ChunkedInOrder.as_str(),
+                "streaming boundary rendering error fallback"
+            );
+            // A standalone sink still has live ErrorBoundary ancestors. In a
+            // detached job they may already have returned, so explicitly
+            // unwind the captured stack if the fallback itself fails.
+            if !detached || fallbacks.is_empty() {
+                return fallback.render_buffer(cx);
+            }
+            seed_checkpoint = cx.rsjs_shared_state_seed_checkpoint();
+            artifact_checkpoint = cx.rsjs_artifact_checkpoint();
+            result = fallback.render_buffer(cx);
+        }
+    }
+    cx.rsjs_shared_state_commit_seeds(seed_checkpoint);
+    cx.rsjs_artifact_commit(artifact_checkpoint);
+    result
 }
 
 impl<C, Fb, L> WebRender<L, RenderBuffer> for Suspense<C, Fb>
@@ -203,6 +252,50 @@ where
             && cx.head_state().document().is_none_or(|d| d.is_published())
         {
             let pre_flush = cx.flush_stream_chunk();
+            if pre_flush.is_ok() {
+                if let Some(slot) = cx
+                    .stream_chunk_flusher()
+                    .and_then(|sink| sink.ordered_child())
+                {
+                    // The slot is an irrevocable position even when no bytes
+                    // preceded it. An outer recovery cannot rewind across it.
+                    cx.response_mut().mark_stream_chunk_flushed();
+                    let parts = cx.context_parts();
+                    let stack = cx.boundary_error_fallback_stack();
+                    let loader = Arc::clone(cx.loader());
+                    let mode = cx.current_mode();
+                    let dialect = cx.__proa_current_escape_dialect();
+                    let sink = Rc::clone(&slot);
+                    let admission = slot.submit(Box::pin(async move {
+                        let mut child_cx = WebContext::with_loader_buffer_and_context_parts(
+                            RenderBuffer::new(),
+                            loader,
+                            parts,
+                        )
+                        .with_render_mode(RenderMode::ChunkedInOrder);
+                        child_cx.enter_mode(mode);
+                        child_cx.__proa_enter_escape_dialect(dialect);
+                        child_cx.set_stream_chunk_flusher(sink);
+                        child_cx.set_boundary_error_fallback_stack(stack);
+                        render_in_order_child(&mut child_cx, child, true).await?;
+                        if let Some(head) = child_cx.head_state().document() {
+                            head.check_terminal()?;
+                        }
+                        // Local forks share the root's transactional registry.
+                        Ok(RenderedBoundary::new(
+                            child_cx.into_output(),
+                            Default::default(),
+                        ))
+                    }));
+                    if let Some(document) = cx.head_state().document() {
+                        document.leave_boundary();
+                    }
+                    return match admission {
+                        RenderOutcome::Done(result) => RenderOutcome::Done(result),
+                        RenderOutcome::Pending(wait) => RenderOutcome::Pending(wait),
+                    };
+                }
+            }
             let future: std::pin::Pin<
                 Box<dyn std::future::Future<Output = Result<(), WriteError>> + '_>,
             > = Box::pin(async move {
@@ -211,41 +304,7 @@ where
                 // child borrow before this guard clears its unshipped bytes.
                 let mut output_guard = ClearRenderBufferOnDrop { cx, armed: true };
                 let cx = &mut *output_guard.cx;
-                let error_fallback = cx.current_boundary_error_fallback();
-                let seed_checkpoint = cx.rsjs_shared_state_seed_checkpoint();
-                let artifact_checkpoint = cx.rsjs_artifact_checkpoint();
-                match proa_core::render_in_context_async(cx, child).await {
-                    Ok(()) => {
-                        cx.rsjs_shared_state_commit_seeds(seed_checkpoint);
-                        cx.rsjs_artifact_commit(artifact_checkpoint);
-                    }
-                    Err(err) if err.is_boundary_catchable() => {
-                        let Some(error_fallback) = error_fallback.as_ref() else {
-                            cx.rsjs_shared_state_commit_seeds(seed_checkpoint);
-                            cx.rsjs_artifact_commit(artifact_checkpoint);
-                            error!(
-                                ?err,
-                                mode = RenderMode::ChunkedInOrder.as_str(),
-                                "streaming boundary failed without error boundary"
-                            );
-                            boundary_return!(cx, Err(err));
-                        };
-                        cx.out.clear();
-                        cx.rsjs_shared_state_rollback_seeds(seed_checkpoint);
-                        cx.rsjs_artifact_rollback(artifact_checkpoint);
-                        error!(
-                            ?err,
-                            mode = RenderMode::ChunkedInOrder.as_str(),
-                            "streaming boundary recovered with error fallback"
-                        );
-                        boundary_try!(cx, error_fallback.render_buffer(cx));
-                    }
-                    Err(err) => {
-                        cx.rsjs_shared_state_commit_seeds(seed_checkpoint);
-                        cx.rsjs_artifact_commit(artifact_checkpoint);
-                        boundary_return!(cx, Err(err));
-                    }
-                }
+                boundary_try!(cx, render_in_order_child(cx, child, false).await);
                 let result = cx.flush_stream_chunk();
                 output_guard.armed = false;
                 if let Some(document) = cx.head_state().document() {
@@ -341,6 +400,35 @@ where
             {
                 let pre_flush = cx.flush_stream_chunk();
                 boundary_try!(cx, pre_flush);
+                if let Some(slot) = cx
+                    .stream_chunk_flusher()
+                    .and_then(|sink| sink.ordered_child())
+                {
+                    cx.response_mut().mark_stream_chunk_flushed();
+                    let parts = cx.context_parts();
+                    let loader = Arc::clone(cx.loader());
+                    let mode = cx.current_mode();
+                    let dialect = cx.__proa_current_escape_dialect();
+                    let sink = Arc::clone(&slot);
+                    let admission = slot.submit(Box::pin(async move {
+                        let mut child_cx = SendWebContext::with_loader_buffer_and_context_parts(
+                            RenderBuffer::new(),
+                            loader,
+                            parts,
+                        )
+                        .with_render_mode(RenderMode::ChunkedInOrder);
+                        child_cx.enter_mode(mode);
+                        child_cx.__proa_enter_escape_dialect(dialect);
+                        child_cx.set_stream_chunk_flusher(sink);
+                        proa_core::render_send_child(&mut child_cx, child).await?;
+                        if let Some(head) = child_cx.head_state().document() {
+                            head.check_terminal()?;
+                        }
+                        let (html, artifacts) = child_cx.into_output_and_render_artifacts();
+                        Ok(RenderedBoundary::new(html, artifacts))
+                    }));
+                    boundary_return!(cx, admission.resolve().await);
+                }
                 if let Err(error) = proa_core::render_send_child(cx, child).await {
                     cx.out.clear();
                     boundary_return!(cx, Err(error));

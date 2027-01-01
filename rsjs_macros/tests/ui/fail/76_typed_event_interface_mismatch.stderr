@@ -1,7 +1,7 @@
 error[E0277]: the trait bound `rsjs::MouseEvent<rsjs::HtmlInputElement>: EventFor<rsjs::web::event_interface::InputEvent>` is not satisfied
   --> tests/ui/fail/76_typed_event_interface_mismatch.rs:13:30
    |
-13 |             <input on_input={on_input()} />
+13 |             <input on_input={on_input()} aria-label="Text" />
    |                              ^^^^^^^^ the trait `EventFor<rsjs::web::event_interface::InputEvent>` is not implemented for `rsjs::MouseEvent<rsjs::HtmlInputElement>`
    |
 help: the trait `EventFor<rsjs::web::event_interface::InputEvent>` is not implemented for `rsjs::MouseEvent<rsjs::HtmlInputElement>`

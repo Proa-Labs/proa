@@ -84,7 +84,7 @@ export function ListingPage({ data }: { data?: Partial<ListingData> } = {}) {
                   </svg>
                   Share
                 </button>
-                <button className="heart-btn flex items-center gap-2 rounded-lg px-3 py-2 underline-offset-2 hover:bg-[var(--air-soft)] hover:underline">
+                <button className="heart-btn flex items-center gap-2 rounded-lg px-3 py-2 underline-offset-2 hover:bg-[var(--air-soft)] hover:underline" aria-pressed="false">
                   <svg
                     xmlns="http://www.w3.org/2000/svg"
                     width="16"
@@ -738,7 +738,6 @@ export function ListingPage({ data }: { data?: Partial<ListingData> } = {}) {
                   {/* Booking popover */}
                   <div
                     data-booking-popover=""
-                    aria-hidden="true"
                     className="airbnb-booking-popover hidden"
                   >
                     <div className="airbnb-popover-shell">

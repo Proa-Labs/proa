@@ -8,7 +8,7 @@
 //! render calls, control-flow lowering of `{expr}` blocks into
 //! typed head/body dispatch and direct Done/Pending handling, raw-text
 //! content-mode guards, and the sync/async/XML closure wrappers around the
-//! statement sequence. The walk in [`super::walk`] never sees any of it.
+//! statement sequence. The [shared walk](proa_dsl::consolidate::walk) never sees any of it.
 
 use crate::parse::HtmlRoot;
 use crate::text_macro::{self, ParsedText, Segment};

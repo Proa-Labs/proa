@@ -73,16 +73,22 @@ fn capture_ranges_require_a_complete_match_with_plain_named_segments() {
 #[tokio::test]
 async fn context_preserves_original_headers_across_inner_middleware() {
     async fn handler(headers: http::HeaderMap) {
+        use super::super::response::current_framework_request_context;
+
         assert!(!headers.contains_key("x-test"));
-        ROUTE_CONTEXT.with(|context| {
-            let context = context.borrow();
-            let mut values = context.current_headers().get_all("x-test").iter();
-            assert_eq!(values.next().unwrap(), "first");
-            let second = values.next().unwrap();
-            assert_eq!(second, "second");
-            assert!(second.is_sensitive());
-            assert!(values.next().is_none());
-        });
+        let mut first_render = current_framework_request_context().request;
+        let second_render = current_framework_request_context().request;
+        assert!(std::ptr::eq(
+            first_render.headers(),
+            second_render.headers()
+        ));
+        first_render.headers_mut().remove("x-test");
+        let mut values = second_render.headers().get_all("x-test").iter();
+        assert_eq!(values.next().unwrap(), "first");
+        let second = values.next().unwrap();
+        assert_eq!(second, "second");
+        assert!(second.is_sensitive());
+        assert!(values.next().is_none());
     }
     let router = axum::Router::new()
         .route("/albums/{id}", axum::routing::get(handler))
@@ -305,10 +311,13 @@ async fn static_context_calls_the_ready_service_without_cloning_it() {
 fn building_and_reconfiguring_the_layer_starts_no_workers() {
     // FrameworkBuilder constructs the default layer, then applies its config.
     let default = RouteContextLayer::new(Arc::default());
-    assert!(!default.local_stream_executor.started());
+    assert!(!default.config.local_stream_executor.started());
+    let service = default.layer(ReadyService(Arc::default()));
+    assert!(Arc::ptr_eq(&default.config, &service.config));
     let configured = default.with_local_stream_executor_config(LocalStreamExecutorConfig {
         worker_threads: 1,
         ..LocalStreamExecutorConfig::default()
     });
-    assert!(!configured.local_stream_executor.started());
+    assert!(!Arc::ptr_eq(&configured.config, &service.config));
+    assert!(!configured.config.local_stream_executor.started());
 }

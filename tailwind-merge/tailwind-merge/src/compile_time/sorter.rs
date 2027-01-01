@@ -27,9 +27,7 @@ pub const fn sort_modifiers(modifiers: &mut [&'static str]) {
             };
 
             if should_swap {
-                let tmp = modifiers[j - 1];
-                modifiers[j - 1] = modifiers[j];
-                modifiers[j] = tmp;
+                modifiers.swap(j - 1, j);
             } else {
                 break;
             }

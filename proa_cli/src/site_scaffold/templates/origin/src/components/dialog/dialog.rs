@@ -105,6 +105,7 @@ impl<L: ::proa::DataLoader, B: WriteBuf, C: WebRenderSync<L, B>> WebRenderSync<L
             <button
                 type="button"
                 data-dialog-trigger
+                tabindex="0"
                 data-scope={DIALOG_ANATOMY.scope()}
                 data-part="trigger"
                 data-slot="dialog-trigger"
@@ -185,6 +186,7 @@ impl<L: ::proa::DataLoader, B: WriteBuf, C: WebRenderSync<L, B>> WebRenderSync<L
             <button
                 type="button"
                 data-dialog-trigger
+                tabindex="0"
                 data-scope={DIALOG_ANATOMY.scope()}
                 data-part="trigger"
                 data-slot="dialog-trigger"
@@ -226,6 +228,10 @@ impl<L: ::proa::DataLoader, B: WriteBuf> WebRenderSync<L, B> for DialogOverlay {
 }
 /// DialogContent - the main dialog container
 pub struct DialogContent<C = ()> {
+    /// ID of the visible [dialog title](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/).
+    /// Supply it when the title is known at render time. The runtime can
+    /// also link a descendant marked with `data-dialog-title` when opening.
+    pub labelled_by: Option<&'static str>,
     pub size: Option<DialogSize>,
     pub class: Option<&'static str>,
     pub children: Option<C>,
@@ -235,6 +241,7 @@ pub struct DialogContent<C = ()> {
 impl<C> Default for DialogContent<C> {
     fn default() -> Self {
         Self {
+            labelled_by: None,
             size: None,
             class: None,
             children: None,
@@ -275,12 +282,13 @@ impl<L: ::proa::DataLoader, B: WriteBuf, C: WebRenderSync<L, B>> WebRenderSync<L
                     data-size={size.as_str()}
                     class={proa::text!("{} {}", style, self.class)}
                     role="dialog"
+                    aria-labelledby={self.labelled_by}
                     aria-modal="true"
                     tabindex="-1"
                 >
                     {self.children}
                     {if self.show_close { html_sync! {
-                            <button type="button" data-dialog-close data-scope={DIALOG_ANATOMY.scope()} data-part="close-button" data-slot="dialog-close-button" class={DIALOG_RECIPE.close_button}>
+                            <button type="button" data-dialog-close tabindex="0" data-scope={DIALOG_ANATOMY.scope()} data-part="close-button" data-slot="dialog-close-button" class={DIALOG_RECIPE.close_button}>
                                 <span data-scope={DIALOG_ANATOMY.scope()} data-part="close-label" data-slot="dialog-close-label" class={DIALOG_RECIPE.close_label}>
                                     "Close"
                                 </span>
@@ -541,6 +549,7 @@ impl<L: ::proa::DataLoader, B: WriteBuf, C: WebRenderSync<L, B>> WebRenderSync<L
             <button
                 type="button"
                 data-dialog-close
+                tabindex="0"
                 data-scope={DIALOG_ANATOMY.scope()}
                 data-part="close"
                 data-slot="dialog-close"

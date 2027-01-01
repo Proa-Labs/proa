@@ -17,7 +17,7 @@ async fn every_route_has_its_status_title_layout_and_one_account_lookup() {
         .unwrap();
     let app = FrameworkBuilder::new()
         .with_head(head)
-        .with_dynamic_routes(routes(site.clone()))
+        .with_routes(routes(site.clone()))
         .build();
     let (html, markdown) = ("text/html", "text/markdown");
     for (path, accept, status, lookups, expected) in [

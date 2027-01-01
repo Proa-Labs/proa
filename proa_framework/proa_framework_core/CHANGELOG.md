@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.8](https://github.com/Proa-Labs/proa/compare/proa_framework_core-v0.4.7...proa_framework_core-v0.4.8) - 2027-01-01
+
+### Document delivery
+
+Adapters can use `PageAgent::from_headers` to distinguish browsers,
+known crawlers and assistants fetching a page for a person. An absent
+or unknown user agent keeps browser behavior. Treat this as a display
+preference only. Run the same access checks for every client.
+
+In-order HTML can load independent Suspense sections concurrently while
+keeping their output in document order.
+
+## [0.4.7](https://github.com/Proa-Labs/proa/compare/proa_framework_core-v0.4.6...proa_framework_core-v0.4.7) - 2026-12-31
+
+### Compatibility
+
+This release tracks the Proa 0.4.7 renderer and streaming crates.
+The framework core has no new public APIs in this patch.
+
 ## [0.4.6](https://github.com/Proa-Labs/proa/compare/proa_framework_core-v0.4.5...proa_framework_core-v0.4.6) - 2026-12-28
 
 ### Other

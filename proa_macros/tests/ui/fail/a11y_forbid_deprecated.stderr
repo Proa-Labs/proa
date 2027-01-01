@@ -1,0 +1,12 @@
+error: use of deprecated macro `proa_warning`: a11y/button-name: this button has no apparent name
+       help: Add visible text or name an icon button with aria-label or aria-labelledby (WCAG 4.1.2).
+  --> tests/ui/fail/a11y_forbid_deprecated.rs:10:10
+   |
+10 |         <button></button>
+   |          ^^^^^^
+   |
+note: the lint level is defined here
+ --> tests/ui/fail/a11y_forbid_deprecated.rs:4:11
+  |
+4 | #![forbid(deprecated)]
+  |           ^^^^^^^^^^

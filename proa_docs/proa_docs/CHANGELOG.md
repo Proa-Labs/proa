@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.8](https://github.com/Proa-Labs/proa/compare/proa_docs-v0.3.7...proa_docs-v0.3.8) - 2027-01-01
+
+### Compatibility
+
+Uses `proa_core` and `proa_macros` 0.4.8. Existing documentation pages need
+no changes.
+
+## [0.3.7](https://github.com/Proa-Labs/proa/compare/proa_docs-v0.3.6...proa_docs-v0.3.7) - 2026-12-31
+
+### Other
+
+- Respect delegated keyboard controls and let readers skip repeated navigation
+- Catch unnamed controls and keyboard gaps in Proa templates
+- Clear workspace and starter Clippy warnings and enforce both feature sets in CI
+
 ## [0.3.6](https://github.com/Proa-Labs/proa/compare/proa_docs-v0.3.5...proa_docs-v0.3.6) - 2026-12-28
 
 ### Other

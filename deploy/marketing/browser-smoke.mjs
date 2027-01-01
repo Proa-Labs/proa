@@ -3,9 +3,85 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
+import { checkAccessibility } from "./accessibility-smoke.mjs";
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
 const base = process.argv[2] || "http://127.0.0.1:5000";
 const browser = await chromium.launch({ headless: true });
+
+// Each panel is named by the tab that opens it. Check the relationships
+// after the linked client has applied its initial state.
+// https://www.w3.org/WAI/ARIA/apg/patterns/tabs/#wai-ariaroles,states,andproperties
+async function checkTravelPanels() {
+  const travel = await browser.newPage();
+  try {
+    const origin = new URL(base).origin;
+    await travel.route(url => url.origin !== origin, route => route.abort());
+    await travel.goto(`${base}/showcase/airbnb/proa`, { waitUntil: "load" });
+    for (const group of ["footer", "locale"]) {
+      const tabs = travel.locator(`.air-parity-${group}-tabs [role="tab"]`);
+      const pairs = await tabs.evaluateAll(items => items.map(tab => {
+        const panel = document.getElementById(tab.getAttribute("aria-controls"));
+        return !!tab.id && panel?.getAttribute("role") === "tabpanel" &&
+          panel.getAttribute("aria-labelledby") === tab.id;
+      }));
+      assert.ok(pairs.length > 1 && pairs.every(Boolean), group);
+    }
+    const tab = travel.locator('.air-parity-footer-tabs [role="tab"]').nth(1);
+    await tab.press("Enter");
+    const name = (await tab.textContent()).trim();
+    await travel.getByRole("tabpanel", { name, exact: true }).waitFor({ state: "visible" });
+    assert.equal(await tab.getAttribute("aria-selected"), "true");
+  } finally {
+    await travel.close();
+  }
+}
+
+// Keep the stretched link and favorite button independently operable
+// without relying on third-party scripts or styles.
+// WCAG 2.1.1 https://www.w3.org/TR/WCAG22/#keyboard
+// WCAG 4.1.2 https://www.w3.org/TR/WCAG22/#name-role-value
+async function checkListingCard() {
+  const cards = await browser.newPage();
+  try {
+    const origin = new URL(base).origin;
+    await cards.route(url => url.origin !== origin, route => route.abort());
+    const search = `${base}/showcase/airbnb/proa/search`;
+    const listing = `${base}/showcase/airbnb/proa/listing`;
+    await cards.goto(search, { waitUntil: "domcontentloaded" });
+    const card = cards.locator(".search-result-card").first();
+    const favorite = card.getByRole("button", { name: "Save to favorites" });
+    assert.equal(await favorite.getAttribute("aria-pressed"), "false");
+    await favorite.click();
+    assert.equal(cards.url(), search);
+    assert.equal(await favorite.getAttribute("aria-pressed"), "true");
+    await favorite.press("Space");
+    assert.equal(await favorite.getAttribute("aria-pressed"), "false");
+    await cards.keyboard.press("Tab");
+    assert.ok(await card.getByRole("link").evaluate(el => el === document.activeElement));
+    await cards.keyboard.press("Enter");
+    await cards.waitForURL(listing);
+    await cards.goto(search);
+    // The lazy image can have zero height at window.load. Bring it into
+    // view to start the request, then center it again at its loaded size.
+    await card.evaluate(el => el.scrollIntoView({ block: "start", behavior: "instant" }));
+    const photo = card.locator('.air-card-image img[data-air-image-state="loaded"]');
+    await photo.waitFor({ state: "visible" });
+    const { x, y, overLink } = await photo.evaluate(img => {
+      img.scrollIntoView({ block: "center", behavior: "instant" });
+      const box = img.getBoundingClientRect();
+      const x = box.left + box.width / 2;
+      const y = box.top + box.height / 2;
+      const link = img.closest(".search-result-card").querySelector(".air-card-link");
+      return { x, y, overLink: !!link && document.elementFromPoint(x, y) === link };
+    });
+    assert.ok(overLink, `The first listing link must cover the photo center at (${x}, ${y})`);
+    await cards.mouse.click(x, y);
+    await cards.waitForURL(listing);
+  } finally {
+    await cards.close();
+  }
+}
+
 try {
   const page = await browser.newPage();
   const errors = [];
@@ -96,11 +172,17 @@ try {
   const box = page.getByRole("button", { name: "Box Score", exact: true });
   await box.click();
   await page.locator('[data-panel="box-score"]').waitFor({ state: "visible" });
-  assert.equal(await box.getAttribute("aria-selected"), "true");
+  assert.equal(await box.getAttribute("aria-pressed"), "true");
+  assert.equal(await box.getAttribute("aria-selected"), null);
   assert.equal(await page.locator('[data-panel="gamecast"]').isVisible(), false);
-  await page.getByRole("button", { name: "Gamecast", exact: true }).click();
+  const gamecastView = page.getByRole("button", { name: "Gamecast", exact: true });
+  await gamecastView.press("Enter");
   await page.locator('[data-panel="gamecast"]').waitFor({ state: "visible" });
   assert.equal(await page.locator('[data-panel="box-score"]').isVisible(), false);
+  assert.equal(await gamecastView.getAttribute("aria-pressed"), "true");
+  assert.equal(await box.getAttribute("aria-pressed"), "false");
+  await checkTravelPanels();
+  await checkListingCard();
   await page.goto(`${base}/showcase/airbnb/proa/listing`, { waitUntil: "domcontentloaded" });
   const dates = page.locator("[data-listing-date-picker]");
   const booking = page.locator("[data-airbnb-booking-root]");
@@ -297,6 +379,7 @@ try {
   }
 
   assert.deepEqual(errors, [], "packaged RSJS assets must hydrate without runtime errors");
+  await checkAccessibility(browser, base);
   console.log("Persistent docs navigation, search, embedded checkout, ESPN panels, Airbnb booking controls, team links, and brand downloads passed the browser smoke test.");
 } finally {
   await browser.close();
@@ -509,6 +592,9 @@ async function assertDocsNavigation(page, mobile) {
     header.isConnected && search.isConnected && !previous.isConnected
   ), "A section switch must replace the docs menu and keep the parent layout");
   await site.dispose();
+  // The persistent header must now skip to the new article.
+  await page.locator('header a[href="#main-content"]').press("Enter");
+  await page.locator('main[data-docs-root="/docs/cli"] article h1#main-content:focus').waitFor();
 
   const drawer = mobile.locator("#docs-mobile-navigation");
   await mobile.locator('[data-site-header] [popovertarget="docs-mobile-navigation"]').tap();

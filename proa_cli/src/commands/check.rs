@@ -13,7 +13,7 @@ use super::selection::{selected_paths, FileSelectionArgs};
 use crate::fmt;
 use crate::lifecycle;
 use crate::lint;
-use crate::output::{has_errors, has_warnings, print_diagnostics};
+use crate::output::{has_errors, has_warnings, print_check};
 use crate::util::resolve_config_root;
 
 #[derive(Debug, Args)]
@@ -122,40 +122,30 @@ pub(crate) fn run(args: CheckArgs) -> Result<()> {
     } else {
         None
     };
-    let format_summary = if args.files.uses_git_selection() && paths.is_empty() {
-        fmt::FormatSummary::default()
-    } else {
-        fmt::format_paths_with_options(&paths, true, true)?
-    };
-    let diagnostics = if args.files.uses_git_selection() && paths.is_empty() {
+    let files = if args.files.uses_git_selection() && paths.is_empty() {
         Vec::new()
     } else {
-        lint::lint_paths(
-            &paths,
-            lint::LintOptions {
-                include_tests: args.include_tests,
-                rsjs_strategy_cache,
-                content: lint::content::ContentOptions {
-                    root: args.root.clone(),
-                    ..Default::default()
-                },
-            },
-        )?
+        crate::source::find_rust_files(&paths)?
     };
-
-    print_diagnostics(&format_summary.diagnostics, false, false)?;
-    print_diagnostics(&diagnostics, false, false)?;
-
-    if !format_summary.changed.is_empty() {
-        for path in &format_summary.changed {
-            eprintln!("{}: Proa macro formatting differs", path.display());
-        }
-    }
+    let format_summary = fmt::format_files_with_source(&files, true, true)?;
+    let report = lint::lint_files_with_source(
+        &files,
+        lint::LintOptions {
+            include_tests: args.include_tests,
+            rsjs_strategy_cache,
+            content: lint::content::ContentOptions {
+                root: args.root.clone(),
+                ..Default::default()
+            },
+        },
+    )?;
+    let diagnostics = report.diagnostics();
+    print_check(&format_summary.diagnostics, &report);
 
     if !format_summary.changed.is_empty()
-        || has_errors(&format_summary.diagnostics)
-        || has_errors(&diagnostics)
-        || (!args.allow_warnings && has_warnings(&diagnostics))
+        || format_summary.has_errors()
+        || has_errors(diagnostics)
+        || (!args.allow_warnings && has_warnings(diagnostics))
     {
         bail!("Proa check failed");
     }

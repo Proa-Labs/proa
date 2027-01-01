@@ -10,6 +10,7 @@ license-file.workspace = true
 
 [dependencies]
 axum = { workspace = true }
+base64 = { workspace = true }
 bytes = { workspace = true }
 futures = { workspace = true }
 # For old button implementation comparison
@@ -18,7 +19,6 @@ http-body-util = { workspace = true }
 proa_core = { workspace = true }
 proa_framework_axum = { workspace = true }
 proa_macros = { workspace = true }
-proa_showcase = { workspace = true, default-features = false }
 proa_stream = { workspace = true, features = ["rt-tokio"] }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time"] }
@@ -26,6 +26,7 @@ tower = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true, features = ["rayon"] }
+proa_showcase = { workspace = true, default-features = false }
 
 [[bench]]
 name = "render_memcpy_floor"

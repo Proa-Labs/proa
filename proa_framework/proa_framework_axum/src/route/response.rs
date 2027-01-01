@@ -14,7 +14,7 @@ use futures::future::{BoxFuture, LocalBoxFuture};
 use futures::{stream, FutureExt as _, StreamExt as _};
 use proa_core::{
     DataLoader, DynDataLoader, DynLoaderHandle, LoadKey, LoadRequest, NoLoader, RenderBuffer,
-    RenderMode, RequestContext, RequestLocation,
+    RenderMode, RequestLocation,
 };
 use proa_framework_core::{
     finalize_route_response, finalize_route_response_deferred, finalize_route_response_stream,
@@ -418,7 +418,7 @@ pub(super) fn framework_response_to_axum(response: FrameworkResponse) -> Respons
     *axum_response.headers_mut() = headers;
     axum_response
         .extensions_mut()
-        .insert(super::cdn_cache::FrameworkDocument);
+        .insert(super::cdn_cache::FrameworkDocument::default());
     axum_response
 }
 
@@ -640,20 +640,11 @@ async fn prepare_stream(
 fn framework_request_context(ctx: &mut RouteContext) -> FrameworkRequestContext {
     let request_location = ctx.current_uri().cloned().map(RequestLocation::from);
     let route_params = Some(ctx.current_route_params().clone());
-    let mut request = RequestContext::new().with_base_path(ctx.base_path().clone());
-    request.set_public_asset_urls(ctx.public_asset_urls());
-    request.set_framework_assets(ctx.framework_assets());
-    request.set_asset_prefix(ctx.asset_prefix());
-    if let Some(method) = ctx.current_method().cloned() {
-        request.set_method(method);
-    }
-    request.set_headers(ctx.current_headers().clone());
-    if let Some(location) = request_location.clone() {
+    let mut request = ctx.request().clone();
+    // The core installs location and params from the final route snapshot,
+    // including any endpoint rewrites and explicit Markdown aliases.
+    if let Some(location) = &request_location {
         request.set_original_pathname(location.path());
-        request.set_location(location);
-    }
-    if let Some(params) = route_params.clone() {
-        request.set_route_params(params);
     }
     FrameworkRequestContext {
         head: ctx.head_config().cloned().map(Into::into),
@@ -905,11 +896,9 @@ async fn run_local(
 #[derive(Clone)]
 pub(super) struct DeferredRender(Arc<Mutex<Option<PendingRender>>>);
 
-struct PendingRender {
-    finalization: RouteFinalization,
-    route: RouteContext,
-    executor: Option<LocalStreamExecutor>,
-}
+// Only placeholders need storage for the detached route and render future.
+// Keep both out of the future that finishes every ordinary response.
+type PendingRender = BoxFuture<'static, Response>;
 
 /// Return a placeholder whose render runs at the next framework boundary:
 /// a page cache, or else `RouteContextLayer`, which always awaits it before
@@ -921,15 +910,20 @@ pub(super) fn defer(finalization: RouteFinalization) -> Response {
     let Ok((route, executor)) = ROUTE_CONTEXT.try_with(|ctx| ctx.borrow().detach()) else {
         return invalid_route_context();
     };
+    // Capture the endpoint metadata now. The next framework boundary polls
+    // the render after the handler's scope has ended.
+    let pending = match finalization {
+        RouteFinalization::Send(render) => ROUTE_CONTEXT
+            .scope(RefCell::new(route), render)
+            .map(finalized_to_axum)
+            .boxed(),
+        RouteFinalization::Local(make) => run_local(executor, route, make).boxed(),
+    };
     let mut response = Response::new(Body::empty());
     *response.status_mut() = pending_status();
     response
         .extensions_mut()
-        .insert(DeferredRender(Arc::new(Mutex::new(Some(PendingRender {
-            finalization,
-            route,
-            executor,
-        })))));
+        .insert(DeferredRender(Arc::new(Mutex::new(Some(pending)))));
     response
 }
 
@@ -954,29 +948,13 @@ pub(super) async fn finish_deferred_render(mut response: Response) -> Response {
         .expect("deferred render mutex poisoned")
         .take();
     let rendered = match pending {
-        Some(pending) => render_pending(pending).await,
+        Some(pending) => pending.await,
         None => {
             error!("deferred route render was already consumed");
             render_error()
         }
     };
     apply_placeholder(response, rendered)
-}
-
-async fn render_pending(pending: PendingRender) -> Response {
-    let PendingRender {
-        finalization,
-        route,
-        executor,
-    } = pending;
-    // The render sees the route context, endpoint metadata included, from
-    // when the handler returned.
-    match finalization {
-        RouteFinalization::Send(render) => {
-            finalized_to_axum(ROUTE_CONTEXT.scope(RefCell::new(route), render).await)
-        }
-        RouteFinalization::Local(make) => run_local(executor, route, make).await,
-    }
 }
 
 /// Headers that describe a body's bytes on the wire. On a placeholder or

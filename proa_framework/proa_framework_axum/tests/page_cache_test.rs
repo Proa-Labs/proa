@@ -306,7 +306,7 @@ async fn isr_serves_stale_collapses_refreshes_and_retains_route_context() {
             }),
         )
         .route_layer(PageCacheLayer::new("build").revalidate(Duration::from_secs(3600)));
-    let app = FrameworkBuilder::new().with_dynamic_routes(routes).build();
+    let app = FrameworkBuilder::new().with_routes(routes).build();
 
     let first = app.clone().oneshot(request("/")).await.unwrap();
     assert_eq!(first.status(), StatusCode::OK);
@@ -364,7 +364,7 @@ async fn isr_releases_the_lock_when_stream_preparation_stalls() {
                 .revalidate(Duration::from_secs(1))
                 .with_timeout(Duration::from_millis(50)),
         );
-    let app = FrameworkBuilder::new().with_dynamic_routes(routes).build();
+    let app = FrameworkBuilder::new().with_routes(routes).build();
 
     assert_eq!(
         body(app.clone().oneshot(request("/")).await.unwrap()).await,
@@ -657,7 +657,7 @@ async fn framework_documents_without_a_policy_are_private_no_store() {
             }),
         )
         .route("/plain", get(|| async { "ok" }));
-    let app = FrameworkBuilder::new().with_dynamic_routes(routes).build();
+    let app = FrameworkBuilder::new().with_routes(routes).build();
     assert_cache_control(
         &app,
         &[
@@ -687,7 +687,7 @@ async fn head_hook_cache_policies_survive_the_default() {
         );
     let app = FrameworkBuilder::new()
         .with_head(HeadConfig::default())
-        .with_dynamic_routes(routes)
+        .with_routes(routes)
         .build();
     assert_cache_control(
         &app,
@@ -775,7 +775,7 @@ async fn origin_page_cache_stores_a_streamed_document() {
             }),
         )
         .route_layer(PageCacheLayer::new("build"));
-    let app = FrameworkBuilder::new().with_dynamic_routes(routes).build();
+    let app = FrameworkBuilder::new().with_routes(routes).build();
     for expected in ["MISS", "HIT"] {
         let response = app.clone().oneshot(request("/")).await.unwrap();
         assert_eq!(response.headers()["x-proa-page-cache"], expected);
@@ -837,10 +837,7 @@ fn origin_cached(
             }),
         )
         .route_layer(layer);
-    (
-        FrameworkBuilder::new().with_dynamic_routes(routes).build(),
-        calls,
-    )
+    (FrameworkBuilder::new().with_routes(routes).build(), calls)
 }
 
 async fn an_outer_page_cache_stores_framework_documents() {
@@ -862,7 +859,7 @@ async fn an_outer_page_cache_stores_framework_documents() {
             }),
         );
     let app = FrameworkBuilder::new()
-        .with_dynamic_routes(routes)
+        .with_routes(routes)
         .build()
         .layer(PageCacheLayer::new("build"));
     for (uri, page) in [("/", "page"), ("/stream", STREAMED_PAGE)] {
@@ -951,7 +948,7 @@ async fn an_outer_page_cache_lets_a_stream_outlast_its_first_chunk_deadline() {
         }),
     );
     let app = FrameworkBuilder::new()
-        .with_dynamic_routes(routes)
+        .with_routes(routes)
         .build()
         .layer(PageCacheLayer::new("build").with_timeout(STREAM_DEADLINE));
 
@@ -1147,7 +1144,7 @@ async fn origin_cached_streams_outlast_the_request_timeout() {
             .route_layer(PageCacheLayer::new("build"));
         let app = FrameworkBuilder::new()
             .with_request_timeout(Duration::from_millis(100))
-            .with_dynamic_routes(routes)
+            .with_routes(routes)
             .build();
         let response = app.clone().oneshot(request("/")).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
@@ -1250,7 +1247,7 @@ async fn isr_stores_a_streamed_refresh() {
             }),
         )
         .route_layer(PageCacheLayer::new("build").revalidate(Duration::from_millis(200)));
-    let app = FrameworkBuilder::new().with_dynamic_routes(routes).build();
+    let app = FrameworkBuilder::new().with_routes(routes).build();
     let page = |generation: usize| format!("<main>{generation}<p>resolved</p></main>");
 
     let first = app.clone().oneshot(request("/")).await.unwrap();

@@ -65,9 +65,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::{header, HeaderValue};
-use axum::{extract::DefaultBodyLimit, Router};
+use axum::{extract::DefaultBodyLimit, response::IntoResponse, Router};
 use tower::limit::GlobalConcurrencyLimitLayer;
-use tower::Layer as _;
+use tower::{Layer as _, ServiceBuilder};
 use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::services::ServeDir;
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -524,19 +524,32 @@ impl FrameworkBuilder {
         self
     }
 
-    pub fn with_dynamic_routes(mut self, router: Router) -> Self {
+    /// Set the application's Axum router, including [Pages](PageRoutes) and
+    /// ordinary handlers. Combine multiple routers with [`Router::merge`]
+    /// first. Calling this method again replaces the previous router.
+    ///
+    /// Use [`with_static_service`](Self::with_static_service) to mount a
+    /// separate service under `/static`.
+    pub fn with_routes(mut self, router: Router) -> Self {
         self.dynamic_router = Some(router);
         self
     }
 
+    /// Original spelling of [`with_routes`](Self::with_routes). Existing
+    /// applications can keep this call when upgrading.
+    pub fn with_dynamic_routes(self, router: Router) -> Self {
+        self.with_routes(router)
+    }
+
+    /// Install both parts returned by [`router_from_spec`].
+    /// For a router built with [`PageRoutes`], use [`with_routes`](Self::with_routes).
     pub fn with_dynamic_routes_and_metadata(
         mut self,
         router: Router,
         metadata: Arc<HashMap<String, ComputedRouteMeta>>,
     ) -> Self {
-        self.dynamic_router = Some(router);
         self.computed_metadata = Some(metadata);
-        self
+        self.with_routes(router)
     }
 
     pub fn build(self) -> Router {
@@ -655,31 +668,17 @@ impl FrameworkBuilder {
         } else {
             layer
         };
-        app = layer.wrap(app);
-        // Apply a global body-size limit so a single oversized POST cannot
-        // tie up the worker indefinitely. Per-route overrides via
-        // `DefaultBodyLimit::max(...)` on a nested router still apply.
-        app = app.layer(DefaultBodyLimit::max(body_limit_bytes));
-        // SECURITY: cross-origin protection (CSRF defense) is ON by
-        // default; see the builder docs and `csrf` module.
-        if cross_origin_protection {
-            let mut csrf_layer = CrossOriginProtectionLayer::new();
+        // Resolve handlers once, including when the router is used directly
+        // as a Tower service without Axum's make-service adapter.
+        let app = app.with_state(());
+        let (context, navigation) = layer.with_navigation(&app);
+        let csrf = cross_origin_protection.then(|| {
+            let mut layer = CrossOriginProtectionLayer::new();
             for origin in trusted_origins {
-                csrf_layer = csrf_layer.with_trusted_origin(origin);
+                layer = layer.with_trusted_origin(origin);
             }
-            app = app.layer(csrf_layer);
-        }
-        // The timeout covers producing the response (routing, render),
-        // not draining the body, so streaming SSR keeps working.
-        if let Some(timeout) = request_timeout {
-            app = app.layer(default_request_timeout_layer(timeout));
-        }
-        if let Some(max) = concurrency_limit {
-            app = app.layer(GlobalConcurrencyLimitLayer::new(max));
-        }
-        if catch_panic {
-            app = app.layer(CatchPanicLayer::new());
-        }
+            layer
+        });
         if let Some(policy) = &csp {
             // Both layers write `Content-Security-Policy` and neither
             // clobbers an existing header, so the inner one wins. Say so at
@@ -707,26 +706,31 @@ impl FrameworkBuilder {
                 );
             }
         }
-        // Applied outside the CSRF, timeout, and panic layers so their
-        // generated error responses also carry the security headers.
-        app = app.layer(SecurityHeadersLayer::new(security_headers));
-        // Outside everything else so every response (including timeout and
-        // panic responses) carries the policy, and so the request nonce is
-        // installed before `RouteContextLayer` reads it.
-        if let Some(policy) = csp {
-            app = app.layer(CspNonceLayer::new(policy));
-        }
-        Ok(app)
-    }
-}
 
-// The root workspace currently resolves tower-http 0.6.6, where `new` is the
-// only constructor. Downstream consumers may resolve 0.6.11, where it is
-// deprecated in favor of `with_status_code`; keep the common source compatible
-// with both until the root lockfile is upgraded.
-#[allow(deprecated)]
-fn default_request_timeout_layer(timeout: Duration) -> TimeoutLayer {
-    TimeoutLayer::new(timeout)
+        // Axum boxes the service and future at each Router::layer boundary.
+        // Compose in request order inside one boundary. CSP and security
+        // headers must also cover rejections, timeouts and panics.
+        let middleware = ServiceBuilder::new()
+            .option_layer(csp.map(CspNonceLayer::new))
+            .layer(SecurityHeadersLayer::new(security_headers))
+            .option_layer(catch_panic.then(|| {
+                // CatchPanic changes the response body type. Normalize only
+                // the enabled branch so the other keeps its original body.
+                ServiceBuilder::new()
+                    .map_response(IntoResponse::into_response)
+                    .layer(CatchPanicLayer::new())
+            }))
+            // Waiting for a global permit precedes the response timeout.
+            // The deadline still excludes draining a streaming body.
+            .option_layer(concurrency_limit.map(GlobalConcurrencyLimitLayer::new))
+            .option_layer(request_timeout.map(|timeout| {
+                TimeoutLayer::with_status_code(http::StatusCode::REQUEST_TIMEOUT, timeout)
+            }))
+            .option_layer(csrf)
+            .layer(DefaultBodyLimit::max(body_limit_bytes));
+        let app = app.layer(middleware.clone().layer(context));
+        Ok(navigation.install(app, |route| route.layer(middleware.clone())))
+    }
 }
 
 /// Wrap a `ServeDir` for a filesystem mount with the framework's static

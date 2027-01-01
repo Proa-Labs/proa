@@ -29,7 +29,7 @@ use futures::{stream, StreamExt};
 use http_body_util::BodyExt as _;
 use parking_lot::Mutex;
 pub(super) use proa_framework_core::response::set_downstream_cache_policy as downstream_policy;
-use proa_framework_core::VisitKind;
+use proa_framework_core::{PageAgent, VisitKind};
 use sha2::{Digest, Sha256};
 use tokio::{
     sync::{Mutex as AsyncMutex, OwnedMutexGuard},
@@ -249,7 +249,8 @@ impl PageCacheLayer {
             hash.update(u64::MAX.to_le_bytes());
         }
         // `PageRoutes::page` may answer these agents with Markdown.
-        hash.update([super::representation::is_reading_agent(request.headers()).into()]);
+        let agent = PageAgent::from_headers(request.headers());
+        hash.update([u8::from(agent == PageAgent::Reader)]);
         if let Some(assets) = request.extensions().get::<crate::PublicAssets>() {
             hash_field(&mut hash, assets.cache_key().as_bytes());
         }

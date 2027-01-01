@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.8](https://github.com/Proa-Labs/proa/compare/proa_core-v0.4.7...proa_core-v0.4.8) - 2027-01-01
+
+### Streaming
+
+The renderer can give each Suspense section its own position in an
+ordered stream. Later sections can start work while an earlier one is
+waiting. Existing render components need no changes.
+
+## [0.4.7](https://github.com/Proa-Labs/proa/compare/proa_core-v0.4.6...proa_core-v0.4.7) - 2026-12-31
+
+### HTML rendering
+
+Both `html!` and `html_sync!` preserve false and true values for ARIA
+attributes such as `aria-expanded` and `aria-invalid`. When styling an
+expanded control, change `[aria-expanded]` to `[aria-expanded="true"]`.
+Native flags such as `disabled` still disappear when false. See the
+[upgrade example](https://proa.so/docs/guides/accessibility#boolean-states-in-html-templates).
+
+### Other
+
+- Reduce per-request allocations in FrameworkBuilder and the Axum adapter
+- Clear workspace and starter Clippy warnings and enforce both feature sets in CI
+
 ## [0.4.6](https://github.com/Proa-Labs/proa/compare/proa_core-v0.4.5...proa_core-v0.4.6) - 2026-12-28
 
 ### Other

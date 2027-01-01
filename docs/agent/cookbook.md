@@ -33,8 +33,7 @@ Boolean signal, two conditional branches, one click handler.
 ```rust
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
 use proa::html_sync;
-use rsjs::signal;
-use rsjs_macros::rsjs;
+use proa::rsjs::{rsjs, signal};
 
 pub struct Drawer;
 

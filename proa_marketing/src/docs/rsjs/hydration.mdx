@@ -11,7 +11,7 @@ The server always sends real HTML first. A **final owner** is the linked unit RS
 
 ```rust check="hydration_cart_button" filename="src/components/cart_button.rs"
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
-use rsjs::{rsjs, signal};
+use proa::rsjs::{rsjs, signal};
 
 pub struct CartButton;
 
@@ -34,7 +34,7 @@ wait without breaking the first user action.
 
 ```rust check="hydration_below_fold_filters" filename="src/components/below_fold_filters.rs"
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
-use rsjs::{rsjs, signal};
+use proa::rsjs::{rsjs, signal};
 
 pub struct BelowFoldFilters;
 
@@ -100,7 +100,7 @@ the owner.
 
 ```rust check="hydration_search_box" filename="src/components/search_box.rs"
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
-use rsjs::{rsjs, signal};
+use proa::rsjs::{rsjs, signal};
 
 pub struct SearchBox;
 
@@ -139,7 +139,7 @@ Use `media:<query>` when the owner only matters in a matching layout.
 
 ```rust check="hydration_desktop_inspector" filename="src/components/desktop_inspector.rs"
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
-use rsjs::{rsjs, signal};
+use proa::rsjs::{rsjs, signal};
 
 pub struct DesktopInspector;
 

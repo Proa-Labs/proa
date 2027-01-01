@@ -69,6 +69,24 @@ a {
 .air-link:hover {
   text-decoration: underline;
 }
+/* Keep the full card clickable while the favorite control remains a
+   separate keyboard target outside the link (HTML §4.5.1). */
+.home-rail-card,
+.search-result-card {
+  position: relative;
+}
+.air-card-link::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.air-card-link:focus-visible::after {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+.air-card-image .heart-btn {
+  z-index: 1;
+}
 .heart-btn svg {
   transition: transform 0.2s ease, fill 0.2s ease, stroke 0.2s ease;
 }

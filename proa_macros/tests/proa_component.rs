@@ -132,6 +132,33 @@ impl WriteShapeProbe {
     }
 }
 
+#[derive(ProaComponent)]
+#[component(tag = "button")]
+struct ToggleProbe {
+    #[component(bool_attr, attr_name = "aria-pressed")]
+    pressed: bool,
+    #[component(bool_attr, attr_name = "disabled")]
+    disabled: bool,
+}
+
+impl ToggleProbe {
+    fn classes(&self) -> ([&'static str; 0], usize) {
+        ([], 0)
+    }
+}
+
+#[test]
+fn derived_boolean_attributes_distinguish_aria_states_from_html_flags() {
+    let output = proa_core::render_to_string(ToggleProbe {
+        pressed: false,
+        disabled: true,
+    });
+    assert!(
+        output.contains(r#" aria-pressed="false" disabled"#),
+        "{output}"
+    );
+}
+
 #[derive(Default)]
 struct RecordingBuf {
     bytes: Vec<u8>,
@@ -139,7 +166,6 @@ struct RecordingBuf {
 }
 
 #[allow(unsafe_code)]
-
 impl WriteBuf for RecordingBuf {
     fn capacity(&self) -> usize {
         usize::MAX
@@ -396,9 +422,7 @@ fn derive_consolidates_compile_time_tag_and_attribute_fragments() {
 #[tokio::test]
 async fn async_render_opt_in_provides_an_immediate_web_render_bridge() {
     let rendered = proa_core::render_to_string_async(html! {
-        <main>
-            {Card::<() > { id: None, class: None, children: None, }.with_children("Hello")}
-        </main>
+        <main>{Card::<() > { id: None, class: None, children: None, }.with_children("Hello")}</main>
     })
     .await;
     assert_eq!(

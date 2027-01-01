@@ -11,7 +11,7 @@ reactive declarations to IR before browser runtime.
 ## Quickref
 
 ```rust
-use rsjs::{memo, signal, Memo, Signal};
+use proa::rsjs::{memo, signal, Memo, Signal};
 
 let count: Signal<i64> = signal(0_i64);
 let doubled: Memo<i64> = memo(|| count.get() * 2_i64);

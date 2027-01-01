@@ -562,9 +562,7 @@ impl<L: ::proa_core::DataLoader, B: WriteBuf> WebRenderSync<L, B> for CaptionBad
         // Caption labels are a small fixed set ("NEW LOW PRICE", "TRENDING",
         // …) — they're guaranteed safe so we skip the escape SIMD scan.
         html_sync! {
-            <span class={classes} aria-label={label}>
-                { SafeText::from_trusted(label) }
-            </span>
+            <span class={classes}>{SafeText::from_trusted(label)}</span>
         }
         .render(cx)
     }

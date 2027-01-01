@@ -4,33 +4,85 @@
 //! Diagnostic presentation shared by the command layer: human-readable
 //! terminal output, stable JSON, and GitHub Actions annotations.
 
+use std::{collections::HashSet, fmt::Display, path::Path};
+
 use anyhow::Result;
 use serde::Serialize;
 
-use crate::diagnostic::{Diagnostic, Severity, SourceLabel, Suggestion};
+use crate::diagnostic::{Diagnostic, DiagnosticReport, Severity, SourceLabel, Suggestion};
 
 pub(crate) fn file_count(count: usize) -> String {
     format!("{count} file{}", if count == 1 { "" } else { "s" })
 }
 
-pub(crate) fn print_diagnostics(
-    diagnostics: &[Diagnostic],
-    json: bool,
-    github: bool,
-) -> Result<()> {
+pub(crate) fn print_structured(diagnostics: &[Diagnostic], json: bool) -> Result<()> {
     if json {
         let items: Vec<_> = diagnostics.iter().map(DiagnosticJson::from).collect();
         println!("{}", serde_json::to_string_pretty(&items)?);
-    } else if github {
+    } else {
         for diagnostic in diagnostics {
             println!("{}", github_annotation(diagnostic));
         }
-    } else {
-        for diagnostic in diagnostics {
-            eprint!("{diagnostic}");
-        }
     }
     Ok(())
+}
+
+pub(crate) fn print_report(report: &DiagnosticReport, show: impl Fn(&Diagnostic) -> bool) -> usize {
+    print_blocks(
+        report
+            .iter()
+            .filter(|(d, _)| show(d))
+            .map(|(_, block)| block),
+    )
+}
+
+fn print_blocks(blocks: impl Iterator<Item = impl Display>) -> usize {
+    let mut count = 0;
+    for block in blocks {
+        if count > 0 {
+            eprintln!();
+        }
+        eprint!("{block}");
+        count += 1;
+    }
+    count
+}
+
+/// Both passes parse templates. Print the lint copy of a shared parse
+/// error and prefer specific formatting advice over a second generic
+/// reminder at that macro. This only selects output, never exit status.
+pub(crate) fn print_check(format: &DiagnosticReport, lint: &DiagnosticReport) {
+    fn location(d: &Diagnostic) -> (&Path, usize, usize) {
+        (&d.path, d.line, d.column)
+    }
+
+    let mut parse_errors = HashSet::new();
+    let mut specific = HashSet::new();
+    for d in lint.diagnostics() {
+        if d.code == "parse/template" {
+            parse_errors.insert((location(d), d.message.as_str()));
+        } else if d.code.starts_with("format/") && d.severity == Severity::Warning {
+            specific.insert(location(d));
+        }
+    }
+    let mut generic = HashSet::new();
+    let formatted = format.iter().filter(|(d, _)| match d.code {
+        "parse/template" => !parse_errors.contains(&(location(d), d.message.as_str())),
+        "format" => !specific.contains(&location(d)),
+        _ => true,
+    });
+    generic.extend(
+        format
+            .diagnostics()
+            .iter()
+            .filter(|d| d.code == "format")
+            .map(location),
+    );
+    let linted = lint.iter().filter(|(d, _)| {
+        d.code != "format/macro-body"
+            || (!generic.contains(&location(d)) && !specific.contains(&location(d)))
+    });
+    print_blocks(formatted.chain(linted).map(|(_, block)| block));
 }
 
 pub(crate) fn has_errors(diagnostics: &[Diagnostic]) -> bool {

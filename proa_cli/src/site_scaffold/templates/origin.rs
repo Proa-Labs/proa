@@ -484,6 +484,9 @@ pub fn populate(
 
     for (path, source) in SOURCE_FILES {
         let mut content = render_source(source, &ident);
+        if *path == "src/app/mod.rs" {
+            content = super::router_source(content, &super::super::scaffold_version("proa"));
+        }
         if *path == "proa.lock.json" {
             // Keep ORIGIN's source-installed catalog while recording the same
             // capabilities that page generation reads for the other presets.
@@ -617,7 +620,6 @@ pub fn manifest(package: &str) -> String {
     let proa = super::super::scaffold_version("proa");
     let proa_fonts = super::super::scaffold_version("proa_fonts");
     let proa_fonts_macros = super::super::scaffold_version("proa_fonts_macros");
-    let rsjs = super::super::scaffold_version("rsjs");
     let proa_fonts_build = super::super::scaffold_version("proa_fonts_build");
 
     format!(
@@ -637,7 +639,6 @@ heapless = {{ version = "0.9.4" }}
 proa_fonts = {{ version = "{proa_fonts}" }}
 proa_fonts_macros = {{ version = "{proa_fonts_macros}" }}
 reqwest = {{ version = "0.13.5", features = ["json"] }}
-rsjs = {{ version = "{rsjs}" }}
 serde = {{ version = "1", features = ["derive"] }}
 serde_json = {{ version = "1" }}
 thiserror = {{ version = "2" }}

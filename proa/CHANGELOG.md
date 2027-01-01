@@ -7,6 +7,79 @@ with exceptions to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) ca
 
 ## [Unreleased]
 
+## [0.4.8](https://github.com/Proa-Labs/proa/compare/proa-v0.4.7...proa-v0.4.8) - 2027-01-01
+
+### Read streamed pages without running JavaScript
+
+A product page might show `Loading price` while it waits for a database.
+A browser can replace that message when the price arrives. A reader like
+`curl` cannot run the replacement script. It now gets the actual price
+where the placeholder would have been.
+
+```rust
+let routes = Router::new()
+    .page("/", CatalogPage)
+    .page("/products/{id}", ProductPage)
+    .layout(Shop);
+
+let app = FrameworkBuilder::new().with_routes(routes).try_build()?;
+```
+
+Existing Page routes pick the delivery mode automatically. With
+`Accept: */*`, browsers can show sections as they finish, while `curl` and
+recognized crawlers such as `GPTBot` get HTML in document order. Independent
+Suspense sections can load concurrently in either mode. A request for
+`text/markdown` still gets the Markdown you wrote for `.page()`.
+
+To deliver HTML in document order even to browsers with JavaScript off,
+add `.stream_in_order()` after `.layout(Shop)` for those routes. This does
+not change Markdown or shared-layout visits. Existing `.with_dynamic_routes()`
+calls and custom `PageRoutes` implementations continue to work.
+
+## [0.4.7](https://github.com/Proa-Labs/proa/compare/proa-v0.4.6...proa-v0.4.7) - 2026-12-31
+
+### A collapsed button now announces its state
+
+A disclosure button used to lose its `aria-expanded` attribute when the
+Rust value was false. A screen reader could miss that the button controls
+a section. Both `html!` and `html_sync!` now keep the state explicit.
+
+```rust
+fn main() {
+    let open = false;
+    let details = proa::html_sync! {
+        <button type="button" aria-expanded={open} aria-controls="more">"Details"</button>
+        <div id="more" hidden={!open}>"Order details"</div>
+    };
+    println!("{}", proa::render_to_string(details));
+}
+```
+
+The button now has `aria-expanded="false"`. The native `hidden` flag still
+works by presence. Your event handler still needs to update both states.
+
+**Check your CSS and scripts when upgrading.** A presence selector now
+matches both states. Match the value when you want only the open state.
+
+```diff
+- button[aria-expanded] { font-weight: bold; }
++ button[aria-expanded="true"] { font-weight: bold; }
+```
+
+Similarly, `aria-pressed="false"` means a toggle is off. For an ordinary
+button, omit `aria-pressed` or pass `None::<&str>` if the state is optional.
+See the [HTML state examples](https://proa.so/docs/guides/accessibility#boolean-states-in-html-templates).
+
+### Checking an existing site
+
+Use Proa 0.4.7 with CLI 0.2.7. Cargo manages the project dependencies
+separately from the installed CLI. Default features include RSJS 0.4.2
+through `proa::rsjs`.
+
+Run `proa lint --min-severity info src` to see new accessibility hints.
+The CLI underlines the relevant code for each finding. Check keyboard
+behavior, focus and the rendered page with assistive technology as well.
+
 ## [0.4.6](https://github.com/Proa-Labs/proa/compare/proa-v0.4.5...proa-v0.4.6) - 2026-12-28
 
 ### Routing and upgrades

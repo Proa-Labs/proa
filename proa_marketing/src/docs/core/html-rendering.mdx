@@ -64,15 +64,21 @@ Unlike `format!()`, `text!` writes directly to Proa's output buffer. This avoids
 allocating an intermediate `String` and then copying it into the response on
 every render, which reduces work in a hot render path.
 
-The Proa CLI is designed to catch this mistake. If you use `format!()` while
-rendering, `proa lint` reports the allocation and suggests a streaming
-alternative:
+Run `proa lint` to find allocations in a render method. The carets show the
+expression that creates a temporary `String`.
 
 ```console
 $ proa lint src/components/greeting.rs
-src/components/greeting.rs:4:17: warning[perf/format]: format!() in a Proa render path allocates a String on every render
-  help: for text, render adjacent pieces like `"$"{price}" / night"`; for attrs, precompute or use `text!(...)`
+warning[perf/format]: format!() in a Proa render path allocates a String on every render
+ --> src/components/greeting.rs:9:17
+  |
+9 |             <p>{format!("Hello, {name}!")}</p>
+  |                 ^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: render adjacent text like `"$"{price}" / night"`, build links with `cx.url("/issues").segment(id)?`, or precompute other attributes
 ```
+
+In this paragraph, write `<p>"Hello, "{name}"!"</p>` to stream the greeting.
 
 Placeholder-bearing `text!` is rejected in URL attributes such as `href` and
 `src`; use a validated URL value or typed URL helper instead.
@@ -154,7 +160,7 @@ html_sync! {
 let selected: Option<&str> = self.selected.then_some("true");
 
 html_sync! {
-    <button aria-selected={selected}>"Tab"</button>
+    <button role="tab" aria-selected={selected}>"Tab"</button>
 }
 ```
 
@@ -162,7 +168,7 @@ Valueless attributes render as the bare attribute name (`disabled`, `open`), whi
 
 ```rust filename="src/components/form.rs"
 html_sync! {
-    <input type="text" disabled />
+    <label>"Name"<input type="text" disabled /></label>
     <details open>
         <summary>"Click"</summary>
     </details>
