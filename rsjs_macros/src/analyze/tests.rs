@@ -18,6 +18,7 @@ fn test_analyzer() -> Analyzer {
         unsupported_integer_signals: HashMap::new(),
         unproven_float_signals: HashSet::new(),
         memo_cells: HashSet::new(),
+        memo_inputs: HashMap::new(),
         queries: HashMap::new(),
         mutations: HashMap::new(),
         node_refs: HashMap::new(),
@@ -5883,6 +5884,125 @@ fn reactive_text_rejects_small_integer_radix_instead_of_widening() {
                 .to_string()
                 .contains("rsjs/integer-domain-unsupported"),
             "{ty}: {error}"
+        );
+    }
+}
+
+#[test]
+fn memo_keeps_fixed_width_types_from_annotations_and_conditional_literals() {
+    let (statements, lets) = prelude_from_block(syn::parse_quote! {{
+        let active = signal(true);
+        let count = signal(2_i64);
+        let doubled: rsjs::Memo<i64> = rsjs::memo(|| count.get() * 2_i64);
+        let wide = rsjs::memo::<u64, _>(|| if active.get() { 3 } else { 0 });
+        let selected = rsjs::memo(|| if active.get() { 1_u32 } else { 0 });
+        let signed = rsjs::memo(|| if active.get() { -1_i32 } else { 0_i32 });
+    }});
+    let mut analyzer = test_analyzer();
+    analyzer
+        .collect_prelude_bindings(&statements, &lets)
+        .unwrap();
+    for (name, expected) in [
+        ("doubled", IntegerDomain::I64),
+        ("wide", IntegerDomain::U64),
+        ("selected", IntegerDomain::U32),
+        ("signed", IntegerDomain::I32),
+    ] {
+        let read = FrontendExpr::SignalRead(analyzer.signals[name]);
+        assert_eq!(analyzer.frontend_integer_domain(&read, &[]), Some(expected));
+        assert_eq!(
+            analyzer.frontend_expr_type(&read, &[]),
+            expected.client_type()
+        );
+    }
+    let error = analyzer
+        .lower_reactive_expr(&syn::parse_quote!(selected.get() == 0_i32))
+        .expect_err("a u32 memo cannot be compared to i32");
+    assert!(
+        error.to_string().contains("integer-domain-mismatch"),
+        "{error}"
+    );
+}
+
+#[test]
+fn memo_read_requires_the_actual_client_helper_to_return_the_proven_type() {
+    for expr in [
+        syn::parse_quote!(n.get() != 0_u32),
+        syn::parse_quote!(0_u32 == alias.get()),
+        syn::parse_quote!(n.get() + 1_u32),
+        syn::parse_quote!(2_u32 - alias.get()),
+    ] {
+        let (statements, lets) = prelude_from_block(syn::parse_quote! {{
+            let active = signal(false);
+            let n = rsjs::memo(|| as_count(active.get()));
+            let alias = rsjs::memo(|| n.get());
+        }});
+        let mut analyzer = test_analyzer();
+        analyzer
+            .collect_prelude_bindings(&statements, &lets)
+            .unwrap();
+        assert_eq!(analyzer.direct_helper_edges[0].expected_return_domain, None);
+        analyzer.lower_reactive_expr(&expr).unwrap();
+        assert_eq!(
+            analyzer.direct_helper_edges[0].expected_return_domain,
+            Some(IntegerDomain::U32)
+        );
+        let error = analyzer
+            .lower_reactive_expr(&syn::parse_quote!(n.get() < 2_i32))
+            .expect_err("a second read must agree with the same source helper");
+        assert!(
+            error.to_string().contains("integer-domain-mismatch"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn memo_does_not_guess_a_width_or_treat_an_option_as_its_payload() {
+    let (statements, lets) = prelude_from_block(syn::parse_quote! {{
+        let active = signal(false);
+        let optional = rsjs::memo(|| Some(as_count(active.get())));
+        let number = rsjs::memo(|| as_count(active.get()));
+    }});
+    let mut analyzer = test_analyzer();
+    analyzer
+        .collect_prelude_bindings(&statements, &lets)
+        .unwrap();
+    for expr in [
+        syn::parse_quote!(optional.get() == 0_u32),
+        syn::parse_quote!(number.get() + 1),
+    ] {
+        let error = analyzer
+            .lower_reactive_expr(&expr)
+            .expect_err("no proof that both operands have the same integer type");
+        assert!(
+            error.to_string().contains("integer-domain-unproven"),
+            "{error}"
+        );
+    }
+    assert!(analyzer
+        .direct_helper_edges
+        .iter()
+        .all(|edge| edge.expected_return_domain.is_none()));
+}
+
+#[test]
+fn memo_rejects_incompatible_return_types() {
+    for block in [
+        syn::parse_quote! {{ let n: Memo<u32> = memo::<i32, _>(|| 1); }},
+        syn::parse_quote! {{ let n: Memo<i32> = memo(|| 1_u32); }},
+        syn::parse_quote! {{
+            let active = signal(false);
+            let n = memo(|| if active.get() { 1_u64 } else { 0_i64 });
+        }},
+    ] {
+        let (statements, lets) = prelude_from_block(block);
+        let error = test_analyzer()
+            .collect_prelude_bindings(&statements, &lets)
+            .expect_err("a single memo must have a single integer type");
+        assert!(
+            error.to_string().contains("integer-domain-mismatch"),
+            "{error}"
         );
     }
 }

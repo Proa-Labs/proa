@@ -129,6 +129,7 @@ pub(crate) fn analyze(parsed: &ParsedIsland) -> syn::Result<AnalysisOutput> {
         unsupported_integer_signals: HashMap::new(),
         unproven_float_signals: HashSet::new(),
         memo_cells: HashSet::new(),
+        memo_inputs: HashMap::new(),
         queries: HashMap::new(),
         mutations: HashMap::new(),
         node_refs: HashMap::new(),
@@ -619,6 +620,9 @@ struct Analyzer {
     /// Writes (`.set`, `.update`, `bind_*`, `*_into(&...)` targets)
     /// against these ids are rejected.
     memo_cells: HashSet<SignalId>,
+    /// Direct aliases and helper calls can inherit a proven integer type
+    /// at a later memo read. Preserve their source before Option erasure.
+    memo_inputs: HashMap<SignalId, MemoInput>,
     /// Map from `let <name> = query_with_initial(...);` locals to query ids.
     queries: HashMap<String, QueryId>,
     /// Map from `let <name> = mutation(...);` locals to mutation ids.
@@ -1317,6 +1321,12 @@ struct SignalLocal {
     /// The seed is an unsuffixed float literal and nothing else names the
     /// signal's float width.
     unproven_float_width: bool,
+}
+
+#[derive(Clone, Copy)]
+enum MemoInput {
+    Helper(HelperCallEdgeId),
+    Read(SignalId),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

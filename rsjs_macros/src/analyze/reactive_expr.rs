@@ -1793,6 +1793,26 @@ impl Analyzer {
                     }
                     (Some(domain), None) if rhs_literal => domain,
                     (None, Some(domain)) if lhs_literal => domain,
+                    (Some(domain), None)
+                        if self.contextualize_integer_memo(
+                            rhs,
+                            domain,
+                            span,
+                            "arithmetic right operand",
+                        )? =>
+                    {
+                        domain
+                    }
+                    (None, Some(domain))
+                        if self.contextualize_integer_memo(
+                            lhs,
+                            domain,
+                            span,
+                            "arithmetic left operand",
+                        )? =>
+                    {
+                        domain
+                    }
                     (None, None) if lhs_literal && rhs_literal => IntegerDomain::I32,
                     _ => {
                         return Err(integer_domain_proof_error(
@@ -2296,8 +2316,63 @@ impl Analyzer {
         context: &str,
     ) -> syn::Result<bool> {
         let FrontendExpr::ClientCall { edge, .. } = value else {
+            return self.contextualize_integer_memo(value, expected, span, context);
+        };
+        self.require_helper_integer_return(*edge, expected, span, context)?;
+        let unanchored = core::mem::replace(value, FrontendExpr::Literal(Value::Null));
+        *value = self.anchor_integer_domain(unanchored, expected);
+        Ok(true)
+    }
+
+    fn contextualize_integer_memo(
+        &mut self,
+        value: &FrontendExpr,
+        expected: IntegerDomain,
+        span: proc_macro2::Span,
+        context: &str,
+    ) -> syn::Result<bool> {
+        let FrontendExpr::SignalRead(mut id) = *value else {
             return Ok(false);
         };
+        // Aliases only refer to earlier, read-only memos. Each receives
+        // its own typed Rust snapshot. Never change the writable seed.
+        let mut typed = false;
+        while let Some(&input) = self.memo_inputs.get(&id) {
+            if let Some(actual) = self.builder.signal_integer_domain(id) {
+                if actual != expected {
+                    return Err(integer_domain_mismatch_error(
+                        span, actual, expected, context,
+                    ));
+                }
+                return Ok(true);
+            }
+            if !matches!(
+                self.builder.signal_ty(id),
+                Some(ClientType::Unknown | ClientType::Dyn)
+            ) {
+                break;
+            }
+            self.builder.set_signal_integer_domain(id, Some(expected));
+            self.builder.set_signal_ty(id, expected.client_type());
+            typed = true;
+            match input {
+                MemoInput::Read(parent) => id = parent,
+                MemoInput::Helper(edge) => {
+                    self.require_helper_integer_return(edge, expected, span, context)?;
+                    break;
+                }
+            }
+        }
+        Ok(typed)
+    }
+
+    pub(super) fn require_helper_integer_return(
+        &mut self,
+        edge: HelperCallEdgeId,
+        expected: IntegerDomain,
+        span: proc_macro2::Span,
+        context: &str,
+    ) -> syn::Result<()> {
         let source = self
             .direct_helper_edges
             .get_mut(edge.index() as usize)
@@ -2317,9 +2392,7 @@ impl Analyzer {
             source.expected_return_domain = Some(expected);
         }
 
-        let unanchored = core::mem::replace(value, FrontendExpr::Literal(Value::Null));
-        *value = self.anchor_integer_domain(unanchored, expected);
-        Ok(true)
+        Ok(())
     }
 
     /// Select the representation-aware comparison for an expression with at
