@@ -535,8 +535,8 @@ impl FrameworkBuilder {
         self
     }
 
-    /// Original spelling of [`with_routes`](Self::with_routes).
-    #[doc(hidden)]
+    /// Original spelling of [`with_routes`](Self::with_routes). Existing
+    /// applications can keep this call when upgrading.
     pub fn with_dynamic_routes(self, router: Router) -> Self {
         self.with_routes(router)
     }

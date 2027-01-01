@@ -227,7 +227,15 @@ pub trait PageRoutes<S: PageState>: Sized {
     /// in a browser. Suspense sections still load concurrently.
     ///
     /// Markdown, layout visits and ordinary Axum handlers are unaffected.
-    fn stream_in_order(self) -> Self;
+    /// This option is available on Axum routers and wrappers that can
+    /// convert to and from [`Router<S>`](Router). Other implementations of
+    /// [`PageRoutes`] can register Pages without implementing HTTP streaming.
+    fn stream_in_order(self) -> Self
+    where
+        Self: Into<Router<S>> + From<Router<S>>,
+    {
+        Self::from(self.into().layer(axum::Extension(ForceInOrder)))
+    }
 
     /// Keep the Pages registered so far server-only. They render the same
     /// layouts without outlet markers or a navigation module. This does not
@@ -310,10 +318,6 @@ impl<S: PageState> PageRoutes<S> for Router<S> {
         Args: FromRequestParts<S> + Send + 'static,
     {
         with_frame(self, Slot::Layout, layout)
-    }
-
-    fn stream_in_order(self) -> Self {
-        self.layer(axum::Extension(ForceInOrder))
     }
 
     fn without_layout_navigation(self) -> Self {
