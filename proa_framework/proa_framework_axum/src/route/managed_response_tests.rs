@@ -1094,6 +1094,202 @@ async fn client_payload_preserves_dynamic_title_status_cookies_and_cache_policy(
             .contains("<title>Product</title>"));
     }
 }
+fn layout_request() -> proa_framework_core::FrameworkRequestContext {
+    let mut request = proa_framework_core::FrameworkRequestContext::default();
+    request
+        .request
+        .headers_mut()
+        .insert("x-proa-client", HeaderValue::from_static("layout"));
+    request
+}
+
+#[tokio::test]
+async fn send_layout_visits_keep_the_head_and_merge_ordered_child_artifacts() {
+    use proa_framework_core::{
+        finalize_route_response_deferred, RouteFinalization, RouteFinalizeMode,
+    };
+    use proa_stream::Suspense;
+
+    struct Section(Arc<tokio::sync::Barrier>, oneshot::Receiver<&'static str>);
+    impl WebRenderSend for Section {
+        fn render_send(
+            self,
+            cx: &mut SendWebContext,
+        ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>> + Send> {
+            RenderOutcome::pending(async move {
+                assert_eq!(cx.render_mode(), proa_core::RenderMode::Static);
+                self.0.wait().await;
+                let value = self
+                    .1
+                    .await
+                    .map_err(|_| WriteError::render("section failed"))?;
+                cx.rsjs_query_seed_json(value, r#"{"data":42}"#);
+                cx.output_mut().extend_str(value)
+            })
+        }
+    }
+    struct Sections(Section, Section);
+    impl WebRenderSend for Sections {
+        const ROLE: ComponentRole = ComponentRole::PAGE;
+        async fn render_head_send(&self, cx: &mut SendWebContext) -> Result<(), WriteError> {
+            cx.response_mut()
+                .append_set_cookie(HeaderValue::from_static("page=1"));
+            cx.head_mut().title("Details")
+        }
+        fn render_send(
+            self,
+            cx: &mut SendWebContext,
+        ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>> + Send> {
+            html_send! {
+                <main>
+                    {Suspense::new(self.0, "loading")}
+                    <hr />
+                    {Suspense::new(self.1, "loading")}
+                </main>
+            }
+            .render_send(cx)
+        }
+    }
+    for case in ["complete", "fail", "cancel"] {
+        let gate = Arc::new(tokio::sync::Barrier::new(3));
+        let (first, a) = oneshot::channel();
+        let (second, b) = oneshot::channel();
+        let page = Sections(Section(gate.clone(), a), Section(gate.clone(), b));
+        let route = CoreRouteResponse::ssr_stream_send(ImmediateDocument(page))
+            .with_head(proa_core::HeadConfig::default());
+        let RouteFinalization::Send(mut render) = finalize_route_response_deferred(
+            route,
+            layout_request(),
+            RouteFinalizeMode::ClientPayload { page_title: None },
+        ) else {
+            panic!("expected a Send render")
+        };
+        tokio::select! {
+            _ = gate.wait() => {}
+            _ = &mut render => panic!("response finished ahead of its sections"),
+            _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("sections ran serially"),
+        }
+        if case == "cancel" {
+            drop(render);
+            assert!(first.is_canceled() && second.is_canceled());
+            continue;
+        }
+        if case == "fail" {
+            drop(first);
+            let response = tokio::time::timeout(Duration::from_secs(5), render)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(response.status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert!(second.is_canceled());
+            continue;
+        }
+        second.send(r#"["stock"]"#).unwrap();
+        assert!(futures::poll!(&mut render).is_pending());
+        first.send(r#"["price"]"#).unwrap();
+        let response = render.await.unwrap();
+        assert_eq!(response.headers[http::header::SET_COOKIE], "page=1");
+        let FrameworkBody::Full(bytes) = response.body else {
+            panic!("expected JSON")
+        };
+        let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(payload["title"], "Details");
+        let html = payload["html"].as_str().unwrap();
+        assert!(html.contains("<head><title>Details</title></head><body><main>"));
+        assert!(html.find("price").unwrap() < html.find("stock").unwrap());
+        assert!(html.ends_with("</main></body></html>"));
+        assert!(!html.contains("loading"));
+        let assets = payload["assets"].as_str().unwrap();
+        for key in ["price", "stock"] {
+            assert_eq!(assets.matches(key).count(), 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_layout_visit_can_rewind_a_whole_error_boundary_around_suspense() {
+    use proa_core::ErrorBoundary;
+    use proa_stream::Suspense;
+
+    struct BrokenSync;
+    impl proa_core::WebRenderSync for BrokenSync {
+        fn render(self, cx: &mut WebContext) -> Result<(), WriteError> {
+            cx.output_mut().extend_str("uncommitted")?;
+            cx.flush_stream_chunk()?;
+            Err(WriteError::render("sync section failed"))
+        }
+    }
+
+    struct Other(oneshot::Sender<()>);
+    impl WebRender for Other {
+        fn render(
+            self,
+            cx: &mut WebContext,
+        ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+            RenderOutcome::pending(async move {
+                SeedChild.render(cx).resolve().await?;
+                self.0.send(()).unwrap();
+                Ok(())
+            })
+        }
+    }
+    struct Broken(oneshot::Receiver<()>);
+    impl WebRender for Broken {
+        fn render(
+            self,
+            cx: &mut WebContext,
+        ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+            RenderOutcome::pending(async move {
+                cx.rsjs_query_seed_json(r#"["discarded"]"#, r#"{"data":1}"#);
+                // A manual flush inside the failed subtree must not publish
+                // the <aside>. The concurrent sibling's seed must survive.
+                cx.flush_stream_chunk()?;
+                self.0.await.unwrap();
+                Err(WriteError::render("section failed"))
+            })
+        }
+    }
+    struct Recover;
+    impl WebRender for Recover {
+        const ROLE: ComponentRole = ComponentRole::PAGE;
+        fn render(
+            self,
+            cx: &mut WebContext,
+        ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+            let (done, wait) = oneshot::channel();
+            let section = html! {
+                <aside>{Suspense::new(Broken(wait), "loading")}</aside>
+            };
+            html! {
+                {proa_core::to_async(ErrorBoundary::new(BrokenSync, "retry"))}
+                {Suspense::new(Other(done), "loading")}
+                {ErrorBoundary::new(section, "unavailable")}
+            }
+            .render(cx)
+        }
+    }
+    let route = CoreRouteResponse::ssr_stream(ImmediateDocument(Recover))
+        .with_head(proa_core::HeadConfig::default());
+    let response = tokio::time::timeout(
+        Duration::from_secs(5),
+        route.into_client_payload_framework_response(None, &layout_request()),
+    )
+    .await
+    .expect("the sibling must be able to finish during recovery");
+    assert_eq!(response.status, StatusCode::OK);
+    let FrameworkBody::Full(bytes) = response.body else {
+        panic!("expected JSON")
+    };
+    let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(payload["html"]
+        .as_str()
+        .unwrap()
+        .contains("<body>retrydeferred-resultunavailable</body>"));
+    let assets = payload["assets"].as_str().unwrap();
+    assert_eq!(assets.matches("managed-stock").count(), 1);
+    assert!(!assets.contains("discarded"));
+}
+
 struct SyncPage {
     clear: bool,
     status: StatusCode,

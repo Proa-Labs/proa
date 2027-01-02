@@ -140,8 +140,12 @@ pub trait PageRoutes<S: PageState>: Sized {
     /// a layout section before its `Outlet` may still run inline while
     /// Proa waits for the Page's metadata.
     ///
-    /// Browsers receive fallbacks and swaps. Recognized crawlers, link
-    /// previews and tools like `curl` receive the resolved HTML in document
+    /// Browser document visits receive fallbacks and swaps. On a layout
+    /// visit, independent sections can still load concurrently, but the
+    /// browser receives one complete update in document order. Sections
+    /// inside an error boundary stay inline so it can rewind its output.
+    /// Recognized crawlers, link previews and tools like `curl` receive
+    /// the resolved HTML in document
     /// order. See [`PageAgent`] and [`stream_in_order`](Self::stream_in_order).
     ///
     /// `/about` also serves `/about.md`. An index, or a path that ends in a
