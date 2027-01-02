@@ -9,9 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.2.9](https://github.com/Proa-Labs/proa/compare/proa_fonts_parse-v0.2.8...proa_fonts_parse-v0.2.9) - 2027-01-02
 
-### Other
+### Compatibility
 
-- updated the following local packages: proa_fonts
+Tracks `proa_fonts` 0.2.9. The font declaration format is unchanged.
 
 ## [0.2.8](https://github.com/Proa-Labs/proa/compare/proa_fonts_parse-v0.2.7...proa_fonts_parse-v0.2.8) - 2027-01-01
 

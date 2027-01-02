@@ -9,9 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.3.5](https://github.com/Proa-Labs/proa/compare/proa_build-v0.3.4...proa_build-v0.3.5) - 2027-01-02
 
-### Other
+### Compatibility
 
-- updated the following local packages: rsjs_ir, rsjs_transport
+Uses the RSJS compiler data structures and transport crates from 0.4.4.
 
 ## [0.3.4](https://github.com/Proa-Labs/proa/compare/proa_build-v0.3.3...proa_build-v0.3.4) - 2026-12-31
 

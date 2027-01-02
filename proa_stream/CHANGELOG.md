@@ -9,9 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.4.9](https://github.com/Proa-Labs/proa/compare/proa_stream-v0.4.8...proa_stream-v0.4.9) - 2027-01-02
 
-### Fixed
+### Suspense scheduling
 
-- load independent Suspense sections together on layout visits
+Independent sibling sections can use ordered slots in a buffered layout
+response once page metadata is ready. They share the request loader and
+retain their original render mode. This applies to both local and `Send`
+render paths.
 
 ## [0.4.8](https://github.com/Proa-Labs/proa/compare/proa_stream-v0.4.7...proa_stream-v0.4.8) - 2027-01-01
 

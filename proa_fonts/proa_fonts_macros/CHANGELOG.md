@@ -9,9 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.2.9](https://github.com/Proa-Labs/proa/compare/proa_fonts_macros-v0.2.8...proa_fonts_macros-v0.2.9) - 2027-01-02
 
-### Other
+### Compatibility
 
-- updated the following local packages: proa_fonts, proa_fonts_parse
+Uses the font library and parser from 0.2.9. Macro syntax is unchanged.
 
 ## [0.2.8](https://github.com/Proa-Labs/proa/compare/proa_fonts_macros-v0.2.7...proa_fonts_macros-v0.2.8) - 2027-01-01
 

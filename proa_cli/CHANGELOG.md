@@ -9,14 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.2.9](https://github.com/Proa-Labs/proa/compare/proa-cli-v0.2.8...proa-cli-v0.2.9) - 2027-01-02
 
-### Fixed
+### Keep a shared project header between generated pages
 
-- keep integer types through RSJS memos and check read-only handles
-- keep generated sibling pages under one section layout
+Previously, generating the list and detail pages below added two separate
+layout registrations. Opening an issue could reset a menu in the project header.
+For a site with Markdown enabled, run these commands. Omit `--markdown` on
+an HTML-only site.
 
-### Other
+```sh
+proa generate layout workspace --section
+proa generate page issues --layout workspace --markdown
+proa generate page 'issues/{id}' --layout workspace --markdown
+```
 
-- Merge branch 'main' into fix/rsjs-memo-domains
+The generator now extends one matching section in the managed page list.
+Each page keeps its own Markdown choice. Older versions could create two
+groups for the same layout. If the generator finds multiple matching groups
+or custom middleware around the target, it stops before writing and explains
+how to place the page manually. Check the paths and access rules before
+combining existing groups.
+
+New sites use Proa 0.4.9. The [Testing guide](https://proa.so/docs/guides/testing)
+shows how to exercise the router generated under `src/app/`.
 
 ## [0.2.8](https://github.com/Proa-Labs/proa/compare/proa-cli-v0.2.7...proa-cli-v0.2.8) - 2027-01-01
 

@@ -9,9 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.4.9](https://github.com/Proa-Labs/proa/compare/proa_core-v0.4.8...proa_core-v0.4.9) - 2027-01-02
 
-### Fixed
+### Error recovery during layout visits
 
-- load independent Suspense sections together on layout visits
+When an error boundary is active in a buffered layout response, manual
+flushes and nested Suspense sections keep output inside the boundary.
+That lets a failed section be replaced without leaking partial markup.
 
 ## [0.4.8](https://github.com/Proa-Labs/proa/compare/proa_core-v0.4.7...proa_core-v0.4.8) - 2027-01-01
 

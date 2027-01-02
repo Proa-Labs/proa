@@ -9,9 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.4.9](https://github.com/Proa-Labs/proa/compare/proa_framework_axum-v0.4.8...proa_framework_axum-v0.4.9) - 2027-01-02
 
-### Fixed
+### Layout navigation
 
-- load independent Suspense sections together on layout visits
+For requests with `X-Proa-Client: layout`, independent Suspense sections
+can now load together. The response remains one complete layout update.
+Existing router registrations and `PageRoutes` implementations keep working.
 
 ## [0.4.8](https://github.com/Proa-Labs/proa/compare/proa_framework_axum-v0.4.7...proa_framework_axum-v0.4.8) - 2027-01-01
 

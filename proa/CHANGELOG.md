@@ -7,6 +7,40 @@ with exceptions to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) ca
 
 ## [Unreleased]
 
+## [0.4.9](https://github.com/Proa-Labs/proa/compare/proa-v0.4.8...proa-v0.4.9) - 2027-01-02
+
+### Load independent sections together during layout navigation
+
+When someone opens a product from a list, the shared header stays on screen.
+Previously, the stock lookup could wait for the price lookup to finish. With
+this patch the two can start together, just as on a direct visit.
+
+```rust
+html! {
+    {Suspense::new(Detail { product, kind: "price" }, "Checking price…")}
+    {Suspense::new(Detail { product, kind: "stock" }, "Checking stock…")}
+}
+```
+
+The browser still gets one complete layout update in page order. Sections
+inside an `ErrorBoundary` stay inline so a failed render can be discarded.
+Existing streamed `WebRender` pages get the change without any preload keys.
+
+### Keep the same section and check typed memos
+
+- CLI 0.2.9 groups generated pages that use the same section layout.
+  For an existing site with separate registrations, check the paths and access
+  rules before combining the groups. See the [generator guide](https://proa.so/docs/cli/generators).
+- RSJS 0.4.4 accepts an explicit read-only memo type and keeps integer types
+  through supported helper calls and comparisons.
+
+```rust
+let count = rsjs::signal(0_i64);
+let doubled: rsjs::Memo<i64> = rsjs::memo(|| count.get() * 2_i64);
+```
+
+Update `count` to change the result. The memo remains read-only.
+
 ## [0.4.8](https://github.com/Proa-Labs/proa/compare/proa-v0.4.7...proa-v0.4.8) - 2027-01-01
 
 ### Read streamed pages without running JavaScript
