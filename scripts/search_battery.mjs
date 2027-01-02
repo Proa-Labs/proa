@@ -8,6 +8,7 @@
 // module the site ships (proa_marketing/public/search-index.mjs, which pulls
 // the vendored Orama bundle), and runs every query in
 // scripts/search-battery.json, reporting where the expected page landed.
+// An expectation with a fragment also checks which section opens.
 //
 //   node scripts/search_battery.mjs                 # local server on :5555
 //   node scripts/search_battery.mjs --source prod   # https://proa.so
@@ -66,10 +67,10 @@ for (const entry of fixture.queries) {
   const start = performance.now();
   const outcome = await searchIndex(db, entry.query, config);
   queryMs += performance.now() - start;
-  const urls = outcome.hits.map((hit) => hit.url);
   const accepted = Array.isArray(entry.expect) ? entry.expect : [entry.expect];
-  const ranks = accepted.map((url) => urls.indexOf(url) + 1).filter((rank) => rank > 0);
-  const rank = ranks.length > 0 ? Math.min(...ranks) : 0;
+  const rank = outcome.hits.findIndex((hit) =>
+    accepted.some((target) => target === (target.includes('#') ? hit.href : hit.url))
+  ) + 1;
   rows.push({
     query: entry.query,
     expect: accepted,

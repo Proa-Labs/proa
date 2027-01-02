@@ -90,7 +90,9 @@ curl -N http://localhost:3000/products/42
 curl -H 'Accept: text/markdown' http://localhost:3000/products/42
 ```
 
-A [layout visit](/docs/framework/linking#persistent-layouts) from an open page keeps the existing navigation protocol. A synchronous `WebRenderSync` Page still finishes before Proa sends it.
+On a [layout visit](/docs/framework/linking#persistent-layouts), the browser keeps the current page visible while the server prepares the next one. Independent `Suspense` sections on a `WebRender` Page can load together once the head is ready. The browser receives one response with the finished sections in document order and replaces the shared layout's outlet once. A section inside an `ErrorBoundary` runs inline so the whole boundary can be replaced if it fails.
+
+A synchronous `WebRenderSync` Page still finishes before Proa sends it.
 
 ## In-order and out-of-order
 

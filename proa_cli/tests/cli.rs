@@ -443,6 +443,80 @@ fn generators_and_capabilities_follow_where_a_site_declares_its_modules() {
 }
 
 #[test]
+fn generate_page_reuses_one_section_layout_for_sibling_routes() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = new_minimal_site(temp.path());
+    generate(&["add", "representation", "markdown", "--yes"], &root);
+    for name in ["workspace", "public"] {
+        generate(&["generate", "layout", name, "--section"], &root);
+    }
+    let app = root.join("src/app");
+    let router = app.join("mod.rs");
+    let register = |path, layout, flag| {
+        generate(&["generate", "page", path, "--layout", layout, flag], &root);
+    };
+    register("issues", "workspace", "--markdown");
+    register("news", "public", "--no-markdown");
+    let before = fs::read(&router).unwrap();
+    register("issues/{id}", "workspace", "--dry-run");
+    assert_eq!(fs::read(&router).unwrap(), before);
+    assert!(!app.join("issues_id.rs").exists());
+    register("issues/{id}", "workspace", "--markdown");
+    register("archive", "workspace", "--no-markdown");
+    let source = fs::read_to_string(&router).unwrap();
+    let workspace = ".layout(workspace_layout::WorkspaceLayout)";
+    assert_eq!(source.matches(workspace).count(), 1, "{source}");
+    let group = source
+        .split_once(workspace)
+        .unwrap()
+        .0
+        .rsplit_once("Router::new()")
+        .unwrap()
+        .1;
+    assert!(group.contains(r#".page("/issues", issues::IssuesPage)"#));
+    assert!(group.contains(r#".page("/issues/{id}", issues_id::IssuesIdPage)"#));
+    assert!(group.contains(r#".page_html("/archive", archive::ArchivePage)"#));
+    assert!(!group.contains("/news"));
+    assert_eq!(
+        source
+            .matches(".layout(public_layout::PublicLayout)")
+            .count(),
+        1
+    );
+    generate(&["site", "check"], &root);
+    let listed = proa(&["site", "routes", "--json"], &root);
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    let routes: Vec<serde_json::Value> = serde_json::from_slice(&listed.stdout).unwrap();
+    assert!(routes.iter().any(|r| r["path"] == "/issues/{id}/index.md"));
+    assert!(!routes.iter().any(|r| r["path"] == "/archive.md"));
+    let duplicate = proa(
+        &[
+            "generate",
+            "page",
+            "issues/{other}",
+            "--layout",
+            "workspace",
+        ],
+        &root,
+    );
+    assert!(!duplicate.status.success());
+    assert!(!app.join("issues_other.rs").exists());
+    assert_eq!(fs::read_to_string(&router).unwrap(), source);
+
+    // Older generators emitted a separate group for each page.
+    let split = source.replace(".layout(public_layout::PublicLayout)", workspace);
+    fs::write(&router, &split).unwrap();
+    let ambiguous = proa(
+        &["generate", "page", "history", "--layout", "workspace"],
+        &root,
+    );
+    assert!(!ambiguous.status.success());
+    assert!(stderr(&ambiguous).contains("without `--layout`"));
+    assert!(!app.join("history.rs").exists());
+    assert_eq!(fs::read_to_string(&router).unwrap(), split);
+}
+
+#[test]
 fn app_generators_register_pages_layouts_and_endpoints_in_one_router() {
     let temp = tempfile::tempdir().unwrap();
     let root = new_minimal_site(temp.path());
