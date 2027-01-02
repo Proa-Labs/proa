@@ -670,34 +670,23 @@ impl<L: DataLoader + 'static> RouteResponse<L> {
                 }
             },
             RoutePlan::Async {
-                component, loader, ..
-            } => {
-                let mut request = request.clone();
-                request.render_mode = RenderMode::Static;
-                match render_async_component_to_html(
-                    component,
-                    &request,
-                    loader,
-                    RenderMode::Static,
-                )
-                .await
-                {
-                    Ok(html) => html,
-                    Err(err) => return framework_error_response(err),
-                }
-            }
+                component,
+                loader,
+                delivery,
+                ..
+            } => match render_async_component_to_html(component, request, loader, delivery).await {
+                Ok(html) => html,
+                Err(err) => return framework_error_response(err),
+            },
             RoutePlan::SendAsync {
-                component, loader, ..
-            } => {
-                let mut request = request.clone();
-                request.render_mode = RenderMode::Static;
-                match render_send_component_to_html(component, &request, loader, RenderMode::Static)
-                    .await
-                {
-                    Ok(html) => html,
-                    Err(err) => return framework_error_response(err),
-                }
-            }
+                component,
+                loader,
+                delivery,
+                ..
+            } => match render_send_component_to_html(component, request, loader, delivery).await {
+                Ok(html) => html,
+                Err(err) => return framework_error_response(err),
+            },
         };
         encode_client_payload(html, resolved_title.unwrap_or(page_title), decisions, cache)
     }
@@ -1046,27 +1035,18 @@ pub fn finalize_route_response_deferred<L: DataLoader + 'static>(
                         render_send_html_response(component, &request, loader).await
                     }
                 }
-                RouteFinalizeMode::ClientPayload { page_title } => {
-                    request.render_mode = RenderMode::Static;
-                    Ok(
-                        match render_send_component_to_html(
-                            component,
-                            &request,
-                            loader,
-                            RenderMode::Static,
-                        )
-                        .await
-                        {
-                            Ok((html, title, decisions)) => encode_client_payload(
-                                html,
-                                title.unwrap_or(page_title),
-                                decisions,
-                                layout_cache.filter(|cache| cache.for_request(&request)),
-                            ),
-                            Err(err) => framework_error_response(err),
-                        },
-                    )
-                }
+                RouteFinalizeMode::ClientPayload { page_title } => Ok(
+                    match render_send_component_to_html(component, &request, loader, delivery).await
+                    {
+                        Ok((html, title, decisions)) => encode_client_payload(
+                            html,
+                            title.unwrap_or(page_title),
+                            decisions,
+                            layout_cache.filter(|cache| cache.for_request(&request)),
+                        ),
+                        Err(err) => framework_error_response(err),
+                    },
+                ),
             }
         })),
         plan @ RoutePlan::Async { delivery, .. }
@@ -1634,15 +1614,29 @@ async fn render_async_component_to_html<L: DataLoader + 'static>(
     component: Box<dyn DynWebRender<L, RenderBuffer> + Send>,
     request: &FrameworkRequestContext,
     loader: Arc<L>,
-    render_mode: RenderMode,
+    delivery: AsyncDelivery,
 ) -> Result<(ClientHtml, Option<Option<String>>, ResponseContext), FrameworkError> {
     let (rsjs_artifacts, shared_seed_table_json, buffer, title, decisions) = {
         let mut ctx =
             WebContext::<L, RenderBuffer>::with_loader_buffer(RenderBuffer::new(), loader);
-        ctx.set_render_mode(render_mode);
+        ctx.set_render_mode(RenderMode::Static);
         install_request_context(&mut ctx, request);
         let head_buffer = crate::managed_response::setup_local(&mut ctx, request)?;
-        drive_dyn_render(component.render_dyn(&mut ctx)).await?;
+        // Only a streamed Page with a managed head can safely fork after
+        // its status and headers are settled. Collect the ordered body next
+        // to that head and encode the complete layout payload once.
+        if let Some(sink) = head_buffer
+            .as_ref()
+            .filter(|_| delivery.is_streamed() && is_layout_navigation(&request.request))
+        {
+            let (ordered, flusher) = InOrder::local();
+            ctx.set_stream_chunk_flusher(flusher);
+            ordered
+                .run(drive_dyn_render(component.render_dyn(&mut ctx)), sink)
+                .await?;
+        } else {
+            drive_dyn_render(component.render_dyn(&mut ctx)).await?;
+        }
         if let Some(head) = ctx.head_state().document() {
             head.final_check()?;
         }
@@ -1674,15 +1668,30 @@ async fn render_send_component_to_html<L: DataLoader + 'static>(
     component: Box<dyn DynWebRenderSend<L, RenderBuffer> + Send>,
     request: &FrameworkRequestContext,
     loader: Arc<L>,
-    render_mode: RenderMode,
+    delivery: AsyncDelivery,
 ) -> Result<(ClientHtml, Option<Option<String>>, ResponseContext), FrameworkError> {
     let (rsjs_artifacts, buffer, title, decisions) = {
         let mut ctx =
             SendWebContext::<L, RenderBuffer>::with_loader_buffer(RenderBuffer::new(), loader);
-        ctx.set_render_mode(render_mode);
+        ctx.set_render_mode(RenderMode::Static);
         install_send_request_context(&mut ctx, request);
         let head_buffer = crate::managed_response::setup_send(&mut ctx, request)?;
-        drive_dyn_send_render(component.render_send_dyn(&mut ctx)).await?;
+        if let Some(sink) = head_buffer
+            .as_ref()
+            .filter(|_| delivery.is_streamed() && is_layout_navigation(&request.request))
+        {
+            let (ordered, flusher) = InOrder::send();
+            ctx.set_stream_chunk_flusher(flusher);
+            let children = ordered
+                .run_send(
+                    drive_dyn_send_render(component.render_send_dyn(&mut ctx)),
+                    sink,
+                )
+                .await?;
+            ctx.merge_render_artifacts(children);
+        } else {
+            drive_dyn_send_render(component.render_send_dyn(&mut ctx)).await?;
+        }
         if let Some(head) = ctx.head_state().document() {
             head.final_check()?;
         }

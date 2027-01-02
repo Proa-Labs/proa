@@ -107,12 +107,13 @@ node scripts/search_battery.mjs --source path/to/documents.json --verbose
 node scripts/search_battery.mjs --config tweak.json   # override DEFAULT_CONFIG keys
 ```
 
-The fixture is `scripts/search-battery.json` (one obviously-right page per
-query, or a short list when two pages tie); its thresholds fail the run when
-top-1 or top-3 drops. Give a page identifiers it canonically documents with a
-`keywords: [html_sync, html!]` frontmatter list; that field is boosted above
-body text. Regenerate the Orama bundle after bumping the `@orama/*`
-devDependencies with `pnpm run search:vendor`.
+In `scripts/search-battery.json`, set `expect` to a page path or a list of
+acceptable paths. Include a fragment such as `#css-background-images` to check
+that the result opens the right section. The run fails if the top-1 or top-3
+score falls below its threshold. List a page's key identifiers in frontmatter
+with `keywords: [html_sync, html!]`. Search ranks these above body text.
+Regenerate the Orama bundle after bumping the `@orama/*` devDependencies
+with `pnpm run search:vendor`.
 
 The battery scores ranking against real pages. Query handling that does not
 depend on the corpus (call-style queries such as `cx.url()`, empty queries, the

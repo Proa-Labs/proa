@@ -1840,6 +1840,62 @@ async fn layout_pages_choose_markdown_before_html_delivery_and_keep_client_visit
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn layout_visits_run_siblings_together_and_return_one_ordered_payload() {
+    #[derive(Clone)]
+    struct Nested;
+    impl<L: DataLoader + 'static> WebRender<L> for Nested {
+        fn render(
+            self,
+            cx: &mut WebContext<L>,
+        ) -> RenderOutcome<impl Future<Output = Result<(), WriteError>>> {
+            html! { {Suspense::new(Catalog, "loading")} }.render(cx)
+        }
+    }
+    let store = Arc::new(Store {
+        rendezvous: Some(Arc::new(Barrier::new(2))),
+        ..Store::default()
+    });
+    let app = app(Router::new()
+        .page("/catalog", Catalog)
+        .page_html("/html", Nested)
+        .layout(CatalogLayout)
+        .with_state(AppState {
+            store: store.clone(),
+        }));
+    for path in ["/catalog", "/html"] {
+        store.lookups.store(0, Ordering::SeqCst);
+        let request = Request::get(path)
+            .header("x-proa-client", "layout")
+            .header(header::ACCEPT, "text/html")
+            .body(Body::empty())
+            .unwrap();
+        let response = tokio::time::timeout(Duration::from_secs(5), app.clone().oneshot(request))
+            .await
+            .expect("both panels must enter the loader before either can finish")
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
+        assert_eq!(response.headers()["x-proa-navigation"], "1");
+        let payload: serde_json::Value = serde_json::from_str(&text(response).await).unwrap();
+        let html = payload["html"].as_str().unwrap();
+        let panels = html
+            .split("data-panel=\"")
+            .skip(1)
+            .map(|tail| tail.split('"').next().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(panels, ["first", "second", "first"]);
+        assert_eq!(store.lookups.load(Ordering::SeqCst), 2);
+        assert_eq!(payload["assets"], "");
+        assert!(!html.contains("data-loading"));
+        assert!(!html.contains("proa-tpl-"));
+        assert!(!html.contains(proa_stream::inline_runtime_tag()));
+    }
+}
+
 #[tokio::test]
 async fn layout_pages_respect_accept_across_field_lines() {
     let app = app(catalog_routes().with_state(AppState {

@@ -2592,7 +2592,7 @@ impl<L: DataLoader> WebContext<L, Vec<u8>> {
     /// Flush the currently buffered HTML bytes to the configured streamed
     /// response sink, if any.
     pub fn flush_stream_chunk(&mut self) -> Result<(), crate::WriteError> {
-        let Some(flusher) = self.stream_chunk_flusher.as_ref().cloned() else {
+        let Some(flusher) = self.stream_chunk_flusher().cloned() else {
             return Ok(());
         };
         if let Some(d) = self.head_state().document() {
@@ -2626,7 +2626,7 @@ impl<L: DataLoader> WebContext<L, RenderBuffer> {
     /// Flush the currently buffered HTML bytes to the configured streamed
     /// response sink, then recycle the standard buffer's pages for reuse.
     pub fn flush_stream_chunk(&mut self) -> Result<(), crate::WriteError> {
-        let Some(flusher) = self.stream_chunk_flusher.as_ref().cloned() else {
+        let Some(flusher) = self.stream_chunk_flusher().cloned() else {
             return Ok(());
         };
         if let Some(d) = self.head_state().document() {
@@ -3285,9 +3285,20 @@ impl<L: DataLoader, B: WriteBuf> WebContext<L, B> {
         self
     }
 
-    /// Returns the configured in-order stream chunk flusher, if any.
+    /// Returns the active in-order writer. During a buffered layout visit
+    /// an `ErrorBoundary` must be able to rewind its whole subtree, including
+    /// manual flushes and nested `Suspense` sections.
     pub fn stream_chunk_flusher(&self) -> Option<&Rc<dyn StreamChunkFlusher>> {
-        self.stream_chunk_flusher.as_ref()
+        let writer = self.stream_chunk_flusher.as_ref()?;
+        // Both sync and async boundaries take a seed checkpoint alongside
+        // their buffer checkpoint. Only the async one has a fallback stack.
+        if matches!(self.render_mode, RenderMode::Static)
+            && self.rsjs_shared_state_transaction.is_some()
+            && self.head_state().document().is_some()
+        {
+            return None;
+        }
+        Some(writer)
     }
 
     /// Install the in-order stream chunk flusher on this context.

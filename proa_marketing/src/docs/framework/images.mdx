@@ -1,9 +1,11 @@
 ---
 title: Images
-description: Serve responsive images from static assets, without a build pipeline.
+description: Choose responsive image sizes, write srcset and sizes, and serve published images.
 ---
 
-Proa has no image optimization pipeline. It renders the `<img>` tag you write, with typed attribute support for `srcset`, `sizes`, `imagesrcset`, and `imagesizes`, and serves the files you put in `public/`.
+Proa serves the images you put in `public/` and gives each version its own URL. See [how Proa updates CSS URLs when you replace a photo](/docs/framework/static-assets#automatic-asset-fingerprinting).
+
+Provide the files at the sizes and formats you need. Proa doesn't resize or convert them. Use `srcset` and `sizes` on `<img>`. For a [responsive image preload](https://html.spec.whatwg.org/multipage/semantics.html#attr-link-imagesrcset), use `imagesrcset` and `imagesizes` on `<link rel="preload" as="image">`.
 
 ```rust filename="src/components/hero.rs"
 html_sync! {
@@ -90,7 +92,7 @@ Social preview images can be shared static files or generated per page. The opti
 ## Next steps
 
 - [Static assets](/docs/framework/static-assets)
-  - Serve static files and embedded assets safely.
+  - See how replacing a photo changes its URL and the URL of the stylesheet that uses it.
 - [Metadata and OG images](/docs/framework/metadata)
   - Compose titles, descriptions, and social preview images.
 - [Page caching](/docs/framework/page-caching)

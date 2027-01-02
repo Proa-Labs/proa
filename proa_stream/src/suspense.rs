@@ -23,8 +23,8 @@ use crate::context::{LocalBoundaryBranch, SendBoundaryBranch};
 /// boundary while leaving its shell fallback in place.
 ///
 /// Buffered/static HTML, in-order HTML, and Markdown preserve document order.
-/// Framework in-order HTML drivers schedule siblings concurrently and publish
-/// resolved HTML inline. They intentionally ignore both
+/// In-order HTML and managed layout visits can schedule independent siblings
+/// concurrently and return resolved HTML inline. They intentionally ignore both
 /// scheduling options: reordering would violate their wire contract, while
 /// cancelling an in-order child after it has flushed could leave partial
 /// markup on the wire.
@@ -247,16 +247,25 @@ where
             }
         }
 
-        if matches!(cx.render_mode(), RenderMode::ChunkedInOrder)
-            && cx.stream_chunk_flusher().is_some()
-            && cx.head_state().document().is_none_or(|d| d.is_published())
-        {
+        // A layout visit keeps static rendering semantics but installs an
+        // ordered writer. The context withholds it during error recovery.
+        let render_mode = cx.render_mode();
+        let streaming = matches!(render_mode, RenderMode::ChunkedInOrder);
+        let writer = cx.stream_chunk_flusher().filter(|_| {
+            cx.head_state()
+                .document()
+                .map_or(streaming, |d| d.is_published())
+        });
+        let buffered_slot = writer
+            .filter(|_| matches!(render_mode, RenderMode::Static))
+            .and_then(|sink| sink.ordered_child());
+        if buffered_slot.is_some() || (streaming && writer.is_some()) {
             let pre_flush = cx.flush_stream_chunk();
             if pre_flush.is_ok() {
-                if let Some(slot) = cx
-                    .stream_chunk_flusher()
-                    .and_then(|sink| sink.ordered_child())
-                {
+                if let Some(slot) = buffered_slot.or_else(|| {
+                    cx.stream_chunk_flusher()
+                        .and_then(|sink| sink.ordered_child())
+                }) {
                     // The slot is an irrevocable position even when no bytes
                     // preceded it. An outer recovery cannot rewind across it.
                     cx.response_mut().mark_stream_chunk_flushed();
@@ -272,12 +281,19 @@ where
                             loader,
                             parts,
                         )
-                        .with_render_mode(RenderMode::ChunkedInOrder);
+                        .with_render_mode(render_mode);
                         child_cx.enter_mode(mode);
                         child_cx.__proa_enter_escape_dialect(dialect);
                         child_cx.set_stream_chunk_flusher(sink);
                         child_cx.set_boundary_error_fallback_stack(stack);
-                        render_in_order_child(&mut child_cx, child, true).await?;
+                        if streaming {
+                            render_in_order_child(&mut child_cx, child, true).await?;
+                        } else {
+                            // A buffered failure discards the whole payload.
+                            // Only real ErrorBoundaries need a checkpoint,
+                            // so nested siblings can still share the writer.
+                            proa_core::render_child(&mut child_cx, child).await?;
+                        }
                         if let Some(head) = child_cx.head_state().document() {
                             head.check_terminal()?;
                         }
@@ -393,17 +409,24 @@ where
             }
 
             let _ = fallback;
-            if matches!(cx.render_mode(), RenderMode::ChunkedInOrder)
-                && cx.stream_chunk_flusher().is_some()
-                // Sealing alone is insufficient: an outlet may still be ahead.
-                && cx.head_state().document().is_none_or(|d| d.is_published())
-            {
+            let render_mode = cx.render_mode();
+            let streaming = matches!(render_mode, RenderMode::ChunkedInOrder);
+            // Sealing alone is insufficient: an outlet may still be ahead.
+            let writer = cx.stream_chunk_flusher().filter(|_| {
+                cx.head_state()
+                    .document()
+                    .map_or(streaming, |d| d.is_published())
+            });
+            let buffered_slot = writer
+                .filter(|_| matches!(render_mode, RenderMode::Static))
+                .and_then(|sink| sink.ordered_child());
+            if buffered_slot.is_some() || (streaming && writer.is_some()) {
                 let pre_flush = cx.flush_stream_chunk();
                 boundary_try!(cx, pre_flush);
-                if let Some(slot) = cx
-                    .stream_chunk_flusher()
-                    .and_then(|sink| sink.ordered_child())
-                {
+                if let Some(slot) = buffered_slot.or_else(|| {
+                    cx.stream_chunk_flusher()
+                        .and_then(|sink| sink.ordered_child())
+                }) {
                     cx.response_mut().mark_stream_chunk_flushed();
                     let parts = cx.context_parts();
                     let loader = Arc::clone(cx.loader());
@@ -416,7 +439,7 @@ where
                             loader,
                             parts,
                         )
-                        .with_render_mode(RenderMode::ChunkedInOrder);
+                        .with_render_mode(render_mode);
                         child_cx.enter_mode(mode);
                         child_cx.__proa_enter_escape_dialect(dialect);
                         child_cx.set_stream_chunk_flusher(sink);
