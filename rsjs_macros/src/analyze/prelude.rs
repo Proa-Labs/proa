@@ -430,7 +430,27 @@ impl Analyzer {
             }
         }
         if let Some((name, call)) = memo_local_call(local) {
-            let body = self.lower_memo_body(call)?;
+            let mut body = self.lower_memo_body(call)?;
+            let source = memo_source(local).map(|expr| self.replay_source(expr));
+            let input = match (&body, source.as_ref().map(value_source)) {
+                // Some is erased in Client IR. A helper inside it returns the
+                // payload, not the memo's own type.
+                (FrontendExpr::ClientCall { edge, .. }, Some(Expr::Call(call)))
+                    if !Self::is_some_constructor(call) =>
+                {
+                    Some(MemoInput::Helper(*edge))
+                }
+                (FrontendExpr::SignalRead(id), Some(Expr::MethodCall(read)))
+                    if read.method == "get" =>
+                {
+                    Some(MemoInput::Read(*id))
+                }
+                _ => None,
+            };
+            let domain = memo_integer_domain(local, call, source.as_ref(), &body)?;
+            if let Some(domain) = domain {
+                self.check_integer_memo(&mut body, domain, call.span())?;
+            }
             let body_id = self.alloc_expr(body, call.span())?;
             // A memo is evaluated before node refs exist and subscribes
             // only to signal cells. Indirect reads inside helpers count too.
@@ -467,12 +487,17 @@ impl Analyzer {
                 Some(name_str.clone()),
                 Some(super::rsjs_source_anchor(name.span())),
             );
-            let source = memo_source(local).map(|expr| self.replay_source(expr));
-            let ty = memo_type(
-                source.as_ref(),
-                self.builder.expr_arena().client_expr(body_id),
-                &self.type_env(&[]),
-            );
+            if let Some(input) = input {
+                self.memo_inputs.insert(id, input);
+            }
+            self.builder.set_signal_integer_domain(id, domain);
+            let ty = domain.map(IntegerDomain::client_type).unwrap_or_else(|| {
+                memo_type(
+                    source.as_ref(),
+                    self.builder.expr_arena().client_expr(body_id),
+                    &self.type_env(&[]),
+                )
+            });
             if let Some(source) = source {
                 self.memo_sources.push((id, source));
             }
@@ -557,6 +582,45 @@ impl Analyzer {
     ) -> syn::Result<ClientType> {
         let _ = (store, field, span);
         Ok(ClientType::Dyn)
+    }
+
+    /// The generated Rust snapshot checks the declared type even for a
+    /// runtime seed like `signal(self.count)`. Check each value arm here
+    /// so unsuffixed literals get the correct Number/BigInt representation
+    /// and helper returns are checked against their actual Rust signature.
+    fn check_integer_memo(
+        &mut self,
+        value: &mut FrontendExpr,
+        domain: IntegerDomain,
+        span: proc_macro2::Span,
+    ) -> syn::Result<()> {
+        match value {
+            FrontendExpr::Conditional {
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                for arm in [then_expr, else_expr] {
+                    self.check_integer_memo(arm, domain, span)?;
+                    // A helper on the other side needs a typed peer at
+                    // link time. Type just this read. Narrowing the input
+                    // signal would change unrelated writes and comparisons.
+                    if let FrontendExpr::SignalRead(id) = **arm {
+                        if self.frontend_integer_domain(arm, &[]).is_none() {
+                            **arm =
+                                self.anchor_integer_domain(FrontendExpr::SignalRead(id), domain);
+                        }
+                    }
+                }
+                Ok(())
+            }
+            FrontendExpr::ClientCall { edge, .. } => {
+                self.require_helper_integer_return(*edge, domain, span, "memo")
+            }
+            _ => {
+                self.validate_integer_value_for_domain(value, None, domain, &[], span, "memo", true)
+            }
+        }
     }
 
     /// Validate and lower the closure body of a `memo(...)`
@@ -2755,7 +2819,7 @@ pub(super) fn signal_local_decl(local: &Local) -> syn::Result<Option<SignalLocal
 
     let arg = &call.args[0];
     let call_ty = signal_call_explicit_type(call);
-    let pattern_ty = signal_pattern_explicit_type(&local.pat)?;
+    let pattern_ty = cell_pattern_explicit_type(&local.pat, "Signal")?;
     validate_signal_explicit_type_agreement(call_ty.as_ref(), pattern_ty.as_ref(), call.span())?;
     // Explicit Option constructors are ordinary-Rust type boundaries.
     // Preserve `Option::<T>::None` / `Option::<T>::Some(...)`, and the exact
@@ -2837,26 +2901,28 @@ fn option_initializer_explicit_type(expr: &Expr) -> Option<syn::Type> {
     }
 }
 
-/// Extract `T` from an explicitly typed signal binding such as
-/// `let count: Signal<i64> = signal(0);` or
-/// `let count: rsjs::Signal<i64> = rsjs::signal(0);`.
-fn signal_pattern_explicit_type(pat: &Pat) -> syn::Result<Option<syn::Type>> {
+/// Extract `T` from a `Signal<T>` or `Memo<T>` binding, including
+/// qualified paths such as `rsjs::Memo<i64>`.
+fn cell_pattern_explicit_type(pat: &Pat, cell: &str) -> syn::Result<Option<syn::Type>> {
     let Pat::Type(typed) = pat else {
         return Ok(None);
     };
     let syn::Type::Path(path) = typed.ty.as_ref() else {
         return Ok(None);
     };
-    let Some(signal) = path.path.segments.last() else {
+    let Some(segment) = path.path.segments.last() else {
         return Ok(None);
     };
-    if signal.ident != "Signal" {
+    if segment.ident != cell {
         return Ok(None);
     }
-    let syn::PathArguments::AngleBracketed(arguments) = &signal.arguments else {
+    let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments else {
         return Err(syn::Error::new(
-            signal.span(),
-            "`Signal` bindings must specify their value type, for example `Signal<u32>`",
+            segment.span(),
+            match cell {
+                "Memo" => "`Memo` bindings must specify their value type, for example `Memo<u32>`",
+                _ => "`Signal` bindings must specify their value type, for example `Signal<u32>`",
+            },
         ));
     };
     let mut types = arguments.args.iter().filter_map(|argument| match argument {
@@ -2866,13 +2932,13 @@ fn signal_pattern_explicit_type(pat: &Pat) -> syn::Result<Option<syn::Type>> {
     let Some(value_ty) = types.next() else {
         return Err(syn::Error::new(
             arguments.span(),
-            "`Signal` bindings must contain exactly one value type",
+            format!("`{cell}` bindings must contain exactly one value type"),
         ));
     };
     if types.next().is_some() || arguments.args.len() != 1 {
         return Err(syn::Error::new(
             arguments.span(),
-            "`Signal` bindings must contain exactly one value type",
+            format!("`{cell}` bindings must contain exactly one value type"),
         ));
     }
     Ok(Some(value_ty))
@@ -3212,6 +3278,54 @@ fn value_source(mut expr: &Expr) -> &Expr {
             _ => return expr,
         };
     }
+}
+
+// Integer literals in Client IR retain their browser representation but lose
+// signedness. Read the Rust suffixes before choosing that representation.
+fn memo_integer_domain(
+    local: &Local,
+    call: &ExprCall,
+    source: Option<&Expr>,
+    body: &FrontendExpr,
+) -> syn::Result<Option<IntegerDomain>> {
+    fn merge(
+        left: Option<IntegerDomain>,
+        right: Option<IntegerDomain>,
+        span: proc_macro2::Span,
+    ) -> syn::Result<Option<IntegerDomain>> {
+        match (left, right) {
+            (Some(a), Some(b)) if a != b => Err(integer_domain_mismatch_error(span, a, b, "memo")),
+            _ => Ok(left.or(right)),
+        }
+    }
+    fn literal(expr: &Expr) -> syn::Result<Option<IntegerDomain>> {
+        let expr = value_source(expr);
+        if let Expr::If(branch) = expr {
+            if let (Some(Stmt::Expr(yes, None)), Some((_, no))) =
+                (branch.then_branch.stmts.last(), &branch.else_branch)
+            {
+                return merge(literal(yes)?, literal(no)?, branch.span());
+            }
+        }
+        Ok(explicit_supported_integer_source(
+            integer_expr_source_hint(expr).as_ref(),
+        ))
+    }
+    fn primitive(ty: syn::Type) -> Option<IntegerDomain> {
+        let syn::Type::Path(path) = ty else {
+            return None;
+        };
+        IntegerDomain::from_name(&path.path.get_ident()?.to_string())
+    }
+    let declared = merge(
+        cell_pattern_explicit_type(&local.pat, "Memo")?.and_then(primitive),
+        signal_call_explicit_type(call).and_then(primitive),
+        call.span(),
+    )?;
+    if let Some(expr) = source.filter(|_| integer_literal_only(body)) {
+        return merge(declared, literal(expr)?, expr.span());
+    }
+    Ok(declared)
 }
 
 // Some is transparent in the browser IR, but affects the Rust type used for

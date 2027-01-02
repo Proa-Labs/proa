@@ -52,6 +52,7 @@ fn is_empty_slice(values: &[i32]) -> bool {
 }
 
 struct Totals {
+    batch: i64,
     name: String,
     note: Option<String>,
     code: Option<&'static str>,
@@ -158,6 +159,14 @@ impl<L: DataLoader> WebRenderSync<L> for Totals {
             }
         });
         let confirmed = rsjs::memo(|| units(active.get()));
+        let batch_seed = signal(self.batch);
+        let batch: rsjs::Memo<i64> = rsjs::memo(|| {
+            if choose.get() {
+                batch_seed.get()
+            } else {
+                0
+            }
+        });
         let items = rsjs::memo(|| count(quantity.get()));
         // A computed string can feed both text and attribute bindings. Keep
         // reserved characters raw until each binding has an escape context.
@@ -231,6 +240,9 @@ impl<L: DataLoader> WebRenderSync<L> for Totals {
                 <output id="remaining">{remaining.get()}</output>
                 <output id="label" title={label.get()}>{label.get()}" / "{label.get()}</output>
                 <output id="units">{confirmed.get()}</output>
+                <output id="next-batch" hidden={confirmed.get() == 0_u32}>
+                    {batch.get() + 1_i64}
+                </output>
                 <output id="wrapped">{wrapped.get()}</output>
                 <output id="rechecked">{rechecked.get()}</output>
                 <output id="mixed">{mixed.get()}</output>
@@ -253,6 +265,7 @@ impl<L: DataLoader> WebRenderSync<L> for Totals {
 fn main() {
     let mut cx = WebContext::new();
     Totals {
+        batch: 9_007_199_254_740_997,
         name: "SHOP".to_string(),
         note: Some("gift".to_string()),
         code: None,

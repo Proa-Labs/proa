@@ -701,6 +701,11 @@ fn invert(flag: bool) -> bool {
 }
 
 #[rsjs::client]
+fn as_count(active: bool) -> u32 {
+    if active { 1_u32 } else { 0_u32 }
+}
+
+#[rsjs::client]
 fn lower_label(text: String) -> String {
     text.to_lowercase()
 }
@@ -741,6 +746,8 @@ fn vector(value: Option<Vec<Option<i64>>>) -> i32 {
 }
 
 struct MemoHelperProbe {
+    clicks: u32,
+    limit: u32,
     name: String,
     inbound: Option<String>,
     needle: String,
@@ -756,6 +763,17 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for MemoHelperProbe {
         let amount: rsjs::Signal<f64> = signal(self.amount);
         let empty = rsjs::memo(|| invert(name.is_non_empty()));
         let restored = rsjs::memo(|| invert(empty.get()));
+        let clicks = signal(self.clicks);
+        let limit = signal(self.limit);
+        let indirect = rsjs::memo(|| clicks.get());
+        let copied = rsjs::memo::<u32, _>(|| clicks.get());
+        let fallback: rsjs::Memo<u32> = rsjs::memo(|| if empty.get() { as_count(empty.get()) } else { clicks.get() });
+        let via_alias: rsjs::Memo<u32> = rsjs::memo(|| if empty.get() { as_count(empty.get()) } else { indirect.get() });
+        let saved = rsjs::memo(|| as_count(restored.get()));
+        let weight = rsjs::memo(|| if empty.get() { 0_u32 } else { 3_u32 });
+        let count = signal(5_i64);
+        let doubled: rsjs::Memo<i64> = rsjs::memo(|| count.get() * 2_i64);
+        let wide = rsjs::memo::<u64, _>(|| if empty.get() { 0 } else { 9_007_199_254_740_997 });
         let key = self.key;
         let inbound: rsjs::Signal<&Option<String>> = signal(&self.inbound);
         let has_prop = rsjs::memo(|| has_label(inbound.get()));
@@ -817,6 +835,14 @@ impl<L: DataLoader, B: WriteBuf> WebRenderSync<L, B> for MemoHelperProbe {
                 <span data-unlike>{(if empty.get() { "b" } else { "a" }) != key}</span>
                 <span data-empty>{empty.get()}</span>
                 <span data-restored>{restored.get()}</span>
+                <span data-copied>{copied.get() + 1_u32}</span>
+                <span data-fallback>{fallback.get()}</span>
+                <span data-via-alias>{via_alias.get()}</span>
+                <button type="button" disabled={clicks.get() == limit.get()} on_click={|_| clicks.set(limit.get())}>"Set limit"</button>
+                <span data-saved hidden={saved.get() != 0_u32}>{saved.get()}</span>
+                <span data-total>{saved.get() + weight.get()}</span>
+                <span data-doubled>{doubled.get()}</span>
+                <span data-wide>{wide.get()}</span>
                 <p data-twice>{label.get()}" / "{label.get()}</p>
                 <p data-alias>{alias.get()}" / "{alternate.get()}</p>
                 <span data-literal>{literal.get()}</span>
@@ -872,6 +898,8 @@ fn main() {}
 #[cfg(rsjs_final)]
 fn main() {
     let html = proa_core::render_to_string(MemoHelperProbe {
+        clicks: 12,
+        limit: 15,
         name: "Andrew".to_string(),
         inbound: Some("Hello".to_owned()),
         needle: "ndr".to_string(),
@@ -881,6 +909,8 @@ fn main() {
     });
     for (field, expected) in [
         ("empty", "false"), ("restored", "true"), ("literal", "title"), ("word", "word"),
+        ("saved", "1"), ("total", "4"), ("doubled", "10"), ("wide", "9007199254740997"),
+        ("copied", "13"), ("fallback", "12"), ("via-alias", "12"),
         ("borrowed", "andrew"), ("computed", "word"), ("conditional", "fallback"),
         ("name", "Andrew"), ("offset", "-1"), ("path", ""), ("direct", ""), ("miss", "false"), ("prefix", "true"),
         ("branch", "false"), ("different", "false"), ("needle", "ndr"), ("count", "2"), ("remote", "11"), ("some", "91"),
@@ -903,6 +933,8 @@ fn main() {
     assert!(html.contains("title=\"Andrew\""), "{html}");
     assert!(html.contains("title=\"0.25\""), "{html}");
     assert!(html.contains("aria-expanded=\"false\""), "{html}");
+    let saved = html.split_once("<span data-saved ").unwrap().1.split_once('>').unwrap().0;
+    assert!(saved.split_whitespace().any(|attr| attr == "hidden" || attr.starts_with("hidden=")), "{html}");
     let absent_tag = html.split_once("<span data-missing ").unwrap().1.split_once('>').unwrap().0;
     assert!(!absent_tag.contains("title="), "{html}");
 
