@@ -3,6 +3,8 @@
 
 //! Application-aware generators that own route and migration conventions.
 
+mod section;
+
 use std::{
     fs::{self, OpenOptions},
     io::Write,
@@ -360,30 +362,35 @@ fn add_explicit_route(source: &mut String, line: &str) -> Result<()> {
     insert_before_marker(source, "// proa:explicit-routes:end", line)
 }
 
-fn insert_before_marker(source: &mut String, marker: &str, registration: &str) -> Result<()> {
+fn marker_line(source: &str, marker: &str) -> Result<std::ops::Range<usize>> {
     let mut offset = 0;
-    let mut insertion = None;
+    let mut found = None;
     for line in source.split_inclusive('\n') {
         if line.trim() == marker {
-            if insertion.is_some() {
+            if found.is_some() {
                 bail!("generated ownership marker `{marker}` occurs more than once");
             }
-            let indent = &line[..line.len() - line.trim_start().len()];
-            let newline = if line.ends_with("\r\n") { "\r\n" } else { "\n" };
-            let mut text = String::new();
-            for part in registration.lines() {
-                text.push_str(indent);
-                text.push_str(part);
-                text.push_str(newline);
-            }
-            insertion = Some((offset, text));
+            found = Some(offset..offset + line.len());
         }
         offset += line.len();
     }
-    let (offset, text) = insertion.with_context(|| {
+    found.with_context(|| {
         format!("generated ownership marker `{marker}` is missing; no arbitrary Rust was changed")
-    })?;
-    source.insert_str(offset, &text);
+    })
+}
+
+fn insert_before_marker(source: &mut String, marker: &str, registration: &str) -> Result<()> {
+    let range = marker_line(source, marker)?;
+    let line = &source[range.clone()];
+    let indent = &line[..line.len() - line.trim_start().len()];
+    let newline = if line.ends_with("\r\n") { "\r\n" } else { "\n" };
+    let mut text = String::new();
+    for part in registration.lines() {
+        text.push_str(indent);
+        text.push_str(part);
+        text.push_str(newline);
+    }
+    source.insert_str(range.start, &text);
     Ok(())
 }
 
@@ -421,18 +428,17 @@ fn app_page(
     }
     let file = PathBuf::from(format!("src/app/{module}.rs"));
     let method = if markdown { "page" } else { "page_html" };
-    let mut call = format!(
+    let call = format!(
         ".{method}({}, {module}::{})",
         rust_string_literal(&route.canonical),
         route.rust_type
     );
     if let Some(name) = layout {
         let constructor = scaffold::section_layout(root, name)?;
-        call = format!(
-            ".merge(\n    Router::new()\n        {call}\n        .layout({constructor}),\n)"
-        );
+        section::insert(&mut router, &constructor, &call)?;
+    } else {
+        insert_before_marker(&mut router, "// proa:pages:end", &call)?;
     }
-    insert_before_marker(&mut router, "// proa:pages:end", &call)?;
     add_module(&mut router, &module);
     syn::parse_file(&router).context("check the updated app router")?;
     let source =

@@ -27,7 +27,7 @@ Use `--no-markdown` for an HTML-only `.page_html` registration. A wildcard such 
 
 | Flag | Behavior |
 |------|----------|
-| `--layout <NAME>` | Wrap this page in an existing section layout generated under `src/app/`. |
+| `--layout <NAME>` | Add this page to a shared section created with `proa generate layout <NAME> --section`. |
 | `--markdown` | Require the Markdown representation; fails if the project does not have it. |
 | `--no-markdown` | Generate an HTML-only page in a Markdown-enabled project. |
 | `--root <DIR>` | Use an explicit project root. |
@@ -122,7 +122,8 @@ Names can include folders. `pricing/feature-row` becomes `src/components/pricing
 
 ```bash
 proa generate layout marketing-shell --section
-proa generate page offers --layout marketing-shell
+proa generate page offers --layout marketing-shell --no-markdown
+proa generate page pricing --layout marketing-shell --no-markdown
 proa generate layout root --document --replace-root
 ```
 
@@ -137,9 +138,32 @@ proa generate layout root --document --replace-root
 
 `--document` and `--section` cannot be combined.
 
-The first two commands create `src/app/marketing_shell_layout.rs` and apply
-`.layout(marketing_shell_layout::MarketingShellLayout)` just to `/offers`.
-To wrap a whole section, put `.layout(...)` after the pages in that section's router.
+The first command creates `src/app/marketing_shell_layout.rs`. The next two
+add pages to the same section in `src/app/mod.rs`.
+
+```rust
+.merge(
+    Router::new()
+        .page_html("/offers", offers::OffersPage)
+        .page_html("/pricing", pricing::PricingPage)
+        .layout(marketing_shell_layout::MarketingShellLayout),
+)
+```
+
+One `.layout(...)` lets the browser keep the section's navigation and controls
+mounted when you [move between pages](/docs/framework/linking#persistent-layouts).
+Two calls create separate layouts, even when both use the same Rust type.
+If an older site has separate groups, combine the pages above one `.layout(...)`
+only when they share the same access rules and path prefix.
+
+The CLI looks for the generated module path, such as
+`marketing_shell_layout::MarketingShellLayout`, inside the page markers.
+Keep that path when you edit the router. An imported alias can cause the CLI
+to create a second group. If several groups use the generated path, or you
+wrapped the group with middleware or `.nest(...)`, the CLI stops before
+writing files.
+Generate without `--layout` and move the new registration into the intended
+group before running the site.
 
 The last command creates an HTML document containing `{cx.head()}`.
 `--replace-root` moves the generator's marker. Copy any custom head tags
