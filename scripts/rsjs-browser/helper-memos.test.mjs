@@ -24,6 +24,9 @@ linkedTest('helper-memos', async ({ page, hydrate }) => {
         assert.equal(await page.locator('#decoded').textContent(), price ? 'café' : 'abc');
         assert.equal(await page.locator('#remaining').textContent(), price ? '9' : '0');
         assert.equal(await page.locator('#units').textContent(), price ? '9' : '0');
+        const nextBatch = page.locator('#next-batch');
+        assert.equal(await nextBatch.isVisible(), Boolean(price));
+        assert.equal(await nextBatch.textContent(), price ? '9007199254740998' : '1');
         assert.equal(await page.locator('#rechecked').textContent(), price);
         assert.equal(await page.locator('#selected').getAttribute('title'), price ? 'Details' : null);
         const label = count === '5' ? 'shop' : 'cart';

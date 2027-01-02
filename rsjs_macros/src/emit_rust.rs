@@ -1644,8 +1644,12 @@ fn emit_signal_initializers(
             let expr = expr.unwrap_or_else(|| quote! {
                 ::core::compile_error!("rsjs: cannot evaluate this memo on the server; use a signal or a #[rsjs::client] helper")
             });
+            let domain = sig.integer_domain.map(|domain| {
+                let ty = integer_domain_rust_type_tokens(domain);
+                quote! { : #ty }
+            });
             out.extend(quote! {
-                let #name = #expr;
+                let #name #domain = #expr;
             });
             continue;
         }

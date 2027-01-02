@@ -1,8 +1,8 @@
 {
-  "description": "Ground truth for scripts/search_battery.mjs: each query names the page a reader obviously wants first, or a short list when two pages are equally right. Thresholds gate the run; raise them when the ranking improves.",
+  "description": "Each query names the expected page or a list of acceptable pages. Include a #fragment to require a specific section. Raise the thresholds when the ranking improves.",
   "thresholds": {
-    "top1": 76,
-    "top3": 78
+    "top1": 79,
+    "top3": 81
   },
   "queries": [
     {
@@ -336,6 +336,18 @@
     {
       "query": "public assets",
       "expect": "/docs/framework/static-assets"
+    },
+    {
+      "query": "asset fingerprinting",
+      "expect": "/docs/framework/static-assets#automatic-asset-fingerprinting"
+    },
+    {
+      "query": "background image",
+      "expect": "/docs/framework/static-assets#css-background-images"
+    },
+    {
+      "query": "background-image",
+      "expect": "/docs/framework/static-assets#css-background-images"
     },
     {
       "query": "html!",

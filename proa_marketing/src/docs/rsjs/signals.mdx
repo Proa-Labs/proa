@@ -22,7 +22,7 @@ pub struct Counter;
 impl<L: DataLoader> WebRenderSync<L> for Counter {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let count = signal(0_i64);
-        let doubled = rsjs::memo(|| count.get() * 2_i64);
+        let doubled: rsjs::Memo<i64> = rsjs::memo(|| count.get() * 2_i64);
         let increment = event_handler(|_: rsjs::MouseEvent<rsjs::elem::Button>| {
             count.update(|value| value + 1_i64);
         });
@@ -98,6 +98,12 @@ collects and deduplicates the signal reads in the lowered expression and emits
 the dependency list for the browser runtime. Both branches of a supported
 conditional contribute dependencies, as do live arguments passed to pure
 `#[rsjs::client]` helpers.
+
+You can usually omit the `Memo<i64>` annotation in the counter above. A memo
+is read-only, so call `count.update(...)` to change the input. For an integer
+returned by a client helper, you can specify the type on the memo or use a
+matching suffix in a comparison, such as `saved.get() != 0_u32` for a `u32`
+result. RSJS checks that the helper actually returns that type.
 
 A memo evaluates at creation and stores one current result. Input writes
 schedule recomputation in the microtask flush, and several synchronous writes

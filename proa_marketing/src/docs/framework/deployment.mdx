@@ -244,8 +244,10 @@ application router is nested under that prefix.
 
 Files published from `public/` (under `/_proa/immutable/` and
 `/_proa/mutable/`) are served byte for byte as built under every base path.
-They are never rewritten: stylesheets refer to other public files by relative
-path, and public JS reads the base path from the page (below).
+Proa [rewrites relative URLs in stylesheets](/docs/framework/static-assets#stylesheet-references)
+during the build. The browser resolves them relative to the published
+stylesheet, so the server can serve the same CSS under any base path.
+Public JavaScript reads the base path from the page as shown below.
 
 `with_static_service(...)` automatically composes recognized URL syntax in
 the CSS and JavaScript assets of its `/static` router when a prefix is configured. This includes CSS

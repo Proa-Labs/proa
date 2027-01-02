@@ -3529,13 +3529,23 @@ fn lossless_signal_local_source_ide_hint(
 ) -> TokenStream2 {
     let pat = &local.pat;
     let initial = quote::format_ident!("__rsjs_initial_signal_{}", id.0);
-    let signal = local
+    let explicit = local
         .init
         .as_ref()
         .and_then(|init| match init.expr.as_ref() {
             syn::Expr::Call(call) => analyze::signal_call_explicit_type(call),
             _ => None,
-        })
+        });
+    if analyze::is_memo_local(local) {
+        // Memos share signal IDs in the IR, but their Rust handle is
+        // read-only. Infer its value from the snapshot without replaying
+        // the authored closure or capturing fields already moved by SSR.
+        let generics = explicit.map(|ty| quote! { ::<#ty, _> });
+        return quote! {
+            let #pat = ::rsjs::memo #generics (|| __rsjs_ide_infer(&#initial));
+        };
+    }
+    let signal = explicit
         .map(|ty| quote! { ::rsjs::signal::<#ty> })
         .unwrap_or_else(|| quote! { ::rsjs::signal });
     quote! {
