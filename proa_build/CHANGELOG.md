@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.5](https://github.com/Proa-Labs/proa/compare/proa_build-v0.3.4...proa_build-v0.3.5) - 2027-01-02
+
+### Other
+
+- updated the following local packages: rsjs_ir, rsjs_transport
+
 ## [0.3.4](https://github.com/Proa-Labs/proa/compare/proa_build-v0.3.3...proa_build-v0.3.4) - 2026-12-31
 
 ### Other

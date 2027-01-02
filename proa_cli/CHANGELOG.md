@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.9](https://github.com/Proa-Labs/proa/compare/proa-cli-v0.2.8...proa-cli-v0.2.9) - 2027-01-02
+
+### Fixed
+
+- keep integer types through RSJS memos and check read-only handles
+- keep generated sibling pages under one section layout
+
+### Other
+
+- Merge branch 'main' into fix/rsjs-memo-domains
+
 ## [0.2.8](https://github.com/Proa-Labs/proa/compare/proa-cli-v0.2.7...proa-cli-v0.2.8) - 2027-01-01
 
 ### Start a site with the new router

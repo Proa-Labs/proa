@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.4](https://github.com/Proa-Labs/proa/compare/rsjs_macros-v0.4.3...rsjs_macros-v0.4.4) - 2027-01-02
+
+### Fixed
+
+- keep integer types through RSJS memos and check read-only handles
+
 ## [0.4.3](https://github.com/Proa-Labs/proa/compare/rsjs_macros-v0.4.2...rsjs_macros-v0.4.3) - 2027-01-01
 
 ### Compatibility
