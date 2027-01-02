@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.4](https://github.com/Proa-Labs/proa/compare/rsjs_macros-v0.4.3...rsjs_macros-v0.4.4) - 2027-01-02
+
+### Component checks
+
+The server-side check for an annotated memo now uses `Memo<T>`. Integer
+comparisons can retain the type of a client helper's result across memo
+reads. Rust still checks the helper signature. Assignments to read-only
+memos and comparisons across incompatible integer types remain errors.
+
 ## [0.4.3](https://github.com/Proa-Labs/proa/compare/rsjs_macros-v0.4.2...rsjs_macros-v0.4.3) - 2027-01-01
 
 ### Compatibility

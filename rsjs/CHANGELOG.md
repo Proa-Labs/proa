@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.4](https://github.com/Proa-Labs/proa/compare/rsjs-v0.4.3...rsjs-v0.4.4) - 2027-01-02
+
+### Typed memos and integer comparisons
+
+A memo holds a derived value. Adding the correct type to a counter could
+produce an error saying the compiler found a `Signal<i64>`. The component
+checker now accepts this annotation.
+
+```rust
+let count = rsjs::signal(0_i64);
+let doubled: rsjs::Memo<i64> = rsjs::memo(|| count.get() * 2_i64);
+```
+
+If a client helper returns a `u32` through a memo, a comparison such as
+`total.get() != 0_u32` can now provide the type. The compiler still
+rejects mismatched types and writes to the memo. When an integer type
+is ambiguous, annotate the memo where the value is computed or give
+the literal a matching suffix.
+
 ## [0.4.3](https://github.com/Proa-Labs/proa/compare/rsjs-v0.4.2...rsjs-v0.4.3) - 2027-01-01
 
 ### Compatibility

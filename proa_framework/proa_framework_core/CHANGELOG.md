@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.9](https://github.com/Proa-Labs/proa/compare/proa_framework_core-v0.4.8...proa_framework_core-v0.4.9) - 2027-01-02
+
+### Layout responses
+
+When a shared layout stays mounted, independent Suspense sections can
+start together once page metadata is ready. Proa collects their output in
+document order and returns a single update, including the managed head.
+The sections use the request's existing data loader.
+
 ## [0.4.8](https://github.com/Proa-Labs/proa/compare/proa_framework_core-v0.4.7...proa_framework_core-v0.4.8) - 2027-01-01
 
 ### Document delivery

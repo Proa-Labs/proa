@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.9](https://github.com/Proa-Labs/proa/compare/proa_third_party-v0.2.8...proa_third_party-v0.2.9) - 2027-01-02
+
+### Compatibility
+
+Uses Proa 0.4.9 rendering and template macros. Component configuration is unchanged.
+
 ## [0.2.8](https://github.com/Proa-Labs/proa/compare/proa_third_party-v0.2.7...proa_third_party-v0.2.8) - 2027-01-01
 
 ### Compatibility

@@ -6,6 +6,18 @@ For release highlights and upgrade steps, see the [Proa 0.4.0 overview](docs/rel
 
 ## Unreleased
 
+## 0.4.9
+
+- A shopper opening a product in a shared layout can now load its price
+  and stock at the same time. The page still arrives as one ordered update.
+- CLI 0.2.9 generates sibling pages under one shared section layout so
+  a menu in the section can stay open when you follow a link.
+- RSJS 0.4.4 accepts typed `Memo<T>` values and checks integer comparisons
+  through client helpers. Memos remain read-only.
+
+See the [layout example](proa/CHANGELOG.md), [generator commands](proa_cli/CHANGELOG.md)
+and [typed counter](rsjs/CHANGELOG.md).
+
 ## 0.4.8
 
 - A browser can show a product price as soon as it arrives. A reader like
